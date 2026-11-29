@@ -326,7 +326,7 @@ def test_register_requires_bool_short_entries(subtests):
     for value in ["missing", 1, 0, None, "true"]:
         with subtests.test(value=value):
             scratch_registry = _scratch_registry()
-            kwargs = {} if value == "missing" else {"short_entries": value}
+            kwargs = {"style": "other"} if value == "missing" else {"short_entries": value, "style": "other"}
             before = set(scratch_registry.STRATEGIES)
             with pytest.raises((TypeError, ValueError), match="short_entries"):
                 scratch_registry.register("_scratch", "scratch", {}, **kwargs)(_noop)
@@ -341,7 +341,7 @@ def test_register_rejects_inconsistent_short_entries(subtests):
     ]):
         with subtests.test(case=f"kwargs{index}"):
             scratch_registry = _scratch_registry()
-            kwargs = {"default_params": {"allow_short": False}, **case}
+            kwargs = {"default_params": {"allow_short": False}, "style": "other", **case}
             before = set(scratch_registry.STRATEGIES)
             with pytest.raises(ValueError, match="short_entries"):
                 scratch_registry.register("_scratch", "scratch", **kwargs)(_noop)
@@ -353,7 +353,7 @@ def test_register_stores_declared_short_entries(subtests):
         with subtests.test(short_entries=short_entries):
             scratch_registry = _scratch_registry()
             scratch_registry.register("_scratch", "scratch", {"allow_short": short_entries},
-                                      short_entries=short_entries)(_noop)
+                                      short_entries=short_entries, style="other")(_noop)
             assert scratch_registry.STRATEGIES["_scratch"]["short_entries"] is short_entries
             assert ("_scratch" in scratch_registry.short_entry_strategies()) is short_entries
 
@@ -510,7 +510,7 @@ def test_register_rejects_malformed_quote_metadata(subtests):
     ]):
         with subtests.test(case=f"kwargs{index}", match=match):
             scratch_registry = _scratch_registry()
-            base = {"default_params": {}, "short_entries": False, "platforms": ("futures",),
+            base = {"default_params": {}, "short_entries": False, "style": "other", "platforms": ("futures",),
                     "edge_status": "no_edge", "edge_source": "unvalidated", "edge_ref": "x.md",
                     "production_refused": True, "param_validator": lambda p: None,
                     "quote": dict(OPEN_REGISTRY.QUOTE_CONTRACT), "quote_spec": {"strategy": "_scratch_quote"}}

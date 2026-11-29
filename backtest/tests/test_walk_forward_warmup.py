@@ -163,7 +163,7 @@ def _register_scripted(monkeypatch, short_entries=True):
     canon = reg._registry
     canon.register(name=SCRIPTED, description="walk-forward seeding fixture (#1785)",
                    default_params={"lookback": 60}, platforms=("futures",),
-                   short_entries=short_entries)(_scripted_fn)
+                   short_entries=short_entries, style="other")(_scripted_fn)
     entry = canon.STRATEGIES.pop(SCRIPTED)
     monkeypatch.setitem(canon.STRATEGIES, SCRIPTED, entry)
     monkeypatch.setitem(canon.PLATFORM_ORDER, "futures",

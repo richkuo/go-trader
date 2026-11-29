@@ -1320,7 +1320,9 @@ def _catalog_adds_only(name, platforms, evidence):
         assert all(after[key] == before[key] for key in before), platform
         live_rows = {(e["kind"], e["id"]): e for e in live["entries"]}
         if platform in platforms:
-            assert live_rows[("open", name)] == after[("open", name)], platform
+            live_row = dict(live_rows[("open", name)])
+            assert live_row.pop("style") in ("mean_reversion", "trend", "other"), platform
+            assert live_row == after[("open", name)], platform
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

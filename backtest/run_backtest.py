@@ -901,6 +901,515 @@ def _apply_user_close_defaults(close_refs: list, user_defaults: Optional[dict],
         sc[_V19_TRAIL_STOP_KEY] = deepcopy(trail_raw)
 
 
+_CLOSE_PROFILE_CLOSE_NAMES = (
+    "tiered_tp_atr",
+    "tiered_tp_atr_live",
+    "tiered_tp_atr_live_regime",
+    "tiered_tp_atr_regime",
+    "trailing_tp_ratchet",
+    "trailing_tp_ratchet_regime",
+)
+_CLOSE_PROFILE_LEGACY_REGIME = ("tiered_tp_atr_regime", "tiered_tp_atr_live_regime")
+_CLOSE_PROFILE_SCALAR_TIERED = ("tiered_tp_atr", "tiered_tp_atr_live")
+_CLOSE_PROFILE_STYLES = ("mean_reversion", "other", "trend")
+_HL_CANDLE_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "3d", "1w", "1M")
+_CLOSE_PROFILE_KEYS = ("close_name", "match", "name", "tp_tiers", _V19_TRAIL_STOP_KEY)
+_CLOSE_PROFILE_SOURCE_EXPLICIT = "explicit"
+_CLOSE_PROFILE_SOURCE_PROFILE = "close_profile"
+_CLOSE_PROFILE_SOURCE_USER = "user_defaults.close"
+_CLOSE_PROFILE_SOURCE_SYSTEM = "system_default"
+_CLOSE_PROFILE_SOURCE_NONE = "none"
+_FUTURES_OPEN_STYLES = None
+
+
+def _close_dir_on_path() -> None:
+    close_dir = os.path.join(os.path.dirname(__file__), "..", "shared_strategies", "close")
+    if close_dir not in sys.path:
+        sys.path.insert(0, close_dir)
+
+
+def futures_open_styles() -> dict:
+    global _FUTURES_OPEN_STYLES
+    if _FUTURES_OPEN_STYLES is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared_strategies", "open",
+                            "registry.py")
+        spec = importlib.util.spec_from_file_location("_go_trader_close_profile_open_registry", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        styles = {}
+        for name, entry in module.STRATEGIES.items():
+            style = entry.get("style")
+            if style not in _CLOSE_PROFILE_STYLES:
+                raise ValueError(f"open registry entry {name!r} has style {style!r}")
+            if "futures" in entry["platforms"]:
+                styles[name] = style
+        _FUTURES_OPEN_STYLES = styles
+    return dict(_FUTURES_OPEN_STYLES)
+
+
+def _close_profile_number(value) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _close_profile_unknown_keys(obj: dict, allowed, ctx: str) -> list:
+    return [f"{ctx}: unknown key {k!r} (allowed: {', '.join(allowed)})" for k in sorted(set(obj) - set(allowed))]
+
+
+def _close_profile_authored_ladder(tiers: list, ctx: str) -> list:
+    errs = []
+    for i in range(1, len(tiers)):
+        if tiers[i][0] <= tiers[i - 1][0]:
+            errs.append(f"{ctx}: tier {i} atr_multiple {tiers[i][0]:g} must be greater than tier {i - 1} "
+                        f"atr_multiple {tiers[i - 1][0]:g}")
+        elif tiers[i][1] <= tiers[i - 1][1]:
+            errs.append(f"{ctx}: tier {i} close_fraction {tiers[i][1]:g} must be greater than tier {i - 1} "
+                        f"close_fraction {tiers[i - 1][1]:g}")
+    return errs
+
+
+def _validate_close_profile_scalar_tiers(raw, ctx: str) -> list:
+    if not isinstance(raw, list):
+        return [f"{ctx}: must be a list of tier objects"]
+    if len(raw) < 2:
+        return [f"{ctx}: must have at least 2 tiers, got {len(raw)}"]
+    errs, tiers = [], []
+    for i, item in enumerate(raw):
+        tctx = f"{ctx}[{i}]"
+        if not isinstance(item, dict):
+            errs.append(f"{tctx}: must be an object")
+            continue
+        errs += _close_profile_unknown_keys(item, ("atr_multiple", "close_fraction", "sl_after"), tctx)
+        mult = _close_profile_number(item.get("atr_multiple"))
+        frac = _close_profile_number(item.get("close_fraction"))
+        if mult is None or mult <= 0:
+            errs.append(f"{tctx}.atr_multiple: must be a number > 0")
+        if frac is None or not 0 < frac <= 1:
+            errs.append(f"{tctx}.close_fraction: must be a number in (0, 1]")
+        if "sl_after" in item and item["sl_after"] is None:
+            errs.append(f"{tctx}.sl_after: must not be null")
+        tiers.append((mult, frac))
+    return errs or _close_profile_authored_ladder(tiers, ctx)
+
+
+def _validate_close_profile_regime_tiers(raw, ctx: str) -> list:
+    if not isinstance(raw, list):
+        return [f"{ctx}: must be a list of per-regime tier objects"]
+    if len(raw) < 2:
+        return [f"{ctx}: must have at least 2 tiers, got {len(raw)}"]
+    errs = []
+    labels = set()
+    for i, item in enumerate(raw):
+        tctx = f"{ctx}[{i}]"
+        if not isinstance(item, dict):
+            errs.append(f"{tctx}: must be an object")
+            continue
+        errs += _close_profile_unknown_keys(item, ("close_fraction", "sl_after", "trend_regime"), tctx)
+        trend = item.get("trend_regime")
+        if not isinstance(trend, dict):
+            errs.append(f"{tctx}: needs a trend_regime object")
+        else:
+            labels |= set(trend)
+        if "close_fraction" in item:
+            frac = _close_profile_number(item["close_fraction"])
+            if frac is None or not 0 < frac <= 1:
+                errs.append(f"{tctx}.close_fraction: must be a number in (0, 1]")
+        if "sl_after" in item and item["sl_after"] is None:
+            errs.append(f"{tctx}.sl_after: must not be null")
+    if errs:
+        return errs
+    _close_dir_on_path()
+    from regime_atr import parse_regime_tp_tiers
+    specs, perrs = parse_regime_tp_tiers(raw, ctx, False, tuple(sorted(labels)))
+    if perrs:
+        return list(perrs)
+    for label in sorted(labels):
+        ladder = []
+        for idx, item in enumerate(raw):
+            entry = item["trend_regime"].get(label) or {}
+            mult = _close_profile_number(entry.get("atr_multiple"))
+            frac = _close_profile_number(entry.get("close_fraction", item.get("close_fraction")))
+            if mult is None or frac is None:
+                errs.append(f"{ctx}[{idx}]: regime {label!r} needs an atr_multiple and a close_fraction")
+                break
+            ladder.append((mult, frac))
+        else:
+            errs += _close_profile_authored_ladder(ladder, f"{ctx}[regime {label}]")
+    return errs
+
+
+def _validate_close_profile_ratchet_tiers(raw, ctx: str) -> list:
+    if not isinstance(raw, list):
+        return [f"{ctx}: must be a list of ratchet tier objects"]
+    if not raw:
+        return [f"{ctx}: must not be empty"]
+    errs, tiers = [], []
+    keys = ("atr_multiple", "close_fraction", "tp_atr_fraction", "trailing_mult_after")
+    for i, item in enumerate(raw):
+        tctx = f"{ctx}[{i}]"
+        if not isinstance(item, dict):
+            errs.append(f"{tctx}: must be an object")
+            continue
+        errs += _close_profile_unknown_keys(item, keys, tctx)
+        bad = [k for k in keys if k in item and _close_profile_number(item[k]) is None]
+        errs += [f"{tctx}.{k}: must be a number" for k in bad]
+        if bad:
+            continue
+        mult = item.get("atr_multiple")
+        frac = item.get("close_fraction", 0.0)
+        if mult is None or mult <= 0:
+            errs.append(f"{tctx}.atr_multiple: must be > 0")
+            continue
+        if not 0 <= frac <= 1:
+            errs.append(f"{tctx}.close_fraction: must be in [0, 1]")
+            continue
+        if ("trailing_mult_after" in item) == ("tp_atr_fraction" in item):
+            errs.append(f"{tctx}: needs exactly one of trailing_mult_after or tp_atr_fraction")
+            continue
+        trail = item.get("trailing_mult_after")
+        if trail is None:
+            trail = item["tp_atr_fraction"] * mult
+        if trail <= 0:
+            errs.append(f"{tctx}: the trailing distance must be > 0")
+            continue
+        tiers.append((float(mult), float(frac), float(trail)))
+    if errs:
+        return errs
+    for i in range(1, len(tiers)):
+        if tiers[i][0] <= tiers[i - 1][0]:
+            errs.append(f"{ctx}: tier {i} atr_multiple {tiers[i][0]:g} must be greater than tier {i - 1} "
+                        f"atr_multiple {tiers[i - 1][0]:g}")
+        if tiers[i][2] > tiers[i - 1][2] + 1e-12:
+            errs.append(f"{ctx}[{i}]: trailing distance must not widen")
+        if tiers[i][1] + 1e-12 < tiers[i - 1][1]:
+            errs.append(f"{ctx}[{i}]: close fractions are cumulative and must not decrease")
+    return errs
+
+
+def _validate_close_profile_tiers(close_name: str, raw, ctx: str) -> list:
+    if close_name in _CLOSE_PROFILE_SCALAR_TIERED:
+        return _validate_close_profile_scalar_tiers(raw, ctx)
+    if close_name in _CLOSE_PROFILE_LEGACY_REGIME:
+        return _validate_close_profile_regime_tiers(raw, ctx)
+    if close_name == "trailing_tp_ratchet":
+        return _validate_close_profile_ratchet_tiers(raw, ctx)
+    if not isinstance(raw, dict):
+        return [f"{ctx}: must be a regime-keyed object of ratchet tier lists"]
+    if not raw:
+        return [f"{ctx}: must not be empty"]
+    errs = []
+    for label in sorted(raw):
+        errs += _validate_close_profile_ratchet_tiers(raw[label], f"{ctx}.{label}")
+    return errs
+
+
+def _parse_close_profile_match_list(raw, ctx: str, allowed) -> tuple:
+    if raw is None:
+        return None, [f"{ctx}: must be a nonempty list, got null (omit the field to match every value)"]
+    if not isinstance(raw, list):
+        return None, [f"{ctx}: must be a nonempty list of strings"]
+    if not raw:
+        return None, [f"{ctx}: must not be empty (omit the field to match every value)"]
+    errs, out = [], []
+    for i, value in enumerate(raw):
+        if not isinstance(value, str):
+            errs.append(f"{ctx}[{i}]: must be a string")
+        elif value not in allowed:
+            errs.append(f"{ctx}[{i}]: unknown value {value!r} (allowed: {', '.join(allowed)})")
+        elif value in out:
+            errs.append(f"{ctx}[{i}]: duplicate value {value!r}")
+        else:
+            out.append(value)
+    return out, errs
+
+
+def parse_close_profiles(cfg: dict) -> list:
+    user_defaults = cfg.get("user_defaults")
+    if not isinstance(user_defaults, dict) or "close_profiles" not in user_defaults:
+        return []
+    raw = user_defaults["close_profiles"]
+    ctx = "user_defaults.close_profiles"
+    if raw is None:
+        raise ValueError(f"{ctx}: must be a list of profile objects, got null (omit the field for no profiles)")
+    if not isinstance(raw, list):
+        raise ValueError(f"{ctx}: must be a list of profile objects")
+    errs, profiles, seen = [], [], {}
+    for index, item in enumerate(raw):
+        base = f"{ctx}[{index}]"
+        if not isinstance(item, dict):
+            errs.append(f"{base}: must be an object")
+            continue
+        perrs = _close_profile_unknown_keys(item, _CLOSE_PROFILE_KEYS, base)
+        name = item.get("name")
+        label = base
+        if "name" not in item:
+            perrs.append(f"{base}: missing name")
+        elif not isinstance(name, str):
+            perrs.append(f"{base}.name: must be a string")
+        elif not name.strip():
+            perrs.append(f"{base}.name: must not be empty")
+        elif name.strip() != name:
+            perrs.append(f"{base}.name: {name!r} must not have leading or trailing whitespace")
+        else:
+            label = f"{base}({json.dumps(name)})"
+            if name in seen:
+                perrs.append(f"{base}: duplicate name {json.dumps(name)} (also used by {ctx}[{seen[name]}])")
+            else:
+                seen[name] = index
+        close_name = item.get("close_name")
+        if "close_name" not in item:
+            perrs.append(f"{label}: missing close_name")
+        elif close_name not in _CLOSE_PROFILE_CLOSE_NAMES:
+            perrs.append(f"{label}.close_name: {close_name!r} is not supported "
+                         f"(allowed: {', '.join(_CLOSE_PROFILE_CLOSE_NAMES)})")
+        styles = timeframes = None
+        if "match" in item:
+            match = item["match"]
+            if match is None:
+                perrs.append(f"{label}.match: must be an object, got null (omit match to match every style "
+                             "and timeframe)")
+            elif not isinstance(match, dict):
+                perrs.append(f"{label}.match: must be an object")
+            else:
+                perrs += _close_profile_unknown_keys(match, ("styles", "timeframes"), f"{label}.match")
+                if "styles" in match:
+                    styles, serrs = _parse_close_profile_match_list(
+                        match["styles"], f"{label}.match.styles", _CLOSE_PROFILE_STYLES)
+                    perrs += serrs
+                if "timeframes" in match:
+                    timeframes, terrs = _parse_close_profile_match_list(
+                        match["timeframes"], f"{label}.match.timeframes", _HL_CANDLE_INTERVALS)
+                    perrs += terrs
+        if "tp_tiers" not in item:
+            perrs.append(f"{label}: missing tp_tiers")
+        elif item["tp_tiers"] is None:
+            perrs.append(f"{label}.tp_tiers: must not be null")
+        elif close_name in _CLOSE_PROFILE_CLOSE_NAMES:
+            perrs += _validate_close_profile_tiers(close_name, item["tp_tiers"], f"{label}.tp_tiers")
+        trail = None
+        if _V19_TRAIL_STOP_KEY in item:
+            tctx = f"{label}.{_V19_TRAIL_STOP_KEY}"
+            trail = item[_V19_TRAIL_STOP_KEY]
+            if close_name in _CLOSE_PROFILE_CLOSE_NAMES and close_name != "trailing_tp_ratchet_regime":
+                perrs.append(f"{tctx}: applies only to close_name trailing_tp_ratchet_regime")
+            if not isinstance(trail, dict):
+                perrs.append(f"{tctx}: must be an object")
+            elif not trail:
+                perrs.append(f"{tctx}: must not be empty")
+            else:
+                _close_dir_on_path()
+                from regime_atr import CANONICAL_TREND_REGIME_LABELS, SURFACE_TRAILING, parse_regime_atr_block
+                trend = trail.get("trend_regime")
+                labels = tuple(sorted(trend)) if isinstance(trend, dict) and trend else CANONICAL_TREND_REGIME_LABELS
+                _, terrs = parse_regime_atr_block(trail, tctx, SURFACE_TRAILING, labels)
+                perrs += list(terrs)
+        errs += perrs
+        if not perrs:
+            profiles.append({"index": index, "name": name, "close_name": close_name, "styles": styles,
+                             "timeframes": timeframes, "tp_tiers": deepcopy(item["tp_tiers"]),
+                             "trail": deepcopy(trail)})
+    if errs:
+        raise ValueError("; ".join(errs))
+    return profiles
+
+
+def _close_profile_label(profile: dict) -> str:
+    return f"user_defaults.close_profiles[{profile['index']}]({json.dumps(profile['name'])})"
+
+
+def _close_profile_matches(profile: dict, close_name: str, style: str, timeframe: str) -> bool:
+    if profile["close_name"] != close_name:
+        return False
+    if profile["styles"] is not None and style not in profile["styles"]:
+        return False
+    if profile["timeframes"] is not None and timeframe not in profile["timeframes"]:
+        return False
+    return True
+
+
+def _close_profile_eligible_close(sc: dict) -> Optional[str]:
+    if str(sc.get("type") or "") != "perps" or live_strategy_platform(sc) != "hyperliquid":
+        return None
+    ref = sc.get("close_strategy")
+    if not isinstance(ref, dict):
+        legacy = sc.get("close_strategies") or []
+        ref = legacy[0] if isinstance(legacy, list) and len(legacy) == 1 and isinstance(legacy[0], dict) else None
+    if not isinstance(ref, dict):
+        return None
+    name = str(ref.get("name") or "").strip().lower()
+    params = ref.get("params") if isinstance(ref.get("params"), dict) else {}
+    if name not in _CLOSE_PROFILE_CLOSE_NAMES or params.get("use_defaults") is not True:
+        return None
+    if name in _CLOSE_PROFILE_LEGACY_REGIME and "trend_regime" in params:
+        return None
+    return name
+
+
+def _strategy_open_name(sc: dict) -> str:
+    open_ref = sc.get("open_strategy")
+    name = str(open_ref.get("name") or "").strip() if isinstance(open_ref, dict) else ""
+    if name:
+        return name
+    args = sc.get("args")
+    return str(args[0] or "").strip() if isinstance(args, list) and args else ""
+
+
+def _strategy_check_timeframe(sc: dict) -> str:
+    args = sc.get("args")
+    if not isinstance(args, list) or len(args) < 3:
+        return ""
+    symbol, timeframe = str(args[1] or "").strip(), str(args[2] or "").strip()
+    if not symbol or not timeframe or symbol.startswith("-") or timeframe.startswith("-"):
+        return ""
+    return timeframe
+
+
+def _ratchet_first_trail(tiers) -> Optional[float]:
+    rows = []
+    for tier in tiers if isinstance(tiers, list) else []:
+        if not isinstance(tier, dict):
+            continue
+        mult = _close_profile_number(tier.get("atr_multiple"))
+        if mult is None:
+            continue
+        trail = tier.get("trailing_mult_after")
+        if trail is None and tier.get("tp_atr_fraction") is not None:
+            trail = tier["tp_atr_fraction"] * mult
+        rows.append((mult, _close_profile_number(trail)))
+    rows.sort(key=lambda r: r[0])
+    return rows[0][1] if rows else None
+
+
+def _close_profile_pair_errors(profile: dict, sc: dict, cfg: dict, user_defaults: Optional[dict]) -> list:
+    _close_dir_on_path()
+    from regime_atr import CANONICAL_TREND_REGIME_LABELS, SURFACE_TRAILING, parse_regime_atr_block, parse_regime_tp_tiers
+    regime_cfg = cfg.get("regime") if isinstance(cfg.get("regime"), dict) else {}
+    ctx = f"{_close_profile_label(profile)} for strategy[{sc.get('id')}]"
+    labels = tuple(CANONICAL_TREND_REGIME_LABELS)
+    if regime_cfg.get("enabled"):
+        from regime_label_columns import resolve_feature_windows
+        plan = resolve_feature_windows(sc, regime_cfg, label=ctx)
+        labels = tuple(plan["parser_labels"]["atr"] or labels)
+    ref = sc.get("close_strategy") if isinstance(sc.get("close_strategy"), dict) else {}
+    params = ref.get("params") if isinstance(ref.get("params"), dict) else {}
+    explicit_tiers = "tp_tiers" in params
+    close_name = profile["close_name"]
+    errs = []
+    if close_name in _CLOSE_PROFILE_LEGACY_REGIME and not explicit_tiers:
+        _, perrs = parse_regime_tp_tiers(profile["tp_tiers"], f"{ctx}.tp_tiers", False, labels)
+        errs += list(perrs)
+    if close_name == "trailing_tp_ratchet_regime":
+        table = params.get("tp_tiers") if explicit_tiers else profile["tp_tiers"]
+        if not explicit_tiers and isinstance(table, dict):
+            errs += [f"{ctx}.tp_tiers: unknown regime key {k!r} (valid: {', '.join(labels)})"
+                     for k in sorted(table) if k not in labels]
+            bare = table.get("ranging_directional") is not None
+            errs += [f"{ctx}.tp_tiers: missing required regime key {k!r}" for k in labels
+                     if k not in table and not (bare and k in ("ranging_directional_up", "ranging_directional_down"))]
+        if _has_explicit_stop_owner(sc):
+            trail = sc.get(_V19_TRAIL_STOP_KEY)
+        elif profile["trail"]:
+            trail = profile["trail"]
+        else:
+            entry = _user_close_default_entry(user_defaults, close_name)
+            trail = entry.get(_V19_TRAIL_STOP_KEY) if isinstance(entry, dict) else None
+        if isinstance(trail, dict) and trail and isinstance(table, dict):
+            block, terrs = parse_regime_atr_block(trail, f"{ctx}.{_V19_TRAIL_STOP_KEY}", SURFACE_TRAILING, labels)
+            errs += list(terrs)
+            if not terrs:
+                for label in labels:
+                    tiers = table.get(label)
+                    if tiers is None and label in ("ranging_directional_up", "ranging_directional_down"):
+                        tiers = table.get("ranging_directional")
+                    entry = block.resolve(label)
+                    first = _ratchet_first_trail(tiers)
+                    if entry is not None and first is not None and first > entry.atr + 1e-12:
+                        errs.append(f"{ctx}.tp_tiers.{label}[0]: trailing distance {first:g}xATR must be <= the "
+                                    f"opening trail {entry.atr:g}xATR; the first ratchet rung can only tighten")
+    return errs
+
+
+def resolve_close_profile_selections(cfg: dict, *, require_coverage: bool = True,
+                                     styles: Optional[dict] = None) -> dict:
+    profiles = parse_close_profiles(cfg)
+    if not profiles:
+        return {}
+    user_defaults = _effective_user_close_defaults(cfg)
+    styles = futures_open_styles() if styles is None else styles
+    errs, selections = [], {}
+    counts = [0] * len(profiles)
+    for sc in cfg.get("strategies", []) or []:
+        if not isinstance(sc, dict):
+            continue
+        close_name = _close_profile_eligible_close(sc)
+        if close_name is None:
+            continue
+        open_name = _strategy_open_name(sc)
+        if open_name not in styles:
+            errs.append(f"strategy[{sc.get('id')}]: open strategy {open_name!r} has no futures entry in the "
+                        "strategy registry, so its entry style for user_defaults.close_profiles is unknown")
+            continue
+        style, timeframe = styles[open_name], _strategy_check_timeframe(sc)
+        selected = None
+        for i, profile in enumerate(profiles):
+            if _close_profile_matches(profile, close_name, style, timeframe):
+                counts[i] += 1
+                if selected is None:
+                    selected = profile
+                errs += _close_profile_pair_errors(profile, sc, cfg, user_defaults)
+        selections[sc.get("id")] = {"profile": selected, "open_strategy": open_name, "style": style,
+                                    "timeframe": timeframe, "close_name": close_name}
+    if require_coverage:
+        for i, profile in enumerate(profiles):
+            if counts[i] == 0:
+                errs.append(f"{_close_profile_label(profile)}: matches no eligible strategy")
+    if errs:
+        raise ValueError("; ".join(sorted(errs)))
+    return selections
+
+
+def apply_close_profile(close_refs: list, sc: dict, selection: Optional[dict],
+                        user_defaults: Optional[dict]) -> Optional[dict]:
+    if not selection or not close_refs:
+        return None
+    ref = close_refs[0]
+    params = ref.setdefault("params", {})
+    profile = selection["profile"]
+    close_name = selection["close_name"]
+    fields = {}
+    if "tp_tiers" in params:
+        fields["tp_tiers"] = {"source": _CLOSE_PROFILE_SOURCE_EXPLICIT}
+    elif profile is not None:
+        params["tp_tiers"] = deepcopy(profile["tp_tiers"])
+        if close_name in _CLOSE_PROFILE_LEGACY_REGIME:
+            params.pop("use_defaults", None)
+        fields["tp_tiers"] = {"source": _CLOSE_PROFILE_SOURCE_PROFILE, "profile": profile["name"]}
+    else:
+        entry = _user_close_default_entry(user_defaults, close_name)
+        source = _CLOSE_PROFILE_SOURCE_USER if entry and entry.get("tp_tiers") else _CLOSE_PROFILE_SOURCE_SYSTEM
+        fields["tp_tiers"] = {"source": source}
+    if close_name == "trailing_tp_ratchet_regime":
+        entry = _user_close_default_entry(user_defaults, close_name)
+        user_trail = entry.get(_V19_TRAIL_STOP_KEY) if isinstance(entry, dict) else None
+        if _has_explicit_stop_owner(sc):
+            fields[_V19_TRAIL_STOP_KEY] = {"source": _CLOSE_PROFILE_SOURCE_EXPLICIT}
+        elif profile is not None and profile["trail"]:
+            sc[_V19_TRAIL_STOP_KEY] = deepcopy(profile["trail"])
+            fields[_V19_TRAIL_STOP_KEY] = {"source": _CLOSE_PROFILE_SOURCE_PROFILE, "profile": profile["name"]}
+        elif isinstance(user_trail, dict) and user_trail:
+            fields[_V19_TRAIL_STOP_KEY] = {"source": _CLOSE_PROFILE_SOURCE_USER}
+        else:
+            fields[_V19_TRAIL_STOP_KEY] = {"source": _CLOSE_PROFILE_SOURCE_NONE}
+    return {"profile": profile["name"] if profile else None, "open_strategy": selection["open_strategy"],
+            "style": selection["style"], "timeframe": selection["timeframe"], "close_name": close_name,
+            "fields": fields}
+
+
 def _effective_direction(sc: dict) -> str:
     if str(sc.get("type") or "perps") not in ("perps", "manual"):
         return "long"
@@ -1190,10 +1699,20 @@ def strategy_close_refs(sc: dict, label: str) -> list:
 
 def resolve_live_strategy_stops(cfg: dict, sc: dict, user_defaults: Optional[dict], *,
                                 inject_user_defaults: bool, label: str,
-                                prepared_windows: Optional[set] = None) -> dict:
+                                prepared_windows: Optional[set] = None,
+                                close_profile_selection: Optional[dict] = None) -> dict:
     raw_stop_fields = stop_raw_fields(sc)
     close_refs = strategy_close_refs(sc, label)
+    close_profile = None
     if inject_user_defaults:
+        for ref in close_refs:
+            ref_name = str(ref.get("name") or "").strip().lower()
+            ref_params = ref.get("params") or {}
+            if (ref_name in _CLOSE_PROFILE_LEGACY_REGIME and ref_params.get("use_defaults") is True
+                    and "tp_tiers" in ref_params):
+                raise ValueError(f"{label}: close_strategy {ref_name} cannot combine use_defaults:true with "
+                                 "explicit tiers (use_defaults is all-or-nothing)")
+        close_profile = apply_close_profile(close_refs, sc, close_profile_selection, user_defaults)
         _apply_user_close_defaults(close_refs, user_defaults, sc)
     regime_cfg = cfg.get("regime") or {}
     if not isinstance(regime_cfg, dict):
@@ -1213,17 +1732,21 @@ def resolve_live_strategy_stops(cfg: dict, sc: dict, user_defaults: Optional[dic
         "strategy_type": strategy_type,
         "stop_kwargs": kwargs,
         "stop_context": context,
+        "close_profile": close_profile,
     }
 
 
-def resolve_raw_config_stops(cfg: dict, strategy_id: str, label: str) -> dict:
+def resolve_raw_config_stops(cfg: dict, strategy_id: str, label: str,
+                             close_profile_coverage: bool = True) -> dict:
     cfg = _normalize_atr_regime_keys(cfg)
     user_defaults = _effective_user_close_defaults(cfg)
     _validate_user_close_defaults_regime_atr(user_defaults)
+    selections = resolve_close_profile_selections(cfg, require_coverage=close_profile_coverage)
     for sc in cfg.get("strategies", []) or []:
         if sc.get("id") == strategy_id:
             return resolve_live_strategy_stops(
-                cfg, sc, user_defaults, inject_user_defaults=True, label=label)
+                cfg, sc, user_defaults, inject_user_defaults=True, label=label,
+                close_profile_selection=selections.get(strategy_id))
     raise ValueError(f"{label}: no strategy with id={strategy_id!r}")
 
 
@@ -1443,6 +1966,8 @@ def load_strategy_config(config_path: str, strategy_id: str,
         cfg = _normalize_atr_regime_keys(_json.load(fh))
     user_defaults = _effective_user_close_defaults(cfg)
     _validate_user_close_defaults_regime_atr(user_defaults)
+    close_profile_selections = (resolve_close_profile_selections(cfg)
+                                if inject_user_defaults else {})
     version = int(cfg.get("config_version", 0) or 0)
     if version < 15:
         raise ValueError(
@@ -1520,7 +2045,8 @@ def load_strategy_config(config_path: str, strategy_id: str,
         stops = resolve_live_strategy_stops(
             cfg, sc, user_defaults, inject_user_defaults=inject_user_defaults,
             label=f"{config_path}: strategy {strategy_id!r}",
-            prepared_windows=prepared)
+            prepared_windows=prepared,
+            close_profile_selection=close_profile_selections.get(strategy_id))
         close_refs = stops["close_refs"]
         stop_kwargs = stops["stop_kwargs"]
         stop_context = stops["stop_context"]
