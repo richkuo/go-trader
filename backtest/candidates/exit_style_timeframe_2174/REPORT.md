@@ -4,17 +4,17 @@ Issue 2174. Suggest-only: no command here sends an order or writes a live or pap
 
 ## 1. Result per timeframe
 
-Judge window only. One run is one eligible strategy on one coin from a flat 1000 USD book. The decision exit of a style is its supported arm, else the deployed control. The interval is the 95% bootstrap interval of the mean run return in percent.
+Judge window only. One run is one eligible strategy on one coin from a flat 1000 USD book. The decision exit of a style is its supported arm, else the deployed control. The interval is the 95% bootstrap interval of the mean run return in percent, with one sample per run; it decides the result. Runs on one coin share one price path, so the coin-clustered interval (descriptive, amendment D1 in `amendments.json`) resamples whole coins instead of single runs; with one coin it cannot be formed. A timeframe that fails the coverage test of amendment A1 (fewer than 2 included judge coins, or no included train window) is insufficient-evidence.
 
-| timeframe | coins scored | result (all styles) | runs | positions | mean run return % [95% CI] | net PnL USD | mean reversion | trend | other |
-|---|---|---|---|---|---|---|---|---|---|
-| 5m | BTC | **retire** | 70 | 32896 | -50.34 [-56.20, -44.57] | -35236 | retire (23 runs, -46.34%, exit control) | retire (41 runs, -51.86%, exit control) | retire (6 runs, -55.27%, exit control) |
-| 15m | BTC, ETH, SOL | **retire** | 213 | 26823 | -13.08 [-14.83, -11.43] | -27861 | retire (72 runs, -17.45%, exit control) | retire (123 runs, -9.63%, exit trend_wide) | retire (18 runs, -19.18%, exit control) |
-| 30m | BNB, BTC, ETH, SOL | **retire** | 284 | 104084 | -41.85 [-44.72, -39.01] | -118865 | retire (96 runs, -42.00%, exit control) | retire (164 runs, -40.83%, exit trend_wide) | retire (24 runs, -48.26%, exit control) |
-| 1h | BNB, BTC, ETH, SOL | **retire** | 288 | 57793 | -28.02 [-30.69, -25.36] | -80700 | retire (96 runs, -30.30%, exit control) | retire (168 runs, -26.32%, exit control) | retire (24 runs, -30.79%, exit control) |
-| 4h | BNB, BTC, ETH, SOL | **retire** | 288 | 14487 | -12.25 [-14.43, -9.94] | -35266 | retire (96 runs, -12.23%, exit control) | retire (168 runs, -13.11%, exit control) | insufficient-evidence (24 runs, -6.25%, exit control) |
+| timeframe | coins scored | result (all styles) | runs | positions | mean run return % [95% CI] | coin-clustered 95% CI | net PnL USD | mean reversion | trend | other |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 5m | BTC | **insufficient-evidence** | 70 | 32896 | -50.34 [-56.20, -44.57] | not formed (1 coin) | -35236 | insufficient-evidence (23 runs, -46.34%, exit control) | insufficient-evidence (41 runs, -51.86%, exit control) | insufficient-evidence (6 runs, -55.27%, exit control) |
+| 15m | BTC, ETH, SOL | **retire** | 213 | 26823 | -13.08 [-14.83, -11.43] | [-15.22, -9.34] (3 coins) | -27861 | retire (72 runs, -17.45%, exit control) | retire (123 runs, -9.63%, exit trend_wide) | retire (18 runs, -19.18%, exit control) |
+| 30m | BNB, BTC, ETH, SOL | **retire** | 284 | 104084 | -41.85 [-44.72, -39.01] | [-44.92, -38.78] (4 coins) | -118865 | retire (96 runs, -42.00%, exit control) | retire (164 runs, -40.83%, exit trend_wide) | retire (24 runs, -48.26%, exit control) |
+| 1h | BNB, BTC, ETH, SOL | **retire** | 288 | 57793 | -28.02 [-30.69, -25.36] | [-30.88, -25.36] (4 coins) | -80700 | retire (96 runs, -30.30%, exit control) | retire (168 runs, -26.32%, exit control) | retire (24 runs, -30.79%, exit control) |
+| 4h | BNB, BTC, ETH, SOL | **retire** | 288 | 14487 | -12.25 [-14.43, -9.94] | [-17.55, -6.72] (4 coins) | -35266 | retire (96 runs, -12.23%, exit control) | retire (168 runs, -13.11%, exit control) | insufficient-evidence (24 runs, -6.25%, exit control) |
 
-- 5m: bootstrap interval of the mean run return is below 0. Coverage gaps: BNB: 46.4% flat zero-volume candles; ETH: 11.7% flat zero-volume candles; HYPE: 57.8% flat zero-volume candles; SOL: 15.2% flat zero-volume candles.
+- 5m: coverage fails (1 included judge coin(s), below 2; no included train window, amendment A1). Coverage gaps: BNB: 46.4% flat zero-volume candles; ETH: 11.7% flat zero-volume candles; HYPE: 57.8% flat zero-volume candles; SOL: 15.2% flat zero-volume candles.
 - 15m: bootstrap interval of the mean run return is below 0. Coverage gaps: BNB: 16.1% flat zero-volume candles; HYPE: 29.9% flat zero-volume candles.
 - 30m: bootstrap interval of the mean run return is below 0. Coverage gaps: HYPE: HYPE 30m window judge: 170 bars before the window start, 711 warm-up bars required.
 - 1h: bootstrap interval of the mean run return is below 0. Coverage gaps: HYPE: HYPE 1h window judge: 85 bars before the window start, 711 warm-up bars required.
@@ -55,23 +55,25 @@ Descriptive only: no interval, no floor and no correction for the number of stra
 
 Train picks one arm per style and timeframe (highest mean paired run delta against control, control when none is above 0). Judge tests only that arm. Delta is arm minus control, in percent of 1000 USD per run. Holm runs over 7 judged comparisons at alpha 0.05.
 
-| style | timeframe | train pick | judge runs | mean delta % | 95% CI | signed-rank p | Holm | result |
-|---|---|---|---|---|---|---|---|---|
-| mean reversion | 5m | control | n/a | n/a | n/a | n/a | n/a | no change: no train cell passed coverage, so control by rule |
-| mean reversion | 15m | control | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
-| mean reversion | 30m | control | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
-| mean reversion | 1h | control | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
-| mean reversion | 4h | control | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
-| trend | 5m | control | n/a | n/a | n/a | n/a | n/a | no change: no train cell passed coverage, so control by rule |
-| trend | 15m | trend_wide | 123 | +5.921 | [+4.815, +7.099] | <0.0001 | pass (0.0071) | supported |
-| trend | 30m | trend_wide | 164 | +4.654 | [+3.187, +6.174] | <0.0001 | pass (0.0083) | supported |
-| trend | 1h | control | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
-| trend | 4h | trend_wide | 168 | +0.103 | [-2.035, +2.339] | 0.6776 | fail (0.0250) | no change: bootstrap interval not above 0; fails Holm |
-| other | 5m | control | n/a | n/a | n/a | n/a | n/a | no change: no train cell passed coverage, so control by rule |
-| other | 15m | trend_wide | 18 | +5.974 | [+2.328, +10.073] | 0.0235 | fail (0.0100) | no change: fails Holm |
-| other | 30m | trend_wide | 24 | +3.635 | [+0.516, +7.093] | 0.0839 | fail (0.0167) | no change: fails Holm |
-| other | 1h | trend_wide | 24 | +0.500 | [-5.034, +5.872] | 0.7425 | fail (0.0500) | no change: bootstrap interval not above 0; fails Holm |
-| other | 4h | trend_wide_no_t1 | 24 | -7.854 | [-14.666, -1.558] | 0.0419 | fail (0.0125) | no change: judge mean delta not positive; bootstrap interval not above 0; fails Holm |
+The coin-clustered interval and the count of coins with a positive mean delta are descriptive (amendment D1); the run-level interval, the signed-rank test and Holm decide the result.
+
+| style | timeframe | train pick | judge runs | mean delta % | 95% CI | coin-clustered 95% CI | coins positive | signed-rank p | Holm | result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mean reversion | 5m | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no train cell passed coverage, so control by rule |
+| mean reversion | 15m | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
+| mean reversion | 30m | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
+| mean reversion | 1h | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
+| mean reversion | 4h | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
+| trend | 5m | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no train cell passed coverage, so control by rule |
+| trend | 15m | trend_wide | 123 | +5.921 | [+4.815, +7.099] | [+4.184, +8.302] (3 coins) | 3 / 3 | <0.0001 | pass (0.0071) | supported |
+| trend | 30m | trend_wide | 164 | +4.654 | [+3.187, +6.174] | [+3.506, +5.802] (4 coins) | 4 / 4 | <0.0001 | pass (0.0083) | supported |
+| trend | 1h | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no arm beat control on train |
+| trend | 4h | trend_wide | 168 | +0.103 | [-2.035, +2.339] | [-7.454, +7.541] (4 coins) | 2 / 4 | 0.6776 | fail (0.0250) | no change: bootstrap interval not above 0; fails Holm |
+| other | 5m | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: no train cell passed coverage, so control by rule |
+| other | 15m | trend_wide | 18 | +5.974 | [+2.328, +10.073] | [+4.916, +7.042] (3 coins) | 3 / 3 | 0.0235 | fail (0.0100) | no change: fails Holm |
+| other | 30m | trend_wide | 24 | +3.635 | [+0.516, +7.093] | [+1.016, +6.253] (4 coins) | 4 / 4 | 0.0839 | fail (0.0167) | no change: fails Holm |
+| other | 1h | trend_wide | 24 | +0.500 | [-5.034, +5.872] | [-5.392, +5.441] (4 coins) | 3 / 4 | 0.7425 | fail (0.0500) | no change: bootstrap interval not above 0; fails Holm |
+| other | 4h | trend_wide_no_t1 | 24 | -7.854 | [-14.666, -1.558] | [-14.583, -2.085] (4 coins) | 0 / 4 | 0.0419 | fail (0.0125) | no change: judge mean delta not positive; bootstrap interval not above 0; fails Holm |
 
 ## 3. Paper close attribution audit
 
@@ -409,8 +411,8 @@ Label fetch depth check: the 350-bar window arm against the exit-study control o
 
 `suggested_config_diff.json` lists the supported changes. Apply one only to paper strategies of the named style and timeframe, as a paper trial:
 
-- trend at 15m: arm `trend_wide` (judge runs 123, mean run delta +5.921%, 95% CI [+4.815, +7.099]). Under it the style still has a mean run return of -9.63% and the result retire, so the change is relative to the deployed exit and applies only where an operator keeps such a strategy running.
-- trend at 30m: arm `trend_wide` (judge runs 164, mean run delta +4.654%, 95% CI [+3.187, +6.174]). Under it the style still has a mean run return of -40.83% and the result retire, so the change is relative to the deployed exit and applies only where an operator keeps such a strategy running.
+- trend at 15m: arm `trend_wide` (judge runs 123, mean run delta +5.921%, 95% CI [+4.815, +7.099]; coin-clustered [+4.184, +8.302] (3 coins), mean delta positive on 3 of 3 coins). Under it the style still has a mean run return of -9.63% and the result retire, so the change is relative to the deployed exit and applies only where an operator keeps such a strategy running.
+- trend at 30m: arm `trend_wide` (judge runs 164, mean run delta +4.654%, 95% CI [+3.187, +6.174]; coin-clustered [+3.506, +5.802] (4 coins), mean delta positive on 4 of 4 coins). Under it the style still has a mean run return of -40.83% and the result retire, so the change is relative to the deployed exit and applies only where an operator keeps such a strategy running.
 
 ## 11. Reproduction and limits
 
@@ -430,6 +432,8 @@ uv run --no-sync python $S rerun-check --work-dir <dir> --workers <n>
 Rerun check: 26 of 26 sampled units rescored from an empty work directory give identical checkpoints (`rerun_check.json`).
 
 - Proxy candles: Binance US spot USDT bars stand in for Hyperliquid perps prices; funding is the frozen Hyperliquid series. Thin Binance US books leave many flat zero-volume 5m and 15m bars, so most 5m cells and the BNB and HYPE 15m cells fail the pre-registered 5% rule, and HYPE has too little history for the 30m, 1h and 4h warm-up. 5m has no train cell, so its selection is control by rule.
+- Amendment A1, made after scoring (PR 2177 review): The locked timeframe rule names coverage as a separate failure, but the first aggregation checked only the sample floors. The protocol gives no per-timeframe coverage test, so this amendment states one. A timeframe fails coverage when fewer than 2 coins have an included judge dataset-window (no cross-coin replication), or when no train dataset-window is included (the train selection cannot run). A timeframe that fails coverage is insufficient-evidence for the pooled population and for every style. 5m only: one included judge coin (BTC) and no included train window, so 5m changes from retire to insufficient-evidence. 15m, 30m, 1h and 4h pass the test and keep their results.
+- Descriptive addition D1 (PR 2177 review): A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json, and of every trial row and timeframe result in verdict.json and REPORT.md sections 1, 2 and 10. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it.
 - Base costs only (Hyperliquid base-tier fees, the L2 snapshot half spread, 5 bps slippage).
 - Direction long for every exit and window arm, as deployed; short-only entries are out of scope.
 - Runs pool many no_edge research strategies; a timeframe result describes this population under one exit, not a single strategy.

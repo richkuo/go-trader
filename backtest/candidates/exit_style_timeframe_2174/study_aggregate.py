@@ -1,12 +1,14 @@
 import json
 import os
 import statistics
+from random import Random
 
 import run_study as rs
 
 STYLES = ("mean_reversion", "trend", "other")
 DOWN = ("trending_down_choppy", "trending_down_clean")
 UP = ("trending_up_choppy", "trending_up_clean")
+AMENDMENTS_PATH = os.path.join(rs.HERE, "amendments.json")
 
 
 def ab():
@@ -17,6 +19,38 @@ def ab():
 def boot(proto: dict) -> dict:
     b = proto["statistics"]["bootstrap"]
     return {"n_resamples": b["resamples"], "ci": b["ci"], "seed": b["seed"]}
+
+
+def amendments() -> dict:
+    return rs.load_json(AMENDMENTS_PATH)
+
+
+def coverage_test() -> dict:
+    return next(a for a in amendments()["amendments"] if a["id"] == "A1")["coverage_test"]
+
+
+def coin_cluster_ci(values: list, bootcfg: dict) -> dict:
+    by = {}
+    for coin, x in values:
+        by.setdefault(coin, []).append(x)
+    coins = sorted(by)
+    k = len(coins)
+    means = {c: statistics.fmean(by[c]) for c in coins}
+    out = {"clusters": k, "coin_means": means, "positive_coins": sum(1 for m in means.values() if m > 0),
+           "point": statistics.fmean(x for _c, x in values) if values else None,
+           "lo": None, "hi": None, "n_resamples": 0, "formed": False}
+    if k < 2:
+        return out
+    rng = Random(bootcfg["seed"])
+    reps = []
+    for _ in range(bootcfg["n_resamples"]):
+        pooled = [x for _ in range(k) for x in by[coins[rng.randrange(k)]]]
+        reps.append(statistics.fmean(pooled))
+    reps.sort()
+    alpha = (1.0 - bootcfg["ci"]) / 2.0
+    out.update({"lo": ab()._percentile(reps, alpha * 100.0), "hi": ab()._percentile(reps, (1.0 - alpha) * 100.0),
+                "n_resamples": bootcfg["n_resamples"], "formed": True})
+    return out
 
 
 def unpack_run(run: dict) -> tuple:
@@ -159,6 +193,8 @@ def exits_tables(proto: dict, elig: dict, runs: dict) -> dict:
                         cell["deltas"][arm] = {
                             "runs": len(pr),
                             "run_return_delta_pct": ab().paired_delta_summary(deltas, **b),
+                            "run_return_delta_coin_clustered": coin_cluster_ci(
+                                [(k[1], c["return_pct"] - a["return_pct"]) for k, a, c in pr], b),
                             "per_position_mean_net_delta_pct": (statistics.fmean(pos_cand) - statistics.fmean(pos_ctrl)
                                                                 if pos_ctrl and pos_cand else None),
                         }
@@ -209,7 +245,9 @@ def trial_decisions(proto: dict, runs: dict, sel: dict) -> dict:
         pos_c = sum(c["positions"] for _k, _a, c in pr)
         floors_ok = len(pr) >= fl["min_runs"] and min(pos_a, pos_c) >= fl["min_positions_per_arm"]
         rows[key] = {"selected": arm, "judge_runs": len(pr), "control_positions": pos_a, "arm_positions": pos_c,
-                     "summary": summ, "floors_ok": floors_ok}
+                     "summary": summ, "floors_ok": floors_ok,
+                     "coin_clustered": coin_cluster_ci([(k[1], c["return_pct"] - a["return_pct"]) for k, a, c in pr],
+                                                       b)}
         if pr:
             pvals[key] = summ["signed_rank"]["p_value"]
     h = holm(pvals, st["holm_alpha"])
@@ -234,12 +272,29 @@ def trial_decisions(proto: dict, runs: dict, sel: dict) -> dict:
     return {"rows": rows, "holm_family_size": len(pvals)}
 
 
-def tf_verdict(proto: dict, runs: list, bootcfg: dict) -> dict:
+def tf_coverage(cov: dict, tf: str) -> dict:
+    t = coverage_test()
+    judge = sorted({r["coin"] for r in cov["rows"] if r["interval"] == tf and r["window"] == "judge"
+                    and r["status"] == "included"})
+    train = sorted({r["coin"] for r in cov["rows"] if r["interval"] == tf and r["window"] == "train"
+                    and r["status"] == "included"})
+    why = []
+    if len(judge) < t["min_judge_coins"]:
+        why.append(f"{len(judge)} included judge coin(s), below {t['min_judge_coins']}")
+    if t["train_window_required"] and not train:
+        why.append("no included train window")
+    return {"ok": not why, "judge_coins": judge, "train_coins": train, "why": "; ".join(why), "amendment": "A1"}
+
+
+def tf_verdict(proto: dict, keyed: list, bootcfg: dict, coverage: dict) -> dict:
     fl = proto["statistics"]["floors"]
+    runs = [r for _k, r in keyed]
     returns = [r["return_pct"] for r in runs]
     positions = sum(r["positions"] for r in runs)
     ci = ab().bootstrap_ci(returns, **bootcfg) if returns else {"point": None, "lo": None, "hi": None}
-    if len(runs) < fl["min_runs"] or positions < fl["min_positions_per_arm"]:
+    if not coverage["ok"]:
+        verdict, why = "insufficient-evidence", f"coverage fails ({coverage['why']}, amendment A1)"
+    elif len(runs) < fl["min_runs"] or positions < fl["min_positions_per_arm"]:
         verdict, why = "insufficient-evidence", f"{len(runs)} runs and {positions} positions are below the floor"
     elif ci["lo"] is not None and ci["lo"] > 0:
         verdict, why = "keep", "bootstrap interval of the mean run return is above 0"
@@ -248,7 +303,8 @@ def tf_verdict(proto: dict, runs: list, bootcfg: dict) -> dict:
     else:
         verdict, why = "insufficient-evidence", "bootstrap interval of the mean run return includes 0"
     return {"verdict": verdict, "why": why, "runs": len(runs), "positions": positions, "mean_run_return_ci": ci,
-            "net_pnl_usd": sum(r["net_pnl_usd"] for r in runs)}
+            "mean_run_return_coin_clustered": coin_cluster_ci([(k[1], r["return_pct"]) for k, r in keyed], bootcfg),
+            "coverage": coverage, "net_pnl_usd": sum(r["net_pnl_usd"] for r in runs)}
 
 
 def timeframe_verdicts(proto: dict, runs: dict, trials: dict, cov: dict) -> dict:
@@ -256,15 +312,16 @@ def timeframe_verdicts(proto: dict, runs: dict, trials: dict, cov: dict) -> dict
     out = {}
     for tf in proto["timeframes"]:
         pooled, per = [], {}
+        covtf = tf_coverage(cov, tf)
         for style in STYLES:
             t = trials["rows"].get(f"{style}|{tf}") or {}
             arm = t["selected"] if t.get("supported") else "control"
-            rr = [r for _k, r in select_runs(runs, style, tf, "judge", arm)]
-            v = tf_verdict(proto, rr, b)
+            rr = select_runs(runs, style, tf, "judge", arm)
+            v = tf_verdict(proto, rr, b, covtf)
             v["decision_exit"] = arm
             per[style] = v
             pooled += rr
-        allv = tf_verdict(proto, pooled, b)
+        allv = tf_verdict(proto, pooled, b, covtf)
         inc = sorted({r["coin"] for r in cov["rows"] if r["interval"] == tf and r["window"] == "judge"
                       and r["status"] == "included"})
         exc = [{"coin": r["coin"], "reason": r["reason"]} for r in cov["rows"]
@@ -541,7 +598,8 @@ def aggregate_cmd(work_dir: str) -> None:
                "exclusions": sorted(exclusions, key=lambda e: (e["phase"], e["strategy"], e["coin"], e["interval"],
                                                                e["window"]))}
     rs.write_json(rs.RESULTS_PATH, clean(results))
-    verdict = {"study": proto["study"], "lock_sha256": rs.sha256_file(rs.LOCK_PATH), "selection": sel,
+    verdict = {"study": proto["study"], "lock_sha256": rs.sha256_file(rs.LOCK_PATH),
+               "amendments_sha256": rs.sha256_file(AMENDMENTS_PATH), "amendments": amendments(), "selection": sel,
                "trials": trials, "timeframes": tfv, "strategies": strategy_rows(proto, runs, trials)}
     rs.write_json(rs.VERDICT_PATH, clean(verdict))
     rs.write_json(rs.SUGGEST_PATH, clean(suggestion(proto, trials)))

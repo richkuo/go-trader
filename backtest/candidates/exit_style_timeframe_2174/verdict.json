@@ -1,4 +1,30 @@
 {
+  "amendments": {
+    "amendments": [
+      {
+        "coverage_test": {
+          "min_judge_coins": 2,
+          "train_window_required": true
+        },
+        "effect": "5m only: one included judge coin (BTC) and no included train window, so 5m changes from retire to insufficient-evidence. 15m, 30m, 1h and 4h pass the test and keep their results.",
+        "id": "A1",
+        "locked_text": "insufficient-evidence otherwise or when a floor or coverage fails",
+        "made_after_scoring": true,
+        "reason": "The locked timeframe rule names coverage as a separate failure, but the first aggregation checked only the sample floors. The protocol gives no per-timeframe coverage test, so this amendment states one.",
+        "source": "PR 2177 review",
+        "text": "A timeframe fails coverage when fewer than 2 coins have an included judge dataset-window (no cross-coin replication), or when no train dataset-window is included (the train selection cannot run). A timeframe that fails coverage is insufficient-evidence for the pooled population and for every style."
+      }
+    ],
+    "descriptive_additions": [
+      {
+        "id": "D1",
+        "source": "PR 2177 review",
+        "text": "A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json, and of every trial row and timeframe result in verdict.json and REPORT.md sections 1, 2 and 10. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it."
+      }
+    ],
+    "study": "exit_style_timeframe_2174"
+  },
+  "amendments_sha256": "46b290b760dab1b7d2e00e68f9c5bef86adc8a6f2d0f566d5ab125c86e79f155",
   "lock_sha256": "87fa6b1d474d9238b46aab940679fc1d91c2f9b3ae322b12c661971b59b31af2",
   "selection": {
     "mean_reversion|15m": {
@@ -8614,6 +8640,21 @@
   "timeframes": {
     "15m": {
       "all": {
+        "coverage": {
+          "amendment": "A1",
+          "judge_coins": [
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "ok": true,
+          "train_coins": [
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "why": ""
+        },
         "excluded_coins": [
           {
             "coin": "BNB",
@@ -8635,6 +8676,20 @@
           "n_resamples": 10000,
           "point": -13.080207
         },
+        "mean_run_return_coin_clustered": {
+          "clusters": 3,
+          "coin_means": {
+            "BTC": -14.678509,
+            "ETH": -9.338794,
+            "SOL": -15.223319
+          },
+          "formed": true,
+          "hi": -9.338794,
+          "lo": -15.223319,
+          "n_resamples": 10000,
+          "point": -13.080207,
+          "positive_coins": 0
+        },
         "net_pnl_usd": -27860.841374,
         "positions": 26823,
         "runs": 213,
@@ -8643,12 +8698,41 @@
       },
       "by_style": {
         "mean_reversion": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -14.048469,
             "lo": -20.872113,
             "n_resamples": 10000,
             "point": -17.445041
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -17.881182,
+              "ETH": -16.080303,
+              "SOL": -18.373639
+            },
+            "formed": true,
+            "hi": -16.080303,
+            "lo": -18.373639,
+            "n_resamples": 10000,
+            "point": -17.445041,
+            "positive_coins": 0
           },
           "net_pnl_usd": -12560.429744,
           "positions": 9911,
@@ -8657,12 +8741,41 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "other": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -13.938784,
             "lo": -24.383729,
             "n_resamples": 10000,
             "point": -19.184335
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -23.044181,
+              "ETH": -17.240244,
+              "SOL": -17.26858
+            },
+            "formed": true,
+            "hi": -17.240244,
+            "lo": -23.044181,
+            "n_resamples": 10000,
+            "point": -19.184335,
+            "positive_coins": 0
           },
           "net_pnl_usd": -3453.180283,
           "positions": 3077,
@@ -8671,12 +8784,41 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "trend": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "trend_wide",
           "mean_run_return_ci": {
             "hi": -7.877036,
             "lo": -11.346208,
             "n_resamples": 10000,
             "point": -9.631895
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -11.579529,
+              "ETH": -4.236235,
+              "SOL": -13.079923
+            },
+            "formed": true,
+            "hi": -4.236235,
+            "lo": -13.079923,
+            "n_resamples": 10000,
+            "point": -9.631895,
+            "positive_coins": 0
           },
           "net_pnl_usd": -11847.231347,
           "positions": 13835,
@@ -8688,6 +8830,23 @@
     },
     "1h": {
       "all": {
+        "coverage": {
+          "amendment": "A1",
+          "judge_coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "ok": true,
+          "train_coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "why": ""
+        },
         "excluded_coins": [
           {
             "coin": "HYPE",
@@ -8706,6 +8865,21 @@
           "n_resamples": 10000,
           "point": -28.02086
         },
+        "mean_run_return_coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": -24.38121,
+            "BTC": -32.047449,
+            "ETH": -27.375932,
+            "SOL": -28.27885
+          },
+          "formed": true,
+          "hi": -25.35562,
+          "lo": -30.87957,
+          "n_resamples": 10000,
+          "point": -28.02086,
+          "positive_coins": 0
+        },
         "net_pnl_usd": -80700.077547,
         "positions": 57793,
         "runs": 288,
@@ -8714,12 +8888,44 @@
       },
       "by_style": {
         "mean_reversion": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -25.319028,
             "lo": -35.260775,
             "n_resamples": 10000,
             "point": -30.299617
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -29.649944,
+              "BTC": -34.773222,
+              "ETH": -33.985371,
+              "SOL": -22.789932
+            },
+            "formed": true,
+            "hi": -25.588792,
+            "lo": -34.379297,
+            "n_resamples": 10000,
+            "point": -30.299617,
+            "positive_coins": 0
           },
           "net_pnl_usd": -29087.632768,
           "positions": 19497,
@@ -8728,12 +8934,44 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "other": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -19.283011,
             "lo": -40.873341,
             "n_resamples": 10000,
             "point": -30.791712
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -38.906212,
+              "BTC": -30.158003,
+              "ETH": -11.981821,
+              "SOL": -42.120814
+            },
+            "formed": true,
+            "hi": -18.712919,
+            "lo": -40.513513,
+            "n_resamples": 10000,
+            "point": -30.791712,
+            "positive_coins": 0
           },
           "net_pnl_usd": -7390.010977,
           "positions": 5346,
@@ -8742,12 +8980,44 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "trend": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -23.128463,
             "lo": -29.514259,
             "n_resamples": 10000,
             "point": -26.322877
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -19.295504,
+              "BTC": -30.759785,
+              "ETH": -25.798269,
+              "SOL": -29.437951
+            },
+            "formed": true,
+            "hi": -21.831116,
+            "lo": -30.098868,
+            "n_resamples": 10000,
+            "point": -26.322877,
+            "positive_coins": 0
           },
           "net_pnl_usd": -44222.433802,
           "positions": 32950,
@@ -8759,6 +9029,23 @@
     },
     "30m": {
       "all": {
+        "coverage": {
+          "amendment": "A1",
+          "judge_coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "ok": true,
+          "train_coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "why": ""
+        },
         "excluded_coins": [
           {
             "coin": "HYPE",
@@ -8777,6 +9064,21 @@
           "n_resamples": 10000,
           "point": -41.853947
         },
+        "mean_run_return_coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": -44.605021,
+            "BTC": -45.240798,
+            "ETH": -40.680389,
+            "SOL": -36.889582
+          },
+          "formed": true,
+          "hi": -38.784985,
+          "lo": -44.922909,
+          "n_resamples": 10000,
+          "point": -41.853947,
+          "positive_coins": 0
+        },
         "net_pnl_usd": -118865.21071,
         "positions": 104084,
         "runs": 284,
@@ -8785,12 +9087,44 @@
       },
       "by_style": {
         "mean_reversion": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -35.828225,
             "lo": -48.117781,
             "n_resamples": 10000,
             "point": -42.004763
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -42.521288,
+              "BTC": -45.386898,
+              "ETH": -42.638034,
+              "SOL": -37.472833
+            },
+            "formed": true,
+            "hi": -38.764133,
+            "lo": -44.670496,
+            "n_resamples": 10000,
+            "point": -42.004763,
+            "positive_coins": 0
           },
           "net_pnl_usd": -40324.572752,
           "positions": 38767,
@@ -8799,12 +9133,44 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "other": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -40.78125,
             "lo": -55.468263,
             "n_resamples": 10000,
             "point": -48.256452
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -43.728547,
+              "BTC": -52.202016,
+              "ETH": -46.908774,
+              "SOL": -50.186473
+            },
+            "formed": true,
+            "hi": -45.31866,
+            "lo": -51.194244,
+            "n_resamples": 10000,
+            "point": -48.256452,
+            "positive_coins": 0
           },
           "net_pnl_usd": -11581.548578,
           "positions": 10872,
@@ -8813,12 +9179,44 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "trend": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "trend_wide",
           "mean_run_return_ci": {
             "hi": -37.606107,
             "lo": -43.938351,
             "n_resamples": 10000,
             "point": -40.828713
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -45.953031,
+              "BTC": -44.136562,
+              "ETH": -38.622979,
+              "SOL": -34.60228
+            },
+            "formed": true,
+            "hi": -36.61263,
+            "lo": -45.044796,
+            "n_resamples": 10000,
+            "point": -40.828713,
+            "positive_coins": 0
           },
           "net_pnl_usd": -66959.08938,
           "positions": 54445,
@@ -8830,6 +9228,23 @@
     },
     "4h": {
       "all": {
+        "coverage": {
+          "amendment": "A1",
+          "judge_coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "ok": true,
+          "train_coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "SOL"
+          ],
+          "why": ""
+        },
         "excluded_coins": [
           {
             "coin": "HYPE",
@@ -8848,6 +9263,21 @@
           "n_resamples": 10000,
           "point": -12.24509
         },
+        "mean_run_return_coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": -10.714114,
+            "BTC": -17.351504,
+            "ETH": -3.171888,
+            "SOL": -17.742854
+          },
+          "formed": true,
+          "hi": -6.716792,
+          "lo": -17.547179,
+          "n_resamples": 10000,
+          "point": -12.24509,
+          "positive_coins": 0
+        },
         "net_pnl_usd": -35265.859324,
         "positions": 14487,
         "runs": 288,
@@ -8856,12 +9286,44 @@
       },
       "by_style": {
         "mean_reversion": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -8.58229,
             "lo": -15.910057,
             "n_resamples": 10000,
             "point": -12.231467
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -9.565711,
+              "BTC": -19.684658,
+              "ETH": -6.925711,
+              "SOL": -12.749791
+            },
+            "formed": true,
+            "hi": -8.245711,
+            "lo": -17.154921,
+            "n_resamples": 10000,
+            "point": -12.231467,
+            "positive_coins": 0
           },
           "net_pnl_usd": -11742.208782,
           "positions": 4680,
@@ -8870,12 +9332,44 @@
           "why": "bootstrap interval of the mean run return is below 0"
         },
         "other": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": 0.454065,
             "lo": -12.491539,
             "n_resamples": 10000,
             "point": -6.252482
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -10.35088,
+              "BTC": -10.699536,
+              "ETH": 2.888234,
+              "SOL": -6.847746
+            },
+            "formed": true,
+            "hi": -0.421544,
+            "lo": -10.525208,
+            "n_resamples": 10000,
+            "point": -6.252482,
+            "positive_coins": 1
           },
           "net_pnl_usd": -1500.595655,
           "positions": 1269,
@@ -8884,12 +9378,44 @@
           "why": "bootstrap interval of the mean run return includes 0"
         },
         "trend": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "ok": true,
+            "train_coins": [
+              "BNB",
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "why": ""
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -9.942519,
             "lo": -15.973614,
             "n_resamples": 10000,
             "point": -13.108961
+          },
+          "mean_run_return_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -11.422235,
+              "BTC": -16.968555,
+              "ETH": -1.892577,
+              "SOL": -22.152478
+            },
+            "formed": true,
+            "hi": -5.661572,
+            "lo": -19.560516,
+            "n_resamples": 10000,
+            "point": -13.108961,
+            "positive_coins": 0
           },
           "net_pnl_usd": -22023.054888,
           "positions": 8538,
@@ -8901,6 +9427,15 @@
     },
     "5m": {
       "all": {
+        "coverage": {
+          "amendment": "A1",
+          "judge_coins": [
+            "BTC"
+          ],
+          "ok": false,
+          "train_coins": [],
+          "why": "1 included judge coin(s), below 2; no included train window"
+        },
         "excluded_coins": [
           {
             "coin": "BNB",
@@ -8928,14 +9463,35 @@
           "n_resamples": 10000,
           "point": -50.33772
         },
+        "mean_run_return_coin_clustered": {
+          "clusters": 1,
+          "coin_means": {
+            "BTC": -50.33772
+          },
+          "formed": false,
+          "hi": null,
+          "lo": null,
+          "n_resamples": 0,
+          "point": -50.33772,
+          "positive_coins": 0
+        },
         "net_pnl_usd": -35236.403708,
         "positions": 32896,
         "runs": 70,
-        "verdict": "retire",
-        "why": "bootstrap interval of the mean run return is below 0"
+        "verdict": "insufficient-evidence",
+        "why": "coverage fails (1 included judge coin(s), below 2; no included train window, amendment A1)"
       },
       "by_style": {
         "mean_reversion": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BTC"
+            ],
+            "ok": false,
+            "train_coins": [],
+            "why": "1 included judge coin(s), below 2; no included train window"
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -33.759356,
@@ -8943,13 +9499,34 @@
             "n_resamples": 10000,
             "point": -46.338685
           },
+          "mean_run_return_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": -46.338685
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": -46.338685,
+            "positive_coins": 0
+          },
           "net_pnl_usd": -10657.897473,
           "positions": 10957,
           "runs": 23,
-          "verdict": "retire",
-          "why": "bootstrap interval of the mean run return is below 0"
+          "verdict": "insufficient-evidence",
+          "why": "coverage fails (1 included judge coin(s), below 2; no included train window, amendment A1)"
         },
         "other": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BTC"
+            ],
+            "ok": false,
+            "train_coins": [],
+            "why": "1 included judge coin(s), below 2; no included train window"
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -32.629165,
@@ -8957,13 +9534,34 @@
             "n_resamples": 10000,
             "point": -55.270345
           },
+          "mean_run_return_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": -55.270345
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": -55.270345,
+            "positive_coins": 0
+          },
           "net_pnl_usd": -3316.220722,
           "positions": 3175,
           "runs": 6,
-          "verdict": "retire",
-          "why": "bootstrap interval of the mean run return is below 0"
+          "verdict": "insufficient-evidence",
+          "why": "coverage fails (1 included judge coin(s), below 2; no included train window, amendment A1)"
         },
         "trend": {
+          "coverage": {
+            "amendment": "A1",
+            "judge_coins": [
+              "BTC"
+            ],
+            "ok": false,
+            "train_coins": [],
+            "why": "1 included judge coin(s), below 2; no included train window"
+          },
           "decision_exit": "control",
           "mean_run_return_ci": {
             "hi": -45.186889,
@@ -8971,11 +9569,23 @@
             "n_resamples": 10000,
             "point": -51.859233
           },
+          "mean_run_return_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": -51.859233
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": -51.859233,
+            "positive_coins": 0
+          },
           "net_pnl_usd": -21262.285513,
           "positions": 18764,
           "runs": 41,
-          "verdict": "retire",
-          "why": "bootstrap interval of the mean run return is below 0"
+          "verdict": "insufficient-evidence",
+          "why": "coverage fails (1 included judge coin(s), below 2; no included train window, amendment A1)"
         }
       }
     }
@@ -9010,6 +9620,20 @@
       },
       "other|15m": {
         "arm_positions": 2421,
+        "coin_clustered": {
+          "clusters": 3,
+          "coin_means": {
+            "BTC": 7.042242,
+            "ETH": 5.962321,
+            "SOL": 4.916477
+          },
+          "formed": true,
+          "hi": 7.042242,
+          "lo": 4.916477,
+          "n_resamples": 10000,
+          "point": 5.97368,
+          "positive_coins": 3
+        },
         "control_positions": 3077,
         "floors_ok": true,
         "holm": {
@@ -9048,6 +9672,21 @@
       },
       "other|1h": {
         "arm_positions": 4428,
+        "coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": 1.855906,
+            "BTC": 1.043021,
+            "ETH": 6.907525,
+            "SOL": -7.807465
+          },
+          "formed": true,
+          "hi": 5.441399,
+          "lo": -5.391622,
+          "n_resamples": 10000,
+          "point": 0.499747,
+          "positive_coins": 3
+        },
         "control_positions": 5346,
         "floors_ok": true,
         "holm": {
@@ -9086,6 +9725,21 @@
       },
       "other|30m": {
         "arm_positions": 9017,
+        "coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": 1.954293,
+            "BTC": 0.077416,
+            "ETH": 6.895247,
+            "SOL": 5.611688
+          },
+          "formed": true,
+          "hi": 6.253467,
+          "lo": 1.015855,
+          "n_resamples": 10000,
+          "point": 3.634661,
+          "positive_coins": 4
+        },
         "control_positions": 10872,
         "floors_ok": true,
         "holm": {
@@ -9124,6 +9778,21 @@
       },
       "other|4h": {
         "arm_positions": 947,
+        "coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": -0.131712,
+            "BTC": -7.944124,
+            "ETH": -5.847633,
+            "SOL": -17.49416
+          },
+          "formed": true,
+          "hi": -2.084815,
+          "lo": -14.582528,
+          "n_resamples": 10000,
+          "point": -7.854407,
+          "positive_coins": 0
+        },
         "control_positions": 1269,
         "floors_ok": true,
         "holm": {
@@ -9167,6 +9836,20 @@
       },
       "trend|15m": {
         "arm_positions": 13835,
+        "coin_clustered": {
+          "clusters": 3,
+          "coin_means": {
+            "BTC": 5.277512,
+            "ETH": 8.301511,
+            "SOL": 4.184241
+          },
+          "formed": true,
+          "hi": 8.301511,
+          "lo": 4.184241,
+          "n_resamples": 10000,
+          "point": 5.921088,
+          "positive_coins": 3
+        },
         "control_positions": 17183,
         "floors_ok": true,
         "holm": {
@@ -9210,6 +9893,21 @@
       },
       "trend|30m": {
         "arm_positions": 54445,
+        "coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": 3.769684,
+            "BTC": 3.243129,
+            "ETH": 5.969138,
+            "SOL": 5.635203
+          },
+          "formed": true,
+          "hi": 5.80217,
+          "lo": 3.506406,
+          "n_resamples": 10000,
+          "point": 4.654288,
+          "positive_coins": 4
+        },
         "control_positions": 65500,
         "floors_ok": true,
         "holm": {
@@ -9248,6 +9946,21 @@
       },
       "trend|4h": {
         "arm_positions": 6969,
+        "coin_clustered": {
+          "clusters": 4,
+          "coin_means": {
+            "BNB": 5.855696,
+            "BTC": -2.778493,
+            "ETH": 9.226602,
+            "SOL": -11.890956
+          },
+          "formed": true,
+          "hi": 7.541149,
+          "lo": -7.454293,
+          "n_resamples": 10000,
+          "point": 0.103212,
+          "positive_coins": 2
+        },
         "control_positions": 8538,
         "floors_ok": true,
         "holm": {

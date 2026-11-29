@@ -29,6 +29,14 @@ def ci(b, n=3):
     return f"[{b['lo']:+.{n}f}, {b['hi']:+.{n}f}]"
 
 
+def cci(c, n=3):
+    if not c:
+        return "n/a"
+    if not c.get("formed"):
+        return f"not formed ({c['clusters']} coin)"
+    return f"[{c['lo']:+.{n}f}, {c['hi']:+.{n}f}] ({c['clusters']} coins)"
+
+
 def exits_mix(classes: dict, positions: int, top: int = 3) -> str:
     if not positions:
         return "n/a"
@@ -111,10 +119,13 @@ def render_cmd() -> None:
     w("")
     w("Judge window only. One run is one eligible strategy on one coin from a flat 1000 USD book. The decision exit "
       "of a style is its supported arm, else the deployed control. The interval is the 95% bootstrap interval of the "
-      "mean run return in percent.")
+      "mean run return in percent, with one sample per run; it decides the result. Runs on one coin share one price "
+      "path, so the coin-clustered interval (descriptive, amendment D1 in `amendments.json`) resamples whole coins "
+      "instead of single runs; with one coin it cannot be formed. A timeframe that fails the coverage test of amendment A1 (fewer "
+      "than 2 included judge coins, or no included train window) is insufficient-evidence.")
     w("")
-    w("| timeframe | coins scored | result (all styles) | runs | positions | mean run return % [95% CI] | net PnL USD | mean reversion | trend | other |")
-    w("|---|---|---|---|---|---|---|---|---|---|")
+    w("| timeframe | coins scored | result (all styles) | runs | positions | mean run return % [95% CI] | coin-clustered 95% CI | net PnL USD | mean reversion | trend | other |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|")
     for tf in proto["timeframes"]:
         v = ver["timeframes"][tf]
         a = v["all"]
@@ -125,7 +136,8 @@ def render_cmd() -> None:
             per.append(f"{s['verdict']} ({s['runs']} runs, {f(s['mean_run_return_ci'].get('point'), 2, True)}%, "
                        f"exit {s['decision_exit']})")
         w(f"| {tf} | {', '.join(a['included_coins']) or 'none'} | **{a['verdict']}** | {a['runs']} | {a['positions']} | "
-          f"{f(c.get('point'), 2, True)} {ci(c, 2)} | {f(a['net_pnl_usd'], 0, True)} | {' | '.join(per)} |")
+          f"{f(c.get('point'), 2, True)} {ci(c, 2)} | {cci(a['mean_run_return_coin_clustered'], 2)} | "
+          f"{f(a['net_pnl_usd'], 0, True)} | {' | '.join(per)} |")
     w("")
     for tf in proto["timeframes"]:
         a = ver["timeframes"][tf]["all"]
@@ -156,18 +168,22 @@ def render_cmd() -> None:
       "is above 0). Judge tests only that arm. Delta is arm minus control, in percent of 1000 USD per run. Holm runs "
       f"over {ver['trials']['holm_family_size']} judged comparisons at alpha {proto['statistics']['holm_alpha']}.")
     w("")
-    w("| style | timeframe | train pick | judge runs | mean delta % | 95% CI | signed-rank p | Holm | result |")
-    w("|---|---|---|---|---|---|---|---|---|")
+    w("The coin-clustered interval and the count of coins with a positive mean delta are descriptive (amendment D1); "
+      "the run-level interval, the signed-rank test and Holm decide the result.")
+    w("")
+    w("| style | timeframe | train pick | judge runs | mean delta % | 95% CI | coin-clustered 95% CI | coins positive | signed-rank p | Holm | result |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|")
     for key, t in sorted(ver["trials"]["rows"].items(), key=lambda kv: (STYLES.index(kv[0].split("|")[0]),
                                                                        proto["timeframes"].index(kv[0].split("|")[1]))):
         style, tf = key.split("|")
         if t["selected"] == "control":
-            w(f"| {STYLE_NAME[style]} | {tf} | control | n/a | n/a | n/a | n/a | n/a | no change: {t['why']} |")
+            w(f"| {STYLE_NAME[style]} | {tf} | control | n/a | n/a | n/a | n/a | n/a | n/a | n/a | no change: {t['why']} |")
             continue
         s = t["summary"]
         h = t.get("holm") or {}
         w(f"| {STYLE_NAME[style]} | {tf} | {t['selected']} | {t['judge_runs']} | {f(s['mean'], 3, True)} | "
-          f"{ci(s['bootstrap'])} | {pv(s['signed_rank']['p_value'])} | "
+          f"{ci(s['bootstrap'])} | {cci(t['coin_clustered'])} | {t['coin_clustered']['positive_coins']} / "
+          f"{t['coin_clustered']['clusters']} | {pv(s['signed_rank']['p_value'])} | "
           f"{'pass' if h.get('pass') else 'fail'} ({f(h.get('threshold'), 4)}) | "
           f"{'supported' if t['supported'] else 'no change: ' + t['why']} |")
     w("")
@@ -421,8 +437,13 @@ def render_cmd() -> None:
         for c in sug["changes"]:
             e = c["evidence"]
             tv = ver["timeframes"][c["timeframe"]]["by_style"][c["style"]]
+            cc = ver["trials"]["rows"][f"{c['style']}|{c['timeframe']}"]["coin_clustered"]
+            spans = cc.get("formed") and cc["lo"] <= 0 <= cc["hi"]
             w(f"- {STYLE_NAME[c['style']]} at {c['timeframe']}: arm `{c['arm']}` (judge runs {e['judge_runs']}, mean "
-              f"run delta {f(e['mean_run_delta_pct'], 3, True)}%, 95% CI {ci(e['bootstrap'])}). Under it the style still "
+              f"run delta {f(e['mean_run_delta_pct'], 3, True)}%, 95% CI {ci(e['bootstrap'])}; coin-clustered "
+              f"{cci(cc)}, mean delta positive on {cc['positive_coins']} of {cc['clusters']} coins"
+              + ("; the coin-clustered interval includes 0, so the support rests on the run-level statistic" if spans
+                 else "") + "). Under it the style still "
               f"has a mean run return of {f(tv['mean_run_return_ci'].get('point'), 2, True)}% and the result "
               f"{tv['verdict']}, so the change is relative to the deployed exit and applies only where an operator "
               "keeps such a strategy running.")
@@ -452,6 +473,11 @@ def render_cmd() -> None:
       "Hyperliquid series. Thin Binance US books leave many flat zero-volume 5m and 15m bars, so most 5m cells and the "
       "BNB and HYPE 15m cells fail the pre-registered 5% rule, and HYPE has too little history for the 30m, 1h and 4h "
       "warm-up. 5m has no train cell, so its selection is control by rule.")
+    am = ver["amendments"]
+    for a in am["amendments"]:
+        w(f"- Amendment {a['id']}, made after scoring ({a['source']}): {a['reason']} {a['text']} {a['effect']}")
+    for d in am["descriptive_additions"]:
+        w(f"- Descriptive addition {d['id']} ({d['source']}): {d['text']}")
     w("- Base costs only (Hyperliquid base-tier fees, the L2 snapshot half spread, 5 bps slippage).")
     w("- Direction long for every exit and window arm, as deployed; short-only entries are out of scope.")
     w("- Runs pool many no_edge research strategies; a timeframe result describes this population under one exit, "

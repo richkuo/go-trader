@@ -18,6 +18,7 @@ live or paper config, a registry default, a system close default or `edge_status
 | `arm_validation.json` | Python resolver and `go-trader inspect` checks of every arm. |
 | `runs.json.gz` | One row per scored run: positions, close records, returns, exit mix, packed per-position returns and bars held, trade digest. |
 | `results.json`, `verdict.json`, `suggested_config_diff.json` | Aggregated tables, the selection, the trial and timeframe results, and the suggest-only config diff. |
+| `amendments.json` | Changes made after scoring: amendment A1 (the per-timeframe coverage test) and descriptive addition D1 (the coin-clustered interval), each with its reason and effect. |
 | `rerun_check.json` | Sampled units rescored from an empty work directory and compared with the scored checkpoints. |
 | `run_study.py`, `study_aggregate.py`, `study_render.py` | Driver, aggregation and report renderer. |
 

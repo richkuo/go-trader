@@ -258,6 +258,20 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.052155,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -8.42588,
+              "ETH": -9.140697,
+              "SOL": -9.5238
+            },
+            "formed": true,
+            "hi": -8.42588,
+            "lo": -9.5238,
+            "n_resamples": 10000,
+            "point": -9.030126,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -7.158964,
@@ -342,6 +356,20 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.08638,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -7.018867,
+              "ETH": -10.461751,
+              "SOL": -9.863478
+            },
+            "formed": true,
+            "hi": -7.018867,
+            "lo": -10.461751,
+            "n_resamples": 10000,
+            "point": -9.114699,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -6.941606,
@@ -424,6 +452,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.132192,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -12.100583,
+              "BTC": -11.334109,
+              "ETH": -12.335913,
+              "SOL": -22.577368
+            },
+            "formed": true,
+            "hi": -11.58456,
+            "lo": -19.958172,
+            "n_resamples": 10000,
+            "point": -14.586993,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -11.703604,
@@ -503,6 +546,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.207121,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -10.606758,
+              "BTC": -18.371724,
+              "ETH": -22.239143,
+              "SOL": -27.648607
+            },
+            "formed": true,
+            "hi": -13.514855,
+            "lo": -25.329386,
+            "n_resamples": 10000,
+            "point": -19.716558,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -16.092414,
@@ -587,6 +645,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.089707,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -9.918049,
+              "BTC": -10.329893,
+              "ETH": -14.250727,
+              "SOL": -20.371724
+            },
+            "formed": true,
+            "hi": -10.123971,
+            "lo": -17.861266,
+            "n_resamples": 10000,
+            "point": -13.717598,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -11.488105,
@@ -666,6 +739,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.11625,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -6.957332,
+              "BTC": -18.00606,
+              "ETH": -14.610798,
+              "SOL": -19.948625
+            },
+            "formed": true,
+            "hi": -9.719514,
+            "lo": -18.977342,
+            "n_resamples": 10000,
+            "point": -14.880704,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -12.376205,
@@ -748,6 +836,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.277027,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -8.566988,
+              "BTC": -3.71895,
+              "ETH": -17.24684,
+              "SOL": -14.626595
+            },
+            "formed": true,
+            "hi": -6.142969,
+            "lo": -15.936717,
+            "n_resamples": 10000,
+            "point": -11.039843,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -7.923097,
@@ -828,6 +931,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.291505,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 1.523524,
+              "BTC": -12.930812,
+              "ETH": -18.883686,
+              "SOL": -7.805542
+            },
+            "formed": true,
+            "hi": -2.09006,
+            "lo": -16.11415,
+            "n_resamples": 10000,
+            "point": -9.524129,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -5.942692,
@@ -912,6 +1030,18 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": 0.002923,
+          "run_return_delta_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": -2.723338
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": -2.723338,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -1.298707,
@@ -980,6 +1110,16 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": null,
+          "run_return_delta_coin_clustered": {
+            "clusters": 0,
+            "coin_means": {},
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": null,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": null,
@@ -1113,6 +1253,20 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.081297,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -12.094494,
+              "ETH": -15.264875,
+              "SOL": -21.468373
+            },
+            "formed": true,
+            "hi": -12.094494,
+            "lo": -21.468373,
+            "n_resamples": 10000,
+            "point": -16.275914,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -10.261106,
@@ -1141,6 +1295,20 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.02198,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 7.042242,
+              "ETH": 5.962321,
+              "SOL": 4.916477
+            },
+            "formed": true,
+            "hi": 7.042242,
+            "lo": 4.916477,
+            "n_resamples": 10000,
+            "point": 5.97368,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 10.072582,
@@ -1169,6 +1337,20 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.034605,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 7.981586,
+              "ETH": 9.787177,
+              "SOL": 6.66709
+            },
+            "formed": true,
+            "hi": 9.787177,
+            "lo": 6.66709,
+            "n_resamples": 10000,
+            "point": 8.145284,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 13.394016,
@@ -1300,6 +1482,20 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.048187,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": -5.089211,
+              "ETH": -6.980074,
+              "SOL": -14.694953
+            },
+            "formed": true,
+            "hi": -5.089211,
+            "lo": -14.694953,
+            "n_resamples": 10000,
+            "point": -8.921413,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -4.606541,
@@ -1328,6 +1524,20 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.024522,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 5.427267,
+              "ETH": 2.300468,
+              "SOL": 4.538303
+            },
+            "formed": true,
+            "hi": 5.427267,
+            "lo": 2.300468,
+            "n_resamples": 10000,
+            "point": 4.088679,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 6.561064,
@@ -1356,6 +1566,20 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.01774,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 5.988727,
+              "ETH": 2.861132,
+              "SOL": 3.243975
+            },
+            "formed": true,
+            "hi": 5.988727,
+            "lo": 2.861132,
+            "n_resamples": 10000,
+            "point": 4.031278,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 6.897907,
@@ -1486,6 +1710,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.148025,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -18.128612,
+              "BTC": -20.814146,
+              "ETH": -48.157872,
+              "SOL": -17.206048
+            },
+            "formed": true,
+            "hi": -17.66733,
+            "lo": -40.650557,
+            "n_resamples": 10000,
+            "point": -26.076669,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -16.965838,
@@ -1514,6 +1753,21 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.025511,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 1.855906,
+              "BTC": 1.043021,
+              "ETH": 6.907525,
+              "SOL": -7.807465
+            },
+            "formed": true,
+            "hi": 5.441399,
+            "lo": -5.391622,
+            "n_resamples": 10000,
+            "point": 0.499747,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 5.871733,
@@ -1542,6 +1796,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.012389,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 2.678663,
+              "BTC": 0.605134,
+              "ETH": 9.570603,
+              "SOL": -2.704391
+            },
+            "formed": true,
+            "hi": 7.329236,
+            "lo": -1.358628,
+            "n_resamples": 10000,
+            "point": 2.537502,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 8.860078,
@@ -1672,6 +1941,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.109184,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -3.486896,
+              "BTC": -20.758998,
+              "ETH": -24.309094,
+              "SOL": -14.380469
+            },
+            "formed": true,
+            "hi": -7.804922,
+            "lo": -22.534046,
+            "n_resamples": 10000,
+            "point": -15.733864,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -9.679405,
@@ -1700,6 +1984,21 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.017871,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 0.271654,
+              "BTC": -1.155616,
+              "ETH": 10.444832,
+              "SOL": 8.866794
+            },
+            "formed": true,
+            "hi": 9.655813,
+            "lo": -0.441981,
+            "n_resamples": 10000,
+            "point": 4.606916,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 9.345786,
@@ -1728,6 +2027,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.020123,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -3.366216,
+              "BTC": -4.046127,
+              "ETH": 2.567509,
+              "SOL": 13.581028
+            },
+            "formed": true,
+            "hi": 9.344217,
+            "lo": -3.706171,
+            "n_resamples": 10000,
+            "point": 2.184049,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 7.984027,
@@ -1859,6 +2173,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.110733,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -25.425182,
+              "BTC": -16.552592,
+              "ETH": -28.535209,
+              "SOL": -30.258586
+            },
+            "formed": true,
+            "hi": -19.548246,
+            "lo": -29.396897,
+            "n_resamples": 10000,
+            "point": -25.192892,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -19.546357,
@@ -1887,6 +2216,21 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.001835,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 1.954293,
+              "BTC": 0.077416,
+              "ETH": 6.895247,
+              "SOL": 5.611688
+            },
+            "formed": true,
+            "hi": 6.253467,
+            "lo": 1.015855,
+            "n_resamples": 10000,
+            "point": 3.634661,
+            "positive_coins": 4
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 7.093251,
@@ -1915,6 +2259,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.002925,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 4.236705,
+              "BTC": 2.842871,
+              "ETH": 10.745318,
+              "SOL": 6.762501
+            },
+            "formed": true,
+            "hi": 9.118165,
+            "lo": 3.539788,
+            "n_resamples": 10000,
+            "point": 6.146849,
+            "positive_coins": 4
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 10.457832,
@@ -2045,6 +2404,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.109991,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -9.003522,
+              "BTC": -23.485536,
+              "ETH": -33.865557,
+              "SOL": -28.341858
+            },
+            "formed": true,
+            "hi": -13.838106,
+            "lo": -31.270551,
+            "n_resamples": 10000,
+            "point": -23.674118,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -16.561258,
@@ -2073,6 +2447,21 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.023665,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -6.74816,
+              "BTC": 0.366714,
+              "ETH": 8.633344,
+              "SOL": -2.197044
+            },
+            "formed": true,
+            "hi": 5.925747,
+            "lo": -4.969442,
+            "n_resamples": 10000,
+            "point": 0.013714,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 3.888384,
@@ -2101,6 +2490,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.042473,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -8.798654,
+              "BTC": 0.840835,
+              "ETH": 6.90254,
+              "SOL": -5.870118
+            },
+            "formed": true,
+            "hi": 3.871688,
+            "lo": -7.334386,
+            "n_resamples": 10000,
+            "point": -1.731349,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 2.865757,
@@ -2231,6 +2635,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.396519,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -12.31162,
+              "BTC": -15.19558,
+              "ETH": -32.516053,
+              "SOL": -24.36023
+            },
+            "formed": true,
+            "hi": -13.7536,
+            "lo": -28.438141,
+            "n_resamples": 10000,
+            "point": -21.095871,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -13.059413,
@@ -2259,6 +2678,21 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.112729,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 1.220949,
+              "BTC": -6.36028,
+              "ETH": -1.335487,
+              "SOL": -12.247048
+            },
+            "formed": true,
+            "hi": -0.057269,
+            "lo": -9.519158,
+            "n_resamples": 10000,
+            "point": -4.680466,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 0.945227,
@@ -2287,6 +2721,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.205213,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -0.131712,
+              "BTC": -7.944124,
+              "ETH": -5.847633,
+              "SOL": -17.49416
+            },
+            "formed": true,
+            "hi": -2.084815,
+            "lo": -14.582528,
+            "n_resamples": 10000,
+            "point": -7.854407,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -1.557589,
@@ -2412,6 +2861,21 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": -0.521709,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -9.721834,
+              "BTC": -22.41844,
+              "ETH": -8.506545,
+              "SOL": -41.165083
+            },
+            "formed": true,
+            "hi": -9.114189,
+            "lo": -33.304271,
+            "n_resamples": 10000,
+            "point": -20.452975,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -10.71833,
@@ -2440,6 +2904,21 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.049388,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -3.21796,
+              "BTC": 4.63184,
+              "ETH": -2.317621,
+              "SOL": -8.0741
+            },
+            "formed": true,
+            "hi": 2.66939,
+            "lo": -6.63498,
+            "n_resamples": 10000,
+            "point": -2.24446,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 2.393694,
@@ -2468,6 +2947,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.009084,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 1.105684,
+              "BTC": 2.932426,
+              "ETH": 3.197003,
+              "SOL": -0.435994
+            },
+            "formed": true,
+            "hi": 3.064715,
+            "lo": 0.334845,
+            "n_resamples": 10000,
+            "point": 1.69978,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 9.73189,
@@ -2598,6 +3092,18 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": 5.1e-05,
+          "run_return_delta_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": -5.868565
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": -5.868565,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -1.4017,
@@ -2626,6 +3132,18 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.000792,
+          "run_return_delta_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": 7.472965
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": 7.472965,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 9.96342,
@@ -2654,6 +3172,18 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.002117,
+          "run_return_delta_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": 10.456422
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": 10.456422,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 13.579216,
@@ -2756,6 +3286,16 @@
       "deltas": {
         "mr_target": {
           "per_position_mean_net_delta_pct": null,
+          "run_return_delta_coin_clustered": {
+            "clusters": 0,
+            "coin_means": {},
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": null,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": null,
@@ -2784,6 +3324,16 @@
         },
         "trend_wide": {
           "per_position_mean_net_delta_pct": null,
+          "run_return_delta_coin_clustered": {
+            "clusters": 0,
+            "coin_means": {},
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": null,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": null,
@@ -2812,6 +3362,16 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": null,
+          "run_return_delta_coin_clustered": {
+            "clusters": 0,
+            "coin_means": {},
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": null,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": null,
@@ -2921,6 +3481,20 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.033867,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 5.277512,
+              "ETH": 8.301511,
+              "SOL": 4.184241
+            },
+            "formed": true,
+            "hi": 8.301511,
+            "lo": 4.184241,
+            "n_resamples": 10000,
+            "point": 5.921088,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 7.098682,
@@ -2949,6 +3523,20 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.048404,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 6.050202,
+              "ETH": 12.46928,
+              "SOL": 5.306333
+            },
+            "formed": true,
+            "hi": 12.46928,
+            "lo": 5.306333,
+            "n_resamples": 10000,
+            "point": 7.941938,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 9.406992,
@@ -3054,6 +3642,20 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.031231,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 3.160879,
+              "ETH": 2.785753,
+              "SOL": 6.942902
+            },
+            "formed": true,
+            "hi": 6.942902,
+            "lo": 2.785753,
+            "n_resamples": 10000,
+            "point": 4.296512,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 5.283402,
@@ -3082,6 +3684,20 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.009339,
+          "run_return_delta_coin_clustered": {
+            "clusters": 3,
+            "coin_means": {
+              "BTC": 2.936698,
+              "ETH": 0.83647,
+              "SOL": 5.571355
+            },
+            "formed": true,
+            "hi": 5.571355,
+            "lo": 0.83647,
+            "n_resamples": 10000,
+            "point": 3.114841,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 4.086498,
@@ -3188,6 +3804,21 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.011167,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -1.859822,
+              "BTC": 0.933943,
+              "ETH": 9.670814,
+              "SOL": -1.957032
+            },
+            "formed": true,
+            "hi": 6.788155,
+            "lo": -1.908427,
+            "n_resamples": 10000,
+            "point": 1.696976,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 3.439001,
@@ -3216,6 +3847,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.009244,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 1.389395,
+              "BTC": 1.284598,
+              "ETH": 12.239398,
+              "SOL": 2.827396
+            },
+            "formed": true,
+            "hi": 9.526897,
+            "lo": 1.336997,
+            "n_resamples": 10000,
+            "point": 4.435197,
+            "positive_coins": 4
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 6.597085,
@@ -3319,6 +3965,21 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.069717,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -1.920933,
+              "BTC": -2.267037,
+              "ETH": -2.166248,
+              "SOL": -6.558934
+            },
+            "formed": true,
+            "hi": -2.007459,
+            "lo": -5.460762,
+            "n_resamples": 10000,
+            "point": -3.228288,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -1.484689,
@@ -3347,6 +4008,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.11223,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -8.768844,
+              "BTC": -6.860299,
+              "ETH": 0.155615,
+              "SOL": -6.115913
+            },
+            "formed": true,
+            "hi": -1.598363,
+            "lo": -8.105612,
+            "n_resamples": 10000,
+            "point": -5.39736,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -3.48476,
@@ -3453,6 +4129,21 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.000514,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 3.769684,
+              "BTC": 3.243129,
+              "ETH": 5.969138,
+              "SOL": 5.635203
+            },
+            "formed": true,
+            "hi": 5.80217,
+            "lo": 3.506406,
+            "n_resamples": 10000,
+            "point": 4.654288,
+            "positive_coins": 4
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 6.174223,
@@ -3481,6 +4172,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.00255,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 5.672917,
+              "BTC": 2.46577,
+              "ETH": 11.010745,
+              "SOL": 4.420308
+            },
+            "formed": true,
+            "hi": 9.363135,
+            "lo": 3.267557,
+            "n_resamples": 10000,
+            "point": 5.892435,
+            "positive_coins": 4
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 7.666996,
@@ -3587,6 +4293,21 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.016375,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -9.210442,
+              "BTC": 1.187388,
+              "ETH": 5.902967,
+              "SOL": 2.177575
+            },
+            "formed": true,
+            "hi": 4.724072,
+            "lo": -6.363438,
+            "n_resamples": 10000,
+            "point": 0.014372,
+            "positive_coins": 3
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 2.172571,
@@ -3615,6 +4336,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.044151,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -13.107994,
+              "BTC": 0.808233,
+              "ETH": 1.094079,
+              "SOL": -1.2314
+            },
+            "formed": true,
+            "hi": 0.951156,
+            "lo": -9.628937,
+            "n_resamples": 10000,
+            "point": -3.109271,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -0.623513,
@@ -3721,6 +4457,21 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": -0.057496,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 5.855696,
+              "BTC": -2.778493,
+              "ETH": 9.226602,
+              "SOL": -11.890956
+            },
+            "formed": true,
+            "hi": 7.541149,
+            "lo": -7.454293,
+            "n_resamples": 10000,
+            "point": 0.103212,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 2.338573,
@@ -3749,6 +4500,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.130717,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": 2.750107,
+              "BTC": -2.781618,
+              "ETH": 2.940917,
+              "SOL": -12.503301
+            },
+            "formed": true,
+            "hi": 2.845512,
+            "lo": -8.689949,
+            "n_resamples": 10000,
+            "point": -2.398474,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": -0.284991,
@@ -3852,6 +4618,21 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.017353,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -2.364054,
+              "BTC": 0.141566,
+              "ETH": 3.56064,
+              "SOL": -0.297624
+            },
+            "formed": true,
+            "hi": 2.596074,
+            "lo": -1.737649,
+            "n_resamples": 10000,
+            "point": 0.260132,
+            "positive_coins": 2
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 2.691396,
@@ -3880,6 +4661,21 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": -0.073374,
+          "run_return_delta_coin_clustered": {
+            "clusters": 4,
+            "coin_means": {
+              "BNB": -0.558421,
+              "BTC": -2.24347,
+              "ETH": 2.478786,
+              "SOL": -9.189314
+            },
+            "formed": true,
+            "hi": 1.298222,
+            "lo": -7.031591,
+            "n_resamples": 10000,
+            "point": -2.378105,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 0.539693,
@@ -3989,6 +4785,18 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": 0.009593,
+          "run_return_delta_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": 8.113242
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": 8.113242,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 9.726014,
@@ -4017,6 +4825,18 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": 0.01131,
+          "run_return_delta_coin_clustered": {
+            "clusters": 1,
+            "coin_means": {
+              "BTC": 10.57349
+            },
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": 10.57349,
+            "positive_coins": 1
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": 12.644144,
@@ -4102,6 +4922,16 @@
       "deltas": {
         "trend_wide": {
           "per_position_mean_net_delta_pct": null,
+          "run_return_delta_coin_clustered": {
+            "clusters": 0,
+            "coin_means": {},
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": null,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": null,
@@ -4130,6 +4960,16 @@
         },
         "trend_wide_no_t1": {
           "per_position_mean_net_delta_pct": null,
+          "run_return_delta_coin_clustered": {
+            "clusters": 0,
+            "coin_means": {},
+            "formed": false,
+            "hi": null,
+            "lo": null,
+            "n_resamples": 0,
+            "point": null,
+            "positive_coins": 0
+          },
           "run_return_delta_pct": {
             "bootstrap": {
               "hi": null,
