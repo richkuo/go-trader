@@ -347,3 +347,67 @@ func TestCloseProfileReloadKeepsOpenExitsAndAppliesFlatChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseProfileReloadAppliesNonProfileExitEdits(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	for _, field := range []string{"explicit_stop", "default_stop", "explicit_tiers"} {
+		t.Run(field, func(t *testing.T) {
+			const id = "hl-trend-1h"
+			dir := t.TempDir()
+			load := func(name string, stop, firstTier float64) *Config {
+				t.Helper()
+				config := closeProfileTestConfig(closeProfileTestProfiles(), func(s []map[string]interface{}) {
+					switch field {
+					case "explicit_stop":
+						s[0]["stop_loss_atr_mult"] = stop
+					case "explicit_tiers":
+						params := s[0]["close_strategy"].(map[string]interface{})["params"].(map[string]interface{})
+						params["tp_tiers"] = []interface{}{
+							map[string]interface{}{"atr_multiple": firstTier, "close_fraction": 0.5},
+							map[string]interface{}{"atr_multiple": 4.0, "close_fraction": 1.0},
+						}
+					}
+				})
+				if field == "default_stop" {
+					config["default_stop_loss_atr_mult"] = stop
+				}
+				cfg, err := LoadConfigReadOnly(writeCloseProfileTestConfig(t, dir, name, config))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cfg
+			}
+			active, next := load("active.json", 2, 2), load("next.json", 1.5, 2.5)
+			strategy := closeProfileTestStrategy(t, active, id)
+			if closeProfileAppliedName(strategy) != "trend-1h" {
+				t.Fatal("expected the strategy to match the trend-1h profile")
+			}
+			wantSource := closeProfileSourceProfile
+			wantStop, wantTier := 1.5, 2.0
+			if field == "explicit_tiers" {
+				wantSource = closeProfileSourceExplicit
+				wantStop, wantTier = DefaultStopLossATRMult, 2.5
+			}
+			if got := strategy.closeProfile.Fields[closeProfileFieldTPTiers].Source; got != wantSource {
+				t.Fatalf("tier source = %q, want %q", got, wantSource)
+			}
+			position := &Position{Symbol: "BTC", Quantity: 1, InitialQuantity: 1, AvgCost: 100, EntryATR: 2, Side: "long", Regime: "ranging"}
+			state := NewAppState()
+			ss := NewStrategyState(strategy)
+			ss.Positions["BTC"] = position
+			state.Strategies[id] = ss
+			if _, err := applyHotReloadConfig(active, next, state, nil, nil); err != nil {
+				t.Fatalf("reload rejected: %v", err)
+			}
+			applied := closeProfileTestStrategy(t, active, id)
+			plan, ok := buildHyperliquidProtectionPlan(applied, position, 0)
+			if !ok || plan.StopLossATRMult != wantStop || len(plan.Tiers) == 0 || plan.Tiers[0].Multiple != wantTier {
+				t.Fatalf("protection plan after reload = %+v, want stop %g and first tier %g", plan, wantStop, wantTier)
+			}
+		})
+	}
+}

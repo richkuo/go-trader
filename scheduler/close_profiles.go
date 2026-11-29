@@ -116,6 +116,10 @@ func (r *closeProfileResolution) clone() *closeProfileResolution {
 	return &out
 }
 
+func (r *closeProfileResolution) supplies(field string) bool {
+	return r != nil && r.Fields[field].Source == closeProfileSourceProfile
+}
+
 func (r *closeProfileResolution) suppliedFields() []string {
 	if r == nil {
 		return nil
@@ -864,7 +868,7 @@ func closeProfileExitLabels(sc StrategyConfig, rc *RegimeConfig) []string {
 	return canonicalTrendRegimeLabels
 }
 
-func closeProfileExitDifferences(a, b StrategyConfig, ra, rb *RegimeConfig) []string {
+func closeProfileTierDifferences(a, b StrategyConfig, ra, rb *RegimeConfig) []string {
 	var diffs []string
 	nameA, nameB := "", ""
 	if a.CloseStrategy != nil {
@@ -913,22 +917,22 @@ func closeProfileExitDifferences(a, b StrategyConfig, ra, rb *RegimeConfig) []st
 	if slAfterChanged {
 		diffs = append(diffs, "tier-linked sl_after rules")
 	}
-	if !a.TrailingStopATRMultRegime.EqualEffectiveForReload(b.TrailingStopATRMultRegime) {
-		diffs = append(diffs, "opening trail (trailing_stop_atr_mult_regime)")
-	}
-	if !floatPtrEqual(a.StopLossPct, b.StopLossPct) || !floatPtrEqual(a.StopLossMarginPct, b.StopLossMarginPct) ||
-		!floatPtrEqual(a.TrailingStopPct, b.TrailingStopPct) || !floatPtrEqual(a.TrailingStopATRMult, b.TrailingStopATRMult) ||
-		!floatPtrEqual(a.StopLossATRMult, b.StopLossATRMult) || !a.StopLossATRMultRegime.EqualEffectiveForReload(b.StopLossATRMultRegime) {
-		diffs = append(diffs, "stop owner or stop values")
-	}
 	return diffs
 }
 
 func closeProfileReloadErrors(sc, ns StrategyConfig, ra, rb *RegimeConfig, open bool) []string {
-	if !open || closeProfileAppliedName(sc) == "" && closeProfileAppliedName(ns) == "" {
+	if !open {
 		return nil
 	}
-	diffs := closeProfileExitDifferences(sc, ns, ra, rb)
+	var diffs []string
+	if sc.closeProfile.supplies(closeProfileFieldTPTiers) || ns.closeProfile.supplies(closeProfileFieldTPTiers) {
+		diffs = closeProfileTierDifferences(sc, ns, ra, rb)
+	}
+	if sc.closeProfile.supplies(closeProfileFieldTrail) || ns.closeProfile.supplies(closeProfileFieldTrail) {
+		if !sc.TrailingStopATRMultRegime.EqualEffectiveForReload(ns.TrailingStopATRMultRegime) {
+			diffs = append(diffs, "opening trail (trailing_stop_atr_mult_regime)")
+		}
+	}
 	if len(diffs) == 0 {
 		return nil
 	}
