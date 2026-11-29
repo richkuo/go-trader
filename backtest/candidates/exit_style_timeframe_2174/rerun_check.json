@@ -1,0 +1,113 @@
+{
+  "identical": 26,
+  "lock_sha256": "87fa6b1d474d9238b46aab940679fc1d91c2f9b3ae322b12c661971b59b31af2",
+  "note": "fresh work directory with an empty label cache; every checkpoint compared field by field except the timing fields",
+  "rows": [
+    {
+      "identical": true,
+      "unit": "exits_adaptive_moving_average_BTC_15m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_momentum_BTC_15m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_adaptive_moving_average_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_momentum_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_adaptive_moving_average_BNB_30m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_momentum_BNB_30m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_adaptive_moving_average_BNB_4h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_momentum_BNB_4h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_adaptive_moving_average_BTC_5m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "exits_momentum_BTC_5m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "inversion_adaptive_moving_average_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "inversion_momentum_ETH_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "inversion_adaptive_moving_average_BNB_30m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "inversion_momentum_ETH_30m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "locked_adaptive_moving_average_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "locked_momentum_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "locked_adaptive_moving_average_BNB_30m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "locked_momentum_BNB_30m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_adaptive_moving_average_BTC_15m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_momentum_BTC_15m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_adaptive_moving_average_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_momentum_BNB_1h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_adaptive_moving_average_BNB_4h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_momentum_BNB_4h_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_adaptive_moving_average_BTC_5m_judge"
+    },
+    {
+      "identical": true,
+      "unit": "windows_momentum_BTC_5m_judge"
+    }
+  ],
+  "study": "exit_style_timeframe_2174",
+  "units": 26
+}
