@@ -56,6 +56,52 @@ func fcWorkload(t *testing.T) []feedConsumer {
 	return []feedConsumer{rdConsumer(t, "/live.json", live), rdConsumer(t, "/paper.json", paper)}
 }
 
+func fcAccountingWorkload(t *testing.T) []feedConsumer {
+	t.Helper()
+	live, paper := fcStrategies()
+	isolated := make([]StrategyConfig, 0, len(paper))
+	for _, sc := range paper {
+		name := effectiveOpenStrategy(sc)
+		coin := paperFundingPrimaryCoin(sc)
+		if coin == "HYPE" && (name == fundingRecordsStrategyName || name == fundingScalarStrategyName) {
+			candle := "sma_crossover"
+			if name == fundingScalarStrategyName {
+				candle = "rsi"
+			}
+			tf := ""
+			if len(sc.Args) >= 3 {
+				tf = sc.Args[2]
+			}
+			sc = rdStrategy(sc.ID, candle, coin, tf, sc.IntervalSeconds, sc.ClosedBarDecisions, sc.HTFFilter, sc.MaxDrawdownPct > 0)
+		}
+		isolated = append(isolated, sc)
+	}
+	return []feedConsumer{rdConsumer(t, "/live.json", live), rdConsumer(t, "/paper.json", isolated)}
+}
+
+func fcRequireAccountingHYPEOnly(t *testing.T, f *fcFixture) {
+	t.Helper()
+	if need, ok := f.union.Funding["HYPE"]; ok {
+		t.Fatalf("strategy funding for HYPE = %+v, want none", need)
+	}
+	for id, e := range f.union.Strategies {
+		if e.Coin == "HYPE" && (e.FundingRecords || e.FundingScalar) {
+			t.Fatalf("%s still requires strategy funding", id)
+		}
+	}
+	accounting := false
+	for _, c := range f.union.AccountingCoins {
+		if c == "HYPE" {
+			accounting = true
+		}
+	}
+	if !accounting || !f.owner.weightInputRequired("accounting_funding:HYPE") || f.owner.weightInputRequired("funding:HYPE") {
+		t.Fatalf("accounting_funding:HYPE present=%t, strategy funding required=%t, coins=%v",
+			accounting && f.owner.weightInputRequired("accounting_funding:HYPE"),
+			f.owner.weightInputRequired("funding:HYPE"), f.union.AccountingCoins)
+	}
+}
+
 func newFCFixture(t *testing.T, start time.Time, build func() []feedConsumer) *fcFixture {
 	t.Helper()
 	rd, consumers := newRDFixture(t, start, build)
@@ -1218,7 +1264,14 @@ func TestFeedWeightRecoveryNeedsEveryRefusedInput(t *testing.T) {
 				name += "Removed"
 			}
 			t.Run(name, func(t *testing.T) {
-				f := newFCFixture(t, time.Unix(hour-4000, 0).UTC(), func() []feedConsumer { return fcWorkload(t) })
+				build := fcWorkload
+				if tc.name == "AccountingFunding" {
+					build = fcAccountingWorkload
+				}
+				f := newFCFixture(t, time.Unix(hour-4000, 0).UTC(), func() []feedConsumer { return build(t) })
+				if tc.name == "AccountingFunding" {
+					fcRequireAccountingHYPEOnly(t, f)
+				}
 				t.Cleanup(func() { hlInfoBeforeSendHook = nil })
 				f.enforce(300, 100, 900, 100, 200)
 				var alerts []string
