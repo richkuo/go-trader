@@ -2125,3 +2125,34 @@ def test_regime_side_paper_needs_no_certification_and_conflicts_refuse(tmp_path)
     rc, rep = _run(fx, tmp_path, mode="approximate", name="side_timeframe.json")
     assert rc == 1
     assert ("regime_timeframe_unprepared", "regime_side") in _codes(rep)
+
+
+def test_raw_config_close_profile_requires_verified_provenance():
+    cfg, strategy, _, _ = _parity_case("user_close_default_tp_tiers")
+    strategy = {
+        **strategy,
+        "open_strategy": {"name": "donchian_breakout"},
+        "args": ["rsi", "BTC", "1h", "--mode=paper"],
+        "close_strategy": {"name": "tiered_tp_atr_live", "params": {"use_defaults": True}},
+    }
+    tiers = [{"atr_multiple": 2.5, "close_fraction": 0.5}, {"atr_multiple": 5.0, "close_fraction": 1.0}]
+    profiles = [
+        {"name": "trend-hour", "close_name": "tiered_tp_atr_live",
+         "match": {"styles": ["trend"], "timeframes": ["1h"]}, "tp_tiers": tiers},
+        {"name": "other-timeframe", "close_name": "tiered_tp_atr_live",
+         "match": {"timeframes": ["4h"]}, "tp_tiers": tiers},
+    ]
+    seg = _raw_segment(cfg, strategy)
+    provenance = _prov(profiles)
+    seg["stop_defaults"]["user_close_profiles"] = provenance
+    verified = lc.resolve_historical_stops(seg, 2, "strict")
+    assert verified["status"] == "modeled", verified["refusals"]
+    assert verified["close_refs"][0]["params"]["tp_tiers"] == tiers
+    assert "user_close_profiles" in verified["required_inputs"]
+
+    provenance["status"] = "unverified"
+    refused = lc.resolve_historical_stops(seg, 2, "strict")
+    assert refused["status"] == "refused"
+    assert [(r["reason"], r["field"]) for r in refused["refusals"]] == [
+        ("stop_inputs_unverified", "user_close_profiles"),
+    ]

@@ -411,3 +411,132 @@ func TestCloseProfileReloadAppliesNonProfileExitEdits(t *testing.T) {
 		})
 	}
 }
+
+const closeProfileLoaderParityDriver = `
+import json, sys
+from pathlib import Path
+root, path = sys.argv[1:]
+sys.path[:0] = [root + "/backtest", root]
+from run_backtest import load_strategy_config, resolve_raw_config_stops
+
+cfg = json.loads(Path(path).read_text())
+out = {}
+for strategy in cfg["strategies"]:
+    sid = strategy["id"]
+    resolved = resolve_raw_config_stops(cfg, sid, path)
+    try:
+        loaded = load_strategy_config(path, sid, inject_user_defaults=True)
+    except ValueError as exc:
+        out[sid] = {
+            "profile": resolved["close_profile"],
+            "trail": resolved["stop_kwargs"]["trailing_stop_atr_mult_regime"],
+            "error": str(exc),
+        }
+    else:
+        out[sid] = {
+            "profile": resolved["close_profile"],
+            "tiers": loaded["close_strategies"][0]["params"]["tp_tiers"],
+            "trail": loaded["trailing_stop_atr_mult_regime"],
+        }
+print(json.dumps(out))
+`
+
+func TestCloseProfileLoaderParity(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	dir := t.TempDir()
+	config := func(disableStop bool) map[string]interface{} {
+		return closeProfileTestConfig(closeProfileTestProfiles(), func(s []map[string]interface{}) {
+			s[0]["args"].([]interface{})[0] = "rsi"
+			s[0]["open_strategy"] = map[string]interface{}{"name": "donchian_breakout"}
+			if disableStop {
+				s[4]["stop_loss_atr_mult"] = 0
+			}
+		})
+	}
+	pythonLoad := func(t *testing.T, path string) map[string]map[string]interface{} {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(root, ".venv", "bin", "python3"), "-I", "-c", closeProfileLoaderParityDriver, root, path)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		stdout, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("Python loader: %v: %s", err, stderr.String())
+		}
+		var actual map[string]map[string]interface{}
+		if err := json.Unmarshal(stdout, &actual); err != nil {
+			t.Fatalf("decode Python loader output: %v: %s", err, stdout)
+		}
+		return actual
+	}
+	assertJSON := func(t *testing.T, got, want interface{}) {
+		t.Helper()
+		expected, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded interface{}
+		if err := json.Unmarshal(expected, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, decoded) {
+			t.Fatalf("Python = %v, Go = %s", got, expected)
+		}
+	}
+
+	path := writeCloseProfileTestConfig(t, dir, "parity.json", config(false))
+	goCfg, err := LoadConfigReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := pythonLoad(t, path)
+	for _, sc := range goCfg.Strategies {
+		t.Run(sc.ID, func(t *testing.T) {
+			if sc.ID == "hl-trend-1h" && closeProfileAppliedName(sc) != "trend-1h" {
+				t.Fatal("expected the explicit Donchian entry to select the one-hour trend profile")
+			}
+			assertJSON(t, actual[sc.ID], map[string]interface{}{
+				"profile": closeProfileInspectJSON(sc),
+				"tiers":   sc.CloseStrategy.Params["tp_tiers"],
+				"trail":   sc.TrailingStopATRMultRegime,
+			})
+		})
+	}
+	t.Run("explicit_zero_without_opening_trail", func(t *testing.T) {
+		path := writeCloseProfileTestConfig(t, dir, "zero.json", config(true))
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw Config
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatal(err)
+		}
+		profiles, errs := parseCloseProfilesConfigData(data)
+		if len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		raw.closeProfiles = profiles
+		if errs := applyCloseProfiles(&raw, fetchFuturesOpenStyles); len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		sc := closeProfileTestStrategy(t, &raw, "hl-ratchet-1h")
+		if sc.closeProfile.Fields[closeProfileFieldTrail].Source != closeProfileSourceExplicit ||
+			sc.TrailingStopATRMultRegime != nil {
+			t.Fatal("the explicit zero must suppress the profile trail before validation")
+		}
+		py := pythonLoad(t, path)[sc.ID]
+		assertJSON(t, py["profile"], closeProfileInspectJSON(sc))
+		assertJSON(t, py["trail"], sc.TrailingStopATRMultRegime)
+		const required = "trailing_tp_ratchet_regime requires trailing_stop_atr_mult_regime"
+		if _, err := LoadConfigReadOnly(path); err == nil || !strings.Contains(err.Error(), required) {
+			t.Fatalf("Go loader error = %v, want %s", err, required)
+		}
+		if why, _ := py["error"].(string); !strings.Contains(why, required) {
+			t.Fatalf("Python loader error = %q, want %s", why, required)
+		}
+	})
+}
