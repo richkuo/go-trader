@@ -1,0 +1,3628 @@
+{
+  "arms": {
+    "control": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "mr_target": {
+      "approximate": false,
+      "close_strategies": [
+        "[{\"name\": \"tiered_tp_atr\", \"params\": {\"tp_tiers\": [{\"atr_multiple\": 1.0, \"close_fraction\": 1.0}]}}]"
+      ],
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "expected_stop_owner": "fixed_atr",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "stop_owners": [
+        "fixed_atr"
+      ],
+      "strategies": 29
+    },
+    "mr_time": {
+      "approximate": true,
+      "close_strategies": [
+        "[{\"name\": \"time_stop\", \"params\": {\"max_bars\": 24}}]"
+      ],
+      "close_strategy": {
+        "name": "time_stop",
+        "params": {
+          "max_bars": 24
+        }
+      },
+      "expected_stop_owner": "fixed_atr",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "stop_owners": [
+        "fixed_atr"
+      ],
+      "strategies": 29
+    },
+    "mr_zscore": {
+      "approximate": true,
+      "close_strategies": [
+        "[{\"name\": \"zscore_target\", \"params\": {\"lookback\": 20, \"z_target\": 0.25}}]"
+      ],
+      "close_strategy": {
+        "name": "zscore_target",
+        "params": {
+          "lookback": 20,
+          "z_target": 0.25
+        }
+      },
+      "expected_stop_owner": "fixed_atr",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "stop_owners": [
+        "fixed_atr"
+      ],
+      "strategies": 29
+    },
+    "policy_invert": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "policy_ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 67,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "policy_plain": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "policy_ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 67,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "trend_wide": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"tp_tiers\": {\"ranging_directional\": [{\"atr_multiple\": 1.5, \"close_fraction\": 0.25, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 3.0, \"close_fraction\": 0.5, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.8}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.6}], \"ranging_directional_down\": [{\"atr_multiple\": 1.5, \"close_fraction\": 0.25, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 3.0, \"close_fraction\": 0.5, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.8}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.6}], \"ranging_directional_up\": [{\"atr_multiple\": 1.5, \"close_fraction\": 0.25, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 3.0, \"close_fraction\": 0.5, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.8}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.6}], \"ranging_quiet\": [{\"atr_multiple\": 1.125, \"close_fraction\": 0.4, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 2.25, \"close_fraction\": 0.8, \"trailing_mult_after\": 0.75}, {\"atr_multiple\": 3.0, \"close_fraction\": 1.0, \"trailing_mult_after\": 0.75}], \"ranging_volatile\": [{\"atr_multiple\": 1.5, \"close_fraction\": 0.4, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 3.0, \"close_fraction\": 0.8, \"trailing_mult_after\": 0.75}, {\"atr_multiple\": 4.5, \"close_fraction\": 1.0, \"trailing_mult_after\": 0.75}], \"trending_down_choppy\": [{\"atr_multiple\": 3.0, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.5}, {\"atr_multiple\": 3.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}], \"trending_down_clean\": [{\"atr_multiple\": 4.5, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.5}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 9.0, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}], \"trending_up_choppy\": [{\"atr_multiple\": 3.0, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.5}, {\"atr_multiple\": 3.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}], \"trending_up_clean\": [{\"atr_multiple\": 4.5, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.5}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 9.0, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}]}}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "tp_tiers": {
+            "ranging_directional": [
+              {
+                "atr_multiple": 1.5,
+                "close_fraction": 0.25,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.5,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.8
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.6
+              }
+            ],
+            "ranging_directional_down": [
+              {
+                "atr_multiple": 1.5,
+                "close_fraction": 0.25,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.5,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.8
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.6
+              }
+            ],
+            "ranging_directional_up": [
+              {
+                "atr_multiple": 1.5,
+                "close_fraction": 0.25,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.5,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.8
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.6
+              }
+            ],
+            "ranging_quiet": [
+              {
+                "atr_multiple": 1.125,
+                "close_fraction": 0.4,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 2.25,
+                "close_fraction": 0.8,
+                "trailing_mult_after": 0.75
+              },
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 1.0,
+                "trailing_mult_after": 0.75
+              }
+            ],
+            "ranging_volatile": [
+              {
+                "atr_multiple": 1.5,
+                "close_fraction": 0.4,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.8,
+                "trailing_mult_after": 0.75
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 1.0,
+                "trailing_mult_after": 0.75
+              }
+            ],
+            "trending_down_choppy": [
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.5
+              },
+              {
+                "atr_multiple": 3.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ],
+            "trending_down_clean": [
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.5
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 9.0,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ],
+            "trending_up_choppy": [
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.5
+              },
+              {
+                "atr_multiple": 3.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ],
+            "trending_up_clean": [
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.5
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 9.0,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ]
+          }
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.5,
+              0.25,
+              1.0
+            ],
+            [
+              3.0,
+              0.5,
+              1.0
+            ],
+            [
+              4.5,
+              0.75,
+              0.8
+            ],
+            [
+              6.75,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.5,
+              0.25,
+              1.0
+            ],
+            [
+              3.0,
+              0.5,
+              1.0
+            ],
+            [
+              4.5,
+              0.75,
+              0.8
+            ],
+            [
+              6.75,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.5,
+              0.25,
+              1.0
+            ],
+            [
+              3.0,
+              0.5,
+              1.0
+            ],
+            [
+              4.5,
+              0.75,
+              0.8
+            ],
+            [
+              6.75,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              1.125,
+              0.4,
+              1.0
+            ],
+            [
+              2.25,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.5,
+              0.4,
+              1.0
+            ],
+            [
+              3.0,
+              0.8,
+              0.75
+            ],
+            [
+              4.5,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              3.75,
+              0.0,
+              1.0
+            ],
+            [
+              4.5,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              4.5,
+              0.0,
+              1.5
+            ],
+            [
+              6.75,
+              0.0,
+              1.0
+            ],
+            [
+              9.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              3.75,
+              0.0,
+              1.0
+            ],
+            [
+              4.5,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              4.5,
+              0.0,
+              1.5
+            ],
+            [
+              6.75,
+              0.0,
+              1.0
+            ],
+            [
+              9.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 48,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 3.5,
+          "ranging_directional_down": 3.5,
+          "ranging_directional_up": 3.5,
+          "ranging_quiet": 3.5,
+          "ranging_volatile": 3.5,
+          "trending_down_choppy": 3.5,
+          "trending_down_clean": 3.5,
+          "trending_up_choppy": 3.5,
+          "trending_up_clean": 3.5
+        }
+      }
+    },
+    "trend_wide_no_t1": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"tp_tiers\": {\"ranging_directional\": [{\"atr_multiple\": 3.0, \"close_fraction\": 0.5, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.8}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.6}], \"ranging_directional_down\": [{\"atr_multiple\": 3.0, \"close_fraction\": 0.5, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.8}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.6}], \"ranging_directional_up\": [{\"atr_multiple\": 3.0, \"close_fraction\": 0.5, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.8}, {\"atr_multiple\": 6.75, \"close_fraction\": 0.75, \"trailing_mult_after\": 0.6}], \"ranging_quiet\": [{\"atr_multiple\": 2.25, \"close_fraction\": 0.8, \"trailing_mult_after\": 0.75}, {\"atr_multiple\": 3.0, \"close_fraction\": 1.0, \"trailing_mult_after\": 0.75}], \"ranging_volatile\": [{\"atr_multiple\": 3.0, \"close_fraction\": 0.8, \"trailing_mult_after\": 0.75}, {\"atr_multiple\": 4.5, \"close_fraction\": 1.0, \"trailing_mult_after\": 0.75}], \"trending_down_choppy\": [{\"atr_multiple\": 3.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}], \"trending_down_clean\": [{\"atr_multiple\": 6.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 9.0, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}], \"trending_up_choppy\": [{\"atr_multiple\": 3.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 4.5, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}], \"trending_up_clean\": [{\"atr_multiple\": 6.75, \"close_fraction\": 0.0, \"trailing_mult_after\": 1.0}, {\"atr_multiple\": 9.0, \"close_fraction\": 0.0, \"trailing_mult_after\": 0.8}]}}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "tp_tiers": {
+            "ranging_directional": [
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.5,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.8
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.6
+              }
+            ],
+            "ranging_directional_down": [
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.5,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.8
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.6
+              }
+            ],
+            "ranging_directional_up": [
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.5,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.8
+              },
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.75,
+                "trailing_mult_after": 0.6
+              }
+            ],
+            "ranging_quiet": [
+              {
+                "atr_multiple": 2.25,
+                "close_fraction": 0.8,
+                "trailing_mult_after": 0.75
+              },
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 1.0,
+                "trailing_mult_after": 0.75
+              }
+            ],
+            "ranging_volatile": [
+              {
+                "atr_multiple": 3.0,
+                "close_fraction": 0.8,
+                "trailing_mult_after": 0.75
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 1.0,
+                "trailing_mult_after": 0.75
+              }
+            ],
+            "trending_down_choppy": [
+              {
+                "atr_multiple": 3.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ],
+            "trending_down_clean": [
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 9.0,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ],
+            "trending_up_choppy": [
+              {
+                "atr_multiple": 3.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 4.5,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ],
+            "trending_up_clean": [
+              {
+                "atr_multiple": 6.75,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 1.0
+              },
+              {
+                "atr_multiple": 9.0,
+                "close_fraction": 0.0,
+                "trailing_mult_after": 0.8
+              }
+            ]
+          }
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.5,
+              1.0
+            ],
+            [
+              4.5,
+              0.75,
+              0.8
+            ],
+            [
+              6.75,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.5,
+              1.0
+            ],
+            [
+              4.5,
+              0.75,
+              0.8
+            ],
+            [
+              6.75,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.5,
+              1.0
+            ],
+            [
+              4.5,
+              0.75,
+              0.8
+            ],
+            [
+              6.75,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              2.25,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.8,
+              0.75
+            ],
+            [
+              4.5,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              3.75,
+              0.0,
+              1.0
+            ],
+            [
+              4.5,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              6.75,
+              0.0,
+              1.0
+            ],
+            [
+              9.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              3.75,
+              0.0,
+              1.0
+            ],
+            [
+              4.5,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              6.75,
+              0.0,
+              1.0
+            ],
+            [
+              9.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 48,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 3.5,
+          "ranging_directional_down": 3.5,
+          "ranging_directional_up": 3.5,
+          "ranging_quiet": 3.5,
+          "ranging_volatile": 3.5,
+          "trending_down_choppy": 3.5,
+          "trending_down_clean": 3.5,
+          "trending_up_choppy": 3.5,
+          "trending_up_clean": 3.5
+        }
+      }
+    },
+    "window_bars_15m": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 1411, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_bars_1h": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_bars_4h": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_bars_5m": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 4211, \"windows\": {\"atr\": \"composite_medium\", \"directional\": \"composite_medium\", \"gate\": \"composite_medium\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_time_15m": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 1411, \"windows\": {\"atr\": \"composite_time\", \"directional\": \"composite_time\", \"gate\": \"composite_time\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_time_1h": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_time\", \"directional\": \"composite_time\", \"gate\": \"composite_time\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_time_4h": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 711, \"windows\": {\"atr\": \"composite_time\", \"directional\": \"composite_time\", \"gate\": \"composite_time\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    },
+    "window_time_5m": {
+      "approximate": false,
+      "checks": {
+        "every_label_has_tiers": true,
+        "tiers_as_defined": true,
+        "trail_values_ok": true
+      },
+      "close_strategies": [
+        "[{\"name\": \"trailing_tp_ratchet_regime\", \"params\": {\"use_defaults\": true}}]"
+      ],
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "expected_stop_owner": "trailing_atr_regime",
+      "label_plans": [
+        "{\"limit\": 4211, \"windows\": {\"atr\": \"composite_time\", \"directional\": \"composite_time\", \"gate\": \"composite_time\"}}"
+      ],
+      "ok": true,
+      "ratchet_table": {
+        "ranging_directional": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_down": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_directional_up": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.25,
+              1.0
+            ],
+            [
+              2.0,
+              0.5,
+              1.0
+            ],
+            [
+              3.0,
+              0.75,
+              0.8
+            ],
+            [
+              4.5,
+              0.75,
+              0.6
+            ]
+          ]
+        },
+        "ranging_quiet": {
+          "errors": [],
+          "tiers": [
+            [
+              0.75,
+              0.4,
+              1.0
+            ],
+            [
+              1.5,
+              0.8,
+              0.75
+            ],
+            [
+              2.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "ranging_volatile": {
+          "errors": [],
+          "tiers": [
+            [
+              1.0,
+              0.4,
+              1.0
+            ],
+            [
+              2.0,
+              0.8,
+              0.75
+            ],
+            [
+              3.0,
+              1.0,
+              0.75
+            ]
+          ]
+        },
+        "trending_down_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_down_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_choppy": {
+          "errors": [],
+          "tiers": [
+            [
+              2.0,
+              0.0,
+              1.5
+            ],
+            [
+              2.5,
+              0.0,
+              1.0
+            ],
+            [
+              3.0,
+              0.0,
+              0.8
+            ]
+          ]
+        },
+        "trending_up_clean": {
+          "errors": [],
+          "tiers": [
+            [
+              3.0,
+              0.0,
+              1.5
+            ],
+            [
+              4.5,
+              0.0,
+              1.0
+            ],
+            [
+              6.0,
+              0.0,
+              0.8
+            ]
+          ]
+        }
+      },
+      "stop_owners": [
+        "trailing_atr_regime"
+      ],
+      "strategies": 72,
+      "trailing_table": {
+        "errors": [],
+        "values": {
+          "ranging_directional": 2.5,
+          "ranging_directional_down": 2.5,
+          "ranging_directional_up": 2.5,
+          "ranging_quiet": 2.5,
+          "ranging_volatile": 2.5,
+          "trending_down_choppy": 2.5,
+          "trending_down_clean": 2.5,
+          "trending_up_choppy": 2.5,
+          "trending_up_clean": 2.5
+        }
+      }
+    }
+  },
+  "arms_sha256": {
+    "control": "4f6f4fbcb8d599f3f8d1e6cdcb204d23b40a228289ceb91300fb38e1a1fd225f",
+    "mr_target": "52c0790dba4e23096775ac437cdf305ad98a36169999cdc23d41efd91be1a1c7",
+    "mr_time": "3385ca81c25c3e8629c1f34a1193470387304989fabe1664fdb75b7f6254e6c9",
+    "mr_zscore": "df561ef1fbe66c15846fdc59763d30f18a8a10ecc7d981d74272c134b8982474",
+    "policy_invert": "0d9e26debf684a9b1d41eedd7c22d161609a21def9b6b585bad37056fa425a11",
+    "policy_plain": "780d1a096e1e247bb001fbdda8ebad8f7e754b312088f77f590dab9e7ea4fbe7",
+    "trend_wide": "e44be86470724197ebce685fca05679f2e239ea70d4ffa0aab8bc435fca249f3",
+    "trend_wide_no_t1": "a7d570743cbb781b6aae019a02998affe87d00295c2f5c3f4268257cc93de09d",
+    "window_bars_15m": "f8a67ea79a36b31647036698fcc4469b9ced5928f80b1e6e57b7b78f1934638a",
+    "window_bars_1h": "cb9279d4e1b66c6681420d4b11b28f689da4296143fab410ce6a06679709b0bf",
+    "window_bars_4h": "1a573bfb83e8795607bf6378f08855dbe491d62627f0eadabe0d1a9c87af4d7c",
+    "window_bars_5m": "1ca26d5717418782f5deda81a52aa3cd8a7ee55d381c91c721e975d5f59134b8",
+    "window_time_15m": "95c130e0beeccfabbc2431249471606118f2b6a7b236298a937a7f55e843cf4d",
+    "window_time_1h": "b11a8b3b32c1b1007e0b1ae17d578bc99bc0a783b45fd801c19a96d6ae2909ab",
+    "window_time_4h": "e27ba1d3247e19b6b5c1d89ede6d6c4a9324af71e2582ef8e53bb9cce5e05b3a",
+    "window_time_5m": "d8a72bcdb49d6d99bde8eb9e76623e92accec5fe70727d9b78546ae98027ee30"
+  },
+  "checks": {
+    "candidate_independent_of_coin_and_timeframe": true,
+    "inversion_arms_differ_only_in_policy_invert": true,
+    "mean_reversion_entry_locked_arms_share_stop_block": true,
+    "trend_entry_locked_arms_share_stop_block": true,
+    "window_arms_15m_differ_only_in_selectors": true,
+    "window_arms_1h_differ_only_in_selectors": true,
+    "window_arms_4h_differ_only_in_selectors": true,
+    "window_arms_5m_differ_only_in_selectors": true
+  },
+  "failures": [],
+  "go_inspect": {
+    "control": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "mr_target": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "stop_loss_atr_mult"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 29
+    },
+    "mr_time": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "stop_loss_atr_mult"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 29
+    },
+    "mr_zscore": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "stop_loss_atr_mult"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 29
+    },
+    "policy_invert": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 67,
+      "trailing_regime_preserved": true
+    },
+    "policy_plain": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 67,
+      "trailing_regime_preserved": true
+    },
+    "trend_wide": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 48,
+      "trailing_regime_preserved": true
+    },
+    "trend_wide_no_t1": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 48,
+      "trailing_regime_preserved": true
+    },
+    "window_bars_15m": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_bars_1h": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_bars_4h": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_bars_5m": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_time_15m": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_time_1h": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_time_4h": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    },
+    "window_time_5m": {
+      "close_strategy_preserved": true,
+      "exit_code": 0,
+      "go_stop_display_sources": [
+        "trailing_stop_atr_mult_regime"
+      ],
+      "ids_match": true,
+      "ok": true,
+      "stderr_tail": "",
+      "strategies": 72,
+      "trailing_regime_preserved": true
+    }
+  },
+  "measured_at_utc": "2026-11-29T04:41:39Z",
+  "ok": true,
+  "protocol_sha256": "728e7ea8ecb4c82d2a732d1de107cb2d825b41cebabe0b6a1613db5fc2f30440",
+  "source_commit": "8d59c048ac375d6cbed58251eaba19688f2ac3be"
+}

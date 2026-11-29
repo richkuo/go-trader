@@ -1,0 +1,1096 @@
+{
+  "atr_method": "wilder",
+  "config_version": 20,
+  "default_stop_loss_atr_mult": 1,
+  "regime": {
+    "enabled": true,
+    "windows": {
+      "composite_medium": {
+        "classifier": "composite",
+        "period": 350,
+        "thresholds": {
+          "adx": 20,
+          "range_pct": 0.03,
+          "return_pct": 0.02
+        }
+      }
+    }
+  },
+  "strategies": [
+    {
+      "args": [
+        "amd_ifvg",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "amd_ifvg",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "amd_ifvg"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "analog_retrieval",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "analog_retrieval",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "analog_retrieval"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "anchored_vwap_channel",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "anchored_vwap_channel",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "anchored_vwap_channel"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "anchored_vwap_reversion",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "anchored_vwap_reversion",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "anchored_vwap_reversion"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "atr_band_revert",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "atr_band_revert",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "atr_band_revert"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "bollinger_bands",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "bollinger_bands",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "bollinger_bands"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "camarilla_pivot_reversal",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "closed_bar_decisions": true,
+      "direction": "long",
+      "id": "camarilla_pivot_reversal",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "camarilla_pivot_reversal"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "chart_pattern",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "chart_pattern",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "chart_pattern"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "connors_rsi_reversion",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "connors_rsi_reversion",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "connors_rsi_reversion"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "consolidation_range",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "consolidation_range",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "consolidation_range"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "fisher_reversal",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "fisher_reversal",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "fisher_reversal"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "klinger_divergence",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "closed_bar_decisions": true,
+      "direction": "long",
+      "id": "klinger_divergence",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "klinger_divergence"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "liquidity_sweeps",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "liquidity_sweeps",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "liquidity_sweeps"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "mass_index_reversal",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "mass_index_reversal",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "mass_index_reversal"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "mean_reversion",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "mean_reversion",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "mean_reversion"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "mean_reversion_pro",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "mean_reversion_pro",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "mean_reversion_pro"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "money_flow_index_reversal",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "money_flow_index_reversal",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "money_flow_index_reversal"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "on_balance_volume_divergence",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "on_balance_volume_divergence",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "on_balance_volume_divergence"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "order_blocks",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "order_blocks",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "order_blocks"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "range_scalper",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "range_scalper",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "range_scalper"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "regime_adaptive",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "regime_adaptive",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "regime_adaptive"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "regime_adaptive_htf",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "regime_adaptive_htf",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "regime_adaptive_htf"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "regression_channel_reversion",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "regression_channel_reversion",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "regression_channel_reversion"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "rsi",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "rsi",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "rsi"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "rsi_bb_combo",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "rsi_bb_combo",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "rsi_bb_combo"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "stoch_rsi",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "stoch_rsi",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "stoch_rsi"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "sweep_squeeze_combo",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "sweep_squeeze_combo",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "sweep_squeeze_combo"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "vwap_reversion",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "vwap_reversion",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "vwap_reversion"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    },
+    {
+      "args": [
+        "williams_r_reversal",
+        "BTC",
+        "1h",
+        "--mode=paper"
+      ],
+      "capital": 1000,
+      "circuit_breaker": false,
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "direction": "long",
+      "id": "williams_r_reversal",
+      "initial_capital": 1000,
+      "interval_seconds": 300,
+      "leverage": 1,
+      "max_drawdown_pct": 50,
+      "open_strategy": {
+        "name": "williams_r_reversal"
+      },
+      "platform": "hyperliquid",
+      "regime_atr_window": "composite_medium",
+      "regime_directional_window": "composite_medium",
+      "regime_gate_window": "composite_medium",
+      "script": "shared_scripts/check_hyperliquid.py",
+      "stop_loss_atr_mult": 1.5,
+      "type": "perps"
+    }
+  ]
+}

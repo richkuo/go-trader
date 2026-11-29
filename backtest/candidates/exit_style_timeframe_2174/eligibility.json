@@ -1,0 +1,1200 @@
+{
+  "eligible": 72,
+  "probe": {
+    "dataset": "BTC 1h",
+    "end": "2026-11-10",
+    "start": "2024-06-10"
+  },
+  "registered": 88,
+  "strategies": {
+    "adaptive_moving_average": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 583,
+      "probe_ms_per_bar": 0.002,
+      "probe_short_signals": 594,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "adx_trend": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 172,
+      "probe_ms_per_bar": 0.007,
+      "probe_short_signals": 190,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "amd_ifvg": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion",
+        "trend"
+      ],
+      "probe_long_signals": 166,
+      "probe_ms_per_bar": 0.072,
+      "probe_short_signals": 168,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "other"
+    },
+    "analog_retrieval": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion",
+        "trend"
+      ],
+      "probe_long_signals": 2749,
+      "probe_ms_per_bar": 1.334,
+      "probe_short_signals": 2496,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "other"
+    },
+    "anchored_vwap": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 949,
+      "probe_ms_per_bar": 0.019,
+      "probe_short_signals": 906,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "anchored_vwap_channel": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 30,
+      "probe_ms_per_bar": 0.008,
+      "probe_short_signals": 22,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "anchored_vwap_reversion": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 286,
+      "probe_ms_per_bar": 0.01,
+      "probe_short_signals": 261,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "aroon_trend": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 374,
+      "probe_ms_per_bar": 0.004,
+      "probe_short_signals": 366,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "atr_band_revert": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 3411,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 3609,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "atr_breakout": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 435,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 512,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "awesome_oscillator": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 455,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 455,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "bear_pullback_st": {
+      "edge_status": null,
+      "eligible": false,
+      "exclusion": "short-only entries on the probe frame (250 short, 0 long signals); the deployed direction long shape never opens a position",
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 0,
+      "probe_ms_per_bar": 0.014,
+      "probe_short_signals": 250,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "bitcoin_lead_lag": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (LEADER_INPUT_STRATEGIES); other style with no declared exit family",
+      "exit_families": [],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "other"
+    },
+    "bollinger_bands": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 618,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 613,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "breakout": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 484,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 506,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "calendar_conditioned_entry": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "short-only entries on the probe frame (2 short, 0 long signals); the deployed direction long shape never opens a position",
+      "exit_families": [
+        "mean_reversion",
+        "trend"
+      ],
+      "probe_long_signals": 0,
+      "probe_ms_per_bar": 0.004,
+      "probe_short_signals": 2,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "other"
+    },
+    "camarilla_pivot_reversal": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 407,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 429,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "chaikin_money_flow_breakout": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 620,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 452,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "chande_momentum": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 839,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 730,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "chart_pattern": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion",
+        "trend"
+      ],
+      "probe_long_signals": 430,
+      "probe_ms_per_bar": 1.458,
+      "probe_short_signals": 434,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "other"
+    },
+    "commodity_channel_trend": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 861,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 797,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "connors_rsi_reversion": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 401,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 377,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "consolidation_range": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 3270,
+      "probe_ms_per_bar": 0.002,
+      "probe_short_signals": 4282,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "cumulative_volume_delta_divergence": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (TRADE_FLOW_INPUT_STRATEGIES)",
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "delta_neutral_funding": {
+      "edge_status": null,
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (FUNDING_COLUMN_STRATEGIES); other style with no declared exit family",
+      "exit_families": [],
+      "production_refused": false,
+      "short_entries": false,
+      "style": "other"
+    },
+    "donchian_breakout": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 795,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 704,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "dual_thrust": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 149,
+      "probe_ms_per_bar": 0.004,
+      "probe_short_signals": 151,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "ease_of_movement_breakout": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 658,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 579,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "elder_force_pullback": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 276,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 237,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "elder_ray_pullback": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 1179,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 1079,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "ema_crossover": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 361,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 362,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "fisher_reversal": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 798,
+      "probe_ms_per_bar": 0.016,
+      "probe_short_signals": 906,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "funding_skew": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (FUNDING_COLUMN_STRATEGIES); other style with no declared exit family",
+      "exit_families": [],
+      "production_refused": false,
+      "short_entries": true,
+      "style": "other"
+    },
+    "heikin_ashi_ema": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 1085,
+      "probe_ms_per_bar": 0.025,
+      "probe_short_signals": 999,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "hold": {
+      "edge_status": null,
+      "eligible": false,
+      "exclusion": "other style with no declared exit family",
+      "exit_families": [],
+      "production_refused": false,
+      "short_entries": false,
+      "style": "other"
+    },
+    "ichimoku_cloud": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 220,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 227,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "inventory_market_making": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "quote capability: no scalar entry signal; other style with no declared exit family",
+      "exit_families": [],
+      "production_refused": true,
+      "short_entries": false,
+      "style": "other"
+    },
+    "inversion_fvg": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 409,
+      "probe_ms_per_bar": 0.006,
+      "probe_short_signals": 407,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "other"
+    },
+    "klinger_divergence": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 259,
+      "probe_ms_per_bar": 0.008,
+      "probe_short_signals": 256,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "liquidity_sweeps": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 138,
+      "probe_ms_per_bar": 0.156,
+      "probe_short_signals": 157,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "macd": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 798,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 798,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "macro_event_breakout": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (MACRO_EVENT_INPUT_STRATEGIES)",
+      "exit_families": [
+        "trend"
+      ],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "mass_index_reversal": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 10,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 6,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "mean_reversion": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 819,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 1082,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "mean_reversion_pro": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 28,
+      "probe_ms_per_bar": 0.006,
+      "probe_short_signals": 38,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "momentum": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 235,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 203,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "momentum_pro": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 246,
+      "probe_ms_per_bar": 0.006,
+      "probe_short_signals": 295,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "money_flow_index_reversal": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 502,
+      "probe_ms_per_bar": 0.003,
+      "probe_short_signals": 557,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "mtf_confluence": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 88,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 90,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "on_balance_volume_divergence": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 121,
+      "probe_ms_per_bar": 0.01,
+      "probe_short_signals": 101,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "open_interest_breakout": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (OBSERVATION_INPUT_STRATEGIES)",
+      "exit_families": [
+        "trend"
+      ],
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "order_blocks": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion",
+        "trend"
+      ],
+      "probe_long_signals": 334,
+      "probe_ms_per_bar": 0.004,
+      "probe_short_signals": 415,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "other"
+    },
+    "order_book_imbalance": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (BOOK_INPUT_STRATEGIES); other style with no declared exit family",
+      "exit_families": [],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "other"
+    },
+    "pairs_spread": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "not in the futures registry (platforms ['spot']); no Hyperliquid perps support",
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "parabolic_sar": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 866,
+      "probe_ms_per_bar": 0.002,
+      "probe_short_signals": 866,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "perpetual_premium_reversion": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (PREMIUM_INPUT_STRATEGIES)",
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "range_scalper": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 23,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 35,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "regime_adaptive": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion",
+        "trend"
+      ],
+      "probe_long_signals": 602,
+      "probe_ms_per_bar": 0.005,
+      "probe_short_signals": 599,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "other"
+    },
+    "regime_adaptive_htf": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 32,
+      "probe_ms_per_bar": 0.003,
+      "probe_short_signals": 32,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "regression_channel_reversion": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 676,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 631,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "relative_vigor_index": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 659,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 683,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "rsi": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 331,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 311,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "rsi_bb_combo": {
+      "edge_status": null,
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 236,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 237,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "rsi_macd_combo": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 327,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 307,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "schaff_trend_cycle": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 466,
+      "probe_ms_per_bar": 0.027,
+      "probe_short_signals": 469,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "session_breakout": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 735,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 647,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "sma_crossover": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 241,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 242,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "squeeze_momentum": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 211,
+      "probe_ms_per_bar": 0.007,
+      "probe_short_signals": 187,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "stoch_rsi": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 908,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 996,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "stochastic_momentum_index": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 205,
+      "probe_ms_per_bar": 0.002,
+      "probe_short_signals": 213,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "supertrend": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 285,
+      "probe_ms_per_bar": 0.254,
+      "probe_short_signals": 286,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "sweep_absorption_ifvg": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (HTF_CANDLE_INPUT_STRATEGIES); entry input beyond OHLCV candles (TRADE_FLOW_INPUT_STRATEGIES)",
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "sweep_squeeze_combo": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 33,
+      "probe_ms_per_bar": 0.203,
+      "probe_short_signals": 31,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "tema_cross": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 302,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 302,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "tema_cross_bd": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 603,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 605,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "triple_ema": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 344,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 344,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "triple_ema_bidir": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 674,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 675,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "trix_momentum": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 131,
+      "probe_ms_per_bar": 0.002,
+      "probe_short_signals": 118,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "true_strength_index": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 349,
+      "probe_ms_per_bar": 0.008,
+      "probe_short_signals": 341,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "ultimate_oscillator": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 162,
+      "probe_ms_per_bar": 0.001,
+      "probe_short_signals": 50,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "vol_momentum": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 130,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 130,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "volume_profile_reclaim": {
+      "edge_status": "no_edge",
+      "eligible": false,
+      "exclusion": "entry input beyond OHLCV candles (VOLUME_PROFILE_INPUT_STRATEGIES)",
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "production_refused": true,
+      "short_entries": true,
+      "style": "mean_reversion"
+    },
+    "volume_spike_breakout": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 441,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 426,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "volume_weighted": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 307,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 294,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "trend"
+    },
+    "vortex_trend": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 1079,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 1079,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "vwap_rejection_st": {
+      "edge_status": null,
+      "eligible": false,
+      "exclusion": "short-only entries on the probe frame (2168 short, 0 long signals); the deployed direction long shape never opens a position",
+      "exit_families": [
+        "trend"
+      ],
+      "probe_long_signals": 0,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 2168,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "trend"
+    },
+    "vwap_reversion": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 1762,
+      "probe_ms_per_bar": 0.021,
+      "probe_short_signals": 1858,
+      "production_refused": false,
+      "short_entries": false,
+      "style": "mean_reversion"
+    },
+    "williams_r_reversal": {
+      "edge_status": "no_edge",
+      "eligible": true,
+      "exclusion": null,
+      "exit_families": [
+        "mean_reversion"
+      ],
+      "probe_long_signals": 1426,
+      "probe_ms_per_bar": 0.0,
+      "probe_short_signals": 1592,
+      "production_refused": false,
+      "short_entries": true,
+      "style": "mean_reversion"
+    }
+  },
+  "study": "exit_style_timeframe_2174",
+  "styles_sha256": "3945dc11f6c3659f1066f28b458fd5f7192905109aad3f20db6ea0b3456b52ca"
+}
