@@ -377,7 +377,7 @@ def locked_tables(proto: dict, units: dict, exclusions: list) -> dict:
                 key = f"{fam}|{u['style']}|{u['interval']}|{arm}"
                 a = acc.setdefault(key, {"pairs": [], "unmatched": 0, "censored": 0, "base_positions": 0,
                                          "sampled": 0, "extended": 0, "exit_identity": {}, "exit_candidate": {},
-                                         "run_means": []})
+                                         "coin_run_means": []})
                 run_pairs = []
                 a["base_positions"] += blk["base_positions"]
                 a["sampled"] += len(blk["rows"])
@@ -399,7 +399,7 @@ def locked_tables(proto: dict, units: dict, exclusions: list) -> dict:
                         f["rows"] += 1
                         f["within_0_01pct"] += int(abs(ide["net_pct"] - row["base_net_pct"]) <= 0.01)
                 if run_pairs:
-                    a["run_means"].append(statistics.fmean(run_pairs))
+                    a["coin_run_means"].append((u["coin"], statistics.fmean(run_pairs)))
     out = {}
     for key, a in sorted(acc.items()):
         deltas = [c - i for i, c, _bi, _bc in a["pairs"]]
@@ -414,11 +414,13 @@ def locked_tables(proto: dict, units: dict, exclusions: list) -> dict:
             "candidate_median_bars": median([bc for _i, _c, _bi, bc in a["pairs"]]),
             "exit_classes_base": dict(sorted(a["exit_identity"].items())),
             "exit_classes_candidate": dict(sorted(a["exit_candidate"].items())),
-            "runs": len(a["run_means"]),
+            "runs": len(a["coin_run_means"]),
             "position_mean_delta_net_pct": statistics.fmean(deltas) if deltas else None,
             "position_sign_test": ab().sign_test(deltas),
             "position_signed_rank": ab().wilcoxon_signed_rank(deltas),
-            "run_clustered_delta_net_pct": ab().paired_delta_summary(a["run_means"], **b),
+            "run_clustered_delta_net_pct": ab().paired_delta_summary(
+                [mean for _coin, mean in a["coin_run_means"]], **b),
+            "run_delta_coin_clustered": coin_cluster_ci(a["coin_run_means"], b),
         }
     fid = {k: {**v, "share": (v["within_0_01pct"] / v["rows"]) if v["rows"] else None} for k, v in sorted(fidelity.items())}
     return {"tables": out, "replay_fidelity": fid}

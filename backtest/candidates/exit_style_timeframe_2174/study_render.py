@@ -33,7 +33,8 @@ def cci(c, n=3):
     if not c:
         return "n/a"
     if not c.get("formed"):
-        return f"not formed ({c['clusters']} coin)"
+        coins = "coin" if c["clusters"] == 1 else "coins"
+        return f"not formed ({c['clusters']} {coins})"
     return f"[{c['lo']:+.{n}f}, {c['hi']:+.{n}f}] ({c['clusters']} coins)"
 
 
@@ -288,7 +289,8 @@ def render_cmd() -> None:
     w("")
     w("Complete arms on the manifest-backed backtester, base costs, Hyperliquid funding charged. Positions count "
       "opened positions; close records count every close leg, so partial legs are the difference. Delta is the mean "
-      "paired run delta against control with its 95% bootstrap interval.")
+      "paired run delta against control with its 95% run-level bootstrap interval. Runs on one coin share a "
+      "price path. See `results.json` for the interval that resamples whole coins.")
     for wn in ("judge", "train"):
         w("")
         w(f"### {wn} window")
@@ -317,18 +319,21 @@ def render_cmd() -> None:
       f"{rs.LOCK_CAP} per run at evenly spaced ranks) is replayed with one signal under the base exit (identity) and "
       "under each candidate that shares its stop block. The position delta is candidate minus identity; the interval "
       "comes from `exit_policy_ab.paired_delta_summary` over the per-run mean position deltas (one value per strategy "
-      "and coin), because positions of one run are not independent. The signed-rank p-value is position-level. Judge "
+      "and coin), because positions of one run are not independent. The coin-clustered interval resamples whole "
+      "coins because runs on one coin share a price path. The signed-rank p-value is position-level. Judge "
       "window, primary timeframes. `mr_zscore` and `mr_time` are approximate research arms (`comparison_mode` "
       "approximate) and are never suggested.")
     w("")
-    w("| family | strategy style | timeframe | candidate | runs | pairs | base mean net % | candidate mean net % | position delta % | run-clustered delta % [95% CI] | position signed-rank p | base win rate | candidate win rate | base median bars | candidate median bars | candidate exits |")
-    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    w("| family | strategy style | timeframe | candidate | runs | pairs | base mean net % | candidate mean net % | position delta % | run-clustered delta % [95% CI] | coin-clustered 95% CI | positive coins | position signed-rank p | base win rate | candidate win rate | base median bars | candidate median bars | candidate exits |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for key, t in sorted(res["locked"]["tables"].items()):
         fam, style, tf, arm = key.split("|")
         d = t["run_clustered_delta_net_pct"]
+        cc = t["run_delta_coin_clustered"]
         w(f"| {fam} | {STYLE_NAME[style]} | {tf} | `{arm}` | {t['runs']} | {t['pairs']} | {f(t['base_mean_net_pct'], 3, True)} | "
           f"{f(t['candidate_mean_net_pct'], 3, True)} | {f(t['position_mean_delta_net_pct'], 3, True)} | "
-          f"{f(d['mean'], 3, True)} {ci(d['bootstrap'])} | "
+          f"{f(d['mean'], 3, True)} {ci(d['bootstrap'])} | {cci(cc)} | "
+          f"{cc['positive_coins']} / {cc['clusters']} | "
           f"{pv(t['position_signed_rank']['p_value'])} | {pct(t['base_win_rate'])} | {pct(t['candidate_win_rate'])} | "
           f"{f(t['base_median_bars'], 1)} | {f(t['candidate_median_bars'], 1)} | "
           f"{exits_mix(t['exit_classes_candidate'], t['pairs'])} |")
