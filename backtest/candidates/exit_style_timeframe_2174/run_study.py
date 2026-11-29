@@ -1430,7 +1430,8 @@ def run_units(units: list, phase: str, work_dir: str, workers: int, held: dict) 
             todo.append((u, path, fp))
     label_units = OrderedDict()
     for u, _p, _f in todo:
-        label_units.setdefault((u["coin"], u["interval"], u["window"], json.dumps(u["arms"])), u)
+        plan_key = json.dumps(u["arms"]) if u["phase"] == "windows" else "composite_medium"
+        label_units.setdefault((u["coin"], u["interval"], u["window"], plan_key), u)
     print(f"[{phase}] {len(tasks)} units, {len(todo)} to score, {len(label_units)} label frames, {workers} workers",
           flush=True)
     started = time.time()

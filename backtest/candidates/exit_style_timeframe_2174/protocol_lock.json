@@ -19,7 +19,7 @@
   },
   "code_sha256": {
     "backtest/backtester.py": "28afe02d04e8e458fb6b5cddf857e4cd30ed6c61f1ac685972fd5d37dc4910a7",
-    "backtest/candidates/exit_style_timeframe_2174/run_study.py": "acd8e016472354aa9477caef01c9818b3f4dc1d645ff0af7bf8d9dda86f743de",
+    "backtest/candidates/exit_style_timeframe_2174/run_study.py": "1606037c59092783a30b50949cb3426f10d1444980f594c00c22e892499db954",
     "backtest/eval_windows.py": "44979406e09e40cb297fe6cd604b6f5e583c90baa0647d9fade5b4c1b032391d",
     "backtest/exit_policy_ab.py": "2e50cf54d5343ef880059bd17cca8d9159774aedb6086ae03bce28475a4c1297",
     "backtest/offline_manifest.py": "6b0dc97757f943cba72ea0c12b13e1f7f814e406ac45bfdf534f97955603efee",
@@ -52,8 +52,8 @@
     "study_manifest.json": "c312afbbcf5c5544f263e6d8c8dcc1ddbf24a0086bd00a302b2cf7a752e7a0ce",
     "styles.json": "3945dc11f6c3659f1066f28b458fd5f7192905109aad3f20db6ea0b3456b52ca"
   },
-  "locked_at_utc": "2026-11-29T04:41:44Z",
+  "locked_at_utc": "2026-11-29T04:44:52Z",
   "protocol_sha256": "728e7ea8ecb4c82d2a732d1de107cb2d825b41cebabe0b6a1613db5fc2f30440",
-  "source_commit": "8d59c048ac375d6cbed58251eaba19688f2ac3be",
+  "source_commit": "ed1a0ace2dca41b94a4b48874b4d18ffc91d0f82",
   "study": "exit_style_timeframe_2174"
 }
