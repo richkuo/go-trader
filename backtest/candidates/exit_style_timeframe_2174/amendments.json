@@ -1,0 +1,25 @@
+{
+  "study": "exit_style_timeframe_2174",
+  "amendments": [
+    {
+      "id": "A1",
+      "made_after_scoring": true,
+      "locked_text": "insufficient-evidence otherwise or when a floor or coverage fails",
+      "reason": "The locked timeframe rule names coverage as a separate failure, but the first aggregation checked only the sample floors. The protocol gives no per-timeframe coverage test, so this amendment states one.",
+      "coverage_test": {
+        "min_judge_coins": 2,
+        "train_window_required": true
+      },
+      "text": "A timeframe fails coverage when fewer than 2 coins have an included judge dataset-window (no cross-coin replication), or when no train dataset-window is included (the train selection cannot run). A timeframe that fails coverage is insufficient-evidence for the pooled population and for every style.",
+      "effect": "5m only: one included judge coin (BTC) and no included train window, so 5m changes from retire to insufficient-evidence. 15m, 30m, 1h and 4h pass the test and keep their results.",
+      "source": "PR 2177 review"
+    }
+  ],
+  "descriptive_additions": [
+    {
+      "id": "D1",
+      "text": "A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json and of every trial row and timeframe result in verdict.json. The entry-locked comparisons in results.json and REPORT.md section 7 also show a coin-clustered interval computed from the per-run mean position deltas. REPORT.md includes these intervals for timeframe results and trials in sections 1, 2 and 10 and for inversion and regime-window comparisons in sections 8 and 9. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it.",
+      "source": "PR 2177 review"
+    }
+  ]
+}

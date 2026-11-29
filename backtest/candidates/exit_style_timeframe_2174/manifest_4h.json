@@ -1,0 +1,140 @@
+{
+  "acquisition": {
+    "end": "2026-11-10",
+    "note": "per-coin half_spread_bps of the mean_reversion_exit_2018 proxy manifest: 30m values for 5m, 15m and 30m; 1h values for 1h and 4h",
+    "source": "copied mean_reversion_exit_2018 files and the binanceus acquisition in study_manifest.json"
+  },
+  "costs": {
+    "maker_fee_pct": 0.00015,
+    "min_notional_margin": 0.03,
+    "min_notional_usd": 10.0,
+    "slippage_bps": 5.0,
+    "taker_fee_pct": 0.00045
+  },
+  "datasets": [
+    {
+      "candles": {
+        "path": "data/candles/BNB_4h_candles.csv.gz",
+        "sha256": "6aa29882f35263624f763c80e9bd51644ca1f9b2d4d0c1cf047c99764e85b8f7"
+      },
+      "coin": "BNB",
+      "funding": {
+        "path": "data/funding/BNB_funding.csv.gz",
+        "sha256": "624157a4b941431224f06b2290c8d06b1ecd2ec1f8ee7c7afdcd2a446b3f97dd"
+      },
+      "half_spread_bps": 0.0723,
+      "size_decimals": 3,
+      "symbol": "BNB/USDT"
+    },
+    {
+      "candles": {
+        "path": "data/candles/BTC_4h_candles.csv.gz",
+        "sha256": "2b59bced9f61e6afb84282d6502e9ecfb0753a9e94fa594922d41995c5fb44db"
+      },
+      "coin": "BTC",
+      "funding": {
+        "path": "data/funding/BTC_funding.csv.gz",
+        "sha256": "0eca9e39b27bfc0e56732783c7a3f2215505b9498accbaa99ade7b28b881125e"
+      },
+      "half_spread_bps": 0.0669,
+      "size_decimals": 5,
+      "symbol": "BTC/USDT"
+    },
+    {
+      "candles": {
+        "path": "data/candles/ETH_4h_candles.csv.gz",
+        "sha256": "2b109df14e91078b4f0f8355ac3f5ec36548bd7a7a6c0208613e80376fc1f691"
+      },
+      "coin": "ETH",
+      "funding": {
+        "path": "data/funding/ETH_funding.csv.gz",
+        "sha256": "5db3c436cbab0421389616ea631e69a814d36a8b1e3d96c382b933ce98e33418"
+      },
+      "half_spread_bps": 0.2365,
+      "size_decimals": 4,
+      "symbol": "ETH/USDT"
+    },
+    {
+      "candles": {
+        "path": "data/candles/HYPE_4h_candles.csv.gz",
+        "sha256": "b9e1efba31cb6f0b15cbee923007d7299a093dbe3499576ecace37d293165218"
+      },
+      "coin": "HYPE",
+      "funding": {
+        "path": "data/funding/HYPE_funding.csv.gz",
+        "sha256": "2e56c8895f455fe1e70cd43b0a92779462a65b58f9f393b1ead4c00a1b73c97c"
+      },
+      "half_spread_bps": 0.0673,
+      "size_decimals": 2,
+      "symbol": "HYPE/USDT"
+    },
+    {
+      "candles": {
+        "path": "data/candles/SOL_4h_candles.csv.gz",
+        "sha256": "805e9d51a951b01c0b6052ab3ad637443dc08fbf079fe6a42f246b4dda7cc089"
+      },
+      "coin": "SOL",
+      "funding": {
+        "path": "data/funding/SOL_funding.csv.gz",
+        "sha256": "6d75817a557a305ae2d3cc44ccab6dcc6d3344086b4df9fbd315cf2e361c984a"
+      },
+      "half_spread_bps": 0.0583,
+      "size_decimals": 2,
+      "symbol": "SOL/USDT"
+    }
+  ],
+  "interval": "4h",
+  "provenance": {
+    "kind": "proxy",
+    "label": "Binance US spot USDT candles (proxy for Hyperliquid perpetual prices) with Hyperliquid hourly funding, the venue meta lot sizes and the L2 snapshot half spreads"
+  },
+  "schema": "offline_candle_manifest/v1",
+  "study": "exit_style_timeframe_2174",
+  "venue": "hyperliquid",
+  "venue_reference": {
+    "documents": [
+      {
+        "quote": "Perps fee tiers Base rate Diamond Platinum Gold Silver Bronze Wood Tier 14d weighted volume ($) Taker Maker Taker Maker Taker Maker Taker Maker Taker Maker Taker Maker Taker Maker 0 0.045% 0.015%",
+        "quote_sha256": "8cca42ca08eea9e26b2affe200d4d958dda0d5e0310ba162a8e1f5c9554f3bd9",
+        "retrieved_at": "2026-10-03T15:33:33+00:00",
+        "supports": "perps base-tier taker and maker fee",
+        "url": "https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees"
+      },
+      {
+        "quote": "Order MinTradeNtl Order must have minimum value of $10.",
+        "quote_sha256": "28b93383786330e253affaed0d14b98ff3f683d9a66f0111d346f94650a2850d",
+        "retrieved_at": "2026-10-03T15:33:33+00:00",
+        "supports": "perps minimum order value",
+        "url": "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/error-responses"
+      },
+      {
+        "quote": "Sizes are rounded to the szDecimals of that asset. For example, if szDecimals = 3 then 1.001 is a valid size but 1.0001 is not. szDecimals for an asset is found in the meta response to the info endpoint",
+        "quote_sha256": "9ae73e64e273ae0d0d329a2cd68cdf562ee50b583d581876b5a83bd5309dbc5f",
+        "retrieved_at": "2026-10-03T15:33:33+00:00",
+        "supports": "lot size from meta szDecimals",
+        "url": "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size"
+      }
+    ],
+    "l2_snapshot": {
+      "path": "data/venue/venue_l2_snapshot.json",
+      "sha256": "4bb411d1d09a6d7970c689500b0bbe4e9b61e51f780738069bff2efc8325c3d7"
+    },
+    "meta": {
+      "path": "data/venue/venue_meta.json",
+      "sha256": "1a506b2411d3f8a76d8ae614929e5fe41e87363a341d245b45faa2046b8f1cc8"
+    }
+  },
+  "warmup_bars": 711,
+  "windows": {
+    "judge": {
+      "end": "2026-11-10",
+      "role": "evaluation: every verdict; the same judge window as mean_reversion_exit_2018",
+      "start": "2025-06-10"
+    },
+    "train": {
+      "end": "2025-06-10",
+      "role": "selection only: picks one exit arm per style and timeframe",
+      "start": "2024-06-10"
+    }
+  }
+}

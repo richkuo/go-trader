@@ -1,0 +1,405 @@
+{
+  "study": "exit_style_timeframe_2174",
+  "issue": 2174,
+  "implementation_base": "8d59c048ac375d6cbed58251eaba19688f2ac3be",
+  "question": "Which exit and regime settings work for each eligible entry style (mean reversion, trend, other) and chart timeframe (5m, 15m, 30m, 1h, 4h) on the deployed Hyperliquid perps paper shape, and does a per-timeframe keep, retire or insufficient-evidence result follow from the evidence?",
+  "suggest_only": "No command sends an order. No command writes an operational live or paper configuration, a registry default, a system close default, a quarantine status or edge_status. The suggested configuration diff is an offline artifact; adoption needs a separate decision and a paper trial.",
+  "deployment_shape": {
+    "source": "backtest/candidates/breakout_2014/deployed_breakout_sanitized.json",
+    "note": "The sanitized deployed paper fleet (ten Hyperliquid perps strategies at 30m and 1h): trailing_tp_ratchet_regime with use_defaults, trailing_stop_atr_mult_regime 2.5 for all nine composite labels, composite_medium (period 350) as the gate, directional and ATR window, atr_method wilder, direction long, trailing_stop_min_move_pct 0.2, leverage 1, 1000 USD capital. Its regime_directional_policy is uncertified, so paper and live run it off; the exit, window and coverage arms run it off as deployed. The inversion arms replay a policy in research mode with certification forced on. trailing_stop_min_move_pct 0.2 is kept only where a trailing stop owns the stop (the Go loader refuses it beside a fixed ATR stop)."
+  },
+  "inputs": {
+    "copied_from": "backtest/candidates/mean_reversion_exit_2018",
+    "copy": [
+      "data/proxy/BNB_1h_candles.csv.gz",
+      "data/proxy/BNB_30m_candles.csv.gz",
+      "data/proxy/BNB_funding.csv.gz",
+      "data/proxy/BTC_1h_candles.csv.gz",
+      "data/proxy/BTC_30m_candles.csv.gz",
+      "data/proxy/BTC_4h_candles.csv.gz",
+      "data/proxy/BTC_funding.csv.gz",
+      "data/proxy/ETH_1h_candles.csv.gz",
+      "data/proxy/ETH_30m_candles.csv.gz",
+      "data/proxy/ETH_4h_candles.csv.gz",
+      "data/proxy/ETH_funding.csv.gz",
+      "data/proxy/HYPE_1h_candles.csv.gz",
+      "data/proxy/HYPE_30m_candles.csv.gz",
+      "data/proxy/HYPE_funding.csv.gz",
+      "data/proxy/SOL_1h_candles.csv.gz",
+      "data/proxy/SOL_30m_candles.csv.gz",
+      "data/proxy/SOL_4h_candles.csv.gz",
+      "data/proxy/SOL_funding.csv.gz",
+      "data/venue_1h/venue_meta.json",
+      "data/venue_1h/venue_l2_snapshot.json"
+    ],
+    "acquire": {
+      "exchange": "binanceus",
+      "note": "Binance US spot USDT candles acquired once with ccxt fetch_ohlcv in 1000-bar pages, the same source as the copied 30m, 1h and 4h files. Closed bars with opening time at or after start and before end. A failed page aborts the acquisition. No funding is acquired: every dataset reuses the copied Hyperliquid funding files.",
+      "sets": [
+        {
+          "intervals": [
+            "5m",
+            "15m"
+          ],
+          "coins": [
+            "BNB",
+            "BTC",
+            "ETH",
+            "HYPE",
+            "SOL"
+          ],
+          "start": "2026-04-20",
+          "end": "2026-11-10"
+        },
+        {
+          "intervals": [
+            "4h"
+          ],
+          "coins": [
+            "BNB",
+            "HYPE"
+          ],
+          "start": "2022-08-01",
+          "end": "2026-11-10"
+        }
+      ]
+    },
+    "pinned_end": "2026-11-10"
+  },
+  "timeframes": [
+    "5m",
+    "15m",
+    "30m",
+    "1h",
+    "4h"
+  ],
+  "primary_timeframes": [
+    "30m",
+    "1h"
+  ],
+  "coins": [
+    "BNB",
+    "BTC",
+    "ETH",
+    "HYPE",
+    "SOL"
+  ],
+  "manifests": {
+    "warmup_bars": {
+      "5m": 4211,
+      "15m": 1411,
+      "30m": 711,
+      "1h": 711,
+      "4h": 711
+    },
+    "warmup_rule": "At least the regime label fetch depth (required_ohlcv_limit) of the largest window any arm uses at that interval, so every label in a scored window reads the same trailing rows as the live check script.",
+    "half_spread_source": "per-coin half_spread_bps of the mean_reversion_exit_2018 proxy manifest: 30m values for 5m, 15m and 30m; 1h values for 1h and 4h",
+    "costs_source": "mean_reversion_exit_2018 proxy manifests: Hyperliquid base-tier taker 0.045%, maker 0.015%, 5 bps slippage, 10 USD minimum notional, venue lot sizes from data/venue_1h/venue_meta.json",
+    "provenance_label": "Binance US spot USDT candles (proxy for Hyperliquid perpetual prices) with Hyperliquid hourly funding, the venue meta lot sizes and the L2 snapshot half spreads"
+  },
+  "windows": {
+    "long": {
+      "intervals": [
+        "30m",
+        "1h",
+        "4h"
+      ],
+      "train": {
+        "start": "2024-06-10",
+        "end": "2025-06-10",
+        "role": "selection only: picks one exit arm per style and timeframe"
+      },
+      "judge": {
+        "start": "2025-06-10",
+        "end": "2026-11-10",
+        "role": "evaluation: every verdict; the same judge window as mean_reversion_exit_2018"
+      }
+    },
+    "short": {
+      "intervals": [
+        "5m",
+        "15m"
+      ],
+      "train": {
+        "start": "2026-06-10",
+        "end": "2026-08-10",
+        "role": "selection only"
+      },
+      "judge": {
+        "start": "2026-08-10",
+        "end": "2026-11-10",
+        "role": "evaluation"
+      }
+    },
+    "rule": "Tuning (arm selection) reads only train. Every reported comparison, verdict and the config diff read only judge. Train and judge do not overlap."
+  },
+  "initial_state": "Every run starts flat with 1000 USD of strategy cash, leverage 1. No position, cash or label is carried across windows or runs.",
+  "capital_usd": 1000.0,
+  "engine": {
+    "intrabar_resolution": "ohlc_walk",
+    "fee_platform": "hyperliquid",
+    "atr_method": "wilder (deployed shape)",
+    "cost": "base: execution_spec from the offline manifest (taker and maker fee, per-side half spread plus slippage, lot flooring, 10 USD minimum)",
+    "funding": "Hyperliquid hourly funding charged as a per-bar accrual from the frozen series (offline_manifest.attach_funding_cost). A funding_missing_hours column marks every hour inside the frame with neither a rate nor a venue-absent mark, so the engine counts unpriced held hours.",
+    "funding_rule": "A dataset-window with any unpriced funding hour inside the window is excluded before scoring. A run whose engine result reports funding_unpriced_held_hours > 0 is rejected and never enters a statistic or the report."
+  },
+  "coverage_rule": {
+    "include": "A dataset-window is included when its warm-up bars are present and consecutive, missing candles inside the window are at most 1% of the expected bars, funding is complete under the funding rule, and flat zero-volume candles (open = high = low = close, volume 0) are at most 5% of the window bars.",
+    "exclude": "Anything else is excluded and listed with its reason; it never enters a statistic.",
+    "max_missing_bar_fraction": 0.01,
+    "max_flat_zero_volume_fraction": 0.05
+  },
+  "eligibility": {
+    "registry": "futures (Hyperliquid perps run from the futures registry; include_hidden true, so no_edge strategies are in the population)",
+    "rules": [
+      "registered in shared_strategies/open/registry.py and present in the futures registry",
+      "not a quote capability",
+      "no entry input beyond OHLCV candles: not in run_backtest.py FUNDING_COLUMN_STRATEGIES, OBSERVATION_INPUT_STRATEGIES, TRADE_FLOW_INPUT_STRATEGIES, HTF_CANDLE_INPUT_STRATEGIES, MACRO_EVENT_INPUT_STRATEGIES, VOLUME_PROFILE_INPUT_STRATEGIES, PREMIUM_INPUT_STRATEGIES, BOOK_INPUT_STRATEGIES or lead_lag_history.LEADER_INPUT_STRATEGIES",
+      "the open function runs on the probe frame (BTC 1h, 2024-06-10 to 2026-11-10 with 711 warm-up bars) and emits at least one long entry signal; the probe reads only signal counts, never returns",
+      "an other-style strategy needs a non-empty exit_families list in styles.json"
+    ]
+  },
+  "regime": {
+    "classifier": "composite",
+    "thresholds": {
+      "adx": 20,
+      "range_pct": 0.03,
+      "return_pct": 0.02
+    },
+    "control_window": {
+      "name": "composite_medium",
+      "period": 350
+    },
+    "selectors": [
+      "regime_gate_window",
+      "regime_directional_window",
+      "regime_atr_window"
+    ],
+    "timeframe_override": "regime.timeframe is never set in any arm"
+  },
+  "labels": [
+    "ranging_directional",
+    "ranging_directional_down",
+    "ranging_directional_up",
+    "ranging_quiet",
+    "ranging_volatile",
+    "trending_down_choppy",
+    "trending_down_clean",
+    "trending_up_choppy",
+    "trending_up_clean"
+  ],
+  "arms": {
+    "control": {
+      "family": "common",
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "params": {
+          "use_defaults": true
+        }
+      },
+      "stop": {
+        "trailing_stop_atr_mult_regime": 2.5
+      },
+      "text": "the default regime ratchet ladder with an explicit 2.5 ATR opening trail for every label (the deployed shape)"
+    },
+    "mr_target": {
+      "family": "mean_reversion",
+      "close_strategy": {
+        "name": "tiered_tp_atr",
+        "params": {
+          "tp_tiers": [
+            {
+              "atr_multiple": 1.0,
+              "close_fraction": 1.0
+            }
+          ]
+        }
+      },
+      "stop": {
+        "stop_loss_atr_mult": 1.5
+      },
+      "text": "near-target take-profit: one full close at 1.0 ATR from entry, with a tighter fixed 1.5 ATR stop"
+    },
+    "mr_zscore": {
+      "family": "mean_reversion",
+      "approximate": true,
+      "close_strategy": {
+        "name": "zscore_target",
+        "params": {
+          "lookback": 20,
+          "z_target": 0.25
+        }
+      },
+      "stop": {
+        "stop_loss_atr_mult": 1.5
+      },
+      "text": "approximate research arm: full close when the 20-bar close z-score crosses 0.25 past the mean, fixed 1.5 ATR stop; comparison_mode approximate; omitted from every config suggestion because the paper and live close input has no z-score"
+    },
+    "mr_time": {
+      "family": "mean_reversion",
+      "approximate": true,
+      "close_strategy": {
+        "name": "time_stop",
+        "params": {
+          "max_bars": 24
+        }
+      },
+      "stop": {
+        "stop_loss_atr_mult": 1.5
+      },
+      "text": "approximate research arm: full close after 24 bars held, fixed 1.5 ATR stop; comparison_mode approximate; omitted from every config suggestion because the paper and live close input has no bars_held"
+    },
+    "trend_wide": {
+      "family": "trend",
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "tiers": "the default ladder of each label with every atr_multiple times 1.5; trailing_mult_after and close_fraction unchanged"
+      },
+      "stop": {
+        "trailing_stop_atr_mult_regime": 3.5
+      },
+      "text": "wider ratchet tiers and a wider 3.5 ATR regime trail for every label"
+    },
+    "trend_wide_no_t1": {
+      "family": "trend",
+      "close_strategy": {
+        "name": "trailing_tp_ratchet_regime",
+        "tiers": "trend_wide with the first tier of every label removed"
+      },
+      "stop": {
+        "trailing_stop_atr_mult_regime": 3.5
+      },
+      "text": "trend_wide without its first ratchet tier"
+    }
+  },
+  "families": {
+    "mean_reversion": {
+      "full_run": [
+        "control",
+        "mr_target"
+      ],
+      "selectable": [
+        "control",
+        "mr_target"
+      ],
+      "entry_locked": {
+        "base": "mr_target",
+        "candidates": [
+          "mr_zscore",
+          "mr_time"
+        ]
+      }
+    },
+    "trend": {
+      "full_run": [
+        "control",
+        "trend_wide",
+        "trend_wide_no_t1"
+      ],
+      "selectable": [
+        "control",
+        "trend_wide",
+        "trend_wide_no_t1"
+      ],
+      "entry_locked": {
+        "base": "trend_wide",
+        "candidates": [
+          "trend_wide_no_t1"
+        ]
+      }
+    },
+    "other": "the union of the declared exit_families of each strategy (styles.json); scored and reported as its own group"
+  },
+  "harness": {
+    "full_run": "complete arms on the manifest-backed backtester (one run per arm, strategy, coin, timeframe and window). Used where stop blocks differ (control against mr_target, control against trend_wide).",
+    "entry_locked": "the exit-policy A/B method (backtest/exit_policy_ab.py): the base arm runs free; each of its opened positions is replayed with one signal on the same manifest frame under each candidate exit that shares its stop block; paired deltas use exit_policy_ab.paired_delta_summary. Judge window, primary timeframes only, at most 150 positions per run picked at evenly spaced ranks. Replay starts 50 bars before the signal and runs 600 bars past it, and extends to the window end when the position is still open.",
+    "cached_ab_evidence": "The exit_policy_ab.py command line reads the shared OHLCV cache without the execution specification, so its numbers would use different data and costs. This study runs no cached A/B command; every number here uses the frozen manifests and execution costs."
+  },
+  "inversion": {
+    "timeframes": [
+      "30m",
+      "1h"
+    ],
+    "window": "judge",
+    "exit": "control",
+    "base_direction": "long",
+    "mapping": {
+      "ranging_directional": "both",
+      "ranging_quiet": "both",
+      "ranging_volatile": "both",
+      "trending_down_choppy": "short",
+      "trending_down_clean": "short",
+      "trending_up_choppy": "long",
+      "trending_up_clean": "long"
+    },
+    "arms": {
+      "policy_plain": {
+        "invert_labels": []
+      },
+      "policy_invert": {
+        "invert_labels": [
+          "trending_down_choppy",
+          "trending_down_clean"
+        ]
+      }
+    },
+    "certification": "regime_directional_certified=True is passed to the Backtester in research mode; live and paper run the uncertified policy off.",
+    "records": "per opened position: the raw open signal sign at the signal bar, the directional label at the signal bar, the executed side",
+    "excluded": {
+      "rule": "strategies that need closed_bar_decisions are left out of the inversion arms",
+      "why": "the Go loader refuses closed_bar_decisions beside regime_directional_policy (the policy resolves before the check runs, so it would read the current regime)"
+    }
+  },
+  "regime_windows": {
+    "anchor": "30m",
+    "elapsed": "350 bars at 30m = 175 hours",
+    "timeframes": [
+      "5m",
+      "15m",
+      "1h",
+      "4h"
+    ],
+    "scaled_period": {
+      "5m": 2100,
+      "15m": 700,
+      "1h": 175,
+      "4h": 44
+    },
+    "window": "judge",
+    "exit": "control",
+    "arms": {
+      "window_bars": "selectors on composite_medium (period 350)",
+      "window_time": "selectors on composite_time (the scaled period)"
+    },
+    "rule": "Both arms carry both windows in regime.windows, so the label fetch depth, warm-up and scored dates are identical; only the three selectors differ. regime.timeframe stays unset. 30m is the anchor: its scaled window equals the control."
+  },
+  "statistics": {
+    "unit_of_count": "opened positions (all close records of one entry); partial-close legs are counted separately as close records",
+    "bootstrap": {
+      "resamples": 10000,
+      "ci": 0.95,
+      "seed": 1066,
+      "helper": "exit_policy_ab.paired_delta_summary and bootstrap_ci"
+    },
+    "run_delta": "for a full-run comparison, one paired delta per (strategy, coin) run: candidate minus control net return in percent of 1000 USD",
+    "floors": {
+      "min_runs": 4,
+      "min_positions_per_arm": 30
+    },
+    "selection": "on train, per (style, timeframe), the selectable arm with the highest mean run net return; control when no arm beats it",
+    "trial_rule": "a selected non-control arm is a supported finding when, on judge, the mean paired run delta is positive, its bootstrap 95% interval excludes 0, and its signed-rank p-value passes Holm at alpha 0.05 over every judged selected-arm comparison, with both floors met",
+    "timeframe_rule": "per timeframe, pooled over eligible styles and per style: under the decision exit (a supported arm, else control) the judge run net return bootstrap interval decides: keep when the lower bound is above 0, retire when the upper bound is below 0, insufficient-evidence otherwise or when a floor or coverage fails",
+    "holm_alpha": 0.05
+  },
+  "closed_bar_required": {
+    "strategies": [
+      "camarilla_pivot_reversal",
+      "dual_thrust",
+      "klinger_divergence",
+      "schaff_trend_cycle",
+      "stochastic_momentum_index"
+    ],
+    "source": "scheduler/closed_bar_decisions.go closedBarRequiredOpenStrategies and the dual_thrust closed-candle check: the Go loader refuses these open strategies on Hyperliquid perps without closed_bar_decisions true",
+    "rule": "these strategies carry closed_bar_decisions true in every arm; every other strategy keeps the deployed shape (no flag). The backtester decides on the closed bar in both cases (bar N signal fills at the bar N+1 open)."
+  }
+}
