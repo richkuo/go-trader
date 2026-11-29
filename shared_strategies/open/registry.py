@@ -130,6 +130,8 @@ from inventory_market_making import (
 
 VALID_PLATFORMS: Tuple[str, ...] = ("spot", "futures")
 
+VALID_STYLES: Tuple[str, ...] = ("mean_reversion", "trend", "other")
+
 STRATEGIES: Dict[str, Dict[str, Any]] = {}
 
 EDGE_STATUS_NO_EDGE = "no_edge"
@@ -439,6 +441,7 @@ def register(
     edge_ref: Optional[str] = None,
     *,
     short_entries: bool,
+    style: str,
     param_validator=None,
     production_refused: bool = False,
     quote=None,
@@ -448,6 +451,8 @@ def register(
     if name in STRATEGIES:
         raise ValueError(f"Strategy '{name}' is already registered")
     _validate_edge_metadata(name, edge_status, edge_source, edge_ref)
+    if not isinstance(style, str) or style not in VALID_STYLES:
+        raise ValueError(f"{name}: style must be one of {VALID_STYLES}, got {style!r}")
     if not isinstance(production_refused, bool):
         raise ValueError(f"{name}: production_refused must be True or False, got {production_refused!r}")
     if production_refused and edge_status != EDGE_STATUS_NO_EDGE:
@@ -512,6 +517,7 @@ def register(
             "edge_source": edge_source,
             "edge_ref": edge_ref,
             "short_entries": short_entries,
+            "style": style,
             "param_validator": param_validator,
             "production_refused": production_refused,
             "quote": dict(quote) if quote else None,
@@ -578,6 +584,7 @@ def build_registry(platform: str, *, include_hidden: bool = False) -> Dict[str, 
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def sma_crossover_strategy(df: pd.DataFrame, fast_period: int = 20, slow_period: int = 50) -> pd.DataFrame:
@@ -600,6 +607,7 @@ def sma_crossover_strategy(df: pd.DataFrame, fast_period: int = 20, slow_period:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def ema_crossover_strategy(df: pd.DataFrame, fast_period: int = 12, slow_period: int = 26) -> pd.DataFrame:
@@ -625,6 +633,7 @@ def ema_crossover_strategy(df: pd.DataFrame, fast_period: int = 12, slow_period:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def rsi_strategy(df: pd.DataFrame, period: int = 14, overbought: float = 70, oversold: float = 30) -> pd.DataFrame:
@@ -644,6 +653,7 @@ def rsi_strategy(df: pd.DataFrame, period: int = 14, overbought: float = 70, ove
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def bollinger_strategy(df: pd.DataFrame, period: int = 20, num_std: float = 2.0) -> pd.DataFrame:
@@ -673,6 +683,7 @@ def bollinger_strategy(df: pd.DataFrame, period: int = 20, num_std: float = 2.0)
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def macd_strategy(df: pd.DataFrame, fast_period: int = 12, slow_period: int = 26, signal_period: int = 9) -> pd.DataFrame:
@@ -701,6 +712,7 @@ def macd_strategy(df: pd.DataFrame, fast_period: int = 12, slow_period: int = 26
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def mean_reversion_strategy(df: pd.DataFrame, lookback: int = 30, entry_std: float = 1.5, exit_std: float = 0.5) -> pd.DataFrame:
@@ -728,6 +740,7 @@ def mean_reversion_strategy(df: pd.DataFrame, lookback: int = 30, entry_std: flo
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def momentum_strategy(df: pd.DataFrame, roc_period: int = 14, threshold: float = 5.0) -> pd.DataFrame:
@@ -747,6 +760,7 @@ def momentum_strategy(df: pd.DataFrame, roc_period: int = 14, threshold: float =
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def volume_weighted_strategy(df: pd.DataFrame, sma_period: int = 20, vol_multiplier: float = 1.5) -> pd.DataFrame:
@@ -774,6 +788,7 @@ def volume_weighted_strategy(df: pd.DataFrame, sma_period: int = 20, vol_multipl
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def triple_ema_strategy(df: pd.DataFrame, short_period: int = 8, mid_period: int = 21, long_period: int = 55) -> pd.DataFrame:
@@ -800,6 +815,7 @@ def triple_ema_strategy(df: pd.DataFrame, short_period: int = 8, mid_period: int
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/1282-m5-limbo-verdicts.md",
+    style="trend",
     short_entries=True,
 )
 def triple_ema_bidir_strategy(df: pd.DataFrame, short_period: int = 8, mid_period: int = 21, long_period: int = 55) -> pd.DataFrame:
@@ -826,6 +842,7 @@ def triple_ema_bidir_strategy(df: pd.DataFrame, short_period: int = 8, mid_perio
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/1282-m5-limbo-verdicts.md",
+    style="trend",
     short_entries=False,
 )
 def tema_cross_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: int = 13, long_period: int = 34) -> pd.DataFrame:
@@ -861,6 +878,7 @@ def tema_cross_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: int
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/1282-m5-limbo-verdicts.md",
+    style="trend",
     short_entries=True,
 )
 def tema_cross_bd_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: int = 13, long_period: int = 34) -> pd.DataFrame:
@@ -902,6 +920,7 @@ def tema_cross_bd_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: 
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def rsi_macd_combo_strategy(df: pd.DataFrame,
@@ -939,6 +958,7 @@ def rsi_macd_combo_strategy(df: pd.DataFrame,
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def stoch_rsi_strategy(df: pd.DataFrame,
@@ -968,6 +988,7 @@ def stoch_rsi_strategy(df: pd.DataFrame,
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def supertrend_strategy(df: pd.DataFrame, atr_period: int = 10, multiplier: float = 3.0) -> pd.DataFrame:
@@ -1029,6 +1050,7 @@ def supertrend_strategy(df: pd.DataFrame, atr_period: int = 10, multiplier: floa
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def ichimoku_cloud_strategy(df: pd.DataFrame, tenkan_period: int = 9, kijun_period: int = 26, senkou_b_period: int = 52) -> pd.DataFrame:
@@ -1072,6 +1094,7 @@ def ichimoku_cloud_strategy(df: pd.DataFrame, tenkan_period: int = 9, kijun_peri
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def pairs_spread_strategy(df: pd.DataFrame, lookback: int = 30, entry_z: float = 2.0, exit_z: float = 0.5) -> pd.DataFrame:
@@ -1102,6 +1125,7 @@ def pairs_spread_strategy(df: pd.DataFrame, lookback: int = 30, entry_z: float =
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def squeeze_momentum_strategy(df: pd.DataFrame,
@@ -1149,6 +1173,7 @@ def squeeze_momentum_strategy(df: pd.DataFrame,
         "lookback > 0",
         "atr_period > 0",
     ],
+    style="trend",
     short_entries=False,
 )
 def breakout_strategy(df: pd.DataFrame, lookback: int = 20, atr_period: int = 14, atr_multiplier: float = 1.5) -> pd.DataFrame:
@@ -1173,6 +1198,7 @@ def breakout_strategy(df: pd.DataFrame, lookback: int = 20, atr_period: int = 14
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def atr_breakout_strategy(df: pd.DataFrame, atr_period: int = 14, multiplier: float = 1.5) -> pd.DataFrame:
@@ -1199,6 +1225,7 @@ def atr_breakout_strategy(df: pd.DataFrame, atr_period: int = 14, multiplier: fl
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="docs/research/amd_ifvg_1023.md",
+    style="other",
     short_entries=False,
 )
 def amd_ifvg_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1213,6 +1240,7 @@ def amd_ifvg_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def heikin_ashi_ema_strategy(df: pd.DataFrame, ema_period: int = 21, confirmation: int = 2) -> pd.DataFrame:
@@ -1253,6 +1281,7 @@ def heikin_ashi_ema_strategy(df: pd.DataFrame, ema_period: int = 21, confirmatio
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="other",
     short_entries=False,
 )
 def order_blocks_strategy(df: pd.DataFrame,
@@ -1325,6 +1354,7 @@ def order_blocks_strategy(df: pd.DataFrame,
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def vwap_reversion_strategy(df: pd.DataFrame, entry_std: float = 1.5, exit_std: float = 0.2) -> pd.DataFrame:
@@ -1370,6 +1400,7 @@ def vwap_reversion_strategy(df: pd.DataFrame, entry_std: float = 1.5, exit_std: 
         "pivot_lookback > 0",
         "vol_period > 0",
     ],
+    style="other",
     short_entries=True,
 )
 def chart_pattern_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1381,6 +1412,7 @@ def chart_pattern_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     "Liquidity Sweeps (ICT) \u2014 fades stop-hunt wicks beyond swing highs/lows after price closes back inside range",
     {"swing_lookback": 20, "confirmation": 1},
     constraints=["swing_lookback > 0"],
+    style="mean_reversion",
     short_entries=True,
 )
 def liquidity_sweeps_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1394,6 +1426,7 @@ def liquidity_sweeps_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def parabolic_sar_strategy(df: pd.DataFrame, iaf: float = 0.02, af_step: float = 0.02, max_af: float = 0.2) -> pd.DataFrame:
@@ -1482,6 +1515,7 @@ def parabolic_sar_strategy(df: pd.DataFrame, iaf: float = 0.02, af_step: float =
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="docs/research/range_scalper_987.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def range_scalper_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1496,6 +1530,7 @@ def range_scalper_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="mean_reversion",
     short_entries=False,
 )
 def sweep_squeeze_combo_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1510,6 +1545,7 @@ def sweep_squeeze_combo_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=False,
 )
 def adx_trend_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1531,6 +1567,7 @@ def adx_trend_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/commodity_channel_trend_1656/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def commodity_channel_trend_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1557,6 +1594,7 @@ def _funding_window_bars(index: pd.Index) -> int:
     {"entry_threshold": 0.0001, "exit_threshold": 0.00005, "drift_threshold": 2.0,
      "current_funding_rate": 0.0, "avg_funding_rate_7d": 0.0},
     platforms=("futures",),
+    style="other",
     short_entries=False,
 )
 def delta_neutral_funding_strategy(df: pd.DataFrame,
@@ -1618,6 +1656,7 @@ def delta_neutral_funding_strategy(df: pd.DataFrame,
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/1282-m5-limbo-verdicts.md",
+    style="other",
     short_entries=True,
 )
 def funding_skew_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1635,6 +1674,7 @@ def funding_skew_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="docs/research/985-donchian-regime-gate-m1.md",
+    style="trend",
     short_entries=True,
 )
 def donchian_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1660,6 +1700,7 @@ def donchian_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "ema_mid < ema_long",
         "rsi_lower < rsi_upper",
     ],
+    style="trend",
     short_entries=True,
 )
 def bear_pullback_st_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1682,6 +1723,7 @@ def bear_pullback_st_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="docs/research/1031-session-breakout-short-m1.md",
+    style="trend",
     short_entries=True,
 )
 def session_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1704,6 +1746,7 @@ def session_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "ema_short < ema_mid",
         "ema_mid < ema_long",
     ],
+    style="trend",
     short_entries=True,
 )
 def vwap_rejection_st_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1725,6 +1768,7 @@ def vwap_rejection_st_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "pivot_strength > 0",
         "atr_period > 0",
     ],
+    style="trend",
     short_entries=True,
 )
 def anchored_vwap_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1745,6 +1789,7 @@ def anchored_vwap_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "pivot_strength > 0",
         "atr_period > 0",
     ],
+    style="mean_reversion",
     short_entries=True,
 )
 def anchored_vwap_channel_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1765,6 +1810,7 @@ def anchored_vwap_channel_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "pivot_strength > 0",
         "atr_period > 0",
     ],
+    style="mean_reversion",
     short_entries=True,
 )
 def anchored_vwap_reversion_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1794,6 +1840,7 @@ def anchored_vwap_reversion_strategy(df: pd.DataFrame, **params) -> pd.DataFrame
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="docs/research/1138-analog-retrieval-m1.md",
+    style="other",
     short_entries=False,
 )
 def analog_retrieval_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1816,6 +1863,7 @@ def analog_retrieval_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/chaikin_money_flow_1649/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def chaikin_money_flow_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1843,6 +1891,7 @@ def chaikin_money_flow_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataF
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/volume_spike_breakout_2008/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=vsb_param_validator,
 )
@@ -1873,6 +1922,7 @@ def volume_spike_breakout_strategy(df: pd.DataFrame, lookback=20, vol_period=20,
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/inversion_fvg_2012/REPORT.md",
+    style="other",
     short_entries=True,
     param_validator=invfvg_param_validator,
 )
@@ -1912,6 +1962,7 @@ def inversion_fvg_strategy(df: pd.DataFrame, min_fvg_atr=0.25, max_gap_age=48, r
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/open_interest_breakout_1637/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def open_interest_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1937,6 +1988,7 @@ def open_interest_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/connors_rsi_reversion_1645/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
 )
 def connors_rsi_reversion_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1957,6 +2009,7 @@ def connors_rsi_reversion_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/vortex_trend_1647/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def vortex_trend_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1975,6 +2028,7 @@ def vortex_trend_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/relative_vigor_index_1666/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def relative_vigor_index_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -1994,6 +2048,7 @@ def relative_vigor_index_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/awesome_oscillator_1660/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def awesome_oscillator_strategy(df: pd.DataFrame, fast_period: int = 5, slow_period: int = 34) -> pd.DataFrame:
@@ -2015,6 +2070,7 @@ def awesome_oscillator_strategy(df: pd.DataFrame, fast_period: int = 5, slow_per
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/chande_momentum_1661/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def chande_momentum_strategy(df: pd.DataFrame, period: int = 20, threshold: float = 25.0,
@@ -2044,6 +2100,7 @@ def chande_momentum_strategy(df: pd.DataFrame, period: int = 20, threshold: floa
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/dual_thrust_1642/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=validate_dual_thrust_param_dict,
 )
@@ -2070,6 +2127,7 @@ def dual_thrust_strategy(df: pd.DataFrame, lookback_sessions: int = 4, k_long: f
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/williams_r_reversal_1650/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=williams_r_param_validator,
 )
@@ -2102,6 +2160,7 @@ def williams_r_reversal_strategy(df: pd.DataFrame, lookback: int = 14, oversold:
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/on_balance_volume_divergence_1657/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
 )
 def on_balance_volume_divergence_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2123,6 +2182,7 @@ def on_balance_volume_divergence_strategy(df: pd.DataFrame, **params) -> pd.Data
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/money_flow_index_reversal_1658/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
 )
 def money_flow_index_reversal_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2155,6 +2215,7 @@ def money_flow_index_reversal_strategy(df: pd.DataFrame, **params) -> pd.DataFra
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/ultimate_oscillator_1664/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def ultimate_oscillator_strategy(df: pd.DataFrame, short_window: int = 7, mid_window: int = 14,
@@ -2196,6 +2257,7 @@ def ultimate_oscillator_strategy(df: pd.DataFrame, short_window: int = 7, mid_wi
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/schaff_trend_cycle_1651/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=stc_param_validator,
 )
@@ -2223,6 +2285,7 @@ def schaff_trend_cycle_strategy(df: pd.DataFrame, fast_period: int = 23, slow_pe
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/trix_momentum_1659/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=trix_param_validator,
 )
@@ -2255,6 +2318,7 @@ def trix_momentum_strategy(df: pd.DataFrame, period: int = 18, signal_period: in
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/stochastic_momentum_index_1663/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=smi_param_validator,
 )
@@ -2278,6 +2342,7 @@ def stochastic_momentum_index_strategy(df: pd.DataFrame, range_period: int = 10,
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/camarilla_pivot_reversal_1669/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=validate_camarilla_param_dict,
 )
@@ -2317,6 +2382,7 @@ def camarilla_pivot_reversal_strategy(df: pd.DataFrame, expected_interval_ms: in
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/mass_index_reversal_1670/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=mir_param_validator,
 )
@@ -2354,6 +2420,7 @@ def mass_index_reversal_strategy(df: pd.DataFrame, ema_period: int = 9, sum_peri
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/calendar_conditioned_entry_1653/REPORT.md",
+    style="other",
     short_entries=True,
     param_validator=calendar_param_validator,
 )
@@ -2390,6 +2457,7 @@ def calendar_conditioned_entry_strategy(df: pd.DataFrame, training_bars: int = 4
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/elder_force_pullback_1668/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=efp_param_validator,
 )
@@ -2419,6 +2487,7 @@ def elder_force_pullback_strategy(df: pd.DataFrame, force_period: int = 13, tren
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/true_strength_index_1667/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=tsi_param_validator,
 )
@@ -2469,6 +2538,7 @@ def true_strength_index_strategy(df: pd.DataFrame, slow_period: int = 25, fast_p
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/klinger_divergence_1662/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=klinger_param_validator,
 )
@@ -2496,6 +2566,7 @@ def klinger_divergence_strategy(df: pd.DataFrame, fast_period: int = 34, slow_pe
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/fisher_reversal_1646/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
 )
 def fisher_reversal_strategy(df: pd.DataFrame, lookback: int = 9, extreme: float = 1.5) -> pd.DataFrame:
@@ -2518,6 +2589,7 @@ def fisher_reversal_strategy(df: pd.DataFrame, lookback: int = 9, extreme: float
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/elder_ray_pullback_1648/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=validate_elder_ray_param_dict,
 )
@@ -2548,6 +2620,7 @@ def elder_ray_pullback_strategy(df: pd.DataFrame, ema_period: int = 13, slope_sp
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/adaptive_moving_average_1641/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=ama_param_validator,
 )
@@ -2573,6 +2646,7 @@ def adaptive_moving_average_strategy(df: pd.DataFrame, efficiency_period: int = 
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/ease_of_movement_1671/REPORT.md",
+    style="trend",
     short_entries=True,
 )
 def ease_of_movement_breakout_strategy(df: pd.DataFrame, eom_period: int = 14,
@@ -2594,6 +2668,7 @@ def ease_of_movement_breakout_strategy(df: pd.DataFrame, eom_period: int = 14,
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/aroon_trend_1643/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=validate_aroon_param_dict,
 )
@@ -2616,6 +2691,7 @@ def aroon_trend_strategy(df: pd.DataFrame, period: int = 25, strength: float = 7
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/regression_channel_reversion_1644/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=validate_rcr_param_dict,
 )
@@ -2643,6 +2719,7 @@ def regression_channel_reversion_strategy(df: pd.DataFrame, fit_window: int = 50
         "ema_fast < ema_mid",
         "ema_mid < ema_long",
     ],
+    style="trend",
     short_entries=True,
 )
 def momentum_pro_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2665,6 +2742,7 @@ def momentum_pro_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "rsi_period > 0",
         "rsi_oversold < rsi_overbought",
     ],
+    style="mean_reversion",
     short_entries=True,
 )
 def mean_reversion_pro_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2685,6 +2763,7 @@ def mean_reversion_pro_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "confirm_window > 0",
         "rsi_oversold < rsi_overbought",
     ],
+    style="mean_reversion",
     short_entries=True,
 )
 def rsi_bb_combo_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2700,6 +2779,7 @@ def rsi_bb_combo_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/1282-m5-limbo-verdicts.md",
+    style="mean_reversion",
     short_entries=True,
 )
 def consolidation_range_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2720,6 +2800,7 @@ def consolidation_range_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "period > 0",
         "atr_period > 0",
     ],
+    style="mean_reversion",
     short_entries=True,
 )
 def atr_band_revert_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2750,6 +2831,7 @@ def atr_band_revert_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/fee-audit-m5.md",
+    style="trend",
     short_entries=True,
 )
 def mtf_confluence_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2778,6 +2860,7 @@ def mtf_confluence_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="docs/research/vol_momentum_1021.md",
+    style="trend",
     short_entries=True,
 )
 def vol_momentum_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2812,6 +2895,7 @@ def vol_momentum_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="fee_audit_m5",
     edge_ref="docs/research/1282-m5-limbo-verdicts.md",
+    style="other",
     short_entries=True,
 )
 def regime_adaptive_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2848,6 +2932,7 @@ def regime_adaptive_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
         "breakout_lookback > 0",
         "mr_lookback > 0",
     ],
+    style="mean_reversion",
     short_entries=False,
 )
 def regime_adaptive_htf_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
@@ -2859,6 +2944,7 @@ def regime_adaptive_htf_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     "Hold — always returns signal=0; used internally by type=manual strategies for the close-evaluator loop (#569)",
     {},
     platforms=("spot", "futures"),
+    style="other",
     short_entries=False,
 )
 def hold_strategy(df: pd.DataFrame) -> pd.DataFrame:
@@ -2892,6 +2978,7 @@ def hold_strategy(df: pd.DataFrame) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/cumulative_volume_delta_divergence_1638/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=cvd_param_validator,
     production_refused=True,
@@ -2928,6 +3015,7 @@ def cumulative_volume_delta_divergence_strategy(df: pd.DataFrame, **params) -> p
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/macro_event_breakout_1654/REPORT.md",
+    style="trend",
     short_entries=True,
     param_validator=macro_param_validator,
     production_refused=True,
@@ -2965,6 +3053,7 @@ def macro_event_breakout_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/bitcoin_lead_lag_1640/REPORT.md",
+    style="other",
     short_entries=True,
     param_validator=lead_lag_param_validator,
     production_refused=True,
@@ -2990,6 +3079,7 @@ def bitcoin_lead_lag_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/volume_profile_reclaim_1665/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=vpr_param_validator,
     production_refused=True,
@@ -3032,6 +3122,7 @@ def volume_profile_reclaim_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/perpetual_premium_reversion_1639/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=premium_param_validator,
     production_refused=True,
@@ -3063,6 +3154,7 @@ def perpetual_premium_reversion_strategy(df: pd.DataFrame, **params) -> pd.DataF
     edge_status="no_edge",
     edge_source="study_fail",
     edge_ref="backtest/candidates/order_book_imbalance_1635/REPORT.md",
+    style="other",
     short_entries=True,
     param_validator=obi_param_validator,
     production_refused=True,
@@ -3108,6 +3200,7 @@ def order_book_imbalance_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/sweep_absorption_ifvg_2010/REPORT.md",
+    style="mean_reversion",
     short_entries=True,
     param_validator=sai_param_validator,
     production_refused=True,
@@ -3125,6 +3218,7 @@ def sweep_absorption_ifvg_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     edge_status="no_edge",
     edge_source="study_inconclusive",
     edge_ref="backtest/candidates/inventory_market_making_1636/REPORT.md",
+    style="other",
     short_entries=False,
     param_validator=inventory_market_making_param_validator,
     production_refused=True,

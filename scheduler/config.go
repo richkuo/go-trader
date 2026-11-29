@@ -346,6 +346,8 @@ type Config struct {
 	noEdgeMigration         *noEdgeMigrationReport
 	quoteLoad               *quoteLoadAdmission
 	regimeSideEvidence      *regimeSideEvidence
+	closeProfiles           []closeProfile
+	closeProfileMatches     []closeProfileMatch
 }
 
 func (c *Config) NoEdgeMigrationReport() *noEdgeMigrationReport {
@@ -370,9 +372,10 @@ type TuningConfig struct {
 }
 
 type UserDefaultsConfig struct {
-	Close     CloseDefaultsMap       `json:"close,omitempty"`
-	RegimeATR map[string]interface{} `json:"regime_atr,omitempty"`
-	Manual    *ManualDefaultsConfig  `json:"manual,omitempty"`
+	Close         CloseDefaultsMap       `json:"close,omitempty"`
+	CloseProfiles json.RawMessage        `json:"close_profiles,omitempty"`
+	RegimeATR     map[string]interface{} `json:"regime_atr,omitempty"`
+	Manual        *ManualDefaultsConfig  `json:"manual,omitempty"`
 }
 
 type CloseDefaultsMap map[string]map[string]interface{}
@@ -679,6 +682,7 @@ type StrategyConfig struct {
 	sharedWalletModeDeferred    bool                     `json:"-"`
 	leverageDefaulted           bool                     `json:"-"`
 	paperCircuitBreakerOff      bool                     `json:"-"`
+	closeProfile                *closeProfileResolution  `json:"-"`
 	MaxDrawdownPct              float64                  `json:"max_drawdown_pct"`
 	CircuitBreaker              *bool                    `json:"circuit_breaker,omitempty"`
 	CBDrawdownCooldownMinutes   *int                     `json:"cb_drawdown_cooldown_minutes,omitempty"`
@@ -1129,12 +1133,15 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 	}
 	unknownErrs := validateStrategyJSONKeys(data)
 	unknownErrs = append(unknownErrs, validateUserDefaultsJSONKeys(data)...)
+	closeProfiles, closeProfileErrs := parseCloseProfilesConfigData(data)
+	unknownErrs = append(unknownErrs, closeProfileErrs...)
 	unknownErrs = append(unknownErrs, validateEgressJSON(data)...)
 	unknownErrs = append(unknownErrs, validateMarketFeedWeightBudgetJSON(data)...)
 	unknownErrs = append(unknownErrs, validateDiscordJSONKeys(data)...)
 	if len(unknownErrs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(unknownErrs, "\n  "))
 	}
+	cfg.closeProfiles = closeProfiles
 	if errs := paperOnlyLiveStrategyErrors(&cfg); len(errs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
 	}
@@ -1252,6 +1259,10 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 	}
 
 	if errs := normalizeRobinhoodSpotCoins(&cfg); len(errs) > 0 {
+		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
+	}
+
+	if errs := applyCloseProfiles(&cfg, fetchFuturesOpenStyles); len(errs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
 	}
 
@@ -2640,6 +2651,7 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 
 	errs = append(errs, validateRegimeATRConfig(cfg)...)
 	errs = append(errs, validateTPTierLadders(cfg)...)
+	errs = append(errs, validateCloseProfilePairs(cfg)...)
 
 	if len(errs) > 0 {
 		return fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))

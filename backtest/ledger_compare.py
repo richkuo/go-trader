@@ -120,6 +120,7 @@ STOP_EVIDENCE_FIELDS = STOP_FIELD_KEYS + STOP_GEOMETRY_INPUT_KEYS
 STOP_BASES = ("raw_config", "loader_resolved")
 STOP_DEFAULT_KEYS = ("default_stop_loss_atr_mult", "user_close_defaults", "user_regime_atr_defaults",
                      "platform_max_drawdown_pct")
+STOP_DEFAULT_OPTIONAL_KEYS = ("user_close_profiles",)
 STOP_EVIDENCE_KEYS = ("raw_fields", "resolved_fields", "leverage_origin", "regime_atr_window")
 PROVENANCE_STATUSES = ("verified", "unverified")
 LEVERAGE_ORIGINS = ("config", "default")
@@ -582,14 +583,19 @@ def _validate_stop_segment(seg: dict, label: str) -> None:
     if seg.get("basis") not in STOP_BASES:
         raise LedgerInputError(f"{label}.basis must be one of {list(STOP_BASES)}")
     defaults = _require(seg, "stop_defaults", dict, label)
-    if set(defaults) != set(STOP_DEFAULT_KEYS):
-        raise LedgerInputError(f"{label}.stop_defaults must have exactly the keys {list(STOP_DEFAULT_KEYS)}")
-    for key in STOP_DEFAULT_KEYS:
+    if not set(STOP_DEFAULT_KEYS) <= set(defaults) <= set(STOP_DEFAULT_KEYS + STOP_DEFAULT_OPTIONAL_KEYS):
+        raise LedgerInputError(f"{label}.stop_defaults must have exactly the keys {list(STOP_DEFAULT_KEYS)}, "
+                               f"plus optionally {list(STOP_DEFAULT_OPTIONAL_KEYS)}")
+    for key in STOP_DEFAULT_KEYS + tuple(k for k in STOP_DEFAULT_OPTIONAL_KEYS if k in defaults):
         _validate_provenance(defaults[key], f"{label}.stop_defaults.{key}", True)
     for key in ("user_close_defaults", "user_regime_atr_defaults"):
         value = defaults[key]["value"]
         if value is not None and not isinstance(value, dict):
             raise LedgerInputError(f"{label}.stop_defaults.{key}.value must be an object or null")
+    if "user_close_profiles" in defaults:
+        value = defaults["user_close_profiles"]["value"]
+        if value is not None and not isinstance(value, list):
+            raise LedgerInputError(f"{label}.stop_defaults.user_close_profiles.value must be a list or null")
     evidence = _require(seg, "stop_evidence", dict, label)
     unknown = sorted(set(evidence) - set(STOP_EVIDENCE_KEYS))
     if unknown:
@@ -1077,6 +1083,10 @@ def _raw_config_document(seg: dict, with_defaults: bool) -> dict:
     ok, value = present("user_regime_atr_defaults")
     if ok:
         user["regime_atr"] = value
+    if "user_close_profiles" in defaults:
+        ok, value = present("user_close_profiles")
+        if ok:
+            user["close_profiles"] = value
     if user:
         cfg["user_defaults"] = user
     ok, value = present("platform_max_drawdown_pct")
@@ -1169,7 +1179,7 @@ def _loader_stop_contradictions(strategy: dict, evidence: dict, close_refs: list
 
 
 def _default_requirements(seg: dict, close_refs: list) -> list:
-    from run_backtest import _USER_CLOSE_DEFAULTS_SUPPORTED
+    from run_backtest import _USER_CLOSE_DEFAULTS_SUPPORTED, _close_profile_eligible_close
     strategy = seg.get("strategy") or {}
     needed = []
     scalar = any(strategy.get(k) is not None for k in STOP_SCALAR_FIELD_KEYS)
@@ -1184,6 +1194,8 @@ def _default_requirements(seg: dict, close_refs: list) -> list:
             break
     if any(_use_defaults_only(strategy.get(k)) for k in STOP_REGIME_FIELD_KEYS):
         needed.append("user_regime_atr_defaults")
+    if "user_close_profiles" in (seg.get("stop_defaults") or {}) and _close_profile_eligible_close(strategy):
+        needed.append("user_close_profiles")
     return needed
 
 
@@ -1247,7 +1259,7 @@ def resolve_historical_stops(seg: dict, input_version: int, comparison_mode: str
                 for key, why in _raw_stop_contradictions(strategy, evidence):
                     refusals.append(_stop_refusal("stop_evidence_contradictory", key, why, False))
             stops = resolve_raw_config_stops(_raw_config_document(seg, basis == "raw_config"),
-                                             strategy.get("id"), label)
+                                             strategy.get("id"), label, close_profile_coverage=False)
             kwargs, context, close_refs = stops["stop_kwargs"], stops["stop_context"], stops["close_refs"]
             lev_ev = dict(context.input_evidence.get("leverage") or {})
             if basis == "raw_config" and lev_ev.get("status") == "verified" and not _provenance_verified(

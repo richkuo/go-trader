@@ -84,6 +84,8 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		addChange("user_defaults: %s -> %s", formatUserDefaults(cfg.UserDefaults), formatUserDefaults(next.UserDefaults))
 		cfg.UserDefaults = cloneUserDefaults(next.UserDefaults)
 	}
+	cfg.closeProfiles = cloneCloseProfiles(next.closeProfiles)
+	cfg.closeProfileMatches = append([]closeProfileMatch(nil), next.closeProfileMatches...)
 
 	if cfg.Regime != nil && next.Regime != nil && !reflect.DeepEqual(cfg.Regime.DisplayWindows, next.Regime.DisplayWindows) {
 		addChange("regime.display_windows: %v -> %v", cfg.Regime.DisplayWindows, next.Regime.DisplayWindows)
@@ -205,6 +207,10 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 			addChange("strategy[%s].open_strategy: %s -> %s", sc.ID, formatStrategyRef(sc.OpenStrategy), formatStrategyRef(ns.OpenStrategy))
 			sc.OpenStrategy = ns.OpenStrategy
 		}
+		if closeProfileAppliedName(*sc) != closeProfileAppliedName(ns) {
+			addChange("strategy[%s].close_profile: %q -> %q", sc.ID, closeProfileAppliedName(*sc), closeProfileAppliedName(ns))
+		}
+		sc.closeProfile = ns.closeProfile.clone()
 		if !reflect.DeepEqual(sc.CloseStrategy, ns.CloseStrategy) {
 			addChange("strategy[%s].close_strategy: %s -> %s", sc.ID, formatStrategyRefList(sc.closeRefs()), formatStrategyRefList(ns.closeRefs()))
 			if ns.CloseStrategy != nil {
@@ -792,6 +798,7 @@ func validateHotReloadStateCompatible(cfg, next *Config, state *AppState) error 
 				errs = append(errs, fmt.Sprintf("strategy[%s] unified per-regime close block changed with open positions (flatten first or restart after close)",
 					sc.ID))
 			}
+			errs = append(errs, closeProfileReloadErrors(sc, ns, cfg.Regime, next.Regime, true)...)
 			if strategyUsesTrailingTPRatchetClose(sc) && !trailingRatchetRulesEqualForReload(sc, ns) {
 				errs = append(errs, fmt.Sprintf("strategy[%s] trailing_tp_ratchet tier table changed with open positions (flatten first or restart after close)",
 					sc.ID))
@@ -825,6 +832,7 @@ func strategyRestartShape(sc StrategyConfig) StrategyConfig {
 	sc.Leverage = 0
 	sc.leverageDefaulted = false
 	sc.paperCircuitBreakerOff = false
+	sc.closeProfile = nil
 	sc.SizingLeverage = 0
 	sc.MarginPerTradeUSD = nil
 	sc.RiskPerTradePct = nil
@@ -1135,9 +1143,10 @@ func cloneUserDefaults(ud *UserDefaultsConfig) *UserDefaultsConfig {
 		return nil
 	}
 	return &UserDefaultsConfig{
-		Close:     cloneCloseDefaultsMap(ud.Close),
-		RegimeATR: cloneInterfaceMap(ud.RegimeATR),
-		Manual:    cloneManualDefaults(ud.Manual),
+		Close:         cloneCloseDefaultsMap(ud.Close),
+		CloseProfiles: append(json.RawMessage(nil), ud.CloseProfiles...),
+		RegimeATR:     cloneInterfaceMap(ud.RegimeATR),
+		Manual:        cloneManualDefaults(ud.Manual),
 	}
 }
 
@@ -1148,6 +1157,14 @@ func formatUserDefaults(ud *UserDefaultsConfig) string {
 	parts := []string{}
 	if len(ud.Close) > 0 {
 		parts = append(parts, fmt.Sprintf("close=%d", len(ud.Close)))
+	}
+	if len(ud.CloseProfiles) > 0 {
+		var profiles []json.RawMessage
+		if err := json.Unmarshal(ud.CloseProfiles, &profiles); err == nil {
+			parts = append(parts, fmt.Sprintf("close_profiles=%d", len(profiles)))
+		} else {
+			parts = append(parts, "close_profiles=?")
+		}
 	}
 	if len(ud.RegimeATR) > 0 {
 		parts = append(parts, fmt.Sprintf("regime_atr=%d", len(ud.RegimeATR)))

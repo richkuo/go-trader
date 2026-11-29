@@ -289,6 +289,11 @@ func resolveTP(sc StrategyConfig, explicit map[string]bool) tpResolution {
 				res.TiersFrom = "default (canonical [1.5×@40%, 3×@80%, 5×@100%])"
 			}
 		}
+		if sc.closeProfile != nil {
+			if src, ok := sc.closeProfile.Fields[closeProfileFieldTPTiers]; ok && src.Source == closeProfileSourceProfile {
+				res.TiersFrom = fmt.Sprintf("user_defaults.close_profiles %q", src.Profile)
+			}
+		}
 		return res
 	}
 	return res
@@ -473,6 +478,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 			} else {
 				fmt.Fprintf(&b, "    tiers:             %s — %s\n", formatTiers(tp.Tiers), tp.TiersFrom)
 			}
+		}
+		for _, line := range formatCloseProfileInspectLines(sc) {
+			fmt.Fprintf(&b, "%s\n", line)
 		}
 	}
 
@@ -695,6 +703,9 @@ func buildStrategyInspectionJSON(sc StrategyConfig, explicit map[string]bool, cf
 			}
 		}
 		out["take_profit"] = tpMap
+		if cp := closeProfileInspectJSON(sc); cp != nil {
+			out["close_profile"] = cp
+		}
 	}
 	if sc.IntervalSeconds > 0 {
 		out["interval_seconds"] = sc.IntervalSeconds

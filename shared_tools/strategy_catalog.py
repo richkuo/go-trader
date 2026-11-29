@@ -150,6 +150,7 @@ def _open_entry(registry, name: str, entry: dict) -> dict:
         "constraints": list(entry.get("constraints") or ()),
         "variants": _variants(entry),
         "short_entries": bool(entry["short_entries"]),
+        "style": entry["style"],
         "edge_status": entry.get("edge_status"),
         "edge_source": entry.get("edge_source"),
         "edge_ref": entry.get("edge_ref"),

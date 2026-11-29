@@ -334,6 +334,26 @@ func runPythonReadOnly(script string, args []string) ([]byte, []byte, error) {
 	return runPython(shutdownReadOnlyCtx, script, args, nil)
 }
 
+func runPythonReadOnlyWithin(timeout time.Duration, script string, args []string, limits pythonOutputLimits) ([]byte, []byte, error) {
+	if err := venueReadOnlyLaunchRefusal(script, args); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(shutdownReadOnlyCtx, timeout)
+	defer cancel()
+	select {
+	case pythonSemaphore <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, &pythonScriptTimeoutError{d: timeout}
+	}
+	defer func() { <-pythonSemaphore }()
+	deadline, _ := ctx.Deadline()
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil, nil, &pythonScriptTimeoutError{d: timeout}
+	}
+	return spawnPythonProcessWithEnvLimited(ctx, script, args, nil, remaining, nil, limits)
+}
+
 func runPythonReadOnlyWithStdin(script string, args []string, stdinData []byte) ([]byte, []byte, error) {
 	if err := venueReadOnlyLaunchRefusal(script, args); err != nil {
 		return nil, nil, err

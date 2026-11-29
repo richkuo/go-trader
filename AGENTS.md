@@ -13,11 +13,11 @@ After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule 
 - Command files: `scripts/agent_guide.py`, `scripts/check_pre_pr.sh`
 
 ## Area rules
-- Claude Code loads each rule file below only for files matching its `paths:`.In a subagent,a worktree,after compaction,or before creating an area file,Read that rule file first.
+- Rule files load per `paths:`;in a subagent/worktree/after compaction/before creating an area file,Read it first.
 - `.claude/rules/backtest.md`:backtest harness,`shared_strategies/`,`shared_tools/`,registry
-- `.claude/rules/deploy.md`:update,layout and feed conversion scripts,units
+- `.claude/rules/deploy.md`:update,layout+feed conversion scripts,units
 - `.claude/rules/discord.md`:Discord commands,config
-- `.claude/rules/hedge.md`:hedge legs (every scheduler file that names a hedge)
+- `.claude/rules/hedge.md`:hedge legs(each scheduler file naming a hedge)
 - `.claude/rules/market-feed.md`:market feed,HL info reads,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:paper merge,inspect,channel routing
 - `.claude/rules/robinhood.md`:Robinhood session
@@ -41,7 +41,7 @@ After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule 
   - `portfolio_warning.go`:paused off Top Contributors ONLY if flat(`Quantity==0` regular+option).
   - Live `type: options` refused everywhere(`optionsLiveModeConfigError`)
   - HL perps `trailing_stop_pct:0` beside positive `stop_loss_pct`/`stop_loss_margin_pct`/`trailing_stop_atr_mult`=refused(loader+backtester `UNSUPPORTED_STOP_OWNER`),names each hidden field;beside `stop_loss_atr_mult` valid
-- `close_defaults.go`:system>user>strategy;explicit `tp_tiers` wins;`applyUserCloseDefaultRatchetRegimeTrails` in `loadConfig` BEFORE scalar ATR-stop default
+- `close_{defaults,profiles}.go`:system>user>1st-match profile>strategy;explicit `tp_tiers`/stop wins;profiles+`applyUserCloseDefaultRatchetRegimeTrails` BEFORE scalar ATR-stop default;profile exit changes=flat-only(reload+restart)
 - `PortfolioScope` from `isLiveArgs`=SOLE mode classifier;`RiskPartition{Scope,Source}`(`live`/`paper`/`paper:<id>`;`paper_source`=`paper_sources` id,never live)=SOLE risk+storage owner.New surface:`activePartitions`,`filterStatesByPartition`/`strategiesInPartition`,never roster.Paper nice ONLY `checkChildPriority`/`hlBatchGroupPriority`;CPU drop-in ONLY `paper_only`
 - State:SQLite-only,idempotent migrations.`AppState.PortfolioRisk`/`CorrelationSnapshot`=per-`RiskPartition` maps,read only via `partitionRisk(IfPresent)`/`partitionCorrelation`;`initial_capital` only via `SetInitialCapital`
 - Storage:identity map immutable;1 distinct file/partition;lock+save primary>paper>sources by id.
@@ -63,8 +63,7 @@ After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule 
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only.
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
-- `trailing_tp_ratchet*`:NO on-chain TP;HL perps+`manual`.
-- `trailing_tp_ratchet*`/`hedge.go`:Both reload-blocked while open;hedge backtester-rejected.
+- `trailing_tp_ratchet*`:NO on-chain TP;HL perps+`manual`;it and `hedge.go` reload-blocked while open;hedge backtester-rejected.
 - `hurst_gate.go`:DEFAULT-OFF,no shipped threshold;holds pos-increasing only,fail-closed FLAT-ONLY;`metrics["hurst"]` ONLY from composite classifier;stays in `run_backtest.py` `stop_keys`.
 - LLM entry analysis:advisory-only;`spawnPythonProcess` NEVER `runPython*`;sole `trade_diagnostics.llm_verdict` writer.
 - Trade marks(`trade_review*.go`,`trade_feedback_analysis*.go`):append-only,no config write;recheck under `configWriteMu`;paid call never retried.
@@ -94,7 +93,7 @@ After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule 
   - Positive watermark proven ONLY by `fill_proof_binding`(written in `CommitLimitFillAdoption` tx),never trade totals/version;unproven or ineligible-owner positive row=kept+marker,never deleted.Live persistence hold covers startup queue pass,unreadable queue,failed fill commit;saves clear only save failures
   - Unproven/ineligible-owner positive row holds its coin:new limit open refused pre-send under manual-action lock(`limitCoinOperatorHold`),eligible-owner resting orders on it cancel-queued;its operator text states no booked size
 - `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,never full close):live partial=`check_hyperliquid.py`,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle.`platforms/<name>/adapter.py`:1 `*ExchangeAdapter`,platform-qualified imports;options=`shared_tools/option_types.py`;HL `_sz_decimals()`=`name_to_asset`.
-- `shared_strategies/`:open SSoT `open/registry.py`;`open/{spot,futures}/strategies.py`=shims,never edit.Close:`close/registry.py` via `from close_registry_loader import ..`,never bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`.
+- `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`.
 
 ## Patterns
 - Git from repo root;`go -C scheduler build .`.New platform:SKILL.md Custom Platform Integration;per-strategy flag:Implementation Patterns;check scripts use public methods
