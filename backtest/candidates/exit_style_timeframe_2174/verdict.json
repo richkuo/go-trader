@@ -19,12 +19,12 @@
       {
         "id": "D1",
         "source": "PR 2177 review",
-        "text": "A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json, and of every trial row and timeframe result in verdict.json and REPORT.md sections 1, 2 and 10. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it."
+        "text": "A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json and of every trial row and timeframe result in verdict.json. REPORT.md includes these intervals for timeframe results and trials in sections 1, 2 and 10 and for inversion and regime-window comparisons in sections 8 and 9. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it."
       }
     ],
     "study": "exit_style_timeframe_2174"
   },
-  "amendments_sha256": "46b290b760dab1b7d2e00e68f9c5bef86adc8a6f2d0f566d5ab125c86e79f155",
+  "amendments_sha256": "6e4e6c1c06db125fec695b502c06de2d3377f48ad5afd5fcafb4f580f0c1d892",
   "lock_sha256": "87fa6b1d474d9238b46aab940679fc1d91c2f9b3ae322b12c661971b59b31af2",
   "selection": {
     "mean_reversion|15m": {

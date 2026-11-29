@@ -341,16 +341,16 @@ Replay fidelity (identity replay within 0.01 percentage points of the free-run p
 
 Matched policy arms on the backtester directional-policy path, judge window, control exit, base direction long, certification forced on in research mode (paper and live run this uncertified policy off). Mapping: ranging_directional both, ranging_quiet both, ranging_volatile both, trending_down_choppy short, trending_down_clean short, trending_up_choppy long, trending_up_clean long. `policy_plain` inverts nothing; `policy_invert` inverts the open signal in trending_down_choppy and trending_down_clean. The Go loader refuses `closed_bar_decisions` beside `regime_directional_policy` (the policy resolves before the check runs, so it would read the current regime), so `camarilla_pivot_reversal`, `dual_thrust`, `klinger_divergence`, `schaff_trend_cycle`, `stochastic_momentum_index` are left out.
 
-| style | timeframe | runs | plain positions (long/short) | invert positions (long/short) | plain mean run % | invert mean run % | delta % [95% CI] | signed-rank p | down-label shorts from a raw long signal (invert) | down-label shorts from a raw short signal (plain) | down-label longs (either) |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| mean reversion | 30m | 88 | 42793 (21066/21727) | 45538 (20898/24640) | -42.35 | -43.55 | -1.203 [-3.066, +0.529] | 0.1283 | 11836 | 9293 | 0 |
-| mean reversion | 1h | 88 | 21560 (10629/10931) | 22658 (10544/12114) | -28.89 | -34.68 | -5.784 [-8.066, -3.473] | <0.0001 | 5612 | 4545 | 0 |
-| trend | 30m | 156 | 86073 (42777/43296) | 82370 (42687/39683) | -48.61 | -47.87 | +0.744 [-0.744, +2.284] | 0.1630 | 17896 | 21447 | 0 |
-| trend | 1h | 156 | 42889 (21522/21367) | 41412 (21612/19800) | -19.36 | -14.19 | +5.175 [+2.293, +8.170] | 0.0004 | 8723 | 10261 | 0 |
-| other | 30m | 24 | 14494 (6997/7497) | 14078 (6973/7105) | -50.57 | -48.94 | +1.629 [-1.515, +4.634] | 0.2840 | 3141 | 3547 | 0 |
-| other | 1h | 24 | 7192 (3498/3694) | 6989 (3488/3501) | -22.21 | -27.64 | -5.426 [-14.696, +2.254] | 0.3243 | 1463 | 1666 | 0 |
-| all styles | 30m | 268 | 143360 (70840/72520) | 141986 (70558/71428) | -46.73 | -46.55 | +0.184 [-0.928, +1.279] | 0.5137 | 32873 | 34287 | 0 |
-| all styles | 1h | 268 | 71641 (35649/35992) | 71059 (35644/35415) | -22.75 | -22.12 | +0.627 [-1.457, +2.738] | 0.9332 | 15798 | 16472 | 0 |
+| style | timeframe | runs | plain positions (long/short) | invert positions (long/short) | plain mean run % | invert mean run % | delta % [run-level 95% CI] | coin-clustered 95% CI | positive coins | signed-rank p | down-label shorts from a raw long signal (invert) | down-label shorts from a raw short signal (plain) | down-label longs (either) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mean reversion | 30m | 88 | 42793 (21066/21727) | 45538 (20898/24640) | -42.35 | -43.55 | -1.203 [-3.066, +0.529] | [-1.761, -0.406] (4 coins) | 0 / 4 | 0.1283 | 11836 | 9293 | 0 |
+| mean reversion | 1h | 88 | 21560 (10629/10931) | 22658 (10544/12114) | -28.89 | -34.68 | -5.784 [-8.066, -3.473] | [-8.981, -2.586] (4 coins) | 0 / 4 | <0.0001 | 5612 | 4545 | 0 |
+| trend | 30m | 156 | 86073 (42777/43296) | 82370 (42687/39683) | -48.61 | -47.87 | +0.744 [-0.744, +2.284] | [-1.652, +3.418] (4 coins) | 2 / 4 | 0.1630 | 17896 | 21447 | 0 |
+| trend | 1h | 156 | 42889 (21522/21367) | 41412 (21612/19800) | -19.36 | -14.19 | +5.175 [+2.293, +8.170] | [+2.696, +7.501] (4 coins) | 4 / 4 | 0.0004 | 8723 | 10261 | 0 |
+| other | 30m | 24 | 14494 (6997/7497) | 14078 (6973/7105) | -50.57 | -48.94 | +1.629 [-1.515, +4.634] | [-2.612, +5.143] (4 coins) | 3 / 4 | 0.2840 | 3141 | 3547 | 0 |
+| other | 1h | 24 | 7192 (3498/3694) | 6989 (3488/3501) | -22.21 | -27.64 | -5.426 [-14.696, +2.254] | [-15.827, +3.765] (4 coins) | 1 / 4 | 0.3243 | 1463 | 1666 | 0 |
+| all styles | 30m | 268 | 143360 (70840/72520) | 141986 (70558/71428) | -46.73 | -46.55 | +0.184 [-0.928, +1.279] | [-1.152, +1.829] (4 coins) | 1 / 4 | 0.5137 | 32873 | 34287 | 0 |
+| all styles | 1h | 268 | 71641 (35649/35992) | 71059 (35644/35415) | -22.75 | -22.12 | +0.627 [-1.457, +2.738] | [-1.401, +2.655] (4 coins) | 2 / 4 | 0.9332 | 15798 | 16472 | 0 |
 
 Signal sign and executed side for all styles (label group at the signal bar | raw open signal | executed side: positions, mean net % per position):
 
@@ -365,24 +365,24 @@ Control: `composite_medium`, 350 bars at every timeframe. Time-scaled: `composit
 
 Decisions each selector controls in these arms: `regime_atr_window` picks the label that selects the ratchet tier group and the regime trail multiplier at entry (the trail is 2.5 ATR for every label, so only the tier group changes). `regime_gate_window` gates entries only through `allowed_regimes`, which no arm sets. `regime_directional_window` feeds only a directional policy, which these arms run off. So the comparison measures the effect of the label on the exit ladder.
 
-| style | timeframe | runs | 350-bar mean run % | time-scaled mean run % | delta % [95% CI] | signed-rank p | identical runs | 350-bar median bars | time-scaled median bars |
-|---|---|---|---|---|---|---|---|---|---|
-| mean reversion | 5m | 23 | -46.34 | -46.55 | -0.210 [-0.623, +0.217] | 0.3696 | 0 | 8.0 | 7.0 |
-| mean reversion | 15m | 72 | -17.45 | -16.99 | +0.453 [-0.071, +0.999] | 0.2367 | 1 | 10.0 | 9.0 |
-| mean reversion | 1h | 96 | -30.30 | -30.18 | +0.123 [-0.732, +0.964] | 0.7232 | 5 | 11.0 | 11.0 |
-| mean reversion | 4h | 96 | -12.23 | -9.14 | +3.092 [+1.275, +5.048] | 0.0101 | 11 | 11.0 | 12.0 |
-| trend | 5m | 41 | -51.86 | -53.46 | -1.599 [-2.092, -1.122] | <0.0001 | 0 | 8.0 | 7.0 |
-| trend | 15m | 123 | -15.55 | -15.81 | -0.254 [-0.735, +0.233] | 0.3929 | 0 | 9.0 | 9.0 |
-| trend | 1h | 168 | -26.32 | -26.43 | -0.105 [-1.093, +0.912] | 0.7210 | 0 | 10.0 | 10.0 |
-| trend | 4h | 168 | -13.11 | -13.07 | +0.038 [-1.171, +1.196] | 0.5047 | 1 | 11.0 | 11.0 |
-| other | 5m | 6 | -55.27 | -56.59 | -1.317 [-2.233, -0.248] | 0.1422 | 0 | 7.0 | 6.0 |
-| other | 15m | 18 | -19.18 | -19.27 | -0.091 [-1.187, +0.949] | 1.0000 | 0 | 9.0 | 8.0 |
-| other | 1h | 24 | -30.79 | -30.39 | +0.401 [-2.544, +3.983] | 0.8527 | 0 | 10.0 | 10.0 |
-| other | 4h | 24 | -6.25 | -4.91 | +1.344 [-1.085, +3.761] | 0.3803 | 4 | 11.0 | 12.0 |
-| all styles | 5m | 70 | -50.34 | -51.46 | -1.118 [-1.479, -0.763] | <0.0001 | 0 | 8.0 | 7.0 |
-| all styles | 15m | 213 | -16.50 | -16.50 | -0.001 [-0.351, +0.348] | 0.9737 | 1 | 9.0 | 9.0 |
-| all styles | 1h | 288 | -28.02 | -28.01 | +0.013 [-0.678, +0.733] | 0.8228 | 5 | 10.0 | 11.0 |
-| all styles | 4h | 288 | -12.25 | -11.08 | +1.165 [+0.208, +2.138] | 0.0221 | 16 | 11.0 | 11.0 |
+| style | timeframe | runs | 350-bar mean run % | time-scaled mean run % | delta % [run-level 95% CI] | coin-clustered 95% CI | positive coins | signed-rank p | identical runs | 350-bar median bars | time-scaled median bars |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| mean reversion | 5m | 23 | -46.34 | -46.55 | -0.210 [-0.623, +0.217] | not formed (1 coin) | 0 / 1 | 0.3696 | 0 | 8.0 | 7.0 |
+| mean reversion | 15m | 72 | -17.45 | -16.99 | +0.453 [-0.071, +0.999] | [-0.692, +2.201] (3 coins) | 1 / 3 | 0.2367 | 1 | 10.0 | 9.0 |
+| mean reversion | 1h | 96 | -30.30 | -30.18 | +0.123 [-0.732, +0.964] | [-0.746, +0.713] (4 coins) | 3 / 4 | 0.7232 | 5 | 11.0 | 11.0 |
+| mean reversion | 4h | 96 | -12.23 | -9.14 | +3.092 [+1.275, +5.048] | [+0.726, +5.458] (4 coins) | 3 / 4 | 0.0101 | 11 | 11.0 | 12.0 |
+| trend | 5m | 41 | -51.86 | -53.46 | -1.599 [-2.092, -1.122] | not formed (1 coin) | 0 / 1 | <0.0001 | 0 | 8.0 | 7.0 |
+| trend | 15m | 123 | -15.55 | -15.81 | -0.254 [-0.735, +0.233] | [-1.829, +1.446] (3 coins) | 1 / 3 | 0.3929 | 0 | 9.0 | 9.0 |
+| trend | 1h | 168 | -26.32 | -26.43 | -0.105 [-1.093, +0.912] | [-3.280, +2.021] (4 coins) | 3 / 4 | 0.7210 | 0 | 10.0 | 10.0 |
+| trend | 4h | 168 | -13.11 | -13.07 | +0.038 [-1.171, +1.196] | [-2.608, +2.366] (4 coins) | 2 / 4 | 0.5047 | 1 | 11.0 | 11.0 |
+| other | 5m | 6 | -55.27 | -56.59 | -1.317 [-2.233, -0.248] | not formed (1 coin) | 0 / 1 | 0.1422 | 0 | 7.0 | 6.0 |
+| other | 15m | 18 | -19.18 | -19.27 | -0.091 [-1.187, +0.949] | [-1.085, +1.232] (3 coins) | 1 / 3 | 1.0000 | 0 | 9.0 | 8.0 |
+| other | 1h | 24 | -30.79 | -30.39 | +0.401 [-2.544, +3.983] | [-0.073, +0.942] (4 coins) | 3 / 4 | 0.8527 | 0 | 10.0 | 10.0 |
+| other | 4h | 24 | -6.25 | -4.91 | +1.344 [-1.085, +3.761] | [-0.201, +2.889] (4 coins) | 2 / 4 | 0.3803 | 4 | 11.0 | 12.0 |
+| all styles | 5m | 70 | -50.34 | -51.46 | -1.118 [-1.479, -0.763] | not formed (1 coin) | 0 / 1 | <0.0001 | 0 | 8.0 | 7.0 |
+| all styles | 15m | 213 | -16.50 | -16.50 | -0.001 [-0.351, +0.348] | [-1.143, +0.705] (3 coins) | 2 / 3 | 0.9737 | 1 | 9.0 | 9.0 |
+| all styles | 1h | 288 | -28.02 | -28.01 | +0.013 [-0.678, +0.733] | [-1.836, +1.394] (4 coins) | 3 / 4 | 0.8228 | 5 | 10.0 | 11.0 |
+| all styles | 4h | 288 | -12.25 | -11.08 | +1.165 [+0.208, +2.138] | [-0.757, +2.955] (4 coins) | 3 / 4 | 0.0221 | 16 | 11.0 | 11.0 |
 
 Label disagreement between the two windows on the scored bars (one strategy frame per coin and timeframe):
 
@@ -433,7 +433,7 @@ Rerun check: 26 of 26 sampled units rescored from an empty work directory give i
 
 - Proxy candles: Binance US spot USDT bars stand in for Hyperliquid perps prices; funding is the frozen Hyperliquid series. Thin Binance US books leave many flat zero-volume 5m and 15m bars, so most 5m cells and the BNB and HYPE 15m cells fail the pre-registered 5% rule, and HYPE has too little history for the 30m, 1h and 4h warm-up. 5m has no train cell, so its selection is control by rule.
 - Amendment A1, made after scoring (PR 2177 review): The locked timeframe rule names coverage as a separate failure, but the first aggregation checked only the sample floors. The protocol gives no per-timeframe coverage test, so this amendment states one. A timeframe fails coverage when fewer than 2 coins have an included judge dataset-window (no cross-coin replication), or when no train dataset-window is included (the train selection cannot run). A timeframe that fails coverage is insufficient-evidence for the pooled population and for every style. 5m only: one included judge coin (BTC) and no included train window, so 5m changes from retire to insufficient-evidence. 15m, 30m, 1h and 4h pass the test and keep their results.
-- Descriptive addition D1 (PR 2177 review): A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json, and of every trial row and timeframe result in verdict.json and REPORT.md sections 1, 2 and 10. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it.
+- Descriptive addition D1 (PR 2177 review): A coin-clustered bootstrap interval is reported next to the run-level interval of every full-run comparison in results.json and of every trial row and timeframe result in verdict.json. REPORT.md includes these intervals for timeframe results and trials in sections 1, 2 and 10 and for inversion and regime-window comparisons in sections 8 and 9. Runs on one coin and window share one price path and one label stream, so they are not independent. Coins are resampled with replacement and the mean is taken over every run of each drawn coin. It is descriptive only: the locked run-level statistic still decides every result. With fewer than 2 coins the interval is not formed. With 3 or 4 coins it is coarse: 3 coins give at most 10 distinct resamples and 4 coins at most 35, so the count of coins with a positive mean is shown beside it.
 - Base costs only (Hyperliquid base-tier fees, the L2 snapshot half spread, 5 bps slippage).
 - Direction long for every exit and window arm, as deployed; short-only entries are out of scope.
 - Runs pool many no_edge research strategies; a timeframe result describes this population under one exit, not a single strategy.

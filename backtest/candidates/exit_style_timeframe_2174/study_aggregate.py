@@ -441,7 +441,7 @@ def inversion_tables(proto: dict, units: dict, exclusions: list) -> dict:
     for style in list(STYLES) + ["all"]:
         for tf in proto["inversion"]["timeframes"]:
             pr = paired(runs, style, tf, "judge", "policy_invert", "policy_plain")
-            deltas = [c["return_pct"] - a["return_pct"] for _k, a, c in pr]
+            coin_deltas = [(k[1], c["return_pct"] - a["return_pct"]) for k, a, c in pr]
             matrix = {}
             for arm, idx in (("policy_plain", 1), ("policy_invert", 2)):
                 m = {}
@@ -469,7 +469,8 @@ def inversion_tables(proto: dict, units: dict, exclusions: list) -> dict:
                                      if k.startswith("down|-1|"))
             out[f"{style}|{tf}"] = {
                 "runs": len(pr), "plain": plain, "invert": inv,
-                "run_return_delta_pct": ab().paired_delta_summary(deltas, **b),
+                "run_return_delta_pct": ab().paired_delta_summary([delta for _coin, delta in coin_deltas], **b),
+                "run_return_delta_coin_clustered": coin_cluster_ci(coin_deltas, b),
                 "side_matrix": matrix,
                 "policy_checks": {
                     "invert_arm_down_shorts_from_raw_long_signal": down_short_inverted,
@@ -491,11 +492,12 @@ def windows_tables(proto: dict, units: dict, exits_units: dict, exclusions: list
         for tf in proto["regime_windows"]["timeframes"]:
             a, c = f"window_bars_{tf}", f"window_time_{tf}"
             pr = paired(runs, style, tf, "judge", c, a)
-            deltas = [y["return_pct"] - x["return_pct"] for _k, x, y in pr]
+            coin_deltas = [(k[1], y["return_pct"] - x["return_pct"]) for k, x, y in pr]
             out["tables"][f"{style}|{tf}"] = {
                 "runs": len(pr), "window_bars": pool([x for _k, x, _y in pr]),
                 "window_time": pool([y for _k, _x, y in pr]),
-                "run_return_delta_pct": ab().paired_delta_summary(deltas, **b),
+                "run_return_delta_pct": ab().paired_delta_summary([delta for _coin, delta in coin_deltas], **b),
+                "run_return_delta_coin_clustered": coin_cluster_ci(coin_deltas, b),
                 "identical_runs": sum(1 for _k, x, y in pr if x["trades_digest"] == y["trades_digest"]),
             }
     for _uid, rec in sorted(units.items()):

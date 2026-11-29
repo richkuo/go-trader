@@ -348,19 +348,21 @@ def render_cmd() -> None:
         "before the check runs, so it would read the current regime), so "
       + ", ".join(f"`{n}`" for n in proto["closed_bar_required"]["strategies"]) + " are left out.")
     w("")
-    w("| style | timeframe | runs | plain positions (long/short) | invert positions (long/short) | plain mean run % | invert mean run % | delta % [95% CI] | signed-rank p | down-label shorts from a raw long signal (invert) | down-label shorts from a raw short signal (plain) | down-label longs (either) |")
-    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    w("| style | timeframe | runs | plain positions (long/short) | invert positions (long/short) | plain mean run % | invert mean run % | delta % [run-level 95% CI] | coin-clustered 95% CI | positive coins | signed-rank p | down-label shorts from a raw long signal (invert) | down-label shorts from a raw short signal (plain) | down-label longs (either) |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for style in list(STYLES) + ["all"]:
         for tf in inv["timeframes"]:
             t = res["inversion"].get(f"{style}|{tf}")
             if not t or not t["runs"]:
                 continue
             d = t["run_return_delta_pct"]
+            cc = t["run_return_delta_coin_clustered"]
             pc = t["policy_checks"]
             w(f"| {STYLE_NAME[style]} | {tf} | {t['runs']} | {t['plain']['positions']} ({t['plain']['long_positions']}/"
               f"{t['plain']['short_positions']}) | {t['invert']['positions']} ({t['invert']['long_positions']}/"
               f"{t['invert']['short_positions']}) | {f(t['plain']['mean_run_return_pct'], 2, True)} | "
               f"{f(t['invert']['mean_run_return_pct'], 2, True)} | {f(d['mean'], 3, True)} {ci(d['bootstrap'])} | "
+              f"{cci(cc)} | {cc['positive_coins']} / {cc['clusters']} | "
               f"{pv(d['signed_rank']['p_value'])} | {pc['invert_arm_down_shorts_from_raw_long_signal']} | "
               f"{pc['plain_arm_down_shorts_from_raw_short_signal']} | {pc['long_entries_in_down_labels_either_arm']} |")
     w("")
@@ -391,16 +393,18 @@ def render_cmd() -> None:
       "`regime_directional_window` feeds only a directional policy, which these arms run off. So the comparison "
       "measures the effect of the label on the exit ladder.")
     w("")
-    w("| style | timeframe | runs | 350-bar mean run % | time-scaled mean run % | delta % [95% CI] | signed-rank p | identical runs | 350-bar median bars | time-scaled median bars |")
-    w("|---|---|---|---|---|---|---|---|---|---|")
+    w("| style | timeframe | runs | 350-bar mean run % | time-scaled mean run % | delta % [run-level 95% CI] | coin-clustered 95% CI | positive coins | signed-rank p | identical runs | 350-bar median bars | time-scaled median bars |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for style in list(STYLES) + ["all"]:
         for tf in rw["timeframes"]:
             t = res["windows"]["tables"].get(f"{style}|{tf}")
             if not t or not t["runs"]:
                 continue
             d = t["run_return_delta_pct"]
+            cc = t["run_return_delta_coin_clustered"]
             w(f"| {STYLE_NAME[style]} | {tf} | {t['runs']} | {f(t['window_bars']['mean_run_return_pct'], 2, True)} | "
               f"{f(t['window_time']['mean_run_return_pct'], 2, True)} | {f(d['mean'], 3, True)} {ci(d['bootstrap'])} | "
+              f"{cci(cc)} | {cc['positive_coins']} / {cc['clusters']} | "
               f"{pv(d['signed_rank']['p_value'])} | {t['identical_runs']} | {f(t['window_bars']['median_bars_held'], 1)} | "
               f"{f(t['window_time']['median_bars_held'], 1)} |")
     w("")
