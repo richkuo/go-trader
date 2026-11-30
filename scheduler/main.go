@@ -402,7 +402,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Failed to load state: %v\n", err)
 		os.Exit(1)
 	}
+	startupCash := []settingsStartupCashStage{{cash: snapshotStrategyCash(state)}}
 	ValidateState(state, cfg.Strategies)
+	startupCash = append(startupCash, settingsStartupCashStage{reason: "startup_cash_clamp", cash: snapshotStrategyCash(state)})
 	persistedStrategyIDs := make(map[string]bool, len(state.Strategies))
 	for id := range state.Strategies {
 		persistedStrategyIDs[id] = true
@@ -414,6 +416,7 @@ func main() {
 	if !readOnlyReport {
 		initialCapitalChangeInfos, initialCapitalChangeErrors = ReconcileConfigInitialCapital(cfg, state, store)
 	}
+	startupCash = append(startupCash, settingsStartupCashStage{reason: "startup_initial_capital_reconcile", cash: snapshotStrategyCash(state)})
 
 	sharedWalletTransitionBlockers := sharedWalletPoolTransitionBlockers(cfg.Strategies, state)
 	var sharedWalletTransitionWarnings []string
@@ -471,6 +474,8 @@ func main() {
 			}
 		}
 	}
+
+	startupCash = append(startupCash, settingsStartupCashStage{reason: "startup_shared_wallet_reset_or_reseed", cash: snapshotStrategyCash(state)})
 
 	configIDs := make(map[string]bool)
 	for _, sc := range cfg.Strategies {
@@ -614,12 +619,22 @@ func main() {
 	}
 	defer logMgr.Close()
 
+	var settingsJournalRun *settingsJournal
+	if !readOnlyReport {
+		settingsJournalRun = startSettingsJournal(store, newSettingsJournalRunID())
+		settingsJournalRun.adoptStartup(cfg, persistedStrategyIDs)
+		startupCash = append(startupCash, settingsStartupCashStage{reason: "startup_other_adjustment", cash: snapshotStrategyCash(state)})
+		recordStartupCashEvents(settingsJournalRun, cfg, startupCash)
+		defer settingsJournalRun.close()
+	}
+
 	var mu sync.RWMutex
 
 	initShutdownContexts()
 
 	statusPort := resolveStatusPort(*statusPortFlag, cfg.StatusPort)
 	server := NewStatusServer(state, &mu, cfg.StatusToken, cfg.Strategies, store)
+	server.settingsJournal = settingsJournalRun
 	server.UpdatePaperSources(cfg.PaperSources)
 	server.SetConfigContext(*configPath, cfg)
 	tuningManager, tuningErr := newTuningRunManager(*configPath, nil, cfg.tuningMaxRetainedRuns())
@@ -962,11 +977,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload failed; keeping previous config: %v\n", err)
 			return
 		}
+		settingsJournalRun.beginAdoption()
 		mu.Lock()
+		reloadCashBefore := snapshotStrategyCash(state)
 		prevStrategies := append([]StrategyConfig(nil), cfg.Strategies...)
 		changes, err := applyHotReloadConfig(cfg, nextCfg, state, notifier, server)
+		reloadCashAfter := snapshotStrategyCash(state)
 		if err != nil {
 			mu.Unlock()
+			settingsJournalRun.finishAdoption(cfg, false)
+			recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "reload_rejected_partial_apply")
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", err)
 			return
 		}
@@ -974,6 +994,8 @@ func main() {
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		mu.Unlock()
+		settingsJournalRun.finishAdoption(cfg, true)
+		recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "fixed_capital_reload")
 		globalEntryStyles.begin(nextCfg.openCatalog)
 		for _, line := range paperFundingSyncLines {
 			fmt.Println("[reload] " + line)
@@ -1130,6 +1152,7 @@ func main() {
 		runPaperManualPositionWarnings(cfg, state, store, &mu, notifier, paperManualWarnings, ownership != nil)
 
 		resolveCapitalPct(cfg.Strategies)
+		settingsJournalRun.captureRuntime(cfg, "runtime_capital_resolution")
 
 		mu.RLock()
 		intervals := effectiveStrategyIntervals(cfg.Strategies, state.Strategies, cfg.IntervalSeconds, drawdownWarnThresholdPct)
@@ -3091,7 +3114,8 @@ func main() {
 			duePending = collectDueLeaderboardSummaries(cfg, state, prices, ComputeSharpeByStrategy(closedByStrategy, cfg, state), lifetimeStats, walletBalances, sharedWallets)
 		}
 
-		saveOutcomes := store.SaveAll(state)
+		journalPlan := settingsJournalRun.prepareCycle(cfg, dueStrategies, state, int64(cycle))
+		saveOutcomes := store.SaveAllCycle(state, journalPlan.probe)
 		savedAll := true
 		for _, out := range sortedPartitionErrors(saveOutcomes) {
 			if out.err == nil {
@@ -3117,6 +3141,8 @@ func main() {
 			}
 		}
 		mu.Unlock()
+		journalPlan.finish(saveOutcomes)
+		settingsJournalRun.captureRuntime(cfg, "runtime_change")
 
 		for _, p := range duePending {
 			if err := notifier.SendMessage(p.channel, p.msg); err != nil {

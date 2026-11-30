@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+type settingsJournalInspectOwner struct {
+	OwnerKey    string `json:"owner_key"`
+	Partition   string `json:"partition"`
+	StorageID   string `json:"storage_strategy_id"`
+	ProcessID   string `json:"process_strategy_id,omitempty"`
+	Incarnation int64  `json:"incarnation"`
+	Retired     bool   `json:"retired"`
+	Revisions   int64  `json:"revisions"`
+	Boundaries  int64  `json:"boundaries"`
+	Gaps        int64  `json:"gaps"`
+	CashEvents  int64  `json:"cash_events"`
+}
+
+type settingsJournalInspection struct {
+	Present   bool                          `json:"present"`
+	Complete  bool                          `json:"complete"`
+	Error     string                        `json:"error,omitempty"`
+	FileID    string                        `json:"file_id,omitempty"`
+	RowTotals map[string]int64              `json:"row_totals,omitempty"`
+	Owners    []settingsJournalInspectOwner `json:"owners,omitempty"`
+}
+
+func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspection {
+	out := settingsJournalInspection{}
+	if err := settingsJournalFault("inspect", db.storageRoleOf()); err != nil {
+		out.Error = "unavailable: " + err.Error()
+		return out
+	}
+	present, err := tableExists(db, "settings_journal_meta")
+	if err != nil {
+		out.Error = "unavailable: " + err.Error()
+		return out
+	}
+	if !present {
+		return out
+	}
+	out.Present = true
+	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout*5)
+	defer cancel()
+	if err := validateSettingsJournalSchemaTx(ctx, db.db); err != nil {
+		out.Error = "incomplete: " + err.Error()
+		return out
+	}
+	out.Complete = true
+	if err := db.db.QueryRowContext(ctx, `SELECT value FROM settings_journal_meta WHERE key = 'file_id'`).Scan(&out.FileID); err != nil {
+		out.Error = "unavailable: file identity: " + err.Error()
+		return out
+	}
+	out.RowTotals = make(map[string]int64)
+	for _, t := range settingsJournalTables {
+		var n int64
+		if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+t.name).Scan(&n); err != nil {
+			out.Error = "unavailable: count " + t.name + ": " + err.Error()
+			return out
+		}
+		out.RowTotals[t.name] = n
+	}
+	rows, err := db.db.QueryContext(ctx, `SELECT o.owner_key, o.partition, o.storage_strategy_id, o.incarnation,
+		EXISTS (SELECT 1 FROM settings_journal_owner_events e WHERE e.owner_key = o.owner_key AND e.event = 'retired'),
+		(SELECT COUNT(*) FROM settings_journal_revisions r WHERE r.owner_key = o.owner_key),
+		(SELECT COUNT(*) FROM settings_journal_boundaries b WHERE b.owner_key = o.owner_key),
+		(SELECT COUNT(*) FROM settings_journal_gaps g WHERE g.owner_key = o.owner_key),
+		(SELECT COUNT(*) FROM settings_journal_cash_events c WHERE c.owner_key = o.owner_key)
+		FROM settings_journal_owners o ORDER BY o.storage_strategy_id, o.incarnation LIMIT ?`, settingsJournalMaxReadRows*20)
+	if err != nil {
+		out.Error = "unavailable: owners: " + err.Error()
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o settingsJournalInspectOwner
+		var retired int
+		if err := rows.Scan(&o.OwnerKey, &o.Partition, &o.StorageID, &o.Incarnation, &retired, &o.Revisions, &o.Boundaries, &o.Gaps, &o.CashEvents); err != nil {
+			out.Error = "unavailable: owners: " + err.Error()
+			return out
+		}
+		o.Retired = retired != 0
+		if fi != nil {
+			o.ProcessID = fi.storeToProc[o.StorageID]
+		}
+		out.Owners = append(out.Owners, o)
+	}
+	if err := rows.Err(); err != nil {
+		out.Error = "unavailable: owners: " + err.Error()
+	}
+	return out
+}
+
+func addSettingsJournalInspection(si *storageInspection, cfg *Config, open func(string) (*StateDB, error)) {
+	if si == nil || cfg == nil {
+		return
+	}
+	layout, err := resolveStorageLayout(cfg)
+	if err != nil {
+		return
+	}
+	ident, err := buildStorageIdentityMap(cfg, layout)
+	if err != nil {
+		return
+	}
+	for i := range si.Files {
+		fi := &si.Files[i]
+		if !fi.Present {
+			continue
+		}
+		db, err := open(fi.Canonical)
+		if err != nil {
+			fi.SettingsJournal = &settingsJournalInspection{Error: "unavailable: " + err.Error()}
+			continue
+		}
+		res := inspectSettingsJournal(db, ident.fileIdentity(fi.Role))
+		db.Close()
+		fi.SettingsJournal = &res
+	}
+}
+
+func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
+	if sj == nil {
+		return nil
+	}
+	if sj.Error != "" {
+		return []string{fmt.Sprintf("  settings journal: %s (ownership verdict unaffected)", sj.Error)}
+	}
+	if !sj.Present {
+		return []string{"  settings journal: absent (valid on a file the daemon has not opened since the journal shipped)"}
+	}
+	totals := make([]string, 0, len(settingsJournalTables))
+	for _, t := range settingsJournalTables {
+		totals = append(totals, fmt.Sprintf("%s=%d", strings.TrimPrefix(t.name, "settings_journal_"), sj.RowTotals[t.name]))
+	}
+	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s", sj.FileID, strings.Join(totals, " "))}
+	for _, o := range sj.Owners {
+		state := "active"
+		if o.Retired {
+			state = "retired"
+		}
+		proc := o.ProcessID
+		if proc == "" {
+			proc = "(not in roster)"
+		}
+		lines = append(lines, fmt.Sprintf("    %s#%d [%s] -> %s %s: revisions=%d boundaries=%d gaps=%d cash_events=%d", o.StorageID, o.Incarnation, o.Partition, proc, state, o.Revisions, o.Boundaries, o.Gaps, o.CashEvents))
+	}
+	return lines
+}

@@ -682,6 +682,7 @@ type StrategyConfig struct {
 	sharedWalletPoolBudget      bool                     `json:"-"`
 	sharedWalletModeDeferred    bool                     `json:"-"`
 	leverageDefaulted           bool                     `json:"-"`
+	stopLossATRMultDefaulted    bool                     `json:"-"`
 	paperCircuitBreakerOff      bool                     `json:"-"`
 	closeProfile                *closeProfileResolution  `json:"-"`
 	MaxDrawdownPct              float64                  `json:"max_drawdown_pct"`
@@ -1287,6 +1288,7 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 			if sc.StopLossPct == nil && sc.StopLossMarginPct == nil && sc.TrailingStopPct == nil && sc.TrailingStopATRMult == nil && sc.StopLossATRMult == nil && !sc.StopLossATRMultRegime.IsConfigured() && !sc.TrailingStopATRMultRegime.IsConfigured() && !strategyUsesUnifiedRegimeClose(*sc) {
 				defaultMult := defaultStopLossATRMult
 				sc.StopLossATRMult = &defaultMult
+				sc.stopLossATRMultDefaulted = true
 				fmt.Printf("[INFO] %s: applied default stop_loss_atr_mult=%g (no stop fields set; set stop_loss_atr_mult=0 or default_stop_loss_atr_mult=0 to opt out)\n", sc.ID, defaultStopLossATRMult)
 			}
 		}
