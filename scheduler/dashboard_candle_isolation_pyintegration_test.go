@@ -359,13 +359,7 @@ func TestDashboardCandleIsolationProcesses(t *testing.T) {
 				t.Fatalf("/status has no dashboard_candles block")
 			}
 			p.waitFor("[candle-archive] admitted generation", 120*time.Second)
-			deadline := time.Now().Add(240 * time.Second)
-			for dcIsoReadStatus(t, port).CycleCount < 1 {
-				if time.Now().After(deadline) {
-					t.Fatalf("no cycle finished:\n%s", p.output())
-				}
-				time.Sleep(250 * time.Millisecond)
-			}
+			p.waitFor("| 1 strategies checked |", 240*time.Second)
 			time.Sleep(2 * time.Second)
 
 			shimA := dcIsoShimLines(t, shimLog)
