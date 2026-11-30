@@ -401,3 +401,18 @@ def test_an_ambiguous_funding_row_nulls_the_fee_funding_and_execution_metrics(tm
     for name in ("fee_cost_difference_usd", "funding_cash_difference_usd", "execution_residual_usd"):
         assert metrics[name] is None
     assert metrics["net_difference_usd"] == rep["strategy_totals"]["deltas"]["net"]
+
+
+def test_price_medians_use_only_the_components_the_execution_split_accepts(tmp_path):
+    rc, rep = _run(_copy(tmp_path), tmp_path, "export_paper_resting_touch.json")
+    assert rc == 1 and rep["outcome"] == "mismatch"
+    drift = rep["drift_summary"]
+    splits = drift["execution_price"]["components"]
+    tier = next(s for s in splits if s["booked_event_key"] == "paper/trades/1016")
+    assert tier["status"] == "unavailable" and tier["reason"] == "time_not_aligned"
+    metrics = drift["metrics"]
+    for name, component in (("entry_price_difference_median", "entry"), ("exit_price_difference_median", "exit")):
+        accepted = [s for s in splits if s["component"] == component and s["status"] == "available"]
+        assert metrics[name]["samples"] == len(accepted)
+        assert "status is available" in metrics[name]["sample"]
+    assert metrics["exit_price_difference_median"]["samples"] < sum(1 for s in splits if s["component"] == "exit")

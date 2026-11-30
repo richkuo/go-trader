@@ -53,6 +53,9 @@ EXIT_CLASS_TABLE = {
 EXECUTION_SPLIT_REASONS = ("time_not_aligned", "side_unknown", "side_mismatch", "raw_price_unavailable",
                            "price_not_finite")
 
+PRICE_MEDIAN_SAMPLE = ("the execution_price components whose split status is available: time-aligned, with equal "
+                       "known sides, finite booked and effective prices and a positive finite simulated raw price")
+
 METRIC_FEE = "fee_cost_difference_usd"
 METRIC_FUNDING = "funding_cash_difference_usd"
 METRIC_EXECUTION = "execution_residual_usd"
@@ -498,7 +501,9 @@ def build_drift_summary(*, doc: dict, booked: dict, simulated: Optional[dict], s
             split = execution_split(comp, b, s)
             split["booked_position_id"] = pair["booked_position_id"]
             splits.append(split)
-            diff = _signed_adverse_bps(b.get("price"), s.get("effective_price"), _action(b.get("action")))
+            diff = None
+            if split["status"] == "available":
+                diff = _signed_adverse_bps(b.get("price"), s.get("effective_price"), split["booked_action"])
             if split["component"] == "entry":
                 if _is_number(comp.get("time_delta_seconds")):
                     entry_times.append(abs(comp["time_delta_seconds"]))
@@ -542,10 +547,10 @@ def build_drift_summary(*, doc: dict, booked: dict, simulated: Optional[dict], s
                        "rule": "matched pairs over the larger of comparable booked positions and simulated positions"},
         "entry_time_abs_difference_median": _stat(entry_times, "s", "median", _median),
         "entry_time_abs_difference_p90": _stat(entry_times, "s", "nearest_rank_p90", _p90_nearest_rank),
-        "entry_price_difference_median": _stat(entry_px, "bps_of_simulated_effective_price_adverse_positive",
-                                               "median", _median),
-        "exit_price_difference_median": _stat(exit_px, "bps_of_simulated_effective_price_adverse_positive",
-                                              "median", _median),
+        "entry_price_difference_median": {**_stat(entry_px, "bps_of_simulated_effective_price_adverse_positive",
+                                                  "median", _median), "sample": PRICE_MEDIAN_SAMPLE},
+        "exit_price_difference_median": {**_stat(exit_px, "bps_of_simulated_effective_price_adverse_positive",
+                                                 "median", _median), "sample": PRICE_MEDIAN_SAMPLE},
         "exit_agreement": None if exits is None else {"value": exits["agreement_rate"],
                                                       "coverage": exits["coverage"], **exits["counts"]},
         METRIC_FEE: scoped[METRIC_FEE],
