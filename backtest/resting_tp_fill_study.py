@@ -13,6 +13,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import ledger_export_contract as contract
 import offline_manifest as om
 
 SCHEMA = "go-trader.resting-tp-fill-study"
@@ -251,8 +252,11 @@ def load_exports(paths):
         hashes.append(digest)
         with open(path) as fh:
             doc = json.load(fh)
-        if not isinstance(doc, dict) or doc.get("schema") != "go-trader.booked-ledger":
-            raise StudyError(f"{path}: schema must be go-trader.booked-ledger")
+        try:
+            contract.check_version(doc, path)
+            contract.require_capture(doc, path)
+        except contract.ExportContractError as exc:
+            raise StudyError(str(exc)) from exc
         grouped = {}
         for event in doc.get("events") or []:
             if not isinstance(event, dict):

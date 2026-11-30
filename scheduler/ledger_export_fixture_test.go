@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -38,17 +40,35 @@ type ledgerFixtureExport struct {
 	Strategy  string `json:"strategy"`
 }
 
-type ledgerFixtureProduction struct {
-	Schema        string                 `json:"schema"`
-	SchemaVersion int                    `json:"schema_version"`
-	Captures      []ledgerFixtureCapture `json:"captures"`
-	Exports       []ledgerFixtureExport  `json:"exports"`
+type ledgerFixtureInProcess struct {
+	File        string `json:"file"`
+	Partition   string `json:"partition"`
+	Strategy    string `json:"strategy"`
+	CapturePair string `json:"capture_pair"`
 }
 
+type ledgerFixtureLegacy struct {
+	File          string `json:"file"`
+	SchemaVersion int    `json:"schema_version"`
+	SHA256        string `json:"sha256"`
+}
+
+type ledgerFixtureProduction struct {
+	Schema           string                   `json:"schema"`
+	SchemaVersion    int                      `json:"schema_version"`
+	Captures         []ledgerFixtureCapture   `json:"captures"`
+	Exports          []ledgerFixtureExport    `json:"exports"`
+	InProcessExports []ledgerFixtureInProcess `json:"in_process_exports"`
+	LegacyExports    []ledgerFixtureLegacy    `json:"legacy_exports"`
+	InProcessClock   string                   `json:"in_process_clock"`
+}
+
+const ledgerFixtureProductionVersion = 2
+
 var ledgerFixtureSections = []string{
-	"schema", "schema_version", "inspected_revision", "capture_manifest_sha256", "time_basis",
-	"timestamp_meanings", "selection", "capture", "snapshot_files", "current_effective_configuration",
-	"events", "wallet_orphan_context",
+	"schema", "schema_version", "source_kind", "source", "inspected_revision", "time_basis",
+	"timestamp_meanings", "selection", "current_effective_configuration",
+	"events", "wallet_orphan_context", "adopted_evidence",
 }
 
 func ledgerFixtureSHA256(t *testing.T, path string) string {
@@ -73,11 +93,11 @@ func loadLedgerFixtureProduction(t *testing.T) ledgerFixtureProduction {
 	if err := dec.Decode(&prod); err != nil {
 		t.Fatalf("parse fixture production record: %v", err)
 	}
-	if prod.Schema != ledgerFixtureProductionSchema || prod.SchemaVersion != 1 {
-		t.Fatalf("fixture production record is %s version %d, want %s version 1", prod.Schema, prod.SchemaVersion, ledgerFixtureProductionSchema)
+	if prod.Schema != ledgerFixtureProductionSchema || prod.SchemaVersion != ledgerFixtureProductionVersion {
+		t.Fatalf("fixture production record is %s version %d, want %s version %d", prod.Schema, prod.SchemaVersion, ledgerFixtureProductionSchema, ledgerFixtureProductionVersion)
 	}
-	if len(prod.Captures) == 0 || len(prod.Exports) == 0 {
-		t.Fatalf("fixture production record lists no capture or no export")
+	if len(prod.Captures) == 0 || len(prod.Exports) == 0 || len(prod.InProcessExports) == 0 || len(prod.LegacyExports) == 0 {
+		t.Fatalf("fixture production record lists no capture, capture export, in-process export or pinned legacy export")
 	}
 	for i, c := range prod.Captures {
 		want := i == 0 || c.SeedSQLSHA256 != prod.Captures[i-1].SeedSQLSHA256
@@ -151,12 +171,17 @@ func ledgerFixtureRegenerationRefusal(oldDoc, newDoc map[string][]byte, latest l
 	if oldVersion != newVersion {
 		return nil
 	}
-	recaptured := !bytes.Equal(oldDoc["capture_manifest_sha256"], newDoc["capture_manifest_sha256"])
+	manifestOf := func(doc map[string][]byte) string {
+		var src struct {
+			CaptureManifestSHA256 string `json:"capture_manifest_sha256"`
+		}
+		json.Unmarshal(doc["source"], &src)
+		return src.CaptureManifestSHA256
+	}
+	recaptured := manifestOf(oldDoc) != manifestOf(newDoc)
 	allowed := map[string]bool{"current_effective_configuration": true}
 	if recaptured {
-		allowed["capture_manifest_sha256"] = true
-		allowed["capture"] = true
-		allowed["snapshot_files"] = true
+		allowed["source"] = true
 		if latest.SourceDataChanged {
 			allowed["events"] = true
 			allowed["wallet_orphan_context"] = true
@@ -175,6 +200,69 @@ func ledgerFixtureRegenerationRefusal(oldDoc, newDoc map[string][]byte, latest l
 		strings.Join(refused, ", "), recaptured, latest.SourceDataChanged, ledgerFixtureRecaptureDoc)
 }
 
+func ledgerFixtureInProcessExport(t *testing.T, prod ledgerFixtureProduction, snapDir string, exp ledgerFixtureInProcess, out string) []byte {
+	t.Helper()
+	clock, err := time.Parse(time.RFC3339Nano, prod.InProcessClock)
+	if err != nil {
+		t.Fatalf("fixture_production.json in_process_clock %q: %v", prod.InProcessClock, err)
+	}
+	work := t.TempDir()
+	stateDir := filepath.Join(work, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(snapDir, "state", "primary.db"))
+	if err != nil {
+		t.Fatalf("read the frozen primary state file: %v", err)
+	}
+	dbPath := filepath.Join(stateDir, "primary.db")
+	if err := os.WriteFile(dbPath, src, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(snapDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigForLedgerExport(cfgBytes)
+	if err != nil {
+		t.Fatalf("load the frozen configuration: %v", err)
+	}
+	cfg.DBFile = dbPath
+	layout, err := resolveStorageLayout(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ident, err := buildStorageIdentityMap(cfg, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStateStoreReadOnly(layout, ident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	part, err := parseRiskPartition(exp.Partition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := exportLedgerInProcess(context.Background(), ledgerInProcessRequest{
+		Store: store, Config: cfg, ConfigPath: filepath.Join(work, "config.json"), Partition: part,
+		StrategyID: exp.Strategy, OutputPath: out, Clock: func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatalf("in-process export of %s: %v", exp.Strategy, err)
+	}
+	got, err := os.ReadFile(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(got)
+	if hex.EncodeToString(sum[:]) != res.ArtifactSHA256 {
+		t.Fatalf("the returned artifact sha256 %s is not the sha256 of the published bytes", res.ArtifactSHA256)
+	}
+	return got
+}
+
 func TestLedgerExportFixture(t *testing.T) {
 	if SourceCommit != "" {
 		t.Fatalf("SourceCommit is %q; the fixture export needs an unstamped test binary so inspected_revision stays null", SourceCommit)
@@ -182,14 +270,70 @@ func TestLedgerExportFixture(t *testing.T) {
 	regenerate := os.Getenv(ledgerFixtureRegenerateEnv) == "1"
 	prod := loadLedgerFixtureProduction(t)
 	latest := prod.Captures[len(prod.Captures)-1]
-	manifest := filepath.Join(ledgerFixtureDir, "snapshot", ledgerManifestName)
+	snapDir := filepath.Join(ledgerFixtureDir, "snapshot")
+	manifest := filepath.Join(snapDir, ledgerManifestName)
 	if got := ledgerFixtureSHA256(t, manifest); got != latest.CaptureManifestSHA256 {
 		t.Fatalf("snapshot/capture.json sha256 is %s; fixture_production.json documents %s as the latest capture. Record a new capture as described in %s, then run %s", got, latest.CaptureManifestSHA256, ledgerFixtureRecaptureDoc, ledgerFixtureRegenerateCommand)
 	}
 	if got := ledgerFixtureSHA256(t, filepath.Join(ledgerFixtureDir, "source", "seed.sql")); got != latest.SeedSQLSHA256 {
 		t.Fatalf("source/seed.sql sha256 is %s; the latest documented capture used %s. Re-capture the snapshot on Linux as described in %s, record it in fixture_production.json, then run %s", got, latest.SeedSQLSHA256, ledgerFixtureRecaptureDoc, ledgerFixtureRegenerateCommand)
 	}
+	for _, leg := range prod.LegacyExports {
+		if got := ledgerFixtureSHA256(t, filepath.Join(ledgerFixtureDir, leg.File)); got != leg.SHA256 {
+			t.Fatalf("legacy export %s (schema version %d) has sha256 %s, fixture_production.json pins %s; the exporter can no longer reproduce a legacy version, so a legacy fixture never changes", leg.File, leg.SchemaVersion, got, leg.SHA256)
+		}
+	}
 	outDir := t.TempDir()
+	if regenerate {
+		if err := os.MkdirAll(filepath.Join(ledgerFixtureDir, "v3"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captured := map[string][]byte{}
+	check := func(t *testing.T, file string, got []byte, refuse func(oldDoc, newDoc map[string][]byte) error) {
+		newDoc, err := ledgerFixtureSplit(got)
+		if err != nil {
+			t.Fatalf("decode export output: %v", err)
+		}
+		for _, k := range ledgerFixtureSections {
+			if _, ok := newDoc[k]; !ok {
+				t.Fatalf("export output lacks top-level section %q", k)
+			}
+		}
+		committedPath := filepath.Join(ledgerFixtureDir, file)
+		want, readErr := os.ReadFile(committedPath)
+		if readErr != nil && !(regenerate && errors.Is(readErr, fs.ErrNotExist)) {
+			t.Fatalf("read committed fixture %s: %v (create it with %s)", file, readErr, ledgerFixtureRegenerateCommand)
+		}
+		if regenerate {
+			if readErr == nil && refuse != nil {
+				oldDoc, err := ledgerFixtureSplit(want)
+				if err != nil {
+					t.Fatalf("decode committed fixture %s: %v", file, err)
+				}
+				if err := refuse(oldDoc, newDoc); err != nil {
+					t.Fatalf("%s: %v", file, err)
+				}
+			}
+			if err := os.WriteFile(committedPath, got, 0o644); err != nil {
+				t.Fatalf("write %s: %v", file, err)
+			}
+			t.Logf("regenerated %s (%d bytes)", file, len(got))
+			return
+		}
+		oldDoc, err := ledgerFixtureSplit(want)
+		if err != nil {
+			t.Fatalf("decode committed fixture %s: %v; regenerate with %s", file, err, ledgerFixtureRegenerateCommand)
+		}
+		schema, version, err := ledgerFixtureSchemaVersion(oldDoc)
+		if err != nil || schema != LedgerExportSchema || version != LedgerExportSchemaVersion {
+			t.Fatalf("committed fixture %s is schema %q version %d (%v); the exporter writes %q version %d; regenerate with %s", file, schema, version, err, LedgerExportSchema, LedgerExportSchemaVersion, ledgerFixtureRegenerateCommand)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("export differs from committed %s; changed top-level sections: %s. If the exporter output changed by design, regenerate with %s and review the diff",
+				file, strings.Join(ledgerFixtureChangedSections(oldDoc, newDoc), ", "), ledgerFixtureRegenerateCommand)
+		}
+	}
 	for _, exp := range prod.Exports {
 		t.Run(exp.Strategy, func(t *testing.T) {
 			out := filepath.Join(outDir, exp.Strategy+".json")
@@ -201,48 +345,39 @@ func TestLedgerExportFixture(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read export output: %v", err)
 			}
-			newDoc, err := ledgerFixtureSplit(got)
+			captured[exp.File] = got
+			check(t, exp.File, got, func(oldDoc, newDoc map[string][]byte) error {
+				return ledgerFixtureRegenerationRefusal(oldDoc, newDoc, latest)
+			})
+		})
+	}
+	for _, exp := range prod.InProcessExports {
+		t.Run("in_process/"+exp.Strategy, func(t *testing.T) {
+			pair, ok := captured[exp.CapturePair]
+			if !ok {
+				t.Fatalf("in-process fixture %s pairs with %s, which no capture export produced", exp.File, exp.CapturePair)
+			}
+			got := ledgerFixtureInProcessExport(t, prod, snapDir, exp, filepath.Join(outDir, "in_process_"+exp.Strategy+".json"))
+			gotDoc, err := ledgerFixtureSplit(got)
 			if err != nil {
-				t.Fatalf("decode export output: %v", err)
+				t.Fatal(err)
 			}
-			committedPath := filepath.Join(ledgerFixtureDir, exp.File)
-			want, readErr := os.ReadFile(committedPath)
-			if readErr != nil && !(regenerate && errors.Is(readErr, fs.ErrNotExist)) {
-				t.Fatalf("read committed fixture %s: %v (create it with %s)", exp.File, readErr, ledgerFixtureRegenerateCommand)
-			}
-			if regenerate {
-				if readErr == nil {
-					oldDoc, err := ledgerFixtureSplit(want)
-					if err != nil {
-						t.Fatalf("decode committed fixture %s: %v", exp.File, err)
-					}
-					if err := ledgerFixtureRegenerationRefusal(oldDoc, newDoc, latest); err != nil {
-						t.Fatalf("%s: %v", exp.File, err)
-					}
-				}
-				if err := os.WriteFile(committedPath, got, 0o644); err != nil {
-					t.Fatalf("write %s: %v", exp.File, err)
-				}
-				t.Logf("regenerated %s (%d bytes)", exp.File, len(got))
-				return
-			}
-			oldDoc, err := ledgerFixtureSplit(want)
+			pairDoc, err := ledgerFixtureSplit(pair)
 			if err != nil {
-				t.Fatalf("decode committed fixture %s: %v; regenerate with %s", exp.File, err, ledgerFixtureRegenerateCommand)
+				t.Fatal(err)
 			}
-			schema, version, err := ledgerFixtureSchemaVersion(oldDoc)
-			if err != nil || schema != LedgerExportSchema || version != LedgerExportSchemaVersion {
-				t.Fatalf("committed fixture %s is schema %q version %d (%v); the exporter writes %q version %d; regenerate with %s", exp.File, schema, version, err, LedgerExportSchema, LedgerExportSchemaVersion, ledgerFixtureRegenerateCommand)
-			}
-			for _, k := range ledgerFixtureSections {
-				if _, ok := newDoc[k]; !ok {
-					t.Fatalf("export output lacks top-level section %q", k)
+			for _, k := range []string{"events", "wallet_orphan_context", "selection"} {
+				if !bytes.Equal(gotDoc[k], pairDoc[k]) {
+					t.Fatalf("the in-process read and the capture of the same frozen rows differ in %s", k)
 				}
 			}
-			if !bytes.Equal(got, want) {
-				t.Fatalf("export of %s differs from committed %s; changed top-level sections: %s. If the exporter output changed by design, regenerate with %s and review the diff",
-					exp.Strategy, exp.File, strings.Join(ledgerFixtureChangedSections(oldDoc, newDoc), ", "), ledgerFixtureRegenerateCommand)
+			var kinds [2]string
+			json.Unmarshal(gotDoc["source_kind"], &kinds[0])
+			json.Unmarshal(pairDoc["source_kind"], &kinds[1])
+			if kinds != [2]string{ledgerSourceInProcess, ledgerSourceCapture} {
+				t.Fatalf("source kinds are %v, want in-process and capture", kinds)
 			}
+			check(t, exp.File, got, nil)
 		})
 	}
 }

@@ -21,6 +21,8 @@ for _path in (_HERE, os.path.join(_REPO_ROOT, "shared_tools")):
 import numpy as np
 import pandas as pd
 
+import ledger_evidence as evidence_builder
+import ledger_export_contract as contract
 import offline_manifest as om
 from ledger_drift import build_drift_summary
 from regime_context import SIZING_REASON_CODES, configuration_sha256, resolve_regime_context
@@ -60,9 +62,10 @@ from backtester import (
 REPORT_SCHEMA = "go-trader.ledger-reconciliation-report"
 REPORT_SCHEMA_VERSION = 3
 INPUT_SCHEMA = "go-trader.ledger-comparison-input"
-SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4)
-EXPORT_SCHEMA = "go-trader.booked-ledger"
-SUPPORTED_EXPORT_VERSIONS = (1, 2)
+SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4, 5)
+ADOPTED_INPUT_VERSION = 5
+EXPORT_SCHEMA = contract.EXPORT_SCHEMA
+SUPPORTED_EXPORT_VERSIONS = contract.SUPPORTED_EXPORT_VERSIONS
 EXIT_STRICT_SUCCESS = 0
 EXIT_NOT_STRICT = 1
 EXIT_INPUT_ERROR = 2
@@ -104,12 +107,13 @@ PAPER_COST_UNAPPROXIMABLE_REASONS = (
     "paper_cost_model_partition_unknown", "paper_cost_model_mode_disagrees", "paper_cost_model_mixed",
     "paper_cost_model_unknown", "paper_cost_model_replay_unsupported",
 )
-EXPORT_SECTIONS = (
-    "schema", "schema_version", "inspected_revision", "capture_manifest_sha256", "time_basis",
-    "timestamp_meanings", "selection", "capture", "snapshot_files", "current_effective_configuration",
-    "events", "wallet_orphan_context",
-)
+EXPORT_SECTIONS = contract.LEGACY_SECTIONS
 STARTING_RULES = ("attested", "booked_ledger_replay", "signal_replay")
+ADOPTED_STARTING_RULES = STARTING_RULES + evidence_builder.JOURNAL_RULES
+ADOPTED_EXPORT_BINDING_KEYS = ("schema", "schema_version", "source_kind", "artifact_sha256", "booked_sections_sha256",
+                               "adopted_evidence_sha256", "capture_manifest_sha256", "selection", "owner")
+ADOPTED_SELECTION_KEYS = ("partition", "process_strategy_id", "storage_strategy_id", "source_role")
+DERIVED_SECTIONS = ("historical_configuration", "starting_state", "capability_evidence")
 HIGHER_TIMEFRAME_STRATEGIES = frozenset({"mtf_confluence", "regime_adaptive_htf"})
 OBSERVATION_VALIDITY_COLUMNS = {"open_interest_breakout": "oib_oi_valid"}
 PROTECTION_FIELDS = (
@@ -394,14 +398,14 @@ def _validate_cost_model_version(ev: dict, label: str) -> None:
 def validate_export(doc) -> None:
     if not isinstance(doc, dict):
         raise LedgerInputError("export is not a JSON object")
-    missing = [k for k in EXPORT_SECTIONS if k not in doc]
+    if (doc.get("schema") != EXPORT_SCHEMA or isinstance(doc.get("schema_version"), bool)
+            or doc.get("schema_version") not in SUPPORTED_EXPORT_VERSIONS):
+        raise LedgerInputError(
+            f"export is {doc.get('schema')!r} version {doc.get('schema_version')!r}; this comparison reads "
+            f"{EXPORT_SCHEMA!r} versions {list(SUPPORTED_EXPORT_VERSIONS)}")
+    missing = [k for k in contract.export_sections(doc["schema_version"]) if k not in doc]
     if missing:
         raise LedgerInputError(f"export lacks sections {missing}")
-    if (doc["schema"] != EXPORT_SCHEMA or isinstance(doc["schema_version"], bool)
-            or doc["schema_version"] not in SUPPORTED_EXPORT_VERSIONS):
-        raise LedgerInputError(
-            f"export is {doc['schema']!r} version {doc['schema_version']!r}; this comparison reads "
-            f"{EXPORT_SCHEMA!r} versions {list(SUPPORTED_EXPORT_VERSIONS)}")
     if doc["time_basis"] != "UTC":
         raise LedgerInputError(f"export time basis is {doc['time_basis']!r}, not UTC")
     sel = doc["selection"]
@@ -411,6 +415,11 @@ def validate_export(doc) -> None:
         raise LedgerInputError("export selection is incomplete")
     if not isinstance(doc["events"], list):
         raise LedgerInputError("export events is not a list")
+    if doc["schema_version"] >= contract.SOURCE_KIND_VERSION:
+        try:
+            contract.validate_v3_source(doc)
+        except contract.ExportContractError as exc:
+            raise LedgerInputError(str(exc))
     seen = set()
     for i, ev in enumerate(doc["events"]):
         label = f"events[{i}]"
@@ -478,12 +487,28 @@ def validate_comparison_input(doc, base_dir: str) -> dict:
         raise LedgerInputError(
             f"comparison input must be {INPUT_SCHEMA!r} version {list(SUPPORTED_INPUT_VERSIONS)}")
     exp = doc.get("export")
-    for key in ("schema", "capture_manifest_sha256", "booked_sections_sha256"):
-        _require(exp, key, str, "export")
+    if version >= ADOPTED_INPUT_VERSION:
+        if not isinstance(exp, dict) or set(exp) != set(ADOPTED_EXPORT_BINDING_KEYS):
+            raise LedgerInputError(f"export must bind exactly {list(ADOPTED_EXPORT_BINDING_KEYS)} in a version "
+                                   f"{ADOPTED_INPUT_VERSION} input")
+        for key in ("schema", "source_kind", "artifact_sha256", "booked_sections_sha256", "adopted_evidence_sha256"):
+            _require(exp, key, str, "export")
+        if exp["capture_manifest_sha256"] is not None and not isinstance(exp["capture_manifest_sha256"], str):
+            raise LedgerInputError("export.capture_manifest_sha256 must be a string or null")
+        if exp["owner"] is not None and not isinstance(exp["owner"], dict):
+            raise LedgerInputError("export.owner must be an object or null")
+        sel = _require(exp, "selection", dict, "export")
+        if set(sel) != set(ADOPTED_SELECTION_KEYS):
+            raise LedgerInputError(f"export.selection must have exactly {list(ADOPTED_SELECTION_KEYS)}")
+        for key in ADOPTED_SELECTION_KEYS:
+            _require(sel, key, str, "export.selection")
+    else:
+        for key in ("schema", "capture_manifest_sha256", "booked_sections_sha256"):
+            _require(exp, key, str, "export")
+        sel = _require(exp, "selection", dict, "export")
+        for key in ("partition", "process_strategy_id"):
+            _require(sel, key, str, "export.selection")
     _require(exp, "schema_version", int, "export")
-    sel = _require(exp, "selection", dict, "export")
-    for key in ("partition", "process_strategy_id"):
-        _require(sel, key, str, "export.selection")
     market = _require(doc, "market", dict, "input")
     mref = _require(market, "manifest", dict, "market")
     _require(mref, "sha256", str, "market.manifest")
@@ -510,8 +535,9 @@ def validate_comparison_input(doc, base_dir: str) -> dict:
         entry = _require(state, key, dict, "starting_state")
         if entry.get("status") not in ("verified", "unverified"):
             raise LedgerInputError(f"starting_state.{key}.status must be verified or unverified")
-        if entry.get("rule") not in STARTING_RULES:
-            raise LedgerInputError(f"starting_state.{key}.rule must be one of {list(STARTING_RULES)}")
+        rules = ADOPTED_STARTING_RULES if version >= ADOPTED_INPUT_VERSION else STARTING_RULES
+        if entry.get("rule") not in rules:
+            raise LedgerInputError(f"starting_state.{key}.rule must be one of {list(rules)}")
     hist = _require(doc, "historical_configuration", dict, "input")
     timeline = _require(hist, "timeline", list, "historical_configuration")
     for i, seg in enumerate(timeline):
@@ -915,7 +941,7 @@ def booked_start_state(norm: dict) -> dict:
 
 
 def verify_starting_state(spec: dict, booked_start: dict, pending_recomputed: Optional[str],
-                          tolerances: dict) -> dict:
+                          tolerances: dict, input_version: int = 1) -> dict:
     out = {}
     money_tol = tolerances["money_absolute"]
     qty_tol = tolerances["quantity_absolute"]
@@ -931,6 +957,7 @@ def verify_starting_state(spec: dict, booked_start: dict, pending_recomputed: Op
             "rule": src.get("rule"),
             "evidence": src.get("evidence"),
             "verification": ("recomputed" if src.get("rule") in ("booked_ledger_replay", "signal_replay")
+                             else "recomputed_from_adopted_evidence" if src.get("rule") in evidence_builder.JOURNAL_RULES
                              else "attested_by_comparison_input"),
         }
         if recomputed is not None:
@@ -954,6 +981,9 @@ def verify_starting_state(spec: dict, booked_start: dict, pending_recomputed: Op
             cash_ok = cash_ok and abs(recomputed - cash["value"]) <= money_tol
             if not cash_ok:
                 note = "declared starting cash differs from the booked-ledger replay"
+    elif cash.get("rule") in evidence_builder.JOURNAL_RULES and input_version >= ADOPTED_INPUT_VERSION:
+        if not cash_ok:
+            note = "; ".join(cash.get("reasons") or []) or "the adopted evidence does not prove starting cash"
     elif cash.get("rule") != "attested":
         cash_ok = False
         note = f"rule {cash.get('rule')!r} cannot verify starting cash"
@@ -2871,23 +2901,59 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
                                "assumption": "approximate research mode was requested explicitly",
                                "effect": "parity is incomplete by definition; the result is never strict success"})
 
-    binding = {
-        "schema": cin["export"]["schema"] == doc["schema"] and cin["export"]["schema_version"] == doc["schema_version"],
-        "capture_manifest_sha256": cin["export"]["capture_manifest_sha256"] == doc["capture_manifest_sha256"],
-        "booked_sections_sha256": cin["export"]["booked_sections_sha256"] == booked_sections_sha256(doc),
-        "selection": (cin["export"]["selection"]["partition"] == doc["selection"]["partition"]
-                      and cin["export"]["selection"]["process_strategy_id"] == doc["selection"]["process_strategy_id"]),
-    }
+    input_version = parsed["input_version"]
+    if input_version >= ADOPTED_INPUT_VERSION:
+        expected = evidence_builder.export_binding(doc, export_bytes)
+        binding = {k: cin["export"][k] == expected[k] for k in ADOPTED_EXPORT_BINDING_KEYS}
+        binding["schema"] = binding["schema"] and binding.pop("schema_version")
+    else:
+        binding = {
+            "schema": cin["export"]["schema"] == doc["schema"] and cin["export"]["schema_version"] == doc["schema_version"],
+            "source_kind": contract.source_kind(doc) == contract.SOURCE_CAPTURE,
+            "capture_manifest_sha256": cin["export"]["capture_manifest_sha256"] == contract.capture_manifest_sha256(doc),
+            "booked_sections_sha256": cin["export"]["booked_sections_sha256"] == booked_sections_sha256(doc),
+            "selection": (cin["export"]["selection"]["partition"] == doc["selection"]["partition"]
+                          and cin["export"]["selection"]["process_strategy_id"] == doc["selection"]["process_strategy_id"]),
+        }
     for k, ok in sorted(binding.items()):
         if not ok:
-            refusals.append({"reason": "input_binding", "field": k,
-                             "detail": f"the comparison input is not bound to this export ({k})"})
+            detail = f"the comparison input is not bound to this export ({k})"
+            if k == "source_kind":
+                detail = (f"{contract.IN_PROCESS_UNSUPPORTED}: a version {input_version} comparison input reads capture "
+                          f"exports only; an in-process export needs input version {ADOPTED_INPUT_VERSION}")
+            refusals.append({"reason": "input_binding", "field": k, "detail": detail})
+    adopted = None
+    if input_version >= ADOPTED_INPUT_VERSION:
+        adopted = {"bound": all(binding.values()), "derived_sections_match": None, "coverage": None}
+        derived = None
+        if adopted["bound"]:
+            derived = evidence_builder.json_roundtrip(evidence_builder.derive_sections(
+                doc, start, end,
+                evidence_builder.manifest_bar_seconds_from_path(parsed["manifest_path"]), tol))
+            adopted["derived_sections_match"] = all(
+                contract.canonical(derived[k]) == contract.canonical(cin.get(k)) for k in DERIVED_SECTIONS)
+            if not adopted["derived_sections_match"]:
+                refusals.append({"reason": "input_binding", "field": "derived_sections",
+                                 "detail": "the version 5 historical configuration, starting state or capability "
+                                           "evidence differs from the sections re-derived from the bound export"})
+        if not (adopted["bound"] and adopted["derived_sections_match"]):
+            cin["historical_configuration"] = {"timeline": []}
+            cin["capability_evidence"] = {}
+            for key in ("cash_usd", "inventory", "pending_decision"):
+                cin["starting_state"][key] = {"value": None, "quantity": None, "status": "unverified",
+                                              "rule": "attested", "evidence": "not consumed: the input is not bound"}
+        else:
+            cin["capability_evidence"]["portfolio_controls"] = derived["capability_evidence"]["portfolio_controls"]
+            adopted["coverage"] = derived["historical_configuration"]["coverage"]
 
     hist = select_historical_configuration(cin["historical_configuration"]["timeline"], start, end)
     if hist["status"] == "refused":
         refusals.append({"reason": hist["reason"], "detail": hist["detail"]})
     elif hist["status"] == "unverified":
-        unverified.append({"input": "historical_configuration", "reason": hist["reason"]})
+        item = {"input": "historical_configuration", "reason": hist["reason"]}
+        if adopted is not None and adopted["coverage"] is not None:
+            item["journal_reasons"] = adopted["coverage"]["reasons"]
+        unverified.append(item)
     seg = hist.get("segment") or {}
     strategy = seg.get("strategy") or {}
 
@@ -2928,7 +2994,6 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
         coin = args[1]
     else:
         coin = market_ctx["coin"]
-    input_version = parsed["input_version"]
     stop_verdict = (resolve_historical_stops(seg, input_version, mode) if seg else
                     {"applicable": False, "status": "not_applicable", "refusals": [], "owner": None,
                      "needs_labels": False, "kwargs": None, "labels": None, "required_inputs": [],
@@ -3023,7 +3088,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
                              "detail": f"the strategy emitted {pending!r} on the last warm-up bar; the simulator "
                                        "drops a decision made before the first scored bar"})
 
-    state = verify_starting_state(cin["starting_state"], booked_start, pending, tol)
+    state = verify_starting_state(cin["starting_state"], booked_start, pending, tol, input_version)
     for name, res in state.items():
         if res["status"] != "verified":
             unverified.append({"input": f"starting_state.{name}", "reason": res.get("note") or "not verified"})
@@ -3035,6 +3100,11 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
                          "detail": "a non-flat starting inventory (declared or replayed from the booked ledger) cannot "
                                    "be reproduced; execution-spec runs refuse seeded inventory",
                          "declared": inv_value, "booked_replay": replay_inv})
+    elif input_version >= ADOPTED_INPUT_VERSION and (cin["starting_state"]["inventory"].get("non_flat_positions") or []):
+        refusals.append({"reason": "seeded_inventory_unsupported",
+                         "detail": "the adopted evidence proves a non-flat position at the interval start; execution-spec "
+                                   "runs refuse seeded inventory",
+                         "positions": list(cin["starting_state"]["inventory"]["non_flat_positions"])})
 
     cost_resolution = None
     if seg and not manual and strategy:
@@ -3335,11 +3405,15 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
             "export_sha256": _sha256(export_bytes),
             "export_schema": doc["schema"],
             "export_schema_version": doc["schema_version"],
-            "capture_manifest_sha256": doc["capture_manifest_sha256"],
+            "source_kind": contract.source_kind(doc),
+            "capture_manifest_sha256": contract.capture_manifest_sha256(doc),
             "booked_sections_sha256": booked_sections_sha256(doc),
+            "adopted_evidence_sha256": contract.adopted_evidence_sha256(doc),
             "inspected_revision": doc["inspected_revision"],
-            "capture": doc["capture"],
-            "snapshot_files": doc["snapshot_files"],
+            "capture": contract.capture_info(doc),
+            "snapshot_files": contract.snapshot_files(doc),
+            "in_process_source": doc["source"] if contract.source_kind(doc) == contract.SOURCE_IN_PROCESS else None,
+            "adopted_evidence": adopted,
             "selection": doc["selection"],
             "comparison_input_sha256": _sha256(input_bytes),
             "comparison_input_schema": [INPUT_SCHEMA, input_version],
@@ -3464,6 +3538,8 @@ def _json_safe(value):
 
 
 def _json_default(obj):
+    if isinstance(obj, np.bool_):
+        return bool(obj)
     if isinstance(obj, (np.integer,)):
         return int(obj)
     if isinstance(obj, (np.floating,)):

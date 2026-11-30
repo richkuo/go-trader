@@ -368,7 +368,7 @@ func (j *settingsJournal) adoptStartup(cfg *Config, bookLoaded map[string]bool) 
 	j.enqueue(settingsJournalInput{kind: settingsInputRoster, roster: roster})
 	j.cmu.Lock()
 	defer j.cmu.Unlock()
-	j.adoptLocked(cfg, "startup", bookLoaded, time.Now().UTC())
+	j.adoptLocked(cfg, "startup", bookLoaded, settingsJournalNow())
 	if j.generation == 0 {
 		j.generation = 1
 	}
@@ -394,7 +394,7 @@ func (j *settingsJournal) finishAdoption(cfg *Config, accepted bool) int {
 	if !accepted {
 		cause = "reload_rejected_partial_apply"
 	}
-	changed := j.adoptLocked(cfg, cause, nil, time.Now().UTC())
+	changed := j.adoptLocked(cfg, cause, nil, settingsJournalNow())
 	j.adopting = false
 	return changed
 }
@@ -406,7 +406,7 @@ func (j *settingsJournal) captureRuntime(cfg *Config, cause string) int {
 	j.cmu.Lock()
 	defer j.cmu.Unlock()
 	j.flushRetriesLocked()
-	return j.adoptLocked(cfg, cause, nil, time.Now().UTC())
+	return j.adoptLocked(cfg, cause, nil, settingsJournalNow())
 }
 
 func (j *settingsJournal) noteCash(sc StrategyConfig, reason string, before *float64, after float64) {
@@ -418,7 +418,7 @@ func (j *settingsJournal) noteCash(sc StrategyConfig, reason string, before *flo
 		return
 	}
 	j.cmu.Lock()
-	in := &settingsJournalCashInput{Ref: ref, Seq: j.nextSeqLocked(sc.ID), At: time.Now().UTC(), Reason: reason, Before: before, After: after}
+	in := &settingsJournalCashInput{Ref: ref, Seq: j.nextSeqLocked(sc.ID), At: settingsJournalNow(), Reason: reason, Before: before, After: after}
 	j.cmu.Unlock()
 	j.enqueue(settingsJournalInput{kind: settingsInputCash, cash: in})
 }
@@ -433,7 +433,7 @@ func (j *settingsJournal) retire(sc StrategyConfig, reason string) {
 	}
 	j.cmu.Lock()
 	j.retired[sc.ID] = true
-	in := &settingsJournalRetireInput{Ref: ref, Seq: j.nextSeqLocked(sc.ID), At: time.Now().UTC(), Reason: reason}
+	in := &settingsJournalRetireInput{Ref: ref, Seq: j.nextSeqLocked(sc.ID), At: settingsJournalNow(), Reason: reason}
 	j.cmu.Unlock()
 	j.enqueue(settingsJournalInput{kind: settingsInputRetire, retire: in})
 }
@@ -457,7 +457,7 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 	in := &settingsJournalBoundaryInput{
 		Generation: j.generation,
 		Cycle:      cycle,
-		At:         time.Now().UTC(),
+		At:         settingsJournalNow(),
 		SaveErr:    make(map[storageRole]string),
 		Views:      make(map[storageRole]*settingsJournalPinnedView),
 		ViewReason: make(map[storageRole]string),

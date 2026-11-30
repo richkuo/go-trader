@@ -9,6 +9,12 @@ import time
 import urllib.error
 import urllib.request
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import ledger_export_contract as contract
+
 INFO_URL = "https://api.hyperliquid.xyz/info"
 SCHEMA = "go-trader.resting-tp-capture"
 SCHEMA_VERSION = 2
@@ -106,8 +112,11 @@ def _evidence_value(node):
 def read_export_targets(path: str):
     with open(path) as fh:
         doc = json.load(fh)
-    if not isinstance(doc, dict) or doc.get("schema") != "go-trader.booked-ledger":
-        raise CaptureError(f"{path}: schema must be go-trader.booked-ledger")
+    try:
+        contract.check_version(doc, path)
+        contract.require_capture(doc, path)
+    except contract.ExportContractError as exc:
+        raise CaptureError(str(exc)) from exc
     oids = []
     coins = []
     seen_oid = set()

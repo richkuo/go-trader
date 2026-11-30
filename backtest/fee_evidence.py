@@ -15,6 +15,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import ledger_compare as lc
+import ledger_export_contract as contract
 
 REPORT_SCHEMA = "go-trader.fee-evidence"
 REPORT_SCHEMA_VERSION = 1
@@ -196,6 +197,10 @@ def load_exports(paths: list) -> list:
             raise EvidenceInputError(f"export {path}: {exc}")
         except OSError as exc:
             raise EvidenceInputError(f"export {path}: {exc}")
+        try:
+            contract.require_capture(doc, f"export {path}")
+        except contract.ExportContractError as exc:
+            raise EvidenceInputError(str(exc))
         platform = doc["selection"]["platform"]
         if platform != EVIDENCE_PLATFORM:
             raise EvidenceInputError(
@@ -265,7 +270,7 @@ def select_rows(exports: list) -> tuple:
             group, basis = classify(ev)
             candidates.append({
                 "event_key": ev["event_key"],
-                "capture_manifest_sha256": doc["capture_manifest_sha256"],
+                "capture_manifest_sha256": contract.capture_manifest_sha256(doc),
                 "strategy": strategy,
                 "timestamp": _parse_utc(ev["timestamp"], f"{ev['event_key']}.timestamp"),
                 "group": group,
@@ -621,9 +626,10 @@ def build_report(export_paths: list, fill_paths: list, log_args: list) -> dict:
                 "file": os.path.basename(e["path"]),
                 "sha256": e["sha256"],
                 "schema_version": e["doc"]["schema_version"],
-                "capture_manifest_sha256": e["doc"]["capture_manifest_sha256"],
-                "capture_started_at": e["doc"]["capture"].get("started_at"),
-                "capture_completed_at": e["doc"]["capture"].get("completed_at"),
+                "source_kind": contract.source_kind(e["doc"]),
+                "capture_manifest_sha256": contract.capture_manifest_sha256(e["doc"]),
+                "capture_started_at": contract.capture_info(e["doc"]).get("started_at"),
+                "capture_completed_at": contract.capture_info(e["doc"]).get("completed_at"),
                 "inspected_revision": e["doc"]["inspected_revision"],
                 "partition": e["doc"]["selection"]["partition"],
                 "process_strategy_id": e["doc"]["selection"]["process_strategy_id"],

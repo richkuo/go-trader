@@ -84,6 +84,34 @@ def document(strategy, partition, capture_sha, events):
     }
 
 
+def document_v3(doc):
+    events = []
+    for ev in doc["events"]:
+        ev = dict(ev)
+        ev["cost_model_version"] = {"value": None, "raw_value": None, "status": "unavailable",
+                                    "reason": "column_absent", "provenance": []}
+        events.append(ev)
+    return {
+        "schema": doc["schema"],
+        "schema_version": 3,
+        "source_kind": "capture_snapshot",
+        "source": {"capture_manifest_sha256": doc["capture_manifest_sha256"], "capture": doc["capture"],
+                   "snapshot_files": doc["snapshot_files"]},
+        "inspected_revision": doc["inspected_revision"],
+        "time_basis": doc["time_basis"],
+        "timestamp_meanings": doc["timestamp_meanings"],
+        "selection": doc["selection"],
+        "current_effective_configuration": doc["current_effective_configuration"],
+        "events": events,
+        "wallet_orphan_context": doc["wallet_orphan_context"],
+        "adopted_evidence": {
+            "status": "unavailable", "reason": "journal_absent", "detail": "the state file holds no settings journal",
+            "binding": "persisted_only", "row_digests": "not_applicable", "file_id": None, "owner_binding": None,
+            "seal_binding": None, "owner": None, "revisions": [], "segments": [], "gaps": [], "cash_events": [],
+            "cut_checks": [], "segment_rule": "synthetic fixture", "projection_rule": "synthetic fixture"},
+    }
+
+
 def fill(coin, oid, tid, ms, px, sz, fee, crossed, side):
     return {"coin": coin, "px": px, "sz": sz, "side": side, "time": ms, "startPosition": "0",
             "dir": "synthetic", "closedPnl": "0", "hash": "0x" + "0" * 64, "oid": oid,
@@ -166,6 +194,7 @@ def main():
         "export_live.json": live,
         "export_live_doge.json": doge,
         "export_live_recapture.json": recapture,
+        "export_live_v3.json": document_v3(document(s, "live", "e" * 64, live["events"][:2])),
         "export_paper.json": paper,
         "user_fills.json": fills,
     }

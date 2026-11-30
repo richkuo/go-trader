@@ -1,0 +1,144 @@
+import hashlib
+import json
+
+EXPORT_SCHEMA = "go-trader.booked-ledger"
+SUPPORTED_EXPORT_VERSIONS = (1, 2, 3)
+SOURCE_KIND_VERSION = 3
+SOURCE_CAPTURE = "capture_snapshot"
+SOURCE_IN_PROCESS = "in_process_read"
+SOURCE_KINDS = (SOURCE_CAPTURE, SOURCE_IN_PROCESS)
+IN_PROCESS_UNSUPPORTED = "in_process_export_unsupported"
+
+LEGACY_SECTIONS = (
+    "schema", "schema_version", "inspected_revision", "capture_manifest_sha256", "time_basis",
+    "timestamp_meanings", "selection", "capture", "snapshot_files", "current_effective_configuration",
+    "events", "wallet_orphan_context",
+)
+V3_SECTIONS = (
+    "schema", "schema_version", "source_kind", "source", "inspected_revision", "time_basis",
+    "timestamp_meanings", "selection", "current_effective_configuration", "events", "wallet_orphan_context",
+    "adopted_evidence",
+)
+CAPTURE_SOURCE_KEYS = ("capture_manifest_sha256", "capture", "snapshot_files")
+IN_PROCESS_SOURCE_KEYS = ("partition", "source_role", "read_started_at", "read_completed_at", "consistency",
+                          "owner_binding", "seal_binding", "diagnostics")
+ADOPTED_EVIDENCE_KEYS = ("status", "reason", "detail", "binding", "row_digests", "file_id", "owner_binding",
+                         "seal_binding", "owner", "revisions", "segments", "gaps", "cash_events", "cut_checks",
+                         "segment_rule", "projection_rule")
+ADOPTED_STATUSES = ("available", "unavailable")
+
+
+class ExportContractError(ValueError):
+    def __init__(self, message: str, reason: str = "export_contract"):
+        super().__init__(message)
+        self.reason = reason
+
+
+def canonical(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def schema_version(doc: dict) -> int:
+    return doc["schema_version"]
+
+
+def export_sections(version: int) -> tuple:
+    return V3_SECTIONS if version >= SOURCE_KIND_VERSION else LEGACY_SECTIONS
+
+
+def source_kind(doc: dict) -> str:
+    if schema_version(doc) < SOURCE_KIND_VERSION:
+        return SOURCE_CAPTURE
+    return doc["source_kind"]
+
+
+def capture_source(doc: dict):
+    if schema_version(doc) < SOURCE_KIND_VERSION:
+        return {"capture_manifest_sha256": doc["capture_manifest_sha256"], "capture": doc["capture"],
+                "snapshot_files": doc["snapshot_files"]}
+    if doc["source_kind"] != SOURCE_CAPTURE:
+        return None
+    return doc["source"]
+
+
+def capture_manifest_sha256(doc: dict):
+    src = capture_source(doc)
+    return None if src is None else src["capture_manifest_sha256"]
+
+
+def capture_info(doc: dict):
+    src = capture_source(doc)
+    return None if src is None else src["capture"]
+
+
+def snapshot_files(doc: dict):
+    src = capture_source(doc)
+    return None if src is None else src["snapshot_files"]
+
+
+def adopted_evidence(doc: dict):
+    if schema_version(doc) < SOURCE_KIND_VERSION:
+        return None
+    return doc["adopted_evidence"]
+
+
+def adopted_evidence_sha256(doc: dict):
+    ev = adopted_evidence(doc)
+    return None if ev is None else sha256_hex(canonical(ev))
+
+
+def require_capture(doc: dict, label: str) -> None:
+    kind = source_kind(doc)
+    if kind != SOURCE_CAPTURE:
+        raise ExportContractError(
+            f"{label}: {IN_PROCESS_UNSUPPORTED}: source kind {kind!r} is not a verified capture; this tool reads "
+            f"capture exports only", IN_PROCESS_UNSUPPORTED)
+
+
+def check_version(doc, label: str) -> int:
+    if not isinstance(doc, dict) or doc.get("schema") != EXPORT_SCHEMA:
+        raise ExportContractError(f"{label}: schema must be {EXPORT_SCHEMA}")
+    version = doc.get("schema_version")
+    if isinstance(version, bool) or version not in SUPPORTED_EXPORT_VERSIONS:
+        raise ExportContractError(
+            f"{label}: export version {version!r} is not one of {list(SUPPORTED_EXPORT_VERSIONS)}")
+    return version
+
+
+def validate_v3_source(doc: dict) -> None:
+    kind = doc.get("source_kind")
+    if kind not in SOURCE_KINDS:
+        raise ExportContractError(f"export source_kind {kind!r} is not one of {list(SOURCE_KINDS)}")
+    src = doc.get("source")
+    keys = CAPTURE_SOURCE_KEYS if kind == SOURCE_CAPTURE else IN_PROCESS_SOURCE_KEYS
+    if not isinstance(src, dict) or set(src) != set(keys):
+        raise ExportContractError(f"export source for {kind} must have exactly the keys {list(keys)}")
+    if kind == SOURCE_CAPTURE:
+        if not isinstance(src["capture_manifest_sha256"], str) or len(src["capture_manifest_sha256"]) != 64:
+            raise ExportContractError("export source.capture_manifest_sha256 is malformed")
+        if not isinstance(src["capture"], dict) or not isinstance(src["snapshot_files"], list):
+            raise ExportContractError("export source.capture or source.snapshot_files is malformed")
+    else:
+        if src["partition"] != doc["selection"].get("partition") or src["source_role"] != doc["selection"].get(
+                "source_role"):
+            raise ExportContractError("export in-process source disagrees with the selection")
+        for key in ("read_started_at", "read_completed_at"):
+            if not isinstance(src[key], str) or not src[key]:
+                raise ExportContractError(f"export source.{key} is not a timestamp")
+    ev = doc.get("adopted_evidence")
+    if not isinstance(ev, dict) or set(ev) != set(ADOPTED_EVIDENCE_KEYS):
+        raise ExportContractError(f"export adopted_evidence must have exactly the keys {list(ADOPTED_EVIDENCE_KEYS)}")
+    if ev["status"] not in ADOPTED_STATUSES:
+        raise ExportContractError(f"export adopted_evidence.status {ev['status']!r} is unknown")
+    if ev["status"] == "unavailable" and not (isinstance(ev["reason"], str) and ev["reason"]):
+        raise ExportContractError("export adopted_evidence is unavailable without a reason")
+    for key in ("revisions", "segments", "gaps", "cash_events", "cut_checks"):
+        if not isinstance(ev[key], list):
+            raise ExportContractError(f"export adopted_evidence.{key} is not a list")
+    if kind == SOURCE_CAPTURE and ev["binding"] not in ("persisted_only",):
+        raise ExportContractError("a capture export can carry persisted journal evidence only")

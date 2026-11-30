@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -78,6 +79,27 @@ type ledgerQueryer interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
+type ledgerCtxQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type ledgerRowBudget struct {
+	max  int
+	used int
+}
+
+func (b *ledgerRowBudget) take(n int) error {
+	if b == nil {
+		return nil
+	}
+	b.used += n
+	if b.max > 0 && b.used > b.max {
+		return fmt.Errorf("%w: more than %d rows", errLedgerViewBudget, b.max)
+	}
+	return nil
+}
+
 func openStateDBSnapshot(path string) (*StateDB, error) {
 	if isInMemoryDBPath(path) {
 		return nil, fmt.Errorf("snapshot open needs a real file, got %q", path)
@@ -114,15 +136,23 @@ func openLedgerSnapshotStore(layout storageLayout, ident storageIdentityMap) (*S
 }
 
 func ledgerTableColumns(q ledgerQueryer, table string) (map[string]ledgerTableColumn, bool, error) {
+	cq, ok := q.(ledgerCtxQueryer)
+	if !ok {
+		return nil, false, fmt.Errorf("probe table %s: queryer has no context support", table)
+	}
+	return ledgerTableColumnsCtx(context.Background(), cq, table)
+}
+
+func ledgerTableColumnsCtx(ctx context.Context, q ledgerCtxQueryer, table string) (map[string]ledgerTableColumn, bool, error) {
 	var name string
-	err := q.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&name)
+	err := q.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&name)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("probe table %s: %w", table, err)
 	}
-	rows, err := q.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	rows, err := q.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s schema: %w", table, err)
 	}
@@ -156,44 +186,33 @@ func ledgerHasRowIDKey(cols map[string]ledgerTableColumn) bool {
 	return true
 }
 
-func (sdb *StateDB) readLedgerSnapshot(procID string, pageSize int) (*ledgerFileRead, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, fmt.Errorf("state db unavailable")
+func readLedgerStoredStrategy(ctx context.Context, q ledgerCtxQueryer, role storageRole, storageID, procID string) error {
+	stratCols, ok, err := ledgerTableColumnsCtx(ctx, q, "strategies")
+	if err != nil {
+		return err
 	}
+	if !ok {
+		return fmt.Errorf("the %s state file has no strategies table", role)
+	}
+	if _, ok := stratCols["id"]; !ok {
+		return fmt.Errorf("the %s state file strategies table has no id column", role)
+	}
+	var stored int
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM strategies WHERE id = ?", storageID).Scan(&stored); err != nil {
+		return fmt.Errorf("look up stored strategy %q: %w", storageID, err)
+	}
+	if stored != 1 {
+		return fmt.Errorf("%w: the %s state file stores %d strategy rows for %q (process %q); want exactly 1", errLedgerViewOwnership, role, stored, storageID, procID)
+	}
+	return nil
+}
+
+func readLedgerTradesTx(ctx context.Context, q ledgerCtxQueryer, role storageRole, storageID string, pageSize int, budget *ledgerRowBudget) (*ledgerFileRead, error) {
 	if pageSize <= 0 {
 		return nil, fmt.Errorf("page size must be positive")
 	}
-	storageID, err := sdb.toStorageID(procID)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := sdb.db.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("begin ledger read: %w", err)
-	}
-	defer tx.Rollback()
-
-	out := &ledgerFileRead{Role: sdb.storageRoleOf(), StorageID: storageID, Columns: map[string]bool{}}
-
-	stratCols, ok, err := ledgerTableColumns(tx, "strategies")
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("the %s state file has no strategies table", out.Role)
-	}
-	if _, ok := stratCols["id"]; !ok {
-		return nil, fmt.Errorf("the %s state file strategies table has no id column", out.Role)
-	}
-	var stored int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM strategies WHERE id = ?", storageID).Scan(&stored); err != nil {
-		return nil, fmt.Errorf("look up stored strategy %q: %w", storageID, err)
-	}
-	if stored != 1 {
-		return nil, fmt.Errorf("the %s state file stores %d strategy rows for %q (process %q); want exactly 1", out.Role, stored, storageID, procID)
-	}
-
-	tradeCols, ok, err := ledgerTableColumns(tx, "trades")
+	out := &ledgerFileRead{Role: role, StorageID: storageID, Columns: map[string]bool{}}
+	tradeCols, ok, err := ledgerTableColumnsCtx(ctx, q, "trades")
 	if err != nil {
 		return nil, err
 	}
@@ -223,11 +242,18 @@ func (sdb *StateDB) readLedgerSnapshot(procID string, pageSize int) (*ledgerFile
 	}
 	base := "SELECT rowid, " + strings.Join(selectCols, ", ") + " FROM trades WHERE strategy_id = ?"
 	var after *int64
+	first := true
 	for {
 		query, args := ledgerKeysetQuery(base, []any{storageID}, after, pageSize)
-		n, lastID, err := scanLedgerTradePage(tx, query, args, selectCols, out)
+		n, lastID, err := scanLedgerTradePage(ctx, q, query, args, selectCols, out, budget)
 		if err != nil {
 			return nil, err
+		}
+		if first {
+			first = false
+			if err := ledgerViewFault(ledgerViewFaultAfterFirstPage); err != nil {
+				return nil, err
+			}
 		}
 		if n < pageSize {
 			break
@@ -235,7 +261,7 @@ func (sdb *StateDB) readLedgerSnapshot(procID string, pageSize int) (*ledgerFile
 		after = &lastID
 	}
 
-	diagCols, ok, err := ledgerTableColumns(tx, "trade_diagnostics")
+	diagCols, ok, err := ledgerTableColumnsCtx(ctx, q, "trade_diagnostics")
 	if err != nil {
 		return nil, err
 	}
@@ -248,13 +274,10 @@ func (sdb *StateDB) readLedgerSnapshot(procID string, pageSize int) (*ledgerFile
 		}
 		if complete {
 			out.DiagnosticsPresent = true
-			if err := readLedgerDiagnostics(tx, storageID, pageSize, out); err != nil {
+			if err := readLedgerDiagnostics(ctx, q, storageID, pageSize, out, budget); err != nil {
 				return nil, err
 			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("end ledger read: %w", err)
 	}
 	return out, nil
 }
@@ -271,8 +294,8 @@ func ledgerKeysetQuery(base string, args []any, after *int64, pageSize int) (str
 	return query, out
 }
 
-func scanLedgerTradePage(tx *sql.Tx, query string, args []any, cols []string, out *ledgerFileRead) (int, int64, error) {
-	rows, err := tx.Query(query, args...)
+func scanLedgerTradePage(ctx context.Context, q ledgerCtxQueryer, query string, args []any, cols []string, out *ledgerFileRead, budget *ledgerRowBudget) (int, int64, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, 0, fmt.Errorf("query %s trades: %w", out.Role, err)
 	}
@@ -280,6 +303,9 @@ func scanLedgerTradePage(tx *sql.Tx, query string, args []any, cols []string, ou
 	n := 0
 	var lastID int64
 	for rows.Next() {
+		if err := budget.take(1); err != nil {
+			return 0, 0, err
+		}
 		dest := make([]any, len(cols)+1)
 		var rowID any
 		dest[0] = &rowID
@@ -308,17 +334,21 @@ func scanLedgerTradePage(tx *sql.Tx, query string, args []any, cols []string, ou
 	return n, lastID, nil
 }
 
-func readLedgerDiagnostics(tx *sql.Tx, storageID string, pageSize int, out *ledgerFileRead) error {
+func readLedgerDiagnostics(ctx context.Context, q ledgerCtxQueryer, storageID string, pageSize int, out *ledgerFileRead, budget *ledgerRowBudget) error {
 	var after *int64
 	for {
 		query, args := ledgerKeysetQuery(`SELECT rowid, strategy_id, position_id, symbol, close_reason, exit_price, quantity, closed_at
 			FROM trade_diagnostics WHERE strategy_id = ?`, []any{storageID}, after, pageSize)
-		rows, err := tx.Query(query, args...)
+		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("query %s trade diagnostics: %w", out.Role, err)
 		}
 		n := 0
 		for rows.Next() {
+			if err := budget.take(1); err != nil {
+				rows.Close()
+				return err
+			}
 			var d ledgerDiagnosticRow
 			var pos, reason, closedAt sql.NullString
 			var exitPx, qty sql.NullFloat64
@@ -355,29 +385,21 @@ func readLedgerDiagnostics(tx *sql.Tx, storageID string, pageSize int, out *ledg
 	}
 }
 
-func (sdb *StateDB) readLedgerWalletOrphans(pageSize int) (*ledgerWalletRead, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, fmt.Errorf("state db unavailable")
-	}
-	tx, err := sdb.db.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("begin wallet read: %w", err)
-	}
-	defer tx.Rollback()
-	out := &ledgerWalletRead{Role: sdb.storageRoleOf()}
-	cols, ok, err := ledgerTableColumns(tx, "wallet_transfers")
+func readLedgerWalletOrphansTx(ctx context.Context, q ledgerCtxQueryer, role storageRole, pageSize int, budget *ledgerRowBudget) (*ledgerWalletRead, error) {
+	out := &ledgerWalletRead{Role: role}
+	cols, ok, err := ledgerTableColumnsCtx(ctx, q, "wallet_transfers")
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return out, tx.Commit()
+		return out, nil
 	}
 	if !ledgerHasRowIDKey(cols) {
 		return nil, fmt.Errorf("the %s state file wallet_transfers table has no explicit INTEGER PRIMARY KEY rowid column", out.Role)
 	}
 	for _, col := range ledgerWalletColumns {
 		if _, has := cols[col]; !has {
-			return out, tx.Commit()
+			return out, nil
 		}
 	}
 	out.TablePresent = true
@@ -385,12 +407,16 @@ func (sdb *StateDB) readLedgerWalletOrphans(pageSize int) (*ledgerWalletRead, er
 	for {
 		query, args := ledgerKeysetQuery(`SELECT rowid, platform, account, time_ms, kind, amount_usd, dedup_id FROM wallet_transfers
 			WHERE platform = 'hyperliquid' AND kind = 'funding_orphan'`, nil, after, pageSize)
-		rows, err := tx.Query(query, args...)
+		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("query wallet transfers: %w", err)
 		}
 		n := 0
 		for rows.Next() {
+			if err := budget.take(1); err != nil {
+				rows.Close()
+				return nil, err
+			}
 			var r ledgerWalletRow
 			if err := rows.Scan(&r.RowID, &r.Platform, &r.Account, &r.TimeMS, &r.Kind, &r.AmountUSD, &r.DedupID); err != nil {
 				rows.Close()
@@ -410,5 +436,5 @@ func (sdb *StateDB) readLedgerWalletOrphans(pageSize int) (*ledgerWalletRead, er
 			break
 		}
 	}
-	return out, tx.Commit()
+	return out, nil
 }

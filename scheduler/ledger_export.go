@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,12 +12,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const ledgerManifestName = "capture.json"
@@ -94,12 +97,13 @@ func runLedgerExport(args []string) int {
 		StrategyID:   strings.TrimSpace(vals["strategy"]),
 		OutputPath:   vals["output"],
 	}
-	n, err := exportLedger(opts)
+	n, sum, err := exportLedger(opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "export ledger refused: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "Exported %d ledger events for %s (%s) to %s\n", n, opts.StrategyID, opts.Partition.String(), opts.OutputPath)
+	fmt.Fprintf(os.Stderr, "artifact_sha256=%s\n", sum)
 	return 0
 }
 
@@ -734,29 +738,29 @@ func (v *verifiedLedgerSnapshot) bindConfigStorage(cfg *Config) error {
 	return nil
 }
 
-func selectLedgerStrategy(cfg *Config, ident storageIdentityMap, part RiskPartition, id string) (StrategyConfig, storageIdentity, error) {
+func selectLedgerStrategy(strategies []StrategyConfig, ident storageIdentityMap, part RiskPartition, id, source string) (StrategyConfig, storageIdentity, error) {
 	var matches []StrategyConfig
-	for _, sc := range cfg.Strategies {
+	for _, sc := range strategies {
 		if sc.ID == id {
 			matches = append(matches, sc)
 		}
 	}
 	if len(matches) == 0 {
-		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q is not in the captured configuration", id)
+		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q is not in the %s", id, source)
 	}
 	if len(matches) > 1 {
-		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q appears %d times in the captured configuration", id, len(matches))
+		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q appears %d times in the %s", id, len(matches), source)
 	}
 	sc := matches[0]
 	if got := partitionFor(sc); got != part {
-		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q belongs to partition %s, not %s", id, got.String(), part.String())
+		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("%w: strategy %q belongs to partition %s, not %s", errLedgerViewOwnership, id, got.String(), part.String())
 	}
 	si, ok := ident.storageFor(id)
 	if !ok {
-		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q has no storage identity", id)
+		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("%w: strategy %q has no storage identity", errLedgerViewOwnership, id)
 	}
 	if si.Partition != part {
-		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q storage identity names partition %s, not %s", id, si.Partition.String(), part.String())
+		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("%w: strategy %q storage identity names partition %s, not %s", errLedgerViewOwnership, id, si.Partition.String(), part.String())
 	}
 	if !strings.EqualFold(strings.TrimSpace(sc.Platform), ledgerExportPlatform) || (sc.Type != "perps" && sc.Type != "manual") {
 		return StrategyConfig{}, storageIdentity{}, fmt.Errorf("strategy %q is platform %q type %q; the ledger export supports Hyperliquid perps and Hyperliquid manual owners only", id, sc.Platform, sc.Type)
@@ -772,107 +776,150 @@ func ledgerRawJSON(v any) (json.RawMessage, error) {
 	return json.RawMessage(b), nil
 }
 
-func exportLedger(opts ledgerExportOptions) (int, error) {
+func encodeLedgerExport(doc ledgerExportDocument) ([]byte, string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(doc); err != nil {
+		return nil, "", fmt.Errorf("encode export: %w", err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:]), nil
+}
+
+func buildLedgerExportDocument(kind string, source any, view *ledgerView, sc StrategyConfig, part RiskPartition, cfgDisplay any) (ledgerExportDocument, error) {
+	if view.Trades == nil || view.Trades.StorageID != view.Ident.StorageID {
+		return ledgerExportDocument{}, fmt.Errorf("%w: the ledger read is not bound to stored strategy %q", errLedgerViewOwnership, view.Ident.StorageID)
+	}
+	events, err := buildLedgerEvents(view.Trades, part, sc.ID)
+	if err != nil {
+		return ledgerExportDocument{}, err
+	}
+	walletCtx, err := buildLedgerWalletContext(view.Wallet, part)
+	if err != nil {
+		return ledgerExportDocument{}, err
+	}
+	journal := view.Journal
+	if journal == nil {
+		journal = newLedgerAdoptedEvidence(ledgerJournalBindingNone).unavailable(ledgerJournalReasonAbsent, "no journal read")
+	}
+	return ledgerExportDocument{
+		Schema:            LedgerExportSchema,
+		SchemaVersion:     LedgerExportSchemaVersion,
+		SourceKind:        kind,
+		Source:            source,
+		InspectedRevision: ledgerVerifiedRevision(),
+		TimeBasis:         "UTC",
+		TimestampMeanings: ledgerTimestampMeanings{
+			Trades:          ledgerTradeTimestampMeaning,
+			WalletTransfers: ledgerWalletTimestampMeaning,
+		},
+		Selection: ledgerSelection{
+			Partition:         part.String(),
+			ProcessStrategyID: sc.ID,
+			StorageStrategyID: view.Ident.StorageID,
+			SourceRole:        string(view.Ident.Role),
+			Platform:          ledgerExportPlatform,
+		},
+		CurrentEffectiveConfiguration: cfgDisplay,
+		Events:                        events,
+		WalletOrphanContext:           walletCtx,
+		AdoptedEvidence:               journal,
+	}, nil
+}
+
+func exportLedger(opts ledgerExportOptions) (int, string, error) {
 	snap, err := loadVerifiedLedgerSnapshot(opts.ManifestPath)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	target, err := resolveLedgerOutputTarget(opts.OutputPath, snap.protectedDirs(), "output")
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	cfg, err := LoadConfigForLedgerExport(snap.ConfigBytes)
 	if err != nil {
-		return 0, fmt.Errorf("load the configuration copy: %w", err)
+		return 0, "", fmt.Errorf("load the configuration copy: %w", err)
 	}
 	if err := snap.bindConfigStorage(cfg); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	layout, err := resolveStorageLayout(cfg)
 	if err != nil {
-		return 0, fmt.Errorf("resolve snapshot storage layout: %w", err)
+		return 0, "", fmt.Errorf("resolve snapshot storage layout: %w", err)
 	}
 	if len(layout.Files) != len(snap.Files) {
-		return 0, fmt.Errorf("snapshot layout has %d files, the manifest lists %d", len(layout.Files), len(snap.Files))
+		return 0, "", fmt.Errorf("snapshot layout has %d files, the manifest lists %d", len(layout.Files), len(snap.Files))
 	}
 	for i, spec := range layout.Files {
 		vf := snap.Files[i]
 		if spec.Role != vf.Role || spec.Canonical != vf.AbsPath {
-			return 0, fmt.Errorf("snapshot layout file %d resolves to %s %q, the manifest lists %s %q", i, spec.Role, spec.Canonical, vf.Role, vf.AbsPath)
+			return 0, "", fmt.Errorf("snapshot layout file %d resolves to %s %q, the manifest lists %s %q", i, spec.Role, spec.Canonical, vf.Role, vf.AbsPath)
 		}
 	}
 	ident, err := buildStorageIdentityMap(cfg, layout)
 	if err != nil {
-		return 0, fmt.Errorf("build storage identity map: %w", err)
+		return 0, "", fmt.Errorf("build storage identity map: %w", err)
 	}
-	sc, si, err := selectLedgerStrategy(cfg, ident, opts.Partition, opts.StrategyID)
+	sc, si, err := selectLedgerStrategy(cfg.Strategies, ident, opts.Partition, opts.StrategyID, "captured configuration")
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	inspection, err := inspectStorageOwnershipWith(layout, ident, cfg, false, openStateDBSnapshot)
 	if err != nil {
-		return 0, fmt.Errorf("ownership inspection: %w", err)
+		return 0, "", fmt.Errorf("ownership inspection: %w", err)
 	}
 	if !inspection.OK() {
-		return 0, fmt.Errorf("ownership inspection rejected the snapshot set:\n  - %s", strings.Join(inspection.Rejections, "\n  - "))
+		return 0, "", fmt.Errorf("ownership inspection rejected the snapshot set:\n  - %s", strings.Join(inspection.Rejections, "\n  - "))
 	}
 	for _, fi := range inspection.Files {
 		if !fi.Present {
-			return 0, fmt.Errorf("snapshot %s state file %q is missing", fi.Role, fi.Path)
+			return 0, "", fmt.Errorf("snapshot %s state file %q is missing", fi.Role, fi.Path)
 		}
 	}
 
 	store, err := openLedgerSnapshotStore(layout, ident)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	for _, vf := range snap.Files {
 		info, statErr := os.Lstat(vf.AbsPath)
 		if statErr != nil {
 			store.Close()
-			return 0, fmt.Errorf("stat opened snapshot %s: %w", vf.RelativePath, statErr)
+			return 0, "", fmt.Errorf("stat opened snapshot %s: %w", vf.RelativePath, statErr)
 		}
 		stamp, stampErr := ledgerStampOf(info)
 		if stampErr != nil || stamp.Dev != vf.Stamp.Dev || stamp.Ino != vf.Stamp.Ino {
 			store.Close()
-			return 0, fmt.Errorf("snapshot %s was replaced between verification and open", vf.RelativePath)
+			return 0, "", fmt.Errorf("snapshot %s was replaced between verification and open", vf.RelativePath)
 		}
 	}
-	read, readIdent, readErr := store.ReadLedgerSnapshot(sc.ID, ledgerExportPageSize)
-	var wallet *ledgerWalletRead
-	if readErr == nil && opts.Partition.IsLive() {
-		wallet, readErr = store.ReadLedgerWalletOrphans(ledgerExportPageSize)
-	}
+	view, readErr := store.ReadLedgerView(context.Background(), ledgerViewRequest{
+		ProcessID: sc.ID, Partition: opts.Partition, PageSize: ledgerExportPageSize, Kind: ledgerSourceCapture,
+		Limits: ledgerViewLimits{TxAge: 10 * time.Minute, MaxRows: math.MaxInt32},
+	})
 	closeErr := store.Close()
 	if readErr != nil {
-		return 0, readErr
+		return 0, "", readErr
 	}
 	if closeErr != nil {
-		return 0, fmt.Errorf("close snapshot files: %w", closeErr)
+		return 0, "", fmt.Errorf("close snapshot files: %w", closeErr)
 	}
-	if readIdent != si {
-		return 0, fmt.Errorf("strategy %q resolved to %s/%q at read time, %s/%q at selection", sc.ID, readIdent.Role, readIdent.StorageID, si.Role, si.StorageID)
-	}
-
-	events, err := buildLedgerEvents(read, opts.Partition, sc.ID)
-	if err != nil {
-		return 0, err
-	}
-	walletCtx, err := buildLedgerWalletContext(wallet, opts.Partition)
-	if err != nil {
-		return 0, err
+	if view.Ident != si {
+		return 0, "", fmt.Errorf("strategy %q resolved to %s/%q at read time, %s/%q at selection", sc.ID, view.Ident.Role, view.Ident.StorageID, si.Role, si.StorageID)
 	}
 	strategyJSON, err := ledgerRawJSON(sc)
 	if err != nil {
-		return 0, fmt.Errorf("encode effective strategy: %w", err)
+		return 0, "", fmt.Errorf("encode effective strategy: %w", err)
 	}
 	regimeJSON, err := ledgerRawJSON(cfg.Regime)
 	if err != nil {
-		return 0, fmt.Errorf("encode effective regime: %w", err)
+		return 0, "", fmt.Errorf("encode effective regime: %w", err)
 	}
 	riskJSON, err := ledgerRawJSON(partitionRiskConfig(cfg, opts.Partition))
 	if err != nil {
-		return 0, fmt.Errorf("encode effective portfolio risk: %w", err)
+		return 0, "", fmt.Errorf("encode effective portfolio risk: %w", err)
 	}
 	atrMethod := &ledgerATRMethod{
 		Strategy: ledgerOptionalATRMethod(sc.ATRMethod),
@@ -884,23 +931,8 @@ func exportLedger(opts ledgerExportOptions) (int, error) {
 	for _, f := range snap.Files {
 		snapFiles = append(snapFiles, ledgerSnapshotFile{SourceRole: string(f.Role), RelativePath: f.RelativePath, SHA256: f.SHA256})
 	}
-	doc := ledgerExportDocument{
-		Schema:                LedgerExportSchema,
-		SchemaVersion:         LedgerExportSchemaVersion,
-		InspectedRevision:     ledgerVerifiedRevision(),
+	source := ledgerCaptureSource{
 		CaptureManifestSHA256: snap.ManifestSHA,
-		TimeBasis:             "UTC",
-		TimestampMeanings: ledgerTimestampMeanings{
-			Trades:          ledgerTradeTimestampMeaning,
-			WalletTransfers: ledgerWalletTimestampMeaning,
-		},
-		Selection: ledgerSelection{
-			Partition:         opts.Partition.String(),
-			ProcessStrategyID: sc.ID,
-			StorageStrategyID: si.StorageID,
-			SourceRole:        string(si.Role),
-			Platform:          ledgerExportPlatform,
-		},
 		Capture: ledgerCaptureInfo{
 			StartedAt:      snap.Manifest.StartedAt,
 			CompletedAt:    snap.Manifest.CompletedAt,
@@ -908,31 +940,30 @@ func exportLedger(opts ledgerExportOptions) (int, error) {
 			Consistency:    ledgerCaptureConsistency,
 		},
 		SnapshotFiles: snapFiles,
-		CurrentEffectiveConfiguration: ledgerEffectiveConfig{
-			Basis:         ledgerConfigBasis,
-			ConfigVersion: cfg.ConfigVersion,
-			Strategy:      strategyJSON,
-			Regime:        regimeJSON,
-			PortfolioRisk: riskJSON,
-			ATRMethod:     atrMethod,
-		},
-		Events:              events,
-		WalletOrphanContext: walletCtx,
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
-		return 0, fmt.Errorf("encode export: %w", err)
+	display := ledgerEffectiveConfig{
+		Basis:         ledgerConfigBasis,
+		ConfigVersion: cfg.ConfigVersion,
+		Strategy:      strategyJSON,
+		Regime:        regimeJSON,
+		PortfolioRisk: riskJSON,
+		ATRMethod:     atrMethod,
+	}
+	doc, err := buildLedgerExportDocument(ledgerSourceCapture, source, view, sc, opts.Partition, display)
+	if err != nil {
+		return 0, "", err
+	}
+	data, sum, err := encodeLedgerExport(doc)
+	if err != nil {
+		return 0, "", err
 	}
 	if err := snap.reverify(); err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	if err := publishLedgerFile(target, buf.Bytes(), snap.reverify); err != nil {
-		return 0, err
+	if err := publishLedgerFile(target, data, snap.reverify); err != nil {
+		return 0, "", err
 	}
-	return len(events), nil
+	return len(doc.Events), sum, nil
 }
 
 func ledgerOptionalATRMethod(raw string) *string {

@@ -33,6 +33,7 @@ type StateStore struct {
 	holdSignal     func(p RiskPartition, held bool)
 	holdCauses     func(p RiskPartition, causes []string)
 	limitRecovery  limitRecoveryHold
+	ledgerSlot     chan struct{}
 }
 
 type limitRecoveryHold struct {
@@ -49,6 +50,7 @@ func newStateStore(layout storageLayout, ident storageIdentityMap) *StateStore {
 		pendingAcks:    make(map[string][]int64),
 		appliedActions: make(map[storageKey]bool),
 		failures:       make(map[RiskPartition]int),
+		ledgerSlot:     make(chan struct{}, 1),
 	}
 }
 
