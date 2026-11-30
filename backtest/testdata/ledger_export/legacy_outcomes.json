@@ -1,0 +1,121 @@
+{
+  "schema": "go-trader.ledger-compare-legacy-outcomes",
+  "schema_version": 1,
+  "recorded_with": "backtest/ledger_compare.py report version 2 at origin/main 0e26ac8941d98acc55e7f73bddd3d27f69ebac72",
+  "cases": [
+    {
+      "export": "export.json",
+      "comparison_input": "comparison_input.json",
+      "mode": "strict",
+      "exit_code": 0,
+      "outcome": "strict_success",
+      "false_strict_checks": [],
+      "matched": 2,
+      "ambiguous": 0,
+      "unmatched_booked": 0,
+      "unmatched_simulated": 0,
+      "refusals": 0
+    },
+    {
+      "export": "export_scale_in.json",
+      "comparison_input": "comparison_input_scale_in.json",
+      "mode": "strict",
+      "exit_code": 1,
+      "outcome": "refused",
+      "false_strict_checks": [
+        "close_validation_strict_eligible",
+        "no_refusals",
+        "no_unmatched_booked",
+        "no_unresolved_in_interval",
+        "simulation_ran",
+        "strategy_totals_within_tolerance"
+      ],
+      "matched": 0,
+      "ambiguous": 0,
+      "unmatched_booked": 2,
+      "unmatched_simulated": 0,
+      "refusals": 2
+    },
+    {
+      "export": "export_scale_in.json",
+      "comparison_input": "comparison_input_scale_in.json",
+      "mode": "approximate",
+      "exit_code": 1,
+      "outcome": "incomplete",
+      "false_strict_checks": [
+        "close_validation_strict_eligible",
+        "mode_strict",
+        "no_approximations",
+        "no_unmatched_booked",
+        "no_unmatched_simulated",
+        "no_unresolved_in_interval",
+        "strategy_totals_within_tolerance"
+      ],
+      "matched": 0,
+      "ambiguous": 0,
+      "unmatched_booked": 2,
+      "unmatched_simulated": 2,
+      "refusals": 0
+    },
+    {
+      "export": "export_manual.json",
+      "comparison_input": "comparison_input_manual.json",
+      "mode": "strict",
+      "exit_code": 1,
+      "outcome": "refused",
+      "false_strict_checks": [
+        "close_validation_strict_eligible",
+        "no_refusals",
+        "simulation_ran",
+        "strategy_totals_within_tolerance"
+      ],
+      "matched": 0,
+      "ambiguous": 0,
+      "unmatched_booked": 0,
+      "unmatched_simulated": 0,
+      "refusals": 1
+    },
+    {
+      "export": "export_paper.json",
+      "comparison_input": "comparison_input_paper.json",
+      "mode": "strict",
+      "exit_code": 0,
+      "outcome": "strict_success",
+      "false_strict_checks": [],
+      "matched": 2,
+      "ambiguous": 0,
+      "unmatched_booked": 0,
+      "unmatched_simulated": 0,
+      "refusals": 0
+    },
+    {
+      "export": "export_paper_resting.json",
+      "comparison_input": "comparison_input_paper_resting.json",
+      "mode": "strict",
+      "exit_code": 0,
+      "outcome": "strict_success",
+      "false_strict_checks": [],
+      "matched": 1,
+      "ambiguous": 0,
+      "unmatched_booked": 0,
+      "unmatched_simulated": 0,
+      "refusals": 0
+    },
+    {
+      "export": "export_paper_resting_touch.json",
+      "comparison_input": "comparison_input_paper_resting_touch.json",
+      "mode": "strict",
+      "exit_code": 1,
+      "outcome": "mismatch",
+      "false_strict_checks": [
+        "matched_within_tolerance",
+        "resting_tier_closes_verified"
+      ],
+      "matched": 1,
+      "ambiguous": 0,
+      "unmatched_booked": 0,
+      "unmatched_simulated": 0,
+      "refusals": 0
+    }
+  ]
+}
