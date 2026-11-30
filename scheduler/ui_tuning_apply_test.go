@@ -1120,8 +1120,8 @@ func TestTuningApplySchemaV4Rows(t *testing.T) {
 		seedCompletedTuningRun(t, mgr, runID, v4ExitApplyArtifacts())
 
 		rr := postTuningApply(ss, `{"run_id":"`+runID+`","strategy_id":"spot-a","suggestion_key":"x9"}`, "", "", "localhost")
-		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), tuningReasonNotSurvivor) {
-			t.Fatalf("exit-only v4 apply = %d %s, want %d %s", rr.Code, rr.Body.String(), http.StatusConflict, tuningReasonNotSurvivor)
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), tuningReasonUnsupportedPatch) {
+			t.Fatalf("exit-only v4 apply = %d %s, want %d %s", rr.Code, rr.Body.String(), http.StatusConflict, tuningReasonUnsupportedPatch)
 		}
 		after, err := os.ReadFile(configPath)
 		if err != nil {
@@ -1142,8 +1142,8 @@ func TestTuningApplySchemaV4Rows(t *testing.T) {
 		seedCompletedTuningRun(t, mgr, runID, v4GateApplyArtifacts())
 
 		rr := postTuningApply(ss, `{"run_id":"`+runID+`","strategy_id":"spot-a","suggestion_key":"g0"}`, "", "", "localhost")
-		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), tuningReasonNotSurvivor) {
-			t.Fatalf("gate-only v4 apply = %d %s, want %d %s", rr.Code, rr.Body.String(), http.StatusConflict, tuningReasonNotSurvivor)
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), tuningReasonUnsupportedPatch) {
+			t.Fatalf("gate-only v4 apply = %d %s, want %d %s", rr.Code, rr.Body.String(), http.StatusConflict, tuningReasonUnsupportedPatch)
 		}
 		after, err := os.ReadFile(configPath)
 		if err != nil {
@@ -1167,8 +1167,8 @@ func TestTuningApplySchemaV4Rows(t *testing.T) {
 		}
 		strategies := detail.Results["strategies"].([]any)
 		gateRow := strategies[0].(map[string]any)["ranked"].([]any)[1].(map[string]any)
-		if gateRow["apply_eligibility"] != tuningEligNotSurvivor {
-			t.Fatalf("gate-only survivor eligibility = %#v, want %s", gateRow["apply_eligibility"], tuningEligNotSurvivor)
+		if gateRow["apply_eligibility"] != tuningReasonUnsupportedPatch {
+			t.Fatalf("gate-only survivor eligibility = %#v, want %s", gateRow["apply_eligibility"], tuningReasonUnsupportedPatch)
 		}
 	})
 	t.Run("TuningEligibilityOverlayMarksExitOnlyV4RowNotEligible", func(t *testing.T) {
@@ -1192,8 +1192,8 @@ func TestTuningApplySchemaV4Rows(t *testing.T) {
 		strategies := detail.Results["strategies"].([]any)
 		ranked := strategies[0].(map[string]any)["ranked"].([]any)
 		exitRow := ranked[1].(map[string]any)
-		if exitRow["apply_eligibility"] != tuningEligNotSurvivor {
-			t.Fatalf("exit-only survivor eligibility = %#v, want %s", exitRow["apply_eligibility"], tuningEligNotSurvivor)
+		if exitRow["apply_eligibility"] != tuningReasonUnsupportedPatch {
+			t.Fatalf("exit-only survivor eligibility = %#v, want %s", exitRow["apply_eligibility"], tuningReasonUnsupportedPatch)
 		}
 	})
 }

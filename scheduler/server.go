@@ -16,16 +16,17 @@ import (
 )
 
 type StatusServer struct {
-	state          *AppState
-	mu             *sync.RWMutex
-	statusToken    string
-	priceSymbols   []string
-	futuresSymbols []string
-	hlPerpsCoins   []string
-	okxPerpsCoins  []string
-	stateDB        *StateStore
-	candles        *candleService
-	tuning         *tuningRunManager
+	state            *AppState
+	mu               *sync.RWMutex
+	statusToken      string
+	priceSymbols     []string
+	futuresSymbols   []string
+	hlPerpsCoins     []string
+	okxPerpsCoins    []string
+	stateDB          *StateStore
+	candles          *candleService
+	tuning           *tuningRunManager
+	tuningActivation *tuningActivator
 
 	settingsJournal *settingsJournal
 
@@ -304,6 +305,7 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/tuning/runs", ss.handleAPITuningRuns)
 	mux.HandleFunc("/api/tuning/runs/", ss.handleAPITuningRun)
 	mux.HandleFunc("/api/tuning/apply", ss.handleAPITuningApply)
+	mux.HandleFunc("/api/tuning/support", ss.handleAPITuningSupport)
 	mux.HandleFunc("/api/config/notifications", ss.handleAPIConfigNotifications)
 	mux.HandleFunc("/api/confirm", ss.handleAPIConfirm)
 	mux.HandleFunc("/api/config/add-strategy", ss.handleAPIAddStrategy)

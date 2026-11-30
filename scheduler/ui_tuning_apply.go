@@ -769,6 +769,9 @@ func overlayTuningApplyEligibility(detail *tuningRunDetail, configPath string, m
 		if !ok {
 			continue
 		}
+		if d := tuningStrategyEntryDimension(strategy); d == tuningDimensionExit || d == tuningDimensionGate {
+			continue
+		}
 		liveB, liveBErr := lookupLive(strategyID)
 		for _, rowRaw := range ranked {
 			row, ok := rowRaw.(map[string]any)
@@ -964,6 +967,29 @@ func (ss *StatusServer) handleAPITuningApply(w http.ResponseWriter, r *http.Requ
 	req.SuggestionKey = strings.TrimSpace(req.SuggestionKey)
 	if req.RunID == "" || req.StrategyID == "" || req.SuggestionKey == "" {
 		writeTuningApplyResponse(w, http.StatusBadRequest, tuningReasonBadRequest, time.Time{}, "run_id, strategy_id, and suggestion_key are required", "")
+		return
+	}
+
+	opKey := tuningOperationKey{RunID: req.RunID, StrategyID: req.StrategyID, SuggestionKey: req.SuggestionKey}
+	if ss.tuningActivation != nil {
+		if st, found, _ := ss.tuningActivation.statusFor(opKey); found && st.Durable {
+			switch {
+			case st.State == tuningActApplied:
+				st.Reason = tuningReasonAlreadyApplied
+				writeTuningApplyResponseFromStatus(w, st)
+				return
+			case !st.terminal() || st.State == tuningActManualReview:
+				writeTuningActivationResponse(w, st)
+				return
+			}
+		}
+	}
+	if typed, ok, ref := ss.tuning.resolveTypedTarget(opKey); ok {
+		if ref != nil {
+			writeTuningApplyResponse(w, tuningRefusalHTTPStatus(ref.Reason), ref.Reason, time.Time{}, ref.Error(), "")
+			return
+		}
+		ss.applyTypedTuningPromotion(w, r, typed)
 		return
 	}
 

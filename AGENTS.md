@@ -175,7 +175,7 @@ Source .claude/rules/discord.md. Scope: scheduler/discord*.go, scheduler/config*
 
 ## Hedge
 
-Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config.go, scheduler/config_reload.go, scheduler/config_unknown_keys.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/manual.go, scheduler/manual_core.go, scheduler/manual_protection.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_diagnostics.go, scheduler/trade_protection_snapshot.go, scheduler/trade_review.go
+Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config.go, scheduler/config_reload.go, scheduler/config_unknown_keys.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual.go, scheduler/manual_core.go, scheduler/manual_protection.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_diagnostics.go, scheduler/trade_protection_snapshot.go, scheduler/trade_review.go
 
 
 - `hyperliquidPublicTradeAlertRow`:hedge-leg rows private.
@@ -183,7 +183,7 @@ Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config.go, 
 
 ## Market feed
 
-Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_candles.go, scheduler/hyperliquid_funding.go, scheduler/hyperliquid_marks.go, scheduler/hyperliquid_lot_metadata.go, scheduler/hyperliquid_paper_funding*.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/shared-feed-convert.sh, scripts/feed-parity.sh, scripts/feed-source-compare.sh, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/test_shared_feed_convert_budget.sh, scripts/hl_request_ledger/**
+Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_candles.go, scheduler/hyperliquid_funding.go, scheduler/hyperliquid_marks.go, scheduler/hyperliquid_lot_metadata.go, scheduler/hyperliquid_paper_funding*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/shared-feed-convert.sh, scripts/feed-parity.sh, scripts/feed-source-compare.sh, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/test_shared_feed_convert_budget.sh, scripts/hl_request_ledger/**
 
 
 - `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe).
@@ -216,10 +216,11 @@ Source .claude/rules/robinhood.md. Scope: scheduler/robinhood*.go, platforms/rob
 
 ## UI
 
-Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, scheduler/static/**, scheduler/executor.go, scheduler/trade_feedback*.go, scheduler/trade_review*.go, scheduler/candle_archive_cmd.go
+Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, scheduler/static/**, scheduler/executor.go, scheduler/trade_feedback*.go, scheduler/trade_review*.go, scheduler/candle_archive_cmd.go, scheduler/tuning_*.go
 
 
 - `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion.
+- Exit/gate apply(`tuning_activation*.go`):typed v4 payload ONLY;daemon boundary commits ONLY paused+flat(roster+disk+owning store,live=strict venue read);record before marked rename,ack before marker clear;startup/reload never activate an unacked candidate;marker alone restores incumbent;held=paused,writes+unpause refused
 - `uiPartitionParam`=sole `?partition=` resolver:unparseable=400,unowned=404;diagnostics filter `SourceRole` pre paging+total;cash flow `live_owned`;selected correlation/portfolio-risk NEVER untagged legacy
 - Dashboard candles(`ui_candle_*`):published feed copies|read-only archive|trades(display only),NEVER venue/Python/`mu`/feed requirement on a read or miss;review=archive only,generation rechecked under `configWriteMu`(SKILL.md Dashboard Candle Sources)
 - Attribution(`/api/attribution`,`ui_attribution.go`):read-only,`uiPartitionParam`+drain+auth,1 read tx/owning file via `ReadAttributionPartition`(partition ids only),NEVER `mu`;fail whole on file error;nulls carry reasons,`unsplit` balances;diagnostics net=`diagnosticsNetFor`(ledger else labelled fallback)

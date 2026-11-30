@@ -43,6 +43,8 @@ var hlInfoWeightRules = map[string]hlInfoWeightRule{
 		Basis: "documented: all other documented info requests have weight 20"},
 	"meta": {Type: "meta", Base: 20,
 		Basis: "documented: all other documented info requests have weight 20"},
+	"frontendOpenOrders": {Type: "frontendOpenOrders", Base: 20,
+		Basis: "documented: frontendOpenOrders is not in the weight-2 info list, and all other documented info requests have weight 20"},
 }
 
 var hlWeightAssumptions = []string{

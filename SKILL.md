@@ -1110,7 +1110,42 @@ The engine's opt-in `research_trace` takes one unrounded post-booking equity sam
 The primary test is a circular moving-block bootstrap of the paired per-bar equity increments (candidate minus incumbent, over the common capital, zero bars kept; block length ceil of the cube root, at least 30 bars and 8 blocks, seed 2189, at least 20 x family / alpha - 1 resamples, plus-one two-sided p-value); the settings are fixed in the spec (`gate_ab.inference`) and the artifact. The increments must sum to the settled return difference.
 A survivor needs a complete matrix of valid cells, positive equal-weight pooled effects in both `is` and `oos`, no negative cell with p below 0.05 and one positive cell that passes BH over distinct valid alternatives x windows x datasets (fixed before scoring). Any missing, duplicate, stale, failed or timed-out worker result, missing gate readiness or price evidence, incomplete or mixed funding, or too few paired bars is `inconclusive` with no patch. The changed-admission entry diagnostic is reported but never counted.
 A gate survivor carries one `gate` patch (`{allowed_regimes: <sorted>}`) and results add `evidence_baseline` (`tune_live_gate_baseline/v1`).
-The current `POST /api/tuning/apply` still accepts an open v4 survivor and refuses every exit and gate row with `not_survivor` (it requires `patch.open_strategy`); promotion of exit and gate patches is #2190.
+**Dashboard exit and gate research and apply (#2190).** The `/tuning` launcher takes a per-strategy research dimension.
+Start request (`POST /api/tuning/runs`, schema `tuning_launch/v1`):
+`{"strategy_ids": [...], "overrides": {"<id>": {...}}}`.
+Each override is decoded with field presence kept: omitting `dimension` (or sending `null`) selects `open`;
+`open` takes `params` and `freeze`;
+`exit` takes an optional non-empty `exit_grid` list;
+`gate` takes an optional non-empty `gate_grid` list of non-empty label lists.
+Unknown keys, the standalone `gate` key, an unknown or non-string dimension, a grid on the wrong dimension and any `params` or `freeze` field on exit or gate (even `null` or empty) are 400 before a run starts.
+The values are deep-copied into the run spec and the worker's overrides file;
+`backtest/testdata/tune_live_launch_contract.json` is the shared fixture for the handler and `tune_live.resolve_dimension`.
+Candidate and vocabulary rules stay in the worker.
+The trade-mark launch header still authorizes only the exact stored open grid and refuses any exit or gate launch.
+An exit or gate run gives the worker `GO_TRADER_SCHEDULER_BIN` set to the installed scheduler executable, so the worker's `tuning-validate` capability checks run against the binary that serves the dashboard; a missing capability is the worker's `preflight_failed` result.
+Support query (`GET /api/tuning/support?strategy_id=<id>`, schema `tuning_research_support/v1`, advisory):
+`{"strategy_id", "advisory": true, "launch_schema": "tuning_launch/v1", "dimensions": [{"dimension", "supported", "status", "reason"}]}` for `open`, `exit` and `gate`, from the bounded read-only `strategy_tuner_schema.py --research-support` child. #2186 builds its per-parameter allow-list on these two schemas.
+Apply (`POST /api/tuning/apply`, still the only promotion endpoint) keeps the legacy open contract from schema v2 onward.
+An exit or gate row needs: schema v4 exactly, a completed run, a run launched with the same dimension, the dimension in the artifact list and the strategy result's `schema`, status `ranked`, a complete `evidence_baseline` with the dimension's schema tag (`tune_live_exit_baseline/v1` or `tune_live_gate_baseline/v1`) and the requested strategy id, a unique `survivor` row with complete evidence, a known patch envelope whose `strategy_id` matches and whose payload equals the ranked candidate spec.
+Writes come only from that payload: exit sets the materialized `close_strategy` and exactly one finite positive scalar ATR stop and removes `close_strategies` and the other scalar stop key; gate sets only `allowed_regimes`.
+Refusals:
+`legacy_artifact`, `not_survivor`, `evidence_incomplete`, `unsupported_patch`, `baseline_drifted`, `no_change`, `activation_held`, `not_paused`, `not_flat` (HTTP 409), `bad_request` (400).
+The evidence check compares the artifact's raw projection with the same projection of the config on disk (`tuningEvidenceProjectionOf`, mirroring `capture_evidence_baseline`): presence bits (absent and explicit null differ), ordered arrays, object key order ignored, numbers compared as floats, before key normalization, default injection and span conversion.
+`paused` is not a dependency.
+The candidate is loaded with the production loader on its exact bytes (live credential, container and regime admission checks, no migration write) beside the incumbent, and must pass `validateHotReloadCompatible`, the reload admission preflight and an effective-scope check: exit keeps the incumbent stop owner and the gate; gate keeps the close, stop and every other gate field and uses admitted labels; no peer and no other target setting changes.
+The scheduler daemon commits at its cycle boundary (after the manual drain, limit reconciliation and entry recovery, before the due roster) under `tradeActionMu`, `configWriteMu`, the owning state file's manual-action lock and the strategy's entry-attempt lock.
+It proves the strategy is a unique paused member of the running roster, the dashboard roster and the config on disk, with no replay source or mirror role, no position or option-leg rows, no queued manual or limit rows, no unresolved entry intent or OKX protection (book and owning state file), and for a live Hyperliquid target a fresh account-bound `frontendOpenOrders` then `clearinghouseState` read with no order or position on the coin.
+It rechecks the config bytes and the rows after the venue read.
+Activation:
+`tuning_activation.json` (beside the canonical config, outside `tuning_runs`, never pruned) records the operation (run, strategy, suggestion), dimension, storage owner, evidence and expected post-write digests, the typed patch, the before and after field states, the incumbent digest and the one config generation.
+Order: record `pending_write`, then one durable rename of the candidate plus a `tuning_activation` marker in the config root, record `written`, reload through the daemon's gated reload, confirm the exact effective values, record `activated` (the acknowledgement), clear the marker, record `applied`.
+The response is `awaiting_reload` (202) until then; run detail (`activations`, and operation-only detail after a run is pruned) is the authoritative status, and a retry of an applied operation returns its saved result.
+While an activation is in flight or marked, every other reload and config write is refused, a held strategy stays paused on startup and reload, unpause is refused, and manual entry commands refuse it (also without a daemon). Closes and protection keep running.
+Recovery: startup never starts an unacknowledged candidate; it starts the proved incumbent (derived from the marker's before-fields and digests) and the first boundary re-proves pause and flat before it activates the candidate already on disk with no second write.
+A candidate activates only when the record and the marker match; a marker alone, a missing or unreadable record, a reload refusal or an effective mismatch restores the proved incumbent and records `refused`.
+An unprovable incumbent or a config drift is `manual_review`: the strategy stays held and paused.
+After restoring the fields by hand and removing the marker, an operator releases the hold with `go-trader tuning-activation --config <path> --resolve <operation id> --confirm-reviewed`;
+`go-trader tuning-activation --config <path>` lists the operations.
 
 If Discord is enabled, wait for the first cycle and confirm messages in the configured channels. Report success with mode, strategy count, status URL, and the log command.
 
@@ -3671,7 +3706,7 @@ Per-subsystem mechanism notes for coding agents. `CLAUDE.md` and its `.claude/ru
   A submit keeps the prompt visible with a checking message and starts the read-only load; no POST is replayed after an authorization failure.
   The dashboard reads the view mode once per document (`initDashboardView`, `detail` when the read fails), applies view changes even when the save fails, and keeps the selected view and a still-listed strategy across a retry. Its prompt sits between the top bar and the panels, so it shows in both views.
 - `applyStrategyConfigPatch` needs `config_version>=13`. `/tuning` (`static/ui/tuning.html`) is read-and-launch: it re-reads `/api/strategies/<id>/config` on every poll.
-- `/api/tuning/runs` is a suggest-only lane. `tuning.max_retained_runs` prunes terminal run directories. `POST /api/tuning/apply` is refused on drift against the schema-v2 `promotion_baseline` and applies through `mutateConfigRoot` as an exact replace.
+- `/api/tuning/runs` is a suggest-only lane. `tuning.max_retained_runs` prunes terminal run directories. `POST /api/tuning/apply` is refused on drift against the schema-v2 `promotion_baseline` and applies an open survivor through `mutateConfigRoot` as an exact replace; an exit or gate survivor goes to the daemon's boundary activation (`tuning_activation.go`, § Status: dashboard exit and gate research and apply).
 - **Partition navigation.** Every dashboard read takes an optional `partition` query key carrying the runtime's own partition text (`live`, `paper`, `paper:<source id>`).
   An absent key keeps every partition.
   `uiPartitionParam` (`ui_partition.go`) is the single resolver: unparseable text is 400, and a well-formed partition this process does not own is 404, so a stale selector never reads another deployment's view.

@@ -68,6 +68,9 @@ func (ss *StatusServer) daemonManualCoreDeps(cfg *Config) manualCoreDeps {
 	notifier := ss.uiNotifier
 	ss.strategiesMu.RUnlock()
 	d := newManualCoreDeps(cfg, ss.stateDB, notifier)
+	if strings.TrimSpace(ss.configPath) != "" {
+		d.tuningHold = tuningActivationEntryHold(ss.configPath)
+	}
 	d.processHold = func(strategyID string) string {
 		part, known := partitionOfStrategyID(configStrategyList(cfg), strategyID)
 		if !known {

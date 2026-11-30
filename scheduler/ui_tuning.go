@@ -45,13 +45,23 @@ const (
 var errTuningQueueFull = errors.New("tuning run queue is full")
 
 type tuningStrategyOverrides struct {
-	Params map[string][]json.RawMessage `json:"params,omitempty"`
-	Freeze []string                     `json:"freeze,omitempty"`
+	Params    map[string][]json.RawMessage `json:"params,omitempty"`
+	Freeze    []string                     `json:"freeze,omitempty"`
+	Dimension string                       `json:"dimension,omitempty"`
+	ExitGrid  json.RawMessage              `json:"exit_grid,omitempty"`
+	GateGrid  json.RawMessage              `json:"gate_grid,omitempty"`
+}
+
+func (o tuningStrategyOverrides) dimension() string {
+	if o.Dimension == "" {
+		return tuningDimensionOpen
+	}
+	return o.Dimension
 }
 
 type tuningStartRequest struct {
-	StrategyIDs []string                           `json:"strategy_ids"`
-	Overrides   map[string]tuningStrategyOverrides `json:"overrides,omitempty"`
+	StrategyIDs []string                   `json:"strategy_ids"`
+	Overrides   map[string]json.RawMessage `json:"overrides,omitempty"`
 }
 
 type tuningRunSpec struct {
@@ -71,10 +81,11 @@ type tuningRunRecord struct {
 }
 
 type tuningRunDetail struct {
-	Run      tuningRunRecord `json:"run"`
-	Spec     tuningRunSpec   `json:"spec"`
-	Progress map[string]any  `json:"progress,omitempty"`
-	Results  map[string]any  `json:"results,omitempty"`
+	Run         tuningRunRecord          `json:"run"`
+	Spec        tuningRunSpec            `json:"spec"`
+	Progress    map[string]any           `json:"progress,omitempty"`
+	Results     map[string]any           `json:"results,omitempty"`
+	Activations []tuningActivationStatus `json:"activations,omitempty"`
 }
 
 type tuningRunJob struct {
@@ -248,6 +259,7 @@ func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) 
 	if err := os.Mkdir(runDir, 0o700); err != nil {
 		return tuningRunRecord{}, fmt.Errorf("create tuning run %s: %w", id, err)
 	}
+	spec.Overrides = cloneTuningOverridesMap(spec.Overrides)
 	if err := writeTuningJSON(filepath.Join(runDir, tuningRunSpecFile), spec); err != nil {
 		return tuningRunRecord{}, fmt.Errorf("persist tuning run spec: %w", err)
 	}
@@ -268,8 +280,11 @@ func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) 
 	m.mu.Lock()
 	m.runs[id] = rec
 	m.mu.Unlock()
+	jobSpec := spec
+	jobSpec.StrategyIDs = append([]string(nil), spec.StrategyIDs...)
+	jobSpec.Overrides = cloneTuningOverridesMap(spec.Overrides)
 	job := tuningRunJob{ID: id, RunDir: runDir, ConfigPath: m.configPath,
-		CacheDBPath: m.cacheDBPath, Spec: spec}
+		CacheDBPath: m.cacheDBPath, Spec: jobSpec}
 	select {
 	case m.jobs <- job:
 		return rec, nil
@@ -589,8 +604,11 @@ func runTuningProcess(ctx context.Context, job tuningRunJob) error {
 	if len(job.Spec.Overrides) > 0 {
 		args = append(args, "--overrides", filepath.Join(job.RunDir, tuningRunOverridesFile))
 	}
-	_, stderr, processErr := tuningProcessSpawner(ctx, "backtest/tune_live.py", args,
-		map[string]string{tuningCacheEnv: job.CacheDBPath})
+	env, envErr := tuningWorkerEnv(job)
+	if envErr != nil {
+		return envErr
+	}
+	_, stderr, processErr := tuningProcessSpawner(ctx, "backtest/tune_live.py", args, env)
 	resultsPath := filepath.Join(job.RunDir, tuningRunResultsFile)
 	results, resultsErr := readTuningResults(resultsPath)
 	if processErr != nil {
@@ -707,43 +725,20 @@ func validateTuningStartRequest(req tuningStartRequest, strategies []StrategyCon
 		strategyIDs = append(strategyIDs, id)
 	}
 	overridesCopy := make(map[string]tuningStrategyOverrides, len(req.Overrides))
-	for id, overrides := range req.Overrides {
+	ids := make([]string, 0, len(req.Overrides))
+	for id := range req.Overrides {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
 		if _, ok := selected[id]; !ok {
 			return tuningRunSpec{}, fmt.Errorf("override strategy %q is not selected", id)
 		}
-		frozen := make(map[string]struct{}, len(overrides.Freeze))
-		freezeCopy := make([]string, 0, len(overrides.Freeze))
-		for _, rawName := range overrides.Freeze {
-			name := strings.TrimSpace(rawName)
-			if name == "" {
-				return tuningRunSpec{}, fmt.Errorf("%s: freeze contains a blank parameter name", id)
-			}
-			if _, duplicate := frozen[name]; duplicate {
-				return tuningRunSpec{}, fmt.Errorf("%s: duplicate frozen parameter %q", id, name)
-			}
-			frozen[name] = struct{}{}
-			freezeCopy = append(freezeCopy, name)
+		decoded, err := decodeTuningStrategyOverride(id, req.Overrides[id])
+		if err != nil {
+			return tuningRunSpec{}, err
 		}
-		paramsCopy := make(map[string][]json.RawMessage, len(overrides.Params))
-		for rawName, values := range overrides.Params {
-			name := strings.TrimSpace(rawName)
-			if name == "" || len(values) == 0 {
-				return tuningRunSpec{}, fmt.Errorf("%s: override parameters need a name and non-empty value list", id)
-			}
-			if _, duplicate := paramsCopy[name]; duplicate {
-				return tuningRunSpec{}, fmt.Errorf("%s: duplicate override parameter %q", id, name)
-			}
-			if _, both := frozen[name]; both {
-				return tuningRunSpec{}, fmt.Errorf("%s: parameter %q cannot be both overridden and frozen", id, name)
-			}
-			for _, value := range values {
-				if len(value) == 0 || !json.Valid(value) {
-					return tuningRunSpec{}, fmt.Errorf("%s: override parameter %q contains invalid JSON", id, name)
-				}
-			}
-			paramsCopy[name] = append([]json.RawMessage(nil), values...)
-		}
-		overridesCopy[id] = tuningStrategyOverrides{Params: paramsCopy, Freeze: freezeCopy}
+		overridesCopy[id] = decoded
 	}
 	return tuningRunSpec{SchemaVersion: tuningRunSchemaVersion,
 		StrategyIDs: strategyIDs, Overrides: overridesCopy}, nil
@@ -840,6 +835,13 @@ func (ss *StatusServer) handleAPITuningRun(w http.ResponseWriter, r *http.Reques
 	}
 	detail, err := ss.tuning.detail(id)
 	if errors.Is(err, os.ErrNotExist) {
+		if ss.tuningActivation != nil && validTuningRunID(id) {
+			if ops := ss.tuningActivation.statusesForRun(id); len(ops) > 0 {
+				writeJSON(w, tuningRunDetail{Run: tuningRunRecord{ID: id, Status: "pruned",
+					Error: "the run's artifacts are gone; its activation status is kept by the scheduler"}, Activations: ops})
+				return
+			}
+		}
 		writeJSONError(w, http.StatusNotFound, "tuning run not found")
 		return
 	}
@@ -848,5 +850,9 @@ func (ss *StatusServer) handleAPITuningRun(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	overlayTuningApplyEligibility(&detail, ss.configPath, ss.tuning)
+	overlayTypedApplyEligibility(&detail, ss.configPath, ss.tuningActivation)
+	if ss.tuningActivation != nil {
+		detail.Activations = ss.tuningActivation.statusesForRun(id)
+	}
 	writeJSON(w, detail)
 }
