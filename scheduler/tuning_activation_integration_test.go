@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1259,5 +1260,66 @@ func TestTuningActivationRecordsBelongToTheirConfig(t *testing.T) {
 	r.boundary()
 	if rec, _ := r.record(key.id()); rec.State != tuningActApplied {
 		t.Fatalf("A recovery = %s %s", rec.State, rec.Detail)
+	}
+}
+
+func TestTuningActivationBoundaryLeavesProcessStdoutAlone(t *testing.T) {
+	withHandlerWait(t, 10*time.Second)
+	saved := os.Stdout
+	stop := make(chan struct{})
+	var swapped, prints int
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if os.Stdout != saved {
+				swapped++
+			}
+			fmt.Printf("%s", "")
+			prints++
+		}
+	}()
+
+	h := newActivationHarness(t, activationTargetStrategy(nil), nil)
+	key := h.seedRun("20261130T000000000000000Z-stdoutappl", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+	if rr := h.postWithBoundary(key); rr.Code != http.StatusOK {
+		t.Fatalf("apply = %d %s", rr.Code, rr.Body.String())
+	}
+	if rec, _ := h.record(key.id()); rec.State != tuningActApplied {
+		t.Fatalf("record = %s", rec.State)
+	}
+	if os.Stdout != saved {
+		t.Fatal("an applied activation left os.Stdout replaced")
+	}
+
+	r := newActivationHarness(t, activationTargetStrategy(nil), nil)
+	rkey := r.seedRun("20261130T000000000000000Z-stdoutrefu", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+	r.reloadHook = func(allow *tuningActivationMarker) error {
+		if allow != nil {
+			return errors.New("injected reload refusal")
+		}
+		return nil
+	}
+	_ = r.postWithBoundary(rkey)
+	if rec, _ := r.record(rkey.id()); rec.State != tuningActRefused || rec.WrittenAt == nil {
+		t.Fatalf("record = %s written=%v", rec.State, rec.WrittenAt)
+	}
+	if os.Stdout != saved {
+		t.Fatal("an activation refused after the write left os.Stdout replaced")
+	}
+
+	close(stop)
+	wg.Wait()
+	if prints == 0 {
+		t.Fatal("the concurrent printer never ran")
+	}
+	if swapped != 0 {
+		t.Fatalf("the concurrent printer saw a replaced os.Stdout %d times", swapped)
 	}
 }

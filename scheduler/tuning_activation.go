@@ -336,10 +336,7 @@ func lockTuningBoundary(d tuningBoundaryDeps, sid string) (*tuningBoundaryLocks,
 
 func loadTuningActivationConfig(configPath string, data []byte) (*Config, error) {
 	ev := readRegimeSideEvidence(directionalCertPath())
-	saved := os.Stdout
-	os.Stdout = os.Stderr
 	cfg, err := loadConfigDataOpts(configPath, append([]byte(nil), data...), false, true, configLoadOptions{regimeSideEvidence: ev})
-	os.Stdout = saved
 	if err != nil {
 		return nil, err
 	}
