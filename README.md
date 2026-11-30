@@ -359,7 +359,7 @@ Harvest acts only on a leg with a successful mark in the running process that is
 
 ---
 
-**Dashboard partition selector.** The dashboard toolbar shows a partition selector whenever the process owns two or more partitions, which a live plus default-paper deployment already meets, folded sources or not. The selector lists live, the default paper partition and each folded source. The selection is carried on every panel read as `?partition=live|paper|paper:<source id>`, so the strategy list, overview, leaderboard, diagnostics, trade attribution, dead-strategy count, portfolio risk and correlation all show one partition at a time. Diagnostics pages and totals are filtered in the owning state file, so the count matches the rows you can page through. Cash flow stays live-owned and reports itself unavailable for a paper partition; the close-evaluator catalogue is shared by every partition. The selector stays hidden when the process owns one partition.
+**Dashboard partition selector.** The dashboard toolbar shows a partition selector whenever the process owns two or more partitions, which a live plus default-paper deployment already meets, folded sources or not. The selector lists live, the default paper partition and each folded source. The selection is carried on every panel read as `?partition=live|paper|paper:<source id>`, so the strategy list, overview, leaderboard, diagnostics, trade attribution, edge check, dead-strategy count, portfolio risk and correlation all show one partition at a time. Diagnostics pages and totals are filtered in the owning state file, so the count matches the rows you can page through. Cash flow stays live-owned and reports itself unavailable for a paper partition; the close-evaluator catalogue is shared by every partition. The selector stays hidden when the process owns one partition.
 
 ## Manual Trading on Hyperliquid
 
@@ -422,6 +422,15 @@ closed positions by strategy, exit reason, entry regime or entry style and shows
 wins, losses, booked net, entry and exit quality, slippage, fees, funding and an
 unsplit remainder that reconciles every group to booked net. A value it cannot
 prove shows as unavailable with its reason (SKILL.md § Trade attribution).
+
+The dashboard's **Edge check** panel (`GET /api/strategies/edge`) lists, for
+each configured strategy, the booked return on opening notional after fees and
+bound funding, and one verdict for its partition: below or above a threshold
+you choose (0 to 200 basis points), inconclusive, not enough data (fewer than
+30 closed positions or 10 close days), evidence incomplete (too many excluded
+positions, or closes or costs it cannot assign), or unsupported. Strategies
+below the threshold are listed first. The panel changes nothing; pause a
+strategy from its Controls panel (SKILL.md § Edge check).
 
 ---
 

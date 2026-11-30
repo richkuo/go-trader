@@ -175,6 +175,39 @@
                 <p id="attribution-summary" class="panel-muted"></p>
                 <p id="attribution-empty" class="panel-muted" hidden>No closed positions to attribute yet</p>
               </div>
+              <div class="ops-panel ops-panel--wide" id="edge-check-panel">
+                <h3>Edge check</h3>
+                <div class="panel-row">
+                  <label>Threshold
+                    <select id="edge-threshold" aria-label="Edge check threshold">
+                      <option value="0">0 bps</option>
+                      <option value="10">10 bps</option>
+                      <option value="25">25 bps</option>
+                      <option value="50">50 bps</option>
+                    </select>
+                  </label>
+                  <label>Period
+                    <select id="edge-period" aria-label="Edge check period">
+                      <option value="all">All closed trades</option>
+                      <option value="30">Last 30 days</option>
+                      <option value="90">Last 90 days</option>
+                      <option value="180">Last 180 days</option>
+                    </select>
+                  </label>
+                </div>
+                <p class="panel-muted">Read-only. To stop new entries for a strategy, open it and use Pause in its Controls panel; closes keep running.</p>
+                <div class="ops-table-scroll">
+                  <table class="ops-table">
+                    <thead>
+                      <tr><th>Strategy</th><th>Partition</th><th>Verdict</th><th>Mean (bps)</th><th>95% interval</th><th>Positions / days</th><th>Booked net</th><th>Adjusted below / above</th><th>Reasons and coverage</th><th>Status</th></tr>
+                    </thead>
+                    <tbody id="edge-cut-body"></tbody>
+                    <tbody id="edge-other-body"></tbody>
+                  </table>
+                </div>
+                <p id="edge-summary" class="panel-muted"></p>
+                <p id="edge-empty" class="panel-muted" hidden>No strategies to check</p>
+              </div>
               <div class="ops-panel">
                 <h3>Cashflow journal</h3>
                 <div id="cashflow-content" class="panel-list"></div>

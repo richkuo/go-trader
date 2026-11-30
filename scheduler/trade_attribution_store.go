@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -21,6 +22,25 @@ func (st *StateStore) ReadAttributionPartition(p RiskPartition, ids []string, si
 	read, err := db.readAttributionFile(ids, since)
 	if err != nil {
 		return nil, fmt.Errorf("trade attribution (%s): %w", role, err)
+	}
+	return read, nil
+}
+
+func (st *StateStore) ReadEdgePartition(ctx context.Context, p RiskPartition, ids []string, since time.Time, maxRows int) (*attributionFileRead, error) {
+	if st == nil {
+		return nil, fmt.Errorf("state store unavailable")
+	}
+	role := st.layout.roleForPartition(p)
+	db := st.file(role)
+	if db == nil {
+		return nil, fmt.Errorf("state file for partition %s unavailable", p)
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	read, err := db.readAttributionFileWith(ctx, ids, since, attributionReadLimits{Edge: true, MaxRows: maxRows})
+	if err != nil {
+		return nil, fmt.Errorf("edge check (%s): %w", role, err)
 	}
 	return read, nil
 }

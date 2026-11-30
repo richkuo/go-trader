@@ -58,6 +58,9 @@ type StatusServer struct {
 	tradeDepsHook     func(*manualCoreDeps)
 	restartFn         func() error
 
+	edgeCheckMaxRows int
+	edgeCheckTimeout time.Duration
+
 	paperCloseMarks func(StrategyConfig, *paperClosePlan) (map[string]paperCloseMark, error)
 
 	tradeFeedbackPreWriteHook func()
@@ -292,6 +295,7 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/attribution", ss.handleAPIAttribution)
 	mux.HandleFunc("/api/cashflow", ss.handleAPICashflow)
 	mux.HandleFunc("/api/strategies/dead", ss.handleAPIDeadStrategies)
+	mux.HandleFunc("/api/strategies/edge", ss.handleAPIStrategiesEdge)
 	mux.HandleFunc("/api/closing-strategies", ss.handleAPIClosingStrategies)
 	mux.HandleFunc("/api/correlation", ss.handleAPICorrelation)
 	mux.HandleFunc("/api/tuning/runs", ss.handleAPITuningRuns)
