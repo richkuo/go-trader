@@ -654,26 +654,3 @@ func (st *StateStore) ledgerDBForStrategy(processID string) (*StateDB, storageId
 	}
 	return db, ident, nil
 }
-
-func (st *StateStore) ReadLedgerSnapshot(processID string, pageSize int) (*ledgerFileRead, storageIdentity, error) {
-	db, ident, err := st.ledgerDBForStrategy(processID)
-	if err != nil {
-		return nil, storageIdentity{}, err
-	}
-	read, err := db.readLedgerSnapshot(processID, pageSize)
-	if err != nil {
-		return nil, storageIdentity{}, err
-	}
-	if read.StorageID != ident.StorageID {
-		return nil, storageIdentity{}, fmt.Errorf("strategy %q translated to %q in the %s state file, want %q", processID, read.StorageID, ident.Role, ident.StorageID)
-	}
-	return read, ident, nil
-}
-
-func (st *StateStore) ReadLedgerWalletOrphans(pageSize int) (*ledgerWalletRead, error) {
-	db, err := st.liveFile()
-	if err != nil {
-		return nil, err
-	}
-	return db.readLedgerWalletOrphans(pageSize)
-}

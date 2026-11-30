@@ -11,7 +11,7 @@ import (
 
 const (
 	LedgerExportSchema        = "go-trader.booked-ledger"
-	LedgerExportSchemaVersion = 2
+	LedgerExportSchemaVersion = 3
 )
 
 const (
@@ -41,6 +41,7 @@ const (
 	ledgerEventTimestampMeaning  = "ledger_record_time"
 	ledgerCaptureConsistency     = "transactional_per_file"
 	ledgerConfigBasis            = "current_at_capture"
+	ledgerConfigBasisInProcess   = "current_projection_at_read"
 	ledgerATRMethodRule          = "strategy atr_method, else root atr_method, else simple"
 	ledgerWalletOwnership        = "live_wallet"
 	ledgerWalletAllocation       = "unallocated"
@@ -174,20 +175,59 @@ type ledgerWalletOrphanContext struct {
 	Records    []ledgerWalletOrphanRecord `json:"records"`
 }
 
+type ledgerCaptureSource struct {
+	CaptureManifestSHA256 string               `json:"capture_manifest_sha256"`
+	Capture               ledgerCaptureInfo    `json:"capture"`
+	SnapshotFiles         []ledgerSnapshotFile `json:"snapshot_files"`
+}
+
+type ledgerInProcessDiagnostics struct {
+	SQLiteDataVersion int64  `json:"sqlite_data_version"`
+	Note              string `json:"note"`
+}
+
+type ledgerInProcessSource struct {
+	Partition       string                     `json:"partition"`
+	SourceRole      string                     `json:"source_role"`
+	ReadStartedAt   string                     `json:"read_started_at"`
+	ReadCompletedAt string                     `json:"read_completed_at"`
+	Consistency     string                     `json:"consistency"`
+	OwnerBinding    *ledgerJournalOwnerBinding `json:"owner_binding"`
+	SealBinding     *ledgerJournalSealBinding  `json:"seal_binding"`
+	Diagnostics     ledgerInProcessDiagnostics `json:"diagnostics"`
+}
+
+type ledgerProjectionConfig struct {
+	Basis            string          `json:"basis"`
+	Projection       json.RawMessage `json:"projection"`
+	ProjectionDigest string          `json:"projection_digest"`
+	Strategy         json.RawMessage `json:"strategy"`
+	Regime           json.RawMessage `json:"regime"`
+	PortfolioRisk    json.RawMessage `json:"portfolio_risk"`
+	Note             string          `json:"note"`
+}
+
 type ledgerExportDocument struct {
 	Schema                        string                    `json:"schema"`
 	SchemaVersion                 int                       `json:"schema_version"`
+	SourceKind                    string                    `json:"source_kind"`
+	Source                        any                       `json:"source"`
 	InspectedRevision             *string                   `json:"inspected_revision"`
-	CaptureManifestSHA256         string                    `json:"capture_manifest_sha256"`
 	TimeBasis                     string                    `json:"time_basis"`
 	TimestampMeanings             ledgerTimestampMeanings   `json:"timestamp_meanings"`
 	Selection                     ledgerSelection           `json:"selection"`
-	Capture                       ledgerCaptureInfo         `json:"capture"`
-	SnapshotFiles                 []ledgerSnapshotFile      `json:"snapshot_files"`
-	CurrentEffectiveConfiguration ledgerEffectiveConfig     `json:"current_effective_configuration"`
+	CurrentEffectiveConfiguration any                       `json:"current_effective_configuration"`
 	Events                        []ledgerEvent             `json:"events"`
 	WalletOrphanContext           ledgerWalletOrphanContext `json:"wallet_orphan_context"`
+	AdoptedEvidence               *ledgerAdoptedEvidence    `json:"adopted_evidence"`
 }
+
+const (
+	ledgerCaptureConsistencyNote   = "transactional_per_file"
+	ledgerInProcessConsistency     = "one_read_transaction"
+	ledgerInProcessDataVersionNote = "diagnostic only; PRAGMA data_version is connection-local and proves nothing across processes"
+	ledgerInProcessConfigNote      = "current display at read time; never historical proof"
+)
 
 func ledgerReason(r string) *string {
 	return &r

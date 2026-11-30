@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"math"
 	"path/filepath"
 	"strings"
@@ -573,9 +574,19 @@ func TestPaperFundingRowsExportAsFundingEventsWithPositionIDs(t *testing.T) {
 	r1 := pfT0 + pfHour
 	f.run(r1+60_000, map[string]float64{"ETH": 2000}, pfCoverage("ETH", pfT0, feedFundingRecord{TimeMs: r1, Rate: 0.0002}))
 	f.save()
-	read, err := f.store.file(storageRolePaper).readLedgerSnapshot("hl-a", 100)
+	paperDB := f.store.file(storageRolePaper)
+	sid, err := paperDB.toStorageID("hl-a")
 	if err != nil {
-		t.Fatalf("readLedgerSnapshot: %v", err)
+		t.Fatalf("toStorageID: %v", err)
+	}
+	tx, err := paperDB.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin ledger read: %v", err)
+	}
+	read, err := readLedgerTradesTx(t.Context(), tx, storageRolePaper, sid, 100, nil)
+	tx.Rollback()
+	if err != nil {
+		t.Fatalf("readLedgerTradesTx: %v", err)
 	}
 	events, err := buildLedgerEvents(read, defaultPaperPartition, "hl-a")
 	if err != nil {

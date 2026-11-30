@@ -6,7 +6,6 @@ import (
 	"os"
 	"sort"
 	"sync"
-	"time"
 )
 
 type settingsJournalPendingGap struct {
@@ -160,7 +159,7 @@ func (w *settingsJournalWorker) checkSeq(o *settingsJournalOwnerState, seq int64
 }
 
 func (w *settingsJournalWorker) now() string {
-	return formatTime(time.Now().UTC())
+	return formatTime(settingsJournalNow())
 }
 
 func (w *settingsJournalWorker) handleRoster(roster map[storageRole]map[string]bool) {

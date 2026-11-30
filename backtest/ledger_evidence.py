@@ -1,0 +1,731 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+import calendar
+from datetime import datetime, timezone
+from typing import Optional
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import ledger_export_contract as contract
+
+INPUT_SCHEMA = "go-trader.ledger-comparison-input"
+INPUT_VERSION = 5
+BUILDER = "backtest/ledger_evidence.py"
+JOURNAL_ANCHOR_RULE = "journal_anchor_replay"
+JOURNAL_SEED_RULE = "journal_seed_replay"
+JOURNAL_RULES = (JOURNAL_ANCHOR_RULE, JOURNAL_SEED_RULE)
+PROJECTION_PREFIX = "go-trader/settings-projection/v{version}\n"
+DEFAULT_TOLERANCES = {
+    "time_seconds": (300.0, "s"),
+    "price_relative": (1e-9, "fraction"),
+    "quantity_absolute": (1e-9, "base_asset"),
+    "money_absolute": (1e-9, "USD"),
+}
+STOP_SCALAR_KEYS = ("stop_loss_atr_mult", "stop_loss_pct", "stop_loss_margin_pct", "trailing_stop_atr_mult",
+                    "trailing_stop_pct")
+STOP_REGIME_KEYS = ("stop_loss_atr_mult_regime", "trailing_stop_atr_mult_regime")
+STOP_GEOMETRY_KEYS = ("leverage", "max_drawdown_pct", "trailing_stop_min_move_pct")
+STOP_DEFAULT_KEYS = ("default_stop_loss_atr_mult", "user_close_defaults", "user_regime_atr_defaults",
+                     "platform_max_drawdown_pct")
+PREFIX_BREAKING_GAPS = ("dropped_input", "append_failed")
+CLEAN_SHUTDOWN_GAP = "shutdown"
+CONTROL_REASON = "control_non_intervention_unproven"
+
+
+class EvidenceError(ValueError):
+    pass
+
+
+NS = 1_000_000_000
+
+
+def parse_instant(text, label: str) -> int:
+    if not isinstance(text, str) or not text.strip():
+        raise EvidenceError(f"{label} is not a timestamp")
+    raw = text.strip()
+    if raw.endswith("Z") or raw.endswith("z"):
+        raw = raw[:-1] + "+00:00"
+    frac = ""
+    if "." in raw:
+        head, tail = raw.split(".", 1)
+        i = 0
+        while i < len(tail) and tail[i].isdigit():
+            i += 1
+        frac, raw = tail[:i], head + tail[i:]
+        if not frac or len(frac) > 9:
+            raise EvidenceError(f"{label} {text!r} has a malformed fraction")
+    try:
+        ts = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise EvidenceError(f"{label} {text!r} is not a timestamp: {exc}")
+    if ts.tzinfo is None:
+        raise EvidenceError(f"{label} {text!r} has no UTC offset")
+    secs = calendar.timegm(ts.astimezone(timezone.utc).utctimetuple())
+    return secs * NS + int((frac + "000000000")[:9] or 0)
+
+
+def to_ns(value) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if hasattr(value, "value") and isinstance(getattr(value, "value"), int):
+        return int(value.value)
+    if isinstance(value, datetime):
+        return parse_instant(value.astimezone(timezone.utc).isoformat(), "instant")
+    if isinstance(value, str):
+        return parse_instant(value, "instant")
+    raise EvidenceError(f"cannot read {value!r} as an instant")
+
+
+def iso(ns: int) -> str:
+    secs, rem = divmod(ns, NS)
+    text = datetime.fromtimestamp(secs, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    if rem:
+        text += "." + f"{rem:09d}".rstrip("0")
+    return text + "Z"
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def manifest_bar_seconds(manifest: dict) -> Optional[float]:
+    import offline_manifest as om
+    interval = manifest.get("interval") if isinstance(manifest, dict) else None
+    ms = om.INTERVAL_MS.get(interval) if isinstance(interval, str) else None
+    return ms / 1000.0 if ms else None
+
+
+def manifest_bar_seconds_from_path(path: str) -> Optional[float]:
+    try:
+        with open(path, "rb") as fh:
+            return manifest_bar_seconds(json.loads(fh.read()))
+    except (OSError, ValueError):
+        return None
+
+
+def _events(doc: dict) -> list:
+    out = []
+    for ev in doc["events"]:
+        try:
+            rowid = int(ev["source_row_id"])
+        except (TypeError, ValueError):
+            raise EvidenceError(f"{ev.get('event_key')} has no integer source row id")
+        delta = ev["ledger_delta"]["value"]
+        if not _num(delta):
+            raise EvidenceError(f"{ev['event_key']} has no finite ledger delta")
+        out.append({"event_key": ev["event_key"], "rowid": rowid, "ts": parse_instant(ev["timestamp"], ev["event_key"]),
+                    "delta": float(delta), "event": ev})
+    return out
+
+
+def _field(ev: dict, name: str):
+    item = ev.get(name) or {}
+    return item.get("value") if item.get("status") == "available" else None
+
+
+def _segment_record(seg: dict) -> dict:
+    return {"run_id": seg["run_id"], "start_seq": seg["segment_start_seq"], "first_seq": seg["min_boundary_seq"],
+            "last_seq": seg["max_boundary_seq"], "first_at": parse_instant(seg["first"]["boundary_at"], "boundary_at"),
+            "last_at": parse_instant(seg["last"]["boundary_at"], "boundary_at"), "digest": seg["projection_digest"],
+            "revision_seq": seg["revision_seq"], "source_commit": seg["source_commit"], "first": seg["first"],
+            "last": seg["last"], "raw": seg}
+
+
+def _projection_ok(rev: dict, digest: str, source: str) -> Optional[str]:
+    if rev is None:
+        return "revision_missing"
+    if rev.get("projection_digest") != digest or rev.get("source_commit") != source:
+        return "revision_unbound"
+    version = rev.get("projection_version")
+    raw = rev.get("projection_json")
+    if not isinstance(version, int) or not isinstance(raw, str):
+        return "revision_malformed"
+    got = hashlib.sha256((PROJECTION_PREFIX.format(version=version) + raw).encode("utf-8")).hexdigest()
+    if got != digest:
+        return "projection_digest_mismatch"
+    return None
+
+
+def _param_value(p: dict, path: str, missing: list):
+    kind = p.get("kind")
+    if kind == "number":
+        n = p.get("number")
+        return int(n) if _num(n) and float(n).is_integer() and abs(n) < 2 ** 53 else n
+    if kind == "bool":
+        return p.get("bool")
+    if kind == "text":
+        return p.get("text")
+    if kind == "null":
+        return None
+    missing.append(f"projection_field_unavailable:{path}.{p.get('name')}")
+    return None
+
+
+def _params(params, path: str, missing: list) -> dict:
+    out = {}
+    for p in params or []:
+        out[p.get("name")] = _param_value(p, path, missing)
+    return out
+
+
+def _args(arguments, missing: list) -> list:
+    out = []
+    for a in arguments or []:
+        kind = a.get("kind")
+        if kind == "positional":
+            out.append(a.get("value"))
+        elif kind == "option":
+            out.append(f"--{a.get('name')}={a.get('value')}")
+        elif kind == "flag":
+            out.append(f"--{a.get('name')}")
+        else:
+            missing.append(f"projection_field_unavailable:open.arguments[{a.get('position')}]")
+            break
+    return out
+
+
+def _put(d: dict, key, value) -> None:
+    if value is not None and value != "" and value != [] and value is not False:
+        d[key] = value
+
+
+def projection_segment(projection: dict, rev: dict, seg: dict, verified: bool) -> dict:
+    missing = []
+    st, sizing, risk = projection.get("strategy") or {}, projection.get("sizing") or {}, projection.get("risk") or {}
+    stops, close = projection.get("stops") or {}, projection.get("close") or {}
+    regime, opn = projection.get("regime") or {}, projection.get("open") or {}
+    prov = projection.get("provenance") or {}
+    strategy = {"id": st.get("strategy_id"), "type": st.get("type"), "platform": st.get("platform"),
+                "script": st.get("script")}
+    _put(strategy, "symbol", st.get("symbol"))
+    _put(strategy, "timeframe", st.get("timeframe"))
+    _put(strategy, "paper_source", st.get("paper_source"))
+    if st.get("storage_strategy_id") and st.get("storage_strategy_id") != st.get("strategy_id"):
+        strategy["storage_strategy_id"] = st.get("storage_strategy_id")
+    strategy["args"] = _args(opn.get("arguments"), missing)
+    ref = opn.get("open_strategy") or {}
+    if ref.get("name"):
+        strategy["open_strategy"] = {"name": ref["name"], "params": _params(ref.get("params"), "open.open_strategy.params", missing)}
+    cref = close.get("close_strategy")
+    if cref:
+        strategy["close_strategy"] = {"name": cref.get("name"),
+                                      "params": _params(cref.get("params"), "close.close_strategy.params", missing)}
+    if close.get("close_profile"):
+        missing.append("projection_field_unavailable:close.close_profile")
+    if close.get("user_defaults"):
+        missing.append("projection_field_unavailable:close.user_defaults")
+    _put(strategy, "resting_tp_trade_through", close.get("resting_tp_trade_through"))
+    _put(strategy, "capital", sizing.get("capital"))
+    _put(strategy, "capital_pct", sizing.get("capital_pct"))
+    _put(strategy, "initial_capital", sizing.get("initial_capital"))
+    _put(strategy, "leverage", sizing.get("leverage"))
+    _put(strategy, "sizing_leverage", sizing.get("sizing_leverage"))
+    _put(strategy, "margin_per_trade_usd", sizing.get("margin_per_trade_usd"))
+    _put(strategy, "risk_per_trade_pct", sizing.get("risk_per_trade_pct"))
+    _put(strategy, "margin_mode", sizing.get("margin_mode"))
+    _put(strategy, "allow_scale_in", sizing.get("allow_scale_in"))
+    _put(strategy, "scale_in", sizing.get("scale_in"))
+    _put(strategy, "max_drawdown_pct", risk.get("max_drawdown_pct"))
+    strategy["circuit_breaker"] = bool(risk.get("circuit_breaker_enabled"))
+    if risk.get("circuit_breaker_enabled"):
+        _put(strategy, "cb_drawdown_cooldown_minutes", risk.get("cb_drawdown_cooldown_minutes"))
+        _put(strategy, "cb_loss_streak_threshold", risk.get("cb_loss_streak_threshold"))
+        _put(strategy, "cb_loss_streak_cooldown_minutes", risk.get("cb_loss_streak_cooldown_minutes"))
+    _put(strategy, "paused", risk.get("paused"))
+    _put(strategy, "hedge", risk.get("hedge"))
+    for key in STOP_SCALAR_KEYS + STOP_REGIME_KEYS + ("trailing_stop_min_move_pct",):
+        if stops.get(key) is not None:
+            strategy[key] = stops[key]
+    _put(strategy, "atr_method", stops.get("atr_method"))
+    _put(strategy, "direction", opn.get("effective_direction"))
+    _put(strategy, "invert_signal", opn.get("invert_signal"))
+    _put(strategy, "htf_filter", opn.get("htf_filter"))
+    _put(strategy, "closed_bar_decisions", opn.get("closed_bar_decisions"))
+    if opn.get("interval_seconds"):
+        strategy["interval_seconds"] = opn["interval_seconds"]
+    _put(strategy, "allow_no_edge", opn.get("allow_no_edge"))
+    if opn.get("replay_sharing") not in (None, "", "none"):
+        strategy["replay_sharing"] = opn["replay_sharing"]
+    _put(strategy, "replay_source_id", opn.get("replay_source_id"))
+    _put(strategy, "theta_harvest", opn.get("theta_harvest"))
+    _put(strategy, "futures", opn.get("futures"))
+    for src, dst in (("allowed_regimes", "allowed_regimes"), ("regime_gate_on_failure", "regime_gate_on_failure"),
+                     ("regime_gate_window", "regime_gate_window"), ("regime_atr_window", "regime_atr_window"),
+                     ("regime_directional_window", "regime_directional_window"), ("regime_side", "regime_side"),
+                     ("allow_uncertified_regime_side", "allow_uncertified_regime_side"),
+                     ("directional_policy", "regime_directional_policy"),
+                     ("window_divergence", "regime_window_divergence"),
+                     ("profile_allocation", "regime_profile_allocation"), ("hurst_gate", "hurst_gate")):
+        _put(strategy, dst, regime.get(src))
+    if projection.get("unsupported"):
+        for item in projection["unsupported"]:
+            missing.append(f"projection_unsupported:{item}")
+    source = f"settings journal revision {rev.get('revision_seq')} of owner {rev.get('owner_key')} (projection {seg['digest']})"
+
+    def resolved(key):
+        if key == "leverage":
+            return sizing.get("leverage")
+        if key == "max_drawdown_pct":
+            return risk.get("max_drawdown_pct")
+        return stops.get(key)
+
+    raw_fields, resolved_fields = {}, {}
+    for key in STOP_SCALAR_KEYS + STOP_REGIME_KEYS + STOP_GEOMETRY_KEYS:
+        value = resolved(key)
+        resolved_fields[key] = {"status": "verified", "source": source + f" field {key}", "value": value}
+        if key == "stop_loss_atr_mult" and prov.get("stops.stop_loss_atr_mult") in (
+                "configured", "absent", "applied_default", "retained"):
+            explicit = prov["stops.stop_loss_atr_mult"] == "configured"
+            raw_fields[key] = {"status": "verified", "source": source + " provenance stops.stop_loss_atr_mult",
+                               "present": explicit, "value": value if explicit else None}
+        elif key == "leverage" and prov.get("sizing.leverage") in ("configured", "applied_default"):
+            explicit = prov["sizing.leverage"] == "configured" and value is not None
+            raw_fields[key] = {"status": "verified", "source": source + " provenance sizing.leverage",
+                               "present": explicit, "value": value if explicit else None}
+        else:
+            raw_fields[key] = {"status": "unverified", "source": f"projection_field_unavailable:raw.{key}",
+                               "present": value is not None, "value": value}
+    lev_prov = prov.get("sizing.leverage")
+    origin = ({"status": "verified", "source": source + " provenance sizing.leverage",
+               "value": "config" if lev_prov == "configured" else "default"}
+              if lev_prov in ("configured", "applied_default") else
+              {"status": "unverified", "source": "projection_field_unavailable:provenance.sizing.leverage", "value": None})
+    window = regime.get("regime_atr_window")
+    out = {
+        "effective_from": iso(seg["first_at"]),
+        "effective_to": iso(seg["last_at"]),
+        "strategy": strategy,
+        "regime": regime.get("resolved") or {},
+        "portfolio_risk": risk.get("partition_risk") or {},
+        "status": "verified" if verified and not missing else "unverified",
+        "rule": "settings_journal_segment",
+        "evidence": (f"journal segment {seg['run_id']}/{seg['start_seq']} boundaries {seg['first_seq']}..{seg['last_seq']} "
+                     f"bound to revision {rev.get('revision_seq')}; projection digest verified"),
+        "basis": "loader_resolved",
+        "stop_defaults": {k: {"status": "unverified", "source": f"projection_field_unavailable:{k}", "present": False,
+                              "value": None} for k in STOP_DEFAULT_KEYS},
+        "atr_defaults": {"root_atr_method": {"status": "unverified", "source": "projection_field_unavailable:root_atr_method",
+                                             "present": False, "value": None}},
+        "stop_evidence": {"raw_fields": raw_fields, "resolved_fields": resolved_fields, "leverage_origin": origin,
+                          "regime_atr_window": {"status": "unverified",
+                                                "source": "projection_field_unavailable:raw.regime_atr_window",
+                                                "present": bool(window), "value": window or None}},
+        "projection_unavailable": sorted(set(missing)),
+        "journal": {"run_id": seg["run_id"], "segment_start_seq": seg["start_seq"], "revision_seq": seg["revision_seq"],
+                    "projection_digest": seg["digest"], "source_commit": seg["source_commit"]},
+    }
+    return out
+
+
+def derive_coverage(doc: dict, start: int, end: int, bar_seconds: Optional[float]) -> dict:
+    ev = contract.adopted_evidence(doc)
+    reasons = []
+    out = {"status": "missing", "reasons": reasons, "window_start": None, "window_end": iso(end),
+           "rule": "one valid journal segment must span one bar before the interval start through the interval end",
+           "covering": None, "transition": [], "segments": []}
+    if bar_seconds is None or bar_seconds <= 0:
+        reasons.append("warmup_bar_unknown")
+        window_start = start
+    else:
+        window_start = start - int(round(bar_seconds * NS))
+    out["window_start"] = iso(window_start)
+    if ev is None:
+        reasons.append("legacy_export_has_no_adopted_evidence")
+        return out
+    if ev["status"] != "available":
+        reasons.append(ev["reason"])
+        for g in ev["gaps"]:
+            reasons.append(g.get("reason"))
+        out["reasons"] = sorted(set(r for r in reasons if r))
+        return out
+    owner = ev.get("owner") or {}
+    for e in owner.get("events") or []:
+        if e.get("event") == "retired" and parse_instant(e.get("at"), "owner retirement") <= end:
+            reasons.append("owner_retired")
+    segs = []
+    for raw in ev["segments"]:
+        rec = _segment_record(raw)
+        overlaps = rec["first_at"] < end and rec["last_at"] > window_start
+        out["segments"].append({"run_id": rec["run_id"], "segment_start_seq": rec["start_seq"],
+                                "first_at": iso(rec["first_at"]), "last_at": iso(rec["last_at"]),
+                                "valid": raw["valid"], "invalid_reason": raw["invalid_reason"],
+                                "projection_digest": rec["digest"], "overlaps_window": overlaps})
+        if not raw["valid"]:
+            if overlaps:
+                reasons.append(raw["invalid_reason"] or "segment_invalid")
+            continue
+        segs.append(rec)
+    covering = [s for s in segs if s["first_at"] <= window_start and s["last_at"] >= end]
+    overlapping = [s for s in segs if s["first_at"] < end and s["last_at"] > start]
+    if covering and "owner_retired" not in reasons:
+        out["status"] = "covered"
+        out["covering"] = covering[0]
+        out["reasons"] = []
+        return out
+    digests = {s["digest"] for s in overlapping}
+    if len(overlapping) > 1 and len(digests) > 1:
+        out["status"] = "transition"
+        out["transition"] = overlapping
+    for g in ev["gaps"]:
+        at = parse_instant(g.get("at"), "gap time")
+        if window_start <= at <= end:
+            reasons.append(g.get("reason"))
+    runs = {s["run_id"] for s in segs if s["first_at"] < end and s["last_at"] > window_start}
+    if len(runs) > 1:
+        reasons.append("restart")
+    if not segs:
+        reasons.append("no_sealed_boundary")
+    reasons.append("no_covering_segment")
+    out["reasons"] = sorted(set(r for r in reasons if r))
+    return out
+
+
+def _revision(ev: dict, seq) -> Optional[dict]:
+    for r in ev["revisions"]:
+        if r.get("revision_seq") == seq:
+            return r
+    return None
+
+
+def derive_historical_configuration(doc: dict, coverage: dict) -> dict:
+    ev = contract.adopted_evidence(doc)
+    timeline = []
+    reasons = list(coverage["reasons"])
+    if coverage["status"] == "covered":
+        seg = coverage["covering"]
+        rev = _revision(ev, seg["revision_seq"])
+        why = _projection_ok(rev, seg["digest"], seg["source_commit"])
+        if why:
+            reasons.append(why)
+        else:
+            timeline.append(projection_segment(json.loads(rev["projection_json"]), rev, seg, True))
+            reasons.extend(timeline[-1]["projection_unavailable"])
+    elif coverage["status"] == "transition":
+        for seg in coverage["transition"]:
+            rev = _revision(ev, seg["revision_seq"])
+            why = _projection_ok(rev, seg["digest"], seg["source_commit"])
+            if why:
+                reasons.append(why)
+                timeline = []
+                break
+            timeline.append(projection_segment(json.loads(rev["projection_json"]), rev, seg, False))
+    status = "verified" if coverage["status"] == "covered" and timeline and timeline[0]["status"] == "verified" else (
+        "transition" if coverage["status"] == "transition" and timeline else "unverified")
+    return {"timeline": timeline,
+            "coverage": {"status": status, "journal_coverage": coverage["status"],
+                         "reasons": sorted(set(reasons)), "window_start": coverage["window_start"],
+                         "window_end": coverage["window_end"], "rule": coverage["rule"],
+                         "segments": coverage["segments"]},
+            "source": "adopted_evidence"}
+
+
+def _cut_check(ev: dict, seg: dict) -> Optional[dict]:
+    for c in ev["cut_checks"]:
+        if c["run_id"] == seg["run_id"] and c["boundary_seq"] == seg["first_seq"]:
+            return c
+    return None
+
+
+def _anchor_of(seg: dict) -> dict:
+    raw = seg["first"].get("cash_anchor") or ""
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {"status": "unknown", "reason": "anchor_unreadable"}
+
+
+def _replay(base: float, events: list, after_rowid: int, until: int) -> float:
+    return base + math.fsum(e["delta"] for e in events if e["rowid"] > after_rowid and e["ts"] < until)
+
+
+def _cash_path_anchor(ev: dict, events: list, coverage: dict, start: int, tol: float) -> dict:
+    seg = coverage.get("covering")
+    if seg is None:
+        return {"ok": False, "reasons": ["anchor_unknown:no_covering_segment"]}
+    anchor = _anchor_of(seg)
+    if anchor.get("status") != "proven":
+        return {"ok": False, "reasons": [f"anchor_unknown:{anchor.get('reason') or 'unproven'}"]}
+    check = _cut_check(ev, seg)
+    if check is None:
+        return {"ok": False, "reasons": ["anchor_unknown:cut_check_missing"]}
+    reasons = []
+    cut = check["anchor_cut"]
+    max_row = cut["max_row_id"]
+    if not check["match"]:
+        reasons.append("ledger_cut_mismatch")
+    if sum(1 for e in events if e["rowid"] <= max_row) != cut["rows"]:
+        reasons.append("ledger_cut_mismatch")
+    cutoff = parse_instant(cut["effective_cutoff"], "anchor cutoff")
+    late = sorted(e["event_key"] for e in events if e["rowid"] > max_row and e["ts"] < cutoff)
+    if check["late_rows"] or late or sorted(check["late_rows"]) != late:
+        reasons.append("late_backdated_posting")
+    if any(e["rowid"] <= max_row and e["ts"] >= start for e in events):
+        reasons.append("in_cut_row_after_start")
+    base = check["anchor_cash"]
+    if not _num(base) or not _num(anchor.get("cash")) or base != anchor["cash"]:
+        reasons.append("anchor_unknown:anchor_cash_unbound")
+    out = {"ok": False, "reasons": sorted(set(reasons)), "anchor": {"run_id": seg["run_id"], "boundary_seq": seg["first_seq"],
+                                                                     "cash": base, "max_row_id": max_row}}
+    if reasons:
+        return out
+    for row, at_text in ((seg["first"], seg["first"]["boundary_at"]), (seg["last"], seg["last"]["boundary_at"])):
+        at = parse_instant(at_text, "boundary_at")
+        book = row.get("book_cash")
+        if not _num(book) or abs(_replay(base, events, max_row, at) - book) > tol:
+            out["reasons"] = ["book_cash_replay_mismatch"]
+            return out
+    out.update(ok=True, value=_replay(base, events, max_row, start), cut_ok=True)
+    return out
+
+
+def _cash_path_seed(ev: dict, events: list, coverage: dict, start: int, tol: float) -> dict:
+    cash_events = sorted(ev["cash_events"], key=lambda c: (parse_instant(c["at"], "cash event"), c["run_id"], c["event_seq"]))
+    if not cash_events or cash_events[0].get("reason") != "new_book_seed":
+        return {"ok": False, "reasons": ["incomplete_prefix"]}
+    seed = cash_events[0]
+    seed_at = parse_instant(seed["at"], "seed time")
+    if seed.get("proven") != 1 or seed.get("before_cash") is not None or not _num(seed.get("after_cash")):
+        return {"ok": False, "reasons": ["unproven_cash_event"]}
+    if any(e["ts"] < seed_at for e in events):
+        return {"ok": False, "reasons": ["incomplete_prefix"]}
+    for g in ev["gaps"]:
+        at = parse_instant(g.get("at"), "gap time")
+        if seed_at <= at < start and g.get("reason") in PREFIX_BREAKING_GAPS:
+            return {"ok": False, "reasons": ["incomplete_prefix"]}
+    first_seen = {}
+    for kind in ("segments", "gaps", "cash_events"):
+        for item in ev[kind]:
+            run = item.get("run_id")
+            at_text = item["first"]["boundary_at"] if kind == "segments" else item.get("at")
+            at = parse_instant(at_text, "run activity")
+            if seed_at <= at < start:
+                first_seen[run] = min(first_seen.get(run, at), at)
+    runs = sorted(first_seen, key=lambda r: first_seen[r])
+    for run in runs[:-1]:
+        if not any(g.get("run_id") == run and g.get("reason") == CLEAN_SHUTDOWN_GAP for g in ev["gaps"]):
+            return {"ok": False, "reasons": ["incomplete_prefix"]}
+
+    def replay(until):
+        cash = seed["after_cash"] + math.fsum(e["delta"] for e in events if e["ts"] < until)
+        for c in cash_events[1:]:
+            at = parse_instant(c["at"], "cash event")
+            if at < until:
+                cash += c["after_cash"] - c["before_cash"]
+        return cash
+
+    for c in cash_events[1:]:
+        at = parse_instant(c["at"], "cash event")
+        if at >= start:
+            break
+        if c.get("proven") != 1 or not _num(c.get("before_cash")) or not _num(c.get("after_cash")):
+            return {"ok": False, "reasons": ["unproven_cash_event"]}
+        if abs(replay(at) - c["before_cash"]) > tol:
+            return {"ok": False, "reasons": ["book_cash_replay_mismatch"]}
+    checked = 0
+    for raw in ev["segments"]:
+        if not raw["valid"]:
+            continue
+        for row in (raw["first"], raw["last"]):
+            at = parse_instant(row["boundary_at"], "boundary_at")
+            if seed_at <= at <= start:
+                checked += 1
+                if not _num(row.get("book_cash")) or abs(replay(at) - row["book_cash"]) > tol:
+                    return {"ok": False, "reasons": ["book_cash_replay_mismatch"]}
+    if checked == 0:
+        return {"ok": False, "reasons": ["book_cash_unavailable"]}
+    return {"ok": True, "reasons": [], "value": replay(start), "seed": {"run_id": seed["run_id"], "event_seq": seed["event_seq"]}}
+
+
+def _inventory(events: list, start: int, qty_tol: float, cut_ok: bool) -> dict:
+    positions, unresolved = {}, []
+    for e in events:
+        if e["ts"] >= start:
+            continue
+        ev = e["event"]
+        kind = _field(ev, "event_kind")
+        if kind == "funding":
+            continue
+        pid = _field(ev, "position_id")
+        qty = _field(ev, "quantity")
+        side = (_field(ev, "side") or "").strip().lower()
+        if kind not in ("non_close", "scale_in", "close") or not pid or not _num(qty) or side not in ("buy", "sell"):
+            unresolved.append(e["event_key"])
+            continue
+        pos = positions.setdefault(pid, {"open_side": None, "qty": 0.0})
+        if kind in ("non_close", "scale_in"):
+            if pos["open_side"] is None:
+                pos["open_side"] = side
+            elif pos["open_side"] != side:
+                unresolved.append(e["event_key"])
+                continue
+            pos["qty"] += qty
+        else:
+            if pos["open_side"] is None or pos["open_side"] == side:
+                unresolved.append(e["event_key"])
+                continue
+            pos["qty"] -= qty
+    non_flat = sorted(pid for pid, p in positions.items() if abs(p["qty"]) > qty_tol)
+    signed = math.fsum((1.0 if p["open_side"] == "buy" else -1.0) * p["qty"] for p in positions.values()
+                       if abs(p["qty"]) > qty_tol)
+    reasons = []
+    if not cut_ok:
+        reasons.append("ledger_cut_unproven")
+    if unresolved:
+        reasons.append("unresolved_position_identity")
+    verified = not reasons
+    return {"quantity": (0.0 if not non_flat else signed) if verified else None,
+            "status": "verified" if verified else "unverified",
+            "rule": "booked_ledger_replay",
+            "evidence": ("per-position replay of every booked event before the interval start inside a proven ledger "
+                         "cut" if verified else "per-position inventory is not proven: " + ", ".join(reasons)),
+            "reasons": reasons, "non_flat_positions": non_flat if verified else [],
+            "unresolved_event_keys": sorted(unresolved)}
+
+
+def derive_starting_state(doc: dict, coverage: dict, start: int, tolerances: dict) -> dict:
+    ev = contract.adopted_evidence(doc)
+    events = _events(doc)
+    tol = tolerances["money_absolute"]
+    if ev is None or ev["status"] != "available":
+        reason = "legacy_export_has_no_adopted_evidence" if ev is None else f"anchor_unknown:{ev['reason']}"
+        a = {"ok": False, "reasons": [reason]}
+        b = {"ok": False, "reasons": []}
+    else:
+        a = _cash_path_anchor(ev, events, coverage, start, tol)
+        b = {"ok": False, "reasons": []} if a["ok"] else _cash_path_seed(ev, events, coverage, start, tol)
+    if a["ok"]:
+        cash = {"value": a["value"], "status": "verified", "rule": JOURNAL_ANCHOR_RULE,
+                "evidence": (f"journal anchor {a['anchor']['run_id']}/{a['anchor']['boundary_seq']} cash "
+                             f"{a['anchor']['cash']!r} plus the ledger delta of every row after its cut and before "
+                             "the interval start; the ledger cut, late rows and book cash replay are verified"),
+                "rule_inputs": {"anchor": a["anchor"]}, "reasons": []}
+    elif b["ok"]:
+        cash = {"value": b["value"], "status": "verified", "rule": JOURNAL_SEED_RULE,
+                "evidence": "proven new-book seed plus complete booked history and proven cash events before the interval start",
+                "rule_inputs": {"seed": b["seed"]}, "reasons": []}
+    else:
+        cash = {"value": None, "status": "unverified", "rule": JOURNAL_ANCHOR_RULE,
+                "evidence": "starting cash is not proven: " + ", ".join(sorted(set(a["reasons"] + b["reasons"]))),
+                "rule_inputs": {}, "reasons": sorted(set(a["reasons"] + b["reasons"]))}
+    inv = _inventory(events, start, tolerances["quantity_absolute"], bool(a.get("cut_ok")))
+    return {
+        "cash_usd": cash,
+        "inventory": inv,
+        "pending_decision": {"value": "none", "status": "verified", "rule": "signal_replay",
+                             "evidence": "the comparator recomputes the strategy signal on the last warm-up bar from frozen candles"},
+    }
+
+
+def derive_capability_evidence() -> dict:
+    return {"portfolio_controls": {
+        "status": "unverified", "rule": CONTROL_REASON, "reason": CONTROL_REASON,
+        "evidence": "a cleared latch or an empty event table cannot prove that no portfolio control acted across the "
+                    "interval; version 5 inputs never verify control non-intervention"}}
+
+
+def derive_sections(doc: dict, start, end, bar_seconds: Optional[float], tolerances: dict) -> dict:
+    start, end = to_ns(start), to_ns(end)
+    coverage = derive_coverage(doc, start, end, bar_seconds)
+    return {
+        "historical_configuration": derive_historical_configuration(doc, coverage),
+        "starting_state": derive_starting_state(doc, coverage, start, tolerances),
+        "capability_evidence": derive_capability_evidence(),
+    }
+
+
+def json_roundtrip(obj):
+    return json.loads(json.dumps(obj, allow_nan=False))
+
+
+def export_binding(doc: dict, export_bytes: bytes) -> dict:
+    ev = contract.adopted_evidence(doc) or {}
+    owner_row = (ev.get("owner") or {}).get("row")
+    sel = doc["selection"]
+    import ledger_compare as lc
+    return {
+        "schema": doc["schema"],
+        "schema_version": doc["schema_version"],
+        "source_kind": contract.source_kind(doc),
+        "artifact_sha256": contract.sha256_hex(export_bytes),
+        "booked_sections_sha256": lc.booked_sections_sha256(doc),
+        "adopted_evidence_sha256": contract.adopted_evidence_sha256(doc),
+        "capture_manifest_sha256": contract.capture_manifest_sha256(doc),
+        "selection": {k: sel[k] for k in ("partition", "process_strategy_id", "storage_strategy_id", "source_role")},
+        "owner": None if not owner_row else {"owner_key": owner_row["owner_key"], "file_id": owner_row["file_id"],
+                                             "incarnation": owner_row["incarnation"]},
+    }
+
+
+def build_input(export_path: str, manifest_path: str, dataset: str, window: str, output_path: str,
+                tolerances: dict) -> dict:
+    import ledger_compare as lc
+    export_bytes, doc = lc.load_export(export_path)
+    if doc["schema_version"] < contract.SOURCE_KIND_VERSION:
+        raise EvidenceError("a version 5 comparison input needs a version 3 export")
+    with open(manifest_path, "rb") as fh:
+        manifest_bytes = fh.read()
+    manifest = json.loads(manifest_bytes)
+    win = (manifest.get("windows") or {}).get(window)
+    if not isinstance(win, dict):
+        raise EvidenceError(f"market manifest has no window {window!r}")
+    start = parse_instant(win.get("start"), "window start")
+    end = parse_instant(win.get("end"), "window end")
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    rel = os.path.relpath(os.path.abspath(manifest_path), out_dir)
+    if rel.startswith(".."):
+        raise EvidenceError("the market manifest must sit inside the output directory so the input can name it relatively")
+    sections = derive_sections(doc, start, end, manifest_bar_seconds(manifest), tolerances)
+    return json_roundtrip({
+        "schema": INPUT_SCHEMA,
+        "schema_version": INPUT_VERSION,
+        "description": f"Written by {BUILDER} from adopted export evidence; every section is re-derived by the comparator.",
+        "export": export_binding(doc, export_bytes),
+        "market": {"manifest": {"path": rel, "sha256": contract.sha256_hex(manifest_bytes)},
+                   "dataset": dataset, "window": window},
+        "interval": {"start": iso(start), "end": iso(end), "start_inclusive": True, "end_inclusive": False,
+                     "evidence": f"the frozen market window {window!r}"},
+        "tolerances": {k: {"value": v, "unit": DEFAULT_TOLERANCES[k][1]} for k, v in tolerances.items()},
+        **sections,
+    })
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Build a version 5 ledger comparison input from a version 3 booked-ledger export's adopted evidence.")
+    parser.add_argument("--export", required=True)
+    parser.add_argument("--market-manifest", required=True)
+    parser.add_argument("--dataset", required=True)
+    parser.add_argument("--window", required=True)
+    parser.add_argument("--output", required=True, help="new JSON file; an existing file is never replaced")
+    for key, (value, unit) in DEFAULT_TOLERANCES.items():
+        parser.add_argument(f"--{key.replace('_', '-')}", type=float, default=value, help=f"tolerance in {unit}")
+    args = parser.parse_args(argv)
+    tolerances = {k: float(getattr(args, k)) for k in DEFAULT_TOLERANCES}
+    if any(not math.isfinite(v) or v < 0 for v in tolerances.values()):
+        print("ledger_evidence: tolerances must be finite and non-negative", file=sys.stderr)
+        return 2
+    try:
+        doc = build_input(args.export, args.market_manifest, args.dataset, args.window, args.output, tolerances)
+        with open(args.output, "x") as fh:
+            fh.write(json.dumps(doc, indent=2, allow_nan=False) + "\n")
+    except FileExistsError:
+        print(f"ledger_evidence: {args.output} exists; refusing to replace it", file=sys.stderr)
+        return 2
+    except (EvidenceError, contract.ExportContractError, OSError, ValueError) as exc:
+        print(f"ledger_evidence: {exc}", file=sys.stderr)
+        return 2
+    hist = doc["historical_configuration"]["coverage"]
+    cash = doc["starting_state"]["cash_usd"]
+    print(f"historical_configuration={hist['status']} cash={cash['status']} inventory={doc['starting_state']['inventory']['status']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

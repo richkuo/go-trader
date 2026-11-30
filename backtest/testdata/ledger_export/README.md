@@ -9,8 +9,11 @@ SKILL.md, section Booked-Ledger Export, subsection Ledger comparison.
 | Path | What it is | Produced by |
 |------|------------|-------------|
 | `snapshot/` | Real `go-trader export capture` output: `capture.json`, `config.json`, `state/primary.db` (rollback mode). Nothing else may be in this directory: the exporter refuses any entry the manifest does not list. | Linux capture, below |
-| `export.json`, `export_scale_in.json`, `export_manual.json` | Real `go-trader export ledger` output for `hl-strict-btc`, `hl-scalein-btc` and `hl-manual-eth` (partition `live`). `inspected_revision` is `null` because the Go test binary has no `SourceCommit`. | `TestLedgerExportFixture` with the regeneration switch |
-| `fixture_production.json` | The documented captures (capture-manifest sha256, `source/seed.sql` sha256, whether the seed changed, how and why) and the list of exports the Go test checks. | Edited by hand after each capture |
+| `export.json`, `export_scale_in.json`, `export_manual.json` | Real `go-trader export ledger` output, export schema version 2, for `hl-strict-btc`, `hl-scalein-btc` and `hl-manual-eth` (partition `live`). `inspected_revision` is `null` because the Go test binary has no `SourceCommit`. Frozen since issue 2194: the exporter writes version 3 and cannot rewrite them, so `fixture_production.json` pins each by sha256 and the Go test refuses any change. | Version 2 exporter (frozen) |
+| `v3/export.json`, `v3/export_scale_in.json`, `v3/export_manual.json` | Real version 3 capture exports (`source_kind: capture_snapshot`) of the same snapshot; `events` and `wallet_orphan_context` equal the version 2 files and `adopted_evidence` is `unavailable`/`journal_absent` (the snapshot has no journal). | `TestLedgerExportFixture` with the regeneration switch |
+| `v3/in_process_export*.json` | Real in-process exports (`source_kind: in_process_read`) of the same frozen rows: `exportLedgerInProcess` over a copy of `snapshot/state/primary.db` opened read-only, with the fixed clock `in_process_clock` and no journal (`journal_not_running`). The Go test requires byte-equal `events`, `wallet_orphan_context` and `selection` with the capture pair. | `TestLedgerExportFixture` with the regeneration switch |
+| `v3/adopted/*.json` | In-process exports from real settings-journal runs with the journal clock aligned to `market/` (clean coverage, journal gap, in-window revision change, an anchor that includes a cash event, a changed ledger row, a late backdated posting, an unknown anchor, a non-flat start). Run ids, file ids and owner keys are random, so these files are not byte-reproducible; the Go test re-runs each scenario and checks its evidence. `backtest/tests/test_ledger_evidence.py` runs `backtest/ledger_evidence.py` and the comparator on each. | `GO_TRADER_REGENERATE_LEDGER_EXPORT_FIXTURE=1 go -C scheduler test -run '^TestLedgerInProcessAdoptedFixtures$' -count=1 .` |
+| `fixture_production.json` | Version 2: the documented captures (capture-manifest sha256, `source/seed.sql` sha256, whether the seed changed, how and why), the version 3 capture exports, the in-process exports with their capture pair and clock, and the sha256 pins of the legacy version 2 exports. | Edited by hand after each capture |
 | `export_paper.json`, `comparison_input_paper.json` | Synthetic paper-partition export (issue 1726): the `export.json` envelope relabeled to partition `paper` and role `paper`, every row stamped `cost_model_version` 1 with `fee_source` `modeled`, rows after the interval dropped, and the in-interval fills and funding rebooked with the version 1 paper cost model (taker fee, adverse `SlippagePct`, no spread) at the simulated bar prices. Its comparison input has `--mode=paper` args and a relative price tolerance of `1e-9`. Not a capture. | `uv run --no-sync python backtest/testdata/ledger_export/source/build_paper_fixture.py` (deterministic, no network; it refuses to write unless the result reaches strict success) |
 | `export_paper_resting.json`, `comparison_input_paper_resting.json` | Synthetic paper fixture (issue 1727): the pre-interval rows of `export_paper.json`, unchanged, plus in-interval rows rebuilt from a rule-on simulation over `resting_market/` (fresh row ids ordered by time; opens recorded at bar open plus 41 s, the partial tier close at its bar open plus one bar plus 41 s with `close_reason` unavailable as the exporter writes a partial close, funding at its accrual bar time). The version 4 input uses a `tiered_tp_atr` ladder whose first tier rounds to the limit 62125 and `resting_tp_trade_through: true`. Not a capture. | `uv run --no-sync python backtest/testdata/ledger_export/source/build_paper_resting_fixture.py` (deterministic, no network; it refuses to write unless the pair reaches strict success with `resting_tier_closes_verified` and one trade-through tier close in the 2026-01-05T15:00Z bar, none in the touch bar, and the same simulated opens as a `market/` run) |
 | `export_paper_resting_touch.json`, `comparison_input_paper_resting_touch.json` | The same rows with only the tier close moved to the touch bar's record time (2026-01-05T12:00:41Z) at the same price, quantity and fee. | Same builder; it refuses to write unless the only false strict checks are `matched_within_tolerance` and `resting_tier_closes_verified`, with one `tier_close_out_of_tolerance` failure naming that close |
@@ -40,11 +43,17 @@ other than `current_effective_configuration` changes, except that a documented
 re-capture may also change `capture_manifest_sha256`, `capture` and
 `snapshot_files`, and a re-capture whose `fixture_production.json` entry records
 `source_data_changed: true` may also change `events` and `wallet_orphan_context`.
-Commit the regenerated files and show their diff in the pull request. If
-`events` or `wallet_orphan_context` changed, or the export schema version
-changed, rebind each comparison input (the snippet also writes the export
-schema version, 2 since issue 1726), then rebuild the paper fixture with
-`source/build_paper_fixture.py`:
+Version 3 keeps the capture provenance in `source`, so a documented re-capture
+may change `source` instead of the three version 2 fields. In-process files are
+always rewritten with their capture pair and must keep byte-equal `events`,
+`wallet_orphan_context` and `selection`.
+Commit the regenerated files and show their diff in the pull request.
+The version 2 comparison inputs bind the frozen version 2 exports, which never
+change; a version 3 export is compared through a version 5 input written by
+`backtest/ledger_evidence.py`. Only after a re-capture that changes the legacy
+rows (which also means producing new legacy-format files by hand and updating
+their pins) rebind each version 2 comparison input, then rebuild the paper
+fixture with `source/build_paper_fixture.py`:
 
 ```bash
 uv run --no-sync python - <<'EOF'

@@ -1,6 +1,6 @@
 {
   "schema": "go-trader.ledger-export-fixture-production",
-  "schema_version": 1,
+  "schema_version": 2,
   "captures": [
     {
       "capture_manifest_sha256": "a35623c14d5675b735b9a7ba01f0cd574c0b06bf280ea67ed8acf2a437cf0703",
@@ -11,8 +11,58 @@
     }
   ],
   "exports": [
-    {"file": "export.json", "partition": "live", "strategy": "hl-strict-btc"},
-    {"file": "export_scale_in.json", "partition": "live", "strategy": "hl-scalein-btc"},
-    {"file": "export_manual.json", "partition": "live", "strategy": "hl-manual-eth"}
-  ]
+    {
+      "file": "v3/export.json",
+      "partition": "live",
+      "strategy": "hl-strict-btc"
+    },
+    {
+      "file": "v3/export_scale_in.json",
+      "partition": "live",
+      "strategy": "hl-scalein-btc"
+    },
+    {
+      "file": "v3/export_manual.json",
+      "partition": "live",
+      "strategy": "hl-manual-eth"
+    }
+  ],
+  "in_process_exports": [
+    {
+      "file": "v3/in_process_export.json",
+      "partition": "live",
+      "strategy": "hl-strict-btc",
+      "capture_pair": "v3/export.json"
+    },
+    {
+      "file": "v3/in_process_export_scale_in.json",
+      "partition": "live",
+      "strategy": "hl-scalein-btc",
+      "capture_pair": "v3/export_scale_in.json"
+    },
+    {
+      "file": "v3/in_process_export_manual.json",
+      "partition": "live",
+      "strategy": "hl-manual-eth",
+      "capture_pair": "v3/export_manual.json"
+    }
+  ],
+  "legacy_exports": [
+    {
+      "file": "export.json",
+      "schema_version": 2,
+      "sha256": "ca9f9310011fae364fd8c071500945943b77722fe1d0ae6c474933dfff627d15"
+    },
+    {
+      "file": "export_scale_in.json",
+      "schema_version": 2,
+      "sha256": "24a8b336c9baa411e465e22423dadcc3de31fee868a229f2632d802b350bf973"
+    },
+    {
+      "file": "export_manual.json",
+      "schema_version": 2,
+      "sha256": "3699d7fca52c9096521394412394c898f1c36cf28b4bf9d5e640e9780621dbd7"
+    }
+  ],
+  "in_process_clock": "2026-10-05T05:00:00Z"
 }

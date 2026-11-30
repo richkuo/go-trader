@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -142,37 +143,82 @@ func anchorFromView(view *settingsJournalPinnedView, storageID string, cutoff st
 		}
 		return nil, nil, "cash_read_failed"
 	}
-	rows, err := view.tx.QueryContext(ctx, `SELECT rowid, timestamp, symbol, position_id, side, quantity, price, value, trade_type, is_close, realized_pnl, exchange_fee, pnl_gross
+	scan, err := settingsJournalScanLedger(ctx, view.tx, storageID, nil, nil)
+	if err != nil {
+		if errors.Is(err, errSettingsJournalLedgerTooLarge) {
+			return nil, nil, "ledger_too_large"
+		}
+		return nil, nil, "ledger_read_failed"
+	}
+	cut := &settingsJournalLedgerCut{Version: settingsJournalLedgerVersion, EffectiveCutoff: cutoff,
+		MaxRowID: scan.MaxRowID, Rows: scan.Rows, MaxTimestamp: scan.MaxTimestamp, Digest: scan.Digest}
+	return &cash, cut, ""
+}
+
+var errSettingsJournalLedgerTooLarge = errors.New("ledger exceeds the cut row cap")
+
+type settingsJournalCutPoint struct {
+	StopRowID int64
+	Rows      int64
+	Digest    string
+}
+
+type settingsJournalLedgerScan struct {
+	Rows         int64
+	MaxRowID     int64
+	MaxTimestamp string
+	Digest       string
+	Points       []settingsJournalCutPoint
+}
+
+func settingsJournalScanLedger(ctx context.Context, q settingsJournalQueryer, storageID string, stops []int64, onRow func(id int64, ts string) error) (*settingsJournalLedgerScan, error) {
+	rows, err := q.QueryContext(ctx, `SELECT rowid, timestamp, symbol, position_id, side, quantity, price, value, trade_type, is_close, realized_pnl, exchange_fee, pnl_gross
 		FROM trades WHERE strategy_id = ? ORDER BY rowid`, storageID)
 	if err != nil {
-		return nil, nil, "ledger_read_failed"
+		return nil, err
 	}
 	defer rows.Close()
 	h := sha256.New()
 	fmt.Fprintf(h, "go-trader/settings-journal/ledger/%s\n", settingsJournalLedgerVersion)
-	cut := &settingsJournalLedgerCut{Version: settingsJournalLedgerVersion, EffectiveCutoff: cutoff}
+	out := &settingsJournalLedgerScan{}
+	next := 0
+	emit := func() {
+		out.Points = append(out.Points, settingsJournalCutPoint{StopRowID: stops[next], Rows: out.Rows, Digest: hex.EncodeToString(h.Sum(nil))})
+		next++
+	}
 	for rows.Next() {
 		var id, isClose, pnlGross int64
 		var ts, sym, posID, side, typ string
 		var qty, px, val, pnl, fee float64
 		if err := rows.Scan(&id, &ts, &sym, &posID, &side, &qty, &px, &val, &typ, &isClose, &pnl, &fee, &pnlGross); err != nil {
-			return nil, nil, "ledger_read_failed"
+			return nil, err
 		}
-		cut.Rows++
-		if cut.Rows > settingsJournalLedgerRowCap {
-			return nil, nil, "ledger_too_large"
+		for next < len(stops) && id > stops[next] {
+			emit()
 		}
-		cut.MaxRowID = id
-		if ts > cut.MaxTimestamp {
-			cut.MaxTimestamp = ts
+		out.Rows++
+		if out.Rows > settingsJournalLedgerRowCap {
+			return nil, errSettingsJournalLedgerTooLarge
+		}
+		if onRow != nil {
+			if err := onRow(id, ts); err != nil {
+				return nil, err
+			}
+		}
+		out.MaxRowID = id
+		if ts > out.MaxTimestamp {
+			out.MaxTimestamp = ts
 		}
 		fmt.Fprintf(h, "%d|%q|%q|%q|%q|%s|%s|%s|%q|%d|%s|%s|%d\n", id, ts, sym, posID, side,
 			settingsJournalFloat(qty), settingsJournalFloat(px), settingsJournalFloat(val), typ, isClose,
 			settingsJournalFloat(pnl), settingsJournalFloat(fee), pnlGross)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, "ledger_read_failed"
+		return nil, err
 	}
-	cut.Digest = hex.EncodeToString(h.Sum(nil))
-	return &cash, cut, ""
+	for next < len(stops) {
+		emit()
+	}
+	out.Digest = hex.EncodeToString(h.Sum(nil))
+	return out, nil
 }
