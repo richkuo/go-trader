@@ -46,6 +46,7 @@ var knownSubcommands = []string{
 	"cpu-class",
 	"feed-weight-release",
 	"tuning-validate",
+	"tuning-activation",
 }
 
 func validateDaemonInvocation(extra []string) error {
@@ -131,6 +132,8 @@ func main() {
 			os.Exit(runFeedWeightRelease(os.Args[2:]))
 		case "tuning-validate":
 			os.Exit(runTuningValidate(os.Args[2:]))
+		case "tuning-activation":
+			os.Exit(runTuningActivation(os.Args[2:]))
 		case "candle-archive":
 			os.Exit(runCandleArchiveCommand(os.Args[2:], os.Stdout, os.Stderr))
 		}
@@ -170,10 +173,16 @@ func main() {
 		}
 	}
 
-	cfg, err := LoadConfig(*configPath)
+	cfg, tuningStartupHolds, tuningStartupNotes, err := loadStartupConfig(*configPath)
+	for _, note := range tuningStartupNotes {
+		fmt.Fprintln(os.Stderr, "[tuning-activation] "+note)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
+	}
+	for _, id := range sortedStringKeys(tuningStartupHolds) {
+		fmt.Printf("[tuning-activation] %s starts paused and held: %s\n", id, tuningStartupHolds[id])
 	}
 	applyProcessVenueWritePolicy(cfg)
 	exportRobinhoodSessionDir(*configPath, cfg)
@@ -649,6 +658,15 @@ func main() {
 	if tuningManager != nil {
 		go tuningManager.run(shutdownReadOnlyCtx)
 	}
+	var tuningActivation *tuningActivator
+	if !*once && !readOnlyReport {
+		if act, actErr := newTuningActivator(*configPath); actErr != nil {
+			fmt.Printf("[WARN] tuning activation unavailable: %v\n", actErr)
+		} else {
+			tuningActivation = act
+			server.tuningActivation = act
+		}
+	}
 	armMainLoopDeadline(mainLoopWorkBudget)
 	server.ConfigureDashboardCandles(cfg.DashboardCandles)
 	server.Start(statusBindHost, statusPort)
@@ -807,6 +825,12 @@ func main() {
 		notifier.SendOwnerDM("[state] " + missingStateWarning)
 	}
 
+	if notifier.HasOwner() {
+		for _, note := range tuningStartupNotes {
+			notifier.SendOwnerDM("[tuning-activation] " + note)
+		}
+	}
+
 	if *summary != "" {
 		runSummaryAndExit(*summary, cfg, state, store, notifier)
 	}
@@ -960,22 +984,13 @@ func main() {
 	fmt.Printf("Tick interval: %ds (strategies have individual intervals)\n", tickSeconds)
 	drawdownWarnThresholdPct := configuredDrawdownWarnThresholdPct(cfg)
 
-	reloadConfig := func() {
+	reloadConfigWith := func(allow *tuningActivationMarker) error {
 		fmt.Printf("[reload] SIGHUP received; reloading config from %s\n", *configPath)
 		reloadSideEvidence := refreshRegimeSideEvidenceForReload()
-		if data, readErr := os.ReadFile(*configPath); readErr == nil {
-			mu.RLock()
-			preErr := reloadNoEdgeAcknowledgementPreflight(cfg, data)
-			mu.RUnlock()
-			if preErr != nil {
-				fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", preErr)
-				return
-			}
-		}
-		nextCfg, err := LoadConfigWithRegimeSideEvidence(*configPath, reloadSideEvidence)
+		nextCfg, err := loadGatedReloadConfig(*configPath, cfg, &mu, allow, reloadSideEvidence)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload failed; keeping previous config: %v\n", err)
-			return
+			fmt.Fprintf(os.Stderr, "[reload] ERROR: %s; keeping previous config: %v\n", reloadErrorVerb(err), err)
+			return err
 		}
 		settingsJournalRun.beginAdoption()
 		mu.Lock()
@@ -988,7 +1003,7 @@ func main() {
 			settingsJournalRun.finishAdoption(cfg, false)
 			recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "reload_rejected_partial_apply")
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", err)
-			return
+			return err
 		}
 		tickSeconds = schedulerTickSeconds(cfg)
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
@@ -1056,7 +1071,9 @@ func main() {
 			fmt.Println("[reload] " + line)
 		}
 		fmt.Printf("[reload] Tick interval now %ds\n", tickSeconds)
+		return nil
 	}
+	reloadConfig := func() { _ = reloadConfigWith(nil) }
 	processConfigReloads := func() {
 		for {
 			select {
@@ -1151,6 +1168,9 @@ func main() {
 		notifyRobinhoodHeldBooks(state, cfg.Strategies, &mu, notifier, time.Now())
 		runPaperManualPositionWarnings(cfg, state, store, &mu, notifier, paperManualWarnings, ownership != nil)
 
+		tuningActivation.RunBoundary(tuningBoundaryDeps{Cfg: cfg, State: state, Store: store, Mu: &mu, Server: server,
+			Reload: reloadConfigWith, Venue: readHyperliquidFlatEvidence(feedOwnerCtx), Notify: tuningActivationNotify(notifier), Ctx: shutdownReadOnlyCtx})
+
 		resolveCapitalPct(cfg.Strategies)
 		settingsJournalRun.captureRuntime(cfg, "runtime_capital_resolution")
 
@@ -1220,6 +1240,9 @@ func main() {
 				case <-resetReplyWake:
 					timer.Stop()
 					continue
+				case <-tuningActivation.Wake():
+					timer.Stop()
+					continue
 				case <-reloadCh:
 					timer.Stop()
 					reloadConfig()
@@ -1238,6 +1261,9 @@ func main() {
 			case <-timer.C:
 				continue
 			case <-resetReplyWake:
+				timer.Stop()
+				continue
+			case <-tuningActivation.Wake():
 				timer.Stop()
 				continue
 			case <-reloadCh:
@@ -3205,6 +3231,8 @@ func main() {
 		select {
 		case <-timer.C:
 		case <-resetReplyWake:
+			timer.Stop()
+		case <-tuningActivation.Wake():
 			timer.Stop()
 		case <-reloadCh:
 			timer.Stop()

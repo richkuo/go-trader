@@ -7,6 +7,7 @@ paths:
   - "scheduler/hyperliquid_marks.go"
   - "scheduler/hyperliquid_lot_metadata.go"
   - "scheduler/hyperliquid_paper_funding*.go"
+  - "scheduler/tuning_activation_guard.go"
   - "scheduler/main.go"
   - "scheduler/agent_info.go"
   - "scheduler/config*.go"

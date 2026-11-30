@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import types
 
@@ -639,3 +640,36 @@ def test_family_size_covers_baseline_against_real_bh_guard(tmp_path, monkeypatch
                            load_registry("spot"), args, {}, str(tmp_path))
     assert res["status"] == "ranked"
     assert res["searched_family_size"] >= res["n_candidates"]
+
+
+_LAUNCH_CONTRACT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata",
+                                "tune_live_launch_contract.json")
+
+
+def _launch_contract_cases():
+    with open(_LAUNCH_CONTRACT) as fh:
+        doc = json.load(fh)
+    assert doc["schema"] == "tune_live_launch_contract/v1"
+    return doc["cases"]
+
+
+@pytest.mark.parametrize("case", _launch_contract_cases(), ids=lambda c: c["name"])
+def test_launch_contract_matches_scheduler_fixture(case):
+    args = types.SimpleNamespace(dimension=None, param=None)
+    sid = "spot-a"
+    if case.get("omit_entry"):
+        worker_input = {}
+    elif case["go"]["accept"]:
+        worker_input = {sid: case["go"]["persisted"]}
+    else:
+        worker_input = {sid: case["entry"]}
+    want = case["worker"]
+    if want["accept"]:
+        dimension, _ = tl.resolve_dimension(sid, args, worker_input)
+        assert dimension == want["dimension"]
+        if want.get("raw_entry_also_accepted"):
+            raw_dimension, _ = tl.resolve_dimension(sid, args, {sid: case["entry"]})
+            assert raw_dimension == want["dimension"]
+    else:
+        with pytest.raises(ValueError, match=re.escape(want["error"])):
+            tl.resolve_dimension(sid, args, worker_input)

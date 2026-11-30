@@ -150,6 +150,28 @@ assert.ok(!confirm.includes("open trade"));
 confirm = logic.applyConfirmMessage("spot-a", "cand_1", {has_open_position: true});
 assert.ok(confirm.includes("open trade"));
 assert.ok(confirm.includes("exits"));
+
+assert.strictEqual(logic.launchEntry("open", {params: {}, freeze: {}}), null);
+assert.deepStrictEqual(logic.launchEntry("open", {params: {fast: "[5, 8]"}, freeze: {slow: true}}), {params: {fast: [5, 8]}, freeze: ["slow"]});
+assert.deepStrictEqual(logic.launchEntry("exit", {exitGrid: ""}), {dimension: "exit"});
+assert.deepStrictEqual(logic.launchEntry("gate", {gateGrid: '[["ranging"]]', params: {fast: "[1]"}}), {dimension: "gate", gate_grid: [["ranging"]]});
+assert.throws(function () { logic.launchEntry("exit", {exitGrid: "[]"}); }, /non-empty/);
+
+const rows = logic.typedChangeRows({
+  set: {close_strategy: {name: "tiered_tp_atr"}, stop_loss_atr_mult: 2.5},
+  removals: ["trailing_stop_atr_mult"],
+  live: {stop_loss_atr_mult: {present: true, value: 2}, trailing_stop_atr_mult: {present: true, value: 1}, close_strategy: {present: false}},
+});
+assert.deepStrictEqual(rows.map(function (r) { return r.field + ":" + r.action; }),
+  ["close_strategy:set", "stop_loss_atr_mult:set", "trailing_stop_atr_mult:remove"]);
+assert.strictEqual(rows[0].livePresent, false);
+
+for (const elig of ["awaiting_reload", "manual_review", "evidence_incomplete", "unsupported_patch", "activation_held", "activation_unavailable"]) {
+  apply = logic.applyButtonState(elig);
+  assert.strictEqual(apply.enabled, false, elig);
+  assert.ok(apply.reason.length > 0, elig);
+}
+assert.ok(logic.typedConfirmMessage("hl-a", "x0", "exit").includes("paused and flat"));
 `
 		cmd := exec.Command("node", "-e", script)
 		if output, err := cmd.CombinedOutput(); err != nil {

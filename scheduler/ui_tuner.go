@@ -560,6 +560,10 @@ func tunerConfigErrorStatus(err error) int {
 	if errors.As(err, &stale) {
 		return http.StatusConflict
 	}
+	var held *tuningActivationHoldError
+	if errors.As(err, &held) {
+		return http.StatusConflict
+	}
 	return http.StatusInternalServerError
 }
 
@@ -1110,6 +1114,9 @@ func applyStrategyConfigPatch(configPath, strategyID string, merged StrategyConf
 	}
 	if _, err := LoadConfigForProbe(tmpPath); err != nil {
 		return false, fmt.Errorf("patched config invalid: %w", err)
+	}
+	if err := tuningActivationConfigWriteRefusal(configPath, out); err != nil {
+		return false, err
 	}
 	if err := os.Rename(tmpPath, configPath); err != nil {
 		return false, err

@@ -209,6 +209,7 @@ type manualCoreDeps struct {
 	checkPersistenceGuard  func(strategyID string) error
 	entryAdmission         *manualEntryAdmission
 	processHold            func(strategyID string) string
+	tuningHold             func(strategyID string) string
 	requireExplicitATR     bool
 	cfg                    *Config
 	stateDB                *StateStore
@@ -672,8 +673,21 @@ func validateManualSizing(cfg *Config, size, notional, margin float64, recordOnl
 	return margin, defaulted, nil
 }
 
+func (d manualCoreDeps) tuningActivationRefusal(cmd, strategyID string) error {
+	if d.tuningHold == nil {
+		return nil
+	}
+	if why := d.tuningHold(strategyID); why != "" {
+		return manualFailf("error: %s held: %s", cmd, why)
+	}
+	return nil
+}
+
 func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*manualCoreResult, error) {
 	res := &manualCoreResult{}
+	if err := d.tuningActivationRefusal("manual-open", in.StrategyID); err != nil {
+		return res, err
+	}
 	if !in.RecordOnly {
 		if err := manualPaperVenueActionRefusal(sc, "manual-open"); err != nil {
 			return res, err
@@ -745,6 +759,9 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 			return res, manualFailf("error: %v — refusing to avoid double-firing an on-chain order", lockErr)
 		}
 		defer unlock()
+		if err := d.tuningActivationRefusal("manual-open", strategyID); err != nil {
+			return res, err
+		}
 		if err := refuseIfPositionActionQueued(d, "manual-open", strategyID, sc.Symbol); err != nil {
 			return res, err
 		}
@@ -1023,6 +1040,9 @@ type manualAddInputs struct {
 }
 
 func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*manualCoreResult, error) {
+	if err := d.tuningActivationRefusal("manual-add", in.StrategyID); err != nil {
+		return &manualCoreResult{}, err
+	}
 	res := &manualCoreResult{}
 	if !in.RecordOnly {
 		if err := manualPaperVenueActionRefusal(sc, "manual-add"); err != nil {
@@ -1114,6 +1134,9 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 			return res, manualFailf("error: %v — refusing to avoid double-firing an on-chain order", lockErr)
 		}
 		defer unlock()
+		if err := d.tuningActivationRefusal("manual-add", strategyID); err != nil {
+			return res, err
+		}
 		pendingActionsQueued := func() error {
 			return refuseIfPendingManualPositionAction(d.stateDB, "manual-add", strategyID, sc.Symbol)
 		}

@@ -127,9 +127,22 @@ func (ss *StatusServer) currentFeedbackAnalysisSettings() tradeFeedbackAnalysisS
 }
 
 type tradeFeedbackResearchSupport struct {
-	Supported bool   `json:"supported"`
-	Status    string `json:"status"`
-	Reason    string `json:"reason,omitempty"`
+	Supported  bool                                    `json:"supported"`
+	Status     string                                  `json:"status"`
+	Reason     string                                  `json:"reason,omitempty"`
+	Dimension  string                                  `json:"dimension,omitempty"`
+	Dimensions map[string]tradeFeedbackResearchSupport `json:"dimensions,omitempty"`
+}
+
+func (r tradeFeedbackResearchSupport) clone() tradeFeedbackResearchSupport {
+	out := r
+	if r.Dimensions != nil {
+		out.Dimensions = make(map[string]tradeFeedbackResearchSupport, len(r.Dimensions))
+		for k, v := range r.Dimensions {
+			out.Dimensions[k] = v.clone()
+		}
+	}
+	return out
 }
 
 type tradeFeedbackStrategyMeta struct {
@@ -210,6 +223,7 @@ func loadTradeFeedbackStrategyMeta(ctx context.Context, sc StrategyConfig, confi
 func cloneTradeFeedbackMeta(m tradeFeedbackStrategyMeta) tradeFeedbackStrategyMeta {
 	out := m
 	out.DefaultParams = deepCloneJSONMap(m.DefaultParams)
+	out.Research = m.Research.clone()
 	return out
 }
 
@@ -1302,6 +1316,9 @@ func (ss *StatusServer) verifyTradeFeedbackResearchLaunch(ctx context.Context, h
 	}
 	id := spec.StrategyIDs[0]
 	ov, okOv := spec.Overrides[id]
+	if okOv && (ov.dimension() != tuningDimensionOpen || ov.ExitGrid != nil || ov.GateGrid != nil) {
+		return reviewErr(http.StatusBadRequest, "a research launch from an analysis starts only open-dimension entry research; exit and gate research is launched without the analysis header")
+	}
 	if len(spec.Overrides) != 1 || !okOv || len(ov.Freeze) != 0 || len(ov.Params) == 0 {
 		return reviewErr(http.StatusBadRequest, "a research launch from an analysis carries only the proposal's parameter grid")
 	}

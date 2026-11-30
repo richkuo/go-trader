@@ -82,12 +82,15 @@ func runTuningValidateTo(args []string, stdout, stderr io.Writer) int {
 }
 
 func tuningValidateConfig(path, strategyID string) tuningValidateReport {
-	report := tuningValidateReport{Schema: tuningValidateSchema, StrategyID: strategyID}
 	cfg, err := loadTuningValidateConfig(path)
 	if err != nil {
-		report.Error = err.Error()
-		return report
+		return tuningValidateReport{Schema: tuningValidateSchema, StrategyID: strategyID, Error: err.Error()}
 	}
+	return tuningValidateReportFor(cfg, strategyID)
+}
+
+func tuningValidateReportFor(cfg *Config, strategyID string) tuningValidateReport {
+	report := tuningValidateReport{Schema: tuningValidateSchema, StrategyID: strategyID}
 	var found *StrategyConfig
 	for i := range cfg.Strategies {
 		if cfg.Strategies[i].ID != strategyID {

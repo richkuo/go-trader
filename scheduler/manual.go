@@ -186,7 +186,9 @@ func runManualOpen(args []string) int {
 	notifier, closeNotifier := buildNotifierFromConfig(cfg)
 	defer closeNotifier()
 
-	res, coreErr := manualOpenCore(newCLIManualEntryDeps(cfg, stateDB, notifier, admission), sc, manualOpenInputs{
+	openDeps := newCLIManualEntryDeps(cfg, stateDB, notifier, admission)
+	openDeps.tuningHold = tuningActivationEntryHold(*configPath)
+	res, coreErr := manualOpenCore(openDeps, sc, manualOpenInputs{
 		StrategyID: strategyID,
 		Side:       *side,
 		Size:       *size,
@@ -260,7 +262,9 @@ func runManualAdd(args []string) int {
 		return 1
 	}
 
-	res, coreErr := manualAddCore(newCLIManualEntryDeps(cfg, stateDB, nil, admission), sc, manualAddInputs{
+	addDeps := newCLIManualEntryDeps(cfg, stateDB, nil, admission)
+	addDeps.tuningHold = tuningActivationEntryHold(*configPath)
+	res, coreErr := manualAddCore(addDeps, sc, manualAddInputs{
 		StrategyID: strategyID,
 		Size:       *size,
 		Notional:   *notional,

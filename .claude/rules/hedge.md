@@ -18,6 +18,7 @@ paths:
   - "scheduler/inspect_cmd.go"
   - "scheduler/kill_switch_close.go"
   - "scheduler/main.go"
+  - "scheduler/tuning_apply_typed.go"
   - "scheduler/manual.go"
   - "scheduler/manual_core.go"
   - "scheduler/manual_protection.go"

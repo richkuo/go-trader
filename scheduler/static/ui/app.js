@@ -88,6 +88,42 @@
           label: "Apply",
           reason: "Live configuration is unavailable right now.",
         };
+      case "evidence_incomplete":
+        return {
+          enabled: false,
+          label: "Apply",
+          reason: "The run's evidence is incomplete. Re-run tuning.",
+        };
+      case "unsupported_patch":
+        return {
+          enabled: false,
+          label: "Apply",
+          reason: "This suggestion changes something the apply contract does not allow.",
+        };
+      case "activation_held":
+        return {
+          enabled: false,
+          label: "Apply",
+          reason: "Another activation is pending. Wait until the scheduler finishes it.",
+        };
+      case "awaiting_reload":
+        return {
+          enabled: false,
+          label: "Awaiting reload",
+          reason: "The scheduler holds entry until it confirms the change at its next cycle boundary.",
+        };
+      case "manual_review":
+        return {
+          enabled: false,
+          label: "Apply",
+          reason: "The activation needs operator review. Entry stays held until an operator resolves it.",
+        };
+      case "activation_unavailable":
+        return {
+          enabled: false,
+          label: "Apply",
+          reason: "Exit and gate changes apply only through the running scheduler daemon.",
+        };
       default:
         return {
           enabled: false,
@@ -104,6 +140,69 @@
       msg += " This strategy currently has an open trade and uses the same open logic for exits, so applying will also change how that live trade is managed.";
     }
     return msg;
+  }
+
+  function tuningTypedConfirmMessage(strategyID, suggestionKey, dimension) {
+    const what = dimension === "gate" ? "entry gate (allowed_regimes)" : "exit ladder and stop";
+    return "Apply " + dimension + " suggestion " + suggestionKey + " to strategy " + strategyID +
+      "? The scheduler changes only the " + what + ", at its next cycle boundary, and only while the strategy is paused and flat. " +
+      "Entry stays held until the scheduler confirms the change; the strategy stays paused until you unpause it.";
+  }
+
+  function tuningLaunchEntry(dimension, draft) {
+    const d = draft || {};
+    if (dimension === "exit" || dimension === "gate") {
+      const entry = { dimension: dimension };
+      const key = dimension === "exit" ? "exit_grid" : "gate_grid";
+      const raw = String((dimension === "exit" ? d.exitGrid : d.gateGrid) || "").trim();
+      if (raw) {
+        let grid;
+        try {
+          grid = JSON.parse(raw);
+        } catch (_err) {
+          throw new Error(key + " must be a JSON array");
+        }
+        if (!Array.isArray(grid) || !grid.length) throw new Error(key + " must be a non-empty JSON array");
+        entry[key] = grid;
+      }
+      return entry;
+    }
+    const entry = { params: {}, freeze: [] };
+    Object.keys(d.params || {}).sort().forEach(function (key) {
+      const raw = String(d.params[key] || "").trim();
+      if (!raw) return;
+      let values;
+      try {
+        values = JSON.parse(raw);
+      } catch (_err) {
+        throw new Error(key + ": override must be a JSON array");
+      }
+      if (!Array.isArray(values) || !values.length) {
+        throw new Error(key + ": override must be a non-empty JSON array");
+      }
+      entry.params[key] = values;
+    });
+    Object.keys(d.freeze || {}).sort().forEach(function (key) {
+      if (d.freeze[key]) entry.freeze.push(key);
+    });
+    if (!Object.keys(entry.params).length && !entry.freeze.length) return null;
+    return entry;
+  }
+
+  function tuningTypedChangeRows(preview) {
+    if (!preview || typeof preview !== "object") return [];
+    const set = preview.set || {};
+    const live = preview.live || {};
+    const rows = [];
+    Object.keys(set).sort().forEach(function (field) {
+      const cur = live[field] || { present: false };
+      rows.push({ field: field, action: "set", live: cur.present ? cur.value : undefined, livePresent: !!cur.present, proposed: set[field] });
+    });
+    (preview.removals || []).slice().sort().forEach(function (field) {
+      const cur = live[field] || { present: false };
+      rows.push({ field: field, action: "remove", live: cur.value, livePresent: !!cur.present, proposed: undefined });
+    });
+    return rows;
   }
 
   function blockedStorage() {
@@ -198,6 +297,9 @@
     detailLoadAction: tuningDetailLoadAction,
     applyButtonState: tuningApplyButtonState,
     applyConfirmMessage: tuningApplyConfirmMessage,
+    typedConfirmMessage: tuningTypedConfirmMessage,
+    launchEntry: tuningLaunchEntry,
+    typedChangeRows: tuningTypedChangeRows,
     blockedStorage: blockedStorage,
     bookPositionLines: bookPositionLines,
     createTokenState: createTokenState,
@@ -657,6 +759,7 @@
       strategies: [],
       configs: {},
       configErrors: {},
+      support: {},
       drafts: {},
       runs: [],
       activeRunID: "",
@@ -748,7 +851,7 @@
     }
 
     function ensureDraft(id) {
-      if (!pageState.drafts[id]) pageState.drafts[id] = { params: {}, freeze: {} };
+      if (!pageState.drafts[id]) pageState.drafts[id] = { dimension: "open", params: {}, freeze: {}, exitGrid: "", gateGrid: "" };
       return pageState.drafts[id];
     }
 
@@ -756,6 +859,13 @@
       if (pageState.configs[id] || pageState.configErrors[id] === "loading") return;
       pageState.configErrors[id] = "loading";
       renderOverrides();
+      getJSON("/api/tuning/support?strategy_id=" + encodeURIComponent(id)).then(function (support) {
+        pageState.support[id] = support;
+        renderOverrides();
+      }).catch(function (err) {
+        pageState.support[id] = { error: apiErrorMessage(err), dimensions: [] };
+        renderOverrides();
+      });
       try {
         pageState.configs[id] = await getJSON("/api/strategies/" + encodeURIComponent(id) + "/config");
         delete pageState.configErrors[id];
@@ -819,6 +929,13 @@
           return;
         }
         card.appendChild(node("p", "panel-muted", "Open strategy: " + ((config.open_strategy || {}).name || "—")));
+        const dimDraft = ensureDraft(id);
+        card.appendChild(renderDimensionPicker(id, dimDraft));
+        if (dimDraft.dimension === "exit" || dimDraft.dimension === "gate") {
+          card.appendChild(renderTypedGridInput(dimDraft));
+          pageEls.overrides.appendChild(card);
+          return;
+        }
         const keys = paramKeys(config);
         if (!keys.length) {
           card.appendChild(node("p", "panel-muted", "This strategy exposes no tunable parameters."));
@@ -885,6 +1002,61 @@
       });
     }
 
+    function supportRow(id, dimension) {
+      const support = pageState.support[id];
+      if (!support || !Array.isArray(support.dimensions)) return null;
+      return support.dimensions.find(function (row) { return row.dimension === dimension; }) || null;
+    }
+
+    function renderDimensionPicker(id, draft) {
+      const wrap = node("div", "tuning-dimension-picker");
+      const label = node("label", "", "Research dimension ");
+      const select = node("select", "tuning-dimension-select");
+      select.setAttribute("aria-label", "Research dimension for " + id);
+      ["open", "exit", "gate"].forEach(function (dimension) {
+        const row = supportRow(id, dimension);
+        const option = node("option", "", dimension + (row ? (row.supported ? "" : " (unsupported)") : ""));
+        option.value = dimension;
+        option.selected = draft.dimension === dimension;
+        select.appendChild(option);
+      });
+      select.addEventListener("change", function () {
+        draft.dimension = select.value;
+        renderOverrides();
+      });
+      label.appendChild(select);
+      wrap.appendChild(label);
+      const row = supportRow(id, draft.dimension);
+      const support = pageState.support[id];
+      if (support && support.error) {
+        wrap.appendChild(node("p", "tuning-error", "Support check failed: " + support.error));
+      } else if (row && !row.supported) {
+        wrap.appendChild(node("p", "tuning-error", "Advisory: the tuning harness reports " + row.status + (row.reason ? " (" + row.reason + ")" : "") + " for " + draft.dimension + " research."));
+      } else if (!row) {
+        wrap.appendChild(node("p", "panel-muted", "Checking research support…"));
+      }
+      return wrap;
+    }
+
+    function renderTypedGridInput(draft) {
+      const wrap = node("div", "tuning-typed-grid");
+      const isExit = draft.dimension === "exit";
+      wrap.appendChild(node("p", "panel-muted", isExit
+        ? "Optional exit_grid: a JSON array of {close_strategy, <current stop key>} objects. Leave empty for the default ladder and stop neighborhood."
+        : "Optional gate_grid: a JSON array of allowed_regimes label lists. Leave empty for the one-toggle neighborhood."));
+      const area = node("textarea", "tuning-grid-input");
+      area.rows = 4;
+      area.spellcheck = false;
+      area.value = isExit ? (draft.exitGrid || "") : (draft.gateGrid || "");
+      area.setAttribute("aria-label", isExit ? "exit_grid" : "gate_grid");
+      area.addEventListener("input", function () {
+        if (isExit) draft.exitGrid = area.value;
+        else draft.gateGrid = area.value;
+      });
+      wrap.appendChild(area);
+      return wrap;
+    }
+
     function launchPayload() {
       const ids = selectedStrategyIDs();
       if (!ids.length) throw new Error("Select at least one strategy");
@@ -892,25 +1064,13 @@
       ids.forEach(function (id) {
         if (!pageState.configs[id]) throw new Error(id + ": live parameter metadata is unavailable");
         const draft = ensureDraft(id);
-        const entry = { params: {}, freeze: [] };
-        Object.keys(draft.params).sort().forEach(function (key) {
-          const raw = String(draft.params[key] || "").trim();
-          if (!raw) return;
-          let values;
-          try {
-            values = JSON.parse(raw);
-          } catch (_err) {
-            throw new Error(id + "/" + key + ": override must be a JSON array");
-          }
-          if (!Array.isArray(values) || !values.length) {
-            throw new Error(id + "/" + key + ": override must be a non-empty JSON array");
-          }
-          entry.params[key] = values;
-        });
-        Object.keys(draft.freeze).sort().forEach(function (key) {
-          if (draft.freeze[key]) entry.freeze.push(key);
-        });
-        if (Object.keys(entry.params).length || entry.freeze.length) overrides[id] = entry;
+        let entry;
+        try {
+          entry = tuningLogic.launchEntry(draft.dimension || "open", draft);
+        } catch (err) {
+          throw new Error(id + ": " + apiErrorMessage(err));
+        }
+        if (entry) overrides[id] = entry;
       });
       const payload = { strategy_ids: ids };
       if (Object.keys(overrides).length) payload.overrides = overrides;
@@ -1007,14 +1167,53 @@
       tableBody.appendChild(row);
     }
 
-    function renderRankedRow(row, config, strategyID, runID) {
-      const card = node("article", "tuning-suggestion");
-      const heading = node("div", "tuning-suggestion-heading");
-      heading.appendChild(node("strong", "", row.key || "candidate"));
-      heading.appendChild(node("span", "tuning-verdict verdict-" + (row.verdict || "unknown"), row.verdict || "unknown"));
-      card.appendChild(heading);
-      card.appendChild(node("p", "tuning-bh-label", bhAdjustedLabel(row.verdict)));
+    function renderTypedPreview(card, row, dimension) {
+      const preview = row.apply_preview;
+      if (row.label) card.appendChild(node("p", "panel-muted", row.label));
+      if (!preview) {
+        if (row.apply_refusal) card.appendChild(node("p", "tuning-error", "Refused: " + row.apply_refusal));
+        return;
+      }
+      card.appendChild(node("h4", "", "Typed " + dimension + " change vs the live config"));
+      const rows = tuningLogic.typedChangeRows(preview);
+      const wrap = node("div", "tuning-param-scroll");
+      const table = node("table", "tuning-diff-table");
+      const head = node("thead");
+      const headRow = node("tr");
+      ["Field", "Change", "Current live", "Proposed"].forEach(function (label) { headRow.appendChild(node("th", "", label)); });
+      head.appendChild(headRow);
+      table.appendChild(head);
+      const body = node("tbody");
+      rows.forEach(function (r) {
+        const tr = node("tr");
+        tr.appendChild(node("th", "", r.field));
+        tr.appendChild(node("td", "", r.action === "remove" ? "removed" : "set"));
+        tr.appendChild(node("td", "", r.livePresent ? formatValue(r.live) : "(absent)"));
+        tr.appendChild(node("td", "", r.action === "remove" ? "(absent)" : formatValue(r.proposed)));
+        body.appendChild(tr);
+      });
+      table.appendChild(body);
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+      if (preview.provenance || preview.made_explicit) {
+        const prov = node("details", "tuning-evidence");
+        prov.appendChild(node("summary", "", "Profile and default provenance"));
+        prov.appendChild(node("pre", "", JSON.stringify({ provenance: preview.provenance || {}, made_explicit: preview.made_explicit || [] }, null, 2)));
+        card.appendChild(prov);
+      }
+      if (preview.effective_change) {
+        card.appendChild(node("p", "panel-muted", "Effective gate change: +" + ((preview.effective_change.added || []).join(",") || "none") +
+          " / -" + ((preview.effective_change.removed || []).join(",") || "none")));
+      }
+      if (row.apply_refusal) card.appendChild(node("p", "tuning-error", "Refused: " + row.apply_refusal));
+      if (row.activation) {
+        const a = row.activation;
+        card.appendChild(node("p", "tuning-activation-state", "Activation " + (a.state || "unknown") +
+          (a.reason ? " (" + a.reason + ")" : "") + (a.detail ? ": " + a.detail : "")));
+      }
+    }
 
+    function renderOpenDiff(card, row, config) {
       const current = liveEffectiveParams(config);
       const diff = tuningLogic.paramDiff(row, current);
       const proposed = diff.proposed;
@@ -1038,6 +1237,21 @@
         table.appendChild(body);
         wrap.appendChild(table);
         card.appendChild(wrap);
+      }
+    }
+
+    function renderRankedRow(row, config, strategyID, runID, dimension) {
+      const card = node("article", "tuning-suggestion");
+      const heading = node("div", "tuning-suggestion-heading");
+      heading.appendChild(node("strong", "", row.key || "candidate"));
+      heading.appendChild(node("span", "tuning-verdict verdict-" + (row.verdict || "unknown"), row.verdict || "unknown"));
+      card.appendChild(heading);
+      card.appendChild(node("p", "tuning-bh-label", bhAdjustedLabel(row.verdict)));
+
+      if (dimension === "exit" || dimension === "gate") {
+        renderTypedPreview(card, row, dimension);
+      } else {
+        renderOpenDiff(card, row, config);
       }
 
       const metrics = [];
@@ -1063,14 +1277,14 @@
         button.disabled = !applyState.enabled;
         if (applyState.enabled) {
           button.addEventListener("click", function () {
-            applyTuningSuggestion(runID, strategyID, row.key || "", config);
+            applyTuningSuggestion(runID, strategyID, row.key || "", config, dimension);
           });
         }
         actions.appendChild(button);
         if (applyState.reason) {
           actions.appendChild(node("p", "tuning-apply-reason panel-muted", applyState.reason));
         }
-        if (applyState.enabled && config && config.has_open_position && !config.close_strategy) {
+        if (dimension !== "exit" && dimension !== "gate" && applyState.enabled && config && config.has_open_position && !config.close_strategy) {
           actions.appendChild(node("p", "tuning-apply-exit-warning panel-muted",
             "Open trade uses open-as-close exits — applying also changes how this live trade is managed."));
         }
@@ -1082,8 +1296,11 @@
       return card;
     }
 
-    async function applyTuningSuggestion(runID, strategyID, suggestionKey, config) {
-      const confirmMsg = tuningLogic.applyConfirmMessage(strategyID, suggestionKey, config);
+    async function applyTuningSuggestion(runID, strategyID, suggestionKey, config, dimension) {
+      const typed = dimension === "exit" || dimension === "gate";
+      const confirmMsg = typed
+        ? tuningLogic.typedConfirmMessage(strategyID, suggestionKey, dimension)
+        : tuningLogic.applyConfirmMessage(strategyID, suggestionKey, config);
       if (!window.confirm(confirmMsg)) return;
       try {
         const resp = await postJSON("/api/tuning/apply", {
@@ -1093,10 +1310,15 @@
         });
         const reason = (resp && resp.reason) || "applied";
         const reload = (resp && resp.message) ? (" — " + resp.message) : "";
-        setLaunchMessage("Apply " + reason + " for " + strategyID + " / " + suggestionKey + reload, "success");
+        const pending = reason === "awaiting_reload" ? " The run detail shows the scheduler's result when it finishes." : "";
+        setLaunchMessage("Apply " + reason + " for " + strategyID + " / " + suggestionKey + reload + pending, "success");
       } catch (err) {
         const detail = apiErrorMessage(err);
-        setLaunchMessage("Apply failed for " + strategyID + " / " + suggestionKey + ": " + detail, "error");
+        if (typed && (!err.status || err.status >= 500)) {
+          setLaunchMessage("Apply response lost for " + strategyID + " / " + suggestionKey + " (" + detail + "). The run detail recovers the operation's status.", "error");
+        } else {
+          setLaunchMessage("Apply failed for " + strategyID + " / " + suggestionKey + ": " + detail, "error");
+        }
         if (err.status === 401 || err.status === 403) showAuth(err, "Apply authorization failed");
       }
       await loadRunDetail();
@@ -1104,8 +1326,10 @@
 
     function renderStrategyResults(result, config, configError, runID) {
       const section = node("section", "tuning-strategy-result");
+      const dimension = result.dimension || "open";
       const heading = node("div", "tuning-result-heading");
       heading.appendChild(node("h3", "", result.strategy_id || "Unknown strategy"));
+      heading.appendChild(node("span", "tuning-status-pill", dimension));
       heading.appendChild(node("span", "tuning-status-pill", result.status || "unknown"));
       section.appendChild(heading);
       if (result.error || result.reason) section.appendChild(node("p", "tuning-error", result.error || result.reason));
@@ -1117,7 +1341,16 @@
           ", threshold=" + formatValue(correction.effective_threshold) +
           ", survivors=" + formatValue(correction.n_survivors)));
       }
-      if (configError || !config) {
+      if (dimension === "exit" || dimension === "gate") {
+        const ranked = result.ranked || [];
+        if (!ranked.length) {
+          section.appendChild(node("p", "panel-muted", "No ranked suggestions for this strategy."));
+        } else {
+          ranked.forEach(function (row) {
+            section.appendChild(renderRankedRow(row, config, result.strategy_id || "", runID || "", dimension));
+          });
+        }
+      } else if (configError || !config) {
         section.appendChild(node("p", "tuning-error", "Live-value diff unavailable: " + (configError || "configuration missing")));
       } else {
         const baselineState = tuningLogic.baselineState(
@@ -1140,7 +1373,7 @@
           section.appendChild(node("p", "panel-muted", "No ranked suggestions for this strategy."));
         } else {
           ranked.forEach(function (row) {
-            section.appendChild(renderRankedRow(row, config, result.strategy_id || "", runID || ""));
+            section.appendChild(renderRankedRow(row, config, result.strategy_id || "", runID || "", dimension));
           });
         }
       }
@@ -1197,6 +1430,11 @@
       appendProgress("Survivors", progress.survivors);
       pageEls.runError.hidden = !run.error;
       pageEls.runError.textContent = run.error || "";
+      const activations = detail.activations || [];
+      activations.forEach(function (a) {
+        appendProgress("Activation " + ((a.operation && a.operation.strategy_id) || "") + " / " + ((a.operation && a.operation.suggestion_key) || ""),
+          (a.state || "unknown") + (a.reason ? " (" + a.reason + ")" : "") + (a.detail ? " — " + a.detail : ""));
+      });
       await renderResults(detail.results || {}, expectedRunID);
     }
 

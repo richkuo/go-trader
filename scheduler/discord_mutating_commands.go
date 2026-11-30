@@ -727,6 +727,9 @@ func writeValidatedConfigRoot(configPath string, root map[string]json.RawMessage
 	if _, err := LoadConfigForProbe(tmpPath); err != nil {
 		return fmt.Errorf("patched config invalid: %w", err)
 	}
+	if err := tuningActivationConfigWriteRefusal(configPath, out); err != nil {
+		return err
+	}
 	return os.Rename(tmpPath, configPath)
 }
 

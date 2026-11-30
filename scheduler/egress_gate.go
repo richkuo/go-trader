@@ -29,7 +29,7 @@ var egressOfflineSubcommands = map[string]bool{
 
 var egressLocalSubcommands = map[string]bool{
 	"init": true, "export": true, "inspect": true, "storage-inspect": true, "agent-info": true,
-	"diagnostics": true, "feed-fetch": true, "tuning-validate": true,
+	"diagnostics": true, "feed-fetch": true, "tuning-validate": true, "tuning-activation": true,
 	"manual-clear-limit-row": true,
 }
 
