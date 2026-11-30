@@ -24,6 +24,7 @@ type StatusServer struct {
 	hlPerpsCoins     []string
 	okxPerpsCoins    []string
 	stateDB          *StateStore
+	now              func() time.Time
 	candles          *candleService
 	tuning           *tuningRunManager
 	tuningActivation *tuningActivator
@@ -125,14 +126,25 @@ func NewStatusServer(state *AppState, mu *sync.RWMutex, statusToken string, stra
 		reloadConfig:   requestSIGHUPReload,
 	}
 	ss.candles = newCandleService(newPublishedCandleStore(), newCandleArchiveLoader(nil), stateDB, ss.strategyConfig)
+	ss.candles.now = ss.currentTime
 	return ss
+}
+
+func (ss *StatusServer) currentTime() time.Time {
+	if ss.now != nil {
+		return ss.now()
+	}
+	return time.Now()
 }
 
 func (ss *StatusServer) ConfigureDashboardCandles(cfg *DashboardCandlesConfig) {
 	if ss == nil {
 		return
 	}
-	ss.candles = newCandleService(ss.candles.published, newCandleArchiveLoader(cfg), ss.stateDB, ss.strategyConfig)
+	archive := newCandleArchiveLoader(cfg)
+	archive.now = ss.currentTime
+	ss.candles = newCandleService(ss.candles.published, archive, ss.stateDB, ss.strategyConfig)
+	ss.candles.now = ss.currentTime
 }
 
 func (ss *StatusServer) StartDashboardCandles(ctx context.Context) {

@@ -20,6 +20,7 @@ type dcEnv struct {
 	t   *testing.T
 	ss  *StatusServer
 	dir string
+	now time.Time
 }
 
 type dcResp struct {
@@ -35,14 +36,23 @@ type dcResp struct {
 
 func newDCEnv(t *testing.T, store *StateStore, cfgs ...StrategyConfig) *dcEnv {
 	t.Helper()
+	return newDCEnvAt(t, time.Now().UTC(), store, cfgs...)
+}
+
+func newDCEnvAt(t *testing.T, now time.Time, store *StateStore, cfgs ...StrategyConfig) *dcEnv {
+	t.Helper()
 	var mu sync.RWMutex
-	e := &dcEnv{t: t, dir: t.TempDir()}
+	e := &dcEnv{t: t, dir: t.TempDir(), now: now}
 	e.ss = NewStatusServer(NewAppState(), &mu, "", cfgs, store)
+	e.ss.now = func() time.Time { return e.now }
 	return e
 }
 
 func (e *dcEnv) archive(spec testArchiveSpec) string {
 	e.t.Helper()
+	if spec.PublishedAt.IsZero() {
+		spec.PublishedAt = e.now
+	}
 	id := writeTestCandleArchive(e.t, e.dir, spec)
 	if e.ss.candles.archive.enabled() {
 		e.ss.candles.archive.check(context.Background())
@@ -110,7 +120,7 @@ func dcCheckContiguous(t *testing.T, bars []UICandle, step int64) {
 
 func TestDashboardCandlesArchiveTimeframesPagingAndCursorTurnover(t *testing.T) {
 	e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
-	latest := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	latest := e.now.Truncate(time.Hour).Add(-time.Hour)
 	start := latest.Add(-999 * time.Hour)
 	four := start.Truncate(4 * time.Hour)
 	e.archive(testArchiveSpec{Series: []testArchiveSeries{
@@ -230,7 +240,7 @@ func TestDashboardCandlesArchiveTimeframesPagingAndCursorTurnover(t *testing.T) 
 
 func TestDashboardCandlesArchiveGapStopsPaging(t *testing.T) {
 	e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
-	latest := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	latest := e.now.Truncate(time.Hour).Add(-time.Hour)
 	old := testArchiveBars(latest.Add(-400*time.Hour), latest.Add(-201*time.Hour), time.Hour)
 	recent := testArchiveBars(latest.Add(-199*time.Hour), latest, time.Hour)
 	e.archive(testArchiveSpec{Series: []testArchiveSeries{{ID: hlTestIdentity("ETH", "1h"), Bars: append(old, recent...)}}})
@@ -246,7 +256,7 @@ func TestDashboardCandlesArchiveGapStopsPaging(t *testing.T) {
 
 func TestDashboardCandlesPublishedFeedBarsAndOlderArchivePages(t *testing.T) {
 	e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
-	now := time.Now().UTC()
+	now := e.now
 	forming := now.Truncate(time.Hour)
 	feedStart := forming.Add(-99 * time.Hour)
 	key := feedKeyFor("ETH", "1h")
@@ -398,7 +408,7 @@ func TestDashboardCandlesSyntheticBarsStayInDisplay(t *testing.T) {
 
 func TestDashboardCandlesSharedBoundCoalescingAndStrategyChange(t *testing.T) {
 	e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
-	latest := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	latest := e.now.Truncate(time.Hour).Add(-time.Hour)
 	e.archive(testArchiveSpec{Series: []testArchiveSeries{{ID: hlTestIdentity("ETH", "1h"), Bars: testArchiveBars(latest.Add(-2000*time.Hour), latest, time.Hour), ChunkBars: 256}}})
 
 	var wg sync.WaitGroup
@@ -469,13 +479,14 @@ func TestDashboardCandlesSharedBoundCoalescingAndStrategyChange(t *testing.T) {
 }
 
 func TestDashboardCandlesArchiveLoaderRefusalsAndFailedRefresh(t *testing.T) {
-	latest := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	now := time.Now().UTC()
+	latest := now.Truncate(time.Hour).Add(-time.Hour)
 	good := func() testArchiveSeries {
 		return testArchiveSeries{ID: hlTestIdentity("ETH", "1h"), Bars: testArchiveBars(latest.Add(-99*time.Hour), latest, time.Hour)}
 	}
 	cases := map[string]func(dir string) testArchiveSpec{
 		"future publish time": func(string) testArchiveSpec {
-			return testArchiveSpec{PublishedAt: time.Now().Add(time.Hour), Series: []testArchiveSeries{good()}}
+			return testArchiveSpec{PublishedAt: now.Add(time.Hour), Series: []testArchiveSeries{good()}}
 		},
 		"duplicate identity": func(string) testArchiveSpec { return testArchiveSpec{Series: []testArchiveSeries{good(), good()}} },
 		"timestamp not open": func(string) testArchiveSpec {
@@ -515,8 +526,12 @@ func TestDashboardCandlesArchiveLoaderRefusalsAndFailedRefresh(t *testing.T) {
 	for name, mk := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			id := writeTestCandleArchive(t, dir, mk(dir))
-			if _, err := loadCandleArchiveGeneration(context.Background(), dir, id, candleArchiveLimits{}, time.Now()); err == nil {
+			spec := mk(dir)
+			if spec.PublishedAt.IsZero() {
+				spec.PublishedAt = now
+			}
+			id := writeTestCandleArchive(t, dir, spec)
+			if _, err := loadCandleArchiveGeneration(context.Background(), dir, id, candleArchiveLimits{}, now); err == nil {
 				t.Fatalf("%s was admitted", name)
 			}
 		})
@@ -524,7 +539,7 @@ func TestDashboardCandlesArchiveLoaderRefusalsAndFailedRefresh(t *testing.T) {
 	t.Run("file mutations", func(t *testing.T) {
 		for _, mut := range []string{"size", "digest", "symlink", "id", "limit", "unknown field"} {
 			dir := t.TempDir()
-			id := writeTestCandleArchive(t, dir, testArchiveSpec{Series: []testArchiveSeries{good()}})
+			id := writeTestCandleArchive(t, dir, testArchiveSpec{PublishedAt: now, Series: []testArchiveSeries{good()}})
 			gen := filepath.Join(dir, candleArchiveGenerationsDir, id)
 			series := filepath.Join(gen, "series", "s000.bars")
 			limits := candleArchiveLimits{}
@@ -558,17 +573,17 @@ func TestDashboardCandlesArchiveLoaderRefusalsAndFailedRefresh(t *testing.T) {
 				os.Rename(gen, filepath.Join(dir, candleArchiveGenerationsDir, next))
 				id = next
 			}
-			if _, err := loadCandleArchiveGeneration(context.Background(), dir, id, limits, time.Now()); err == nil {
+			if _, err := loadCandleArchiveGeneration(context.Background(), dir, id, limits, now); err == nil {
 				t.Fatalf("mutation %s was admitted", mut)
 			}
 		}
 	})
 	t.Run("failed refresh keeps the previous generation", func(t *testing.T) {
-		e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
+		e := newDCEnvAt(t, now, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
 		first := e.archive(testArchiveSpec{Series: []testArchiveSeries{good()}})
 		bad := good()
 		bad.Bars[5].High = 1
-		writeTestCandleArchive(t, e.dir, testArchiveSpec{Series: []testArchiveSeries{bad}})
+		writeTestCandleArchive(t, e.dir, testArchiveSpec{PublishedAt: now, Series: []testArchiveSeries{bad}})
 		e.ss.candles.archive.check(context.Background())
 		st := e.ss.candles.archive.status()
 		if st.Generation != first || st.State != candleArchiveStateReady || st.LastRefreshErr == "" {
@@ -584,10 +599,10 @@ func TestDashboardCandlesArchiveLoaderRefusalsAndFailedRefresh(t *testing.T) {
 		}
 	})
 	t.Run("expired generation is display-only", func(t *testing.T) {
-		e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
+		e := newDCEnvAt(t, now, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
 		s := good()
 		s.Bars = testArchiveBars(latest.Add(-99*time.Hour), latest.Add(-3*time.Hour), time.Hour)
-		e.archive(testArchiveSpec{PublishedAt: time.Now().Add(-2 * time.Hour), ExpiresAt: time.Now().Add(-time.Hour), Series: []testArchiveSeries{s}})
+		e.archive(testArchiveSpec{PublishedAt: now.Add(-2 * time.Hour), ExpiresAt: now.Add(-time.Hour), Series: []testArchiveSeries{s}})
 		r := e.get("hl-eth", url.Values{"limit": {"5"}}, nil)
 		if r.code != 200 || r.body.Freshness != candleFreshnessStale || len(r.body.Candles) != 5 {
 			t.Fatalf("expired display = %d freshness %q bars %d", r.code, r.body.Freshness, len(r.body.Candles))
@@ -630,7 +645,7 @@ func TestDashboardCandlesArchiveLoaderRetriesTransientRefusals(t *testing.T) {
 		e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
 		e.ss.ConfigureDashboardCandles(&DashboardCandlesConfig{ArchiveDir: e.dir})
 		l := e.ss.candles.archive
-		id := writeTestCandleArchive(t, e.dir, testArchiveSpec{Series: []testArchiveSeries{good()}})
+		id := writeTestCandleArchive(t, e.dir, testArchiveSpec{PublishedAt: e.now, Series: []testArchiveSeries{good()}})
 		series := filepath.Join(e.dir, candleArchiveGenerationsDir, id, "series", "s000.bars")
 		data, err := os.ReadFile(series)
 		if err != nil {
@@ -657,7 +672,7 @@ func TestDashboardCandlesArchiveLoaderRetriesTransientRefusals(t *testing.T) {
 		e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
 		e.ss.ConfigureDashboardCandles(&DashboardCandlesConfig{ArchiveDir: e.dir})
 		l := e.ss.candles.archive
-		id := writeTestCandleArchive(t, e.dir, testArchiveSpec{Series: []testArchiveSeries{good()}})
+		id := writeTestCandleArchive(t, e.dir, testArchiveSpec{PublishedAt: e.now, Series: []testArchiveSeries{good()}})
 		series := filepath.Join(e.dir, candleArchiveGenerationsDir, id, "series", "s000.bars")
 		if err := os.Rename(series, series+".gone"); err != nil {
 			t.Fatal(err)
@@ -680,7 +695,7 @@ func TestDashboardCandlesArchiveLoaderRetriesTransientRefusals(t *testing.T) {
 		e := newDCEnv(t, nil, dcHLStrategy("hl-eth", "ETH", "1h"))
 		e.ss.ConfigureDashboardCandles(&DashboardCandlesConfig{ArchiveDir: e.dir})
 		l := e.ss.candles.archive
-		id := writeTestCandleArchive(t, e.dir, testArchiveSpec{Series: []testArchiveSeries{good()}})
+		id := writeTestCandleArchive(t, e.dir, testArchiveSpec{PublishedAt: e.now, Series: []testArchiveSeries{good()}})
 		series := filepath.Join(e.dir, candleArchiveGenerationsDir, id, "series", "s000.bars")
 		if err := os.Rename(series, series+".gone"); err != nil {
 			t.Fatal(err)
@@ -720,7 +735,7 @@ func TestDashboardCandlesPreviewUsesClosedBars(t *testing.T) {
 		e.ss.PublishMarketSnapshot(dcSnapshot("eval-1", 3, now, map[marketFeedKey]*marketSnapshotKey{key: entry}), reqs, true)
 	}
 	t.Run("the forming feed bar is absent", func(t *testing.T) {
-		e := newDCEnv(t, nil, sc)
+		e := newDCEnvAt(t, now, nil, sc)
 		publish(e, dcFeedBars(forming.Add(-99*time.Hour), 100, time.Hour))
 		if got := e.ss.candles.published.get(hlTestIdentity("ETH", "1h")); got == nil || got.FormingOpen != forming.Unix() {
 			t.Fatalf("the fixture must hold a forming bar at %d: %+v", forming.Unix(), got)
@@ -731,7 +746,7 @@ func TestDashboardCandlesPreviewUsesClosedBars(t *testing.T) {
 		}
 	})
 	t.Run("a feed series with no forming bar keeps every bar", func(t *testing.T) {
-		e := newDCEnv(t, nil, sc)
+		e := newDCEnvAt(t, now, nil, sc)
 		publish(e, dcFeedBars(forming.Add(-100*time.Hour), 100, time.Hour))
 		if got := e.ss.candles.published.get(hlTestIdentity("ETH", "1h")); got == nil || got.FormingOpen != 0 {
 			t.Fatalf("the fixture must hold no forming bar: %+v", got)
@@ -742,7 +757,7 @@ func TestDashboardCandlesPreviewUsesClosedBars(t *testing.T) {
 		}
 	})
 	t.Run("the archive origin keeps every finalized bar", func(t *testing.T) {
-		e := newDCEnv(t, nil, sc)
+		e := newDCEnvAt(t, now, nil, sc)
 		latest := forming.Add(-2 * time.Hour)
 		e.archive(testArchiveSpec{Series: []testArchiveSeries{{ID: hlTestIdentity("ETH", "1h"), Bars: testArchiveBars(latest.Add(-99*time.Hour), latest, time.Hour)}}})
 		preview, perr := e.ss.candles.previewBars(context.Background(), sc, 0, 0, 400)

@@ -94,6 +94,7 @@ func TestTradeReviewRealCandleScriptRangeContract(t *testing.T) {
 			e.noArchive = true
 			trITFixture(t, root, e.at(-30), e.at(40))
 			gen := trITPublish(t, root, e.archiveDir, c.sc, c.symbol, e.at(-30), e.at(40))
+			e.now = time.Now().UTC()
 			attachTestCandleArchive(t, e.ss, e.archiveDir)
 			if got := e.ss.candles.archive.generation(); got == nil || got.ID != gen {
 				t.Fatalf("the server did not admit the published generation %s: %+v", gen, e.ss.candles.archive.status())

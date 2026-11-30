@@ -220,6 +220,30 @@ func dcIsoFeedConfig(t *testing.T, dir, consumer, sock string, port int) string 
 	return path
 }
 
+func dcIsoAwaitFeedSealGap(need time.Duration) {
+	for {
+		wait := dcIsoFeedSealWait(time.Now(), need)
+		if wait <= 0 {
+			return
+		}
+		time.Sleep(wait)
+	}
+}
+
+func dcIsoFeedSealWait(now time.Time, need time.Duration) time.Duration {
+	step := int64(strategyDrawdownFastIntervalSeconds)
+	boundary := time.Unix((now.Unix()/step)*step, 0)
+	settled := feedSealSettleDelay + 5*time.Second
+	if wait := boundary.Add(settled).Sub(now); wait > 0 {
+		return wait
+	}
+	next := boundary.Add(time.Duration(step) * time.Second)
+	if next.Add(feedSealSettleDelay).Sub(now) >= need {
+		return 0
+	}
+	return next.Add(settled).Sub(now)
+}
+
 func dcIsoDrive(t *testing.T, port int, base time.Time, save bool) map[string]int {
 	t.Helper()
 	codes := map[string]int{}
@@ -335,13 +359,7 @@ func TestDashboardCandleIsolationProcesses(t *testing.T) {
 				t.Fatalf("/status has no dashboard_candles block")
 			}
 			p.waitFor("[candle-archive] admitted generation", 120*time.Second)
-			deadline := time.Now().Add(240 * time.Second)
-			for dcIsoReadStatus(t, port).CycleCount < 1 {
-				if time.Now().After(deadline) {
-					t.Fatalf("no cycle finished:\n%s", p.output())
-				}
-				time.Sleep(250 * time.Millisecond)
-			}
+			p.waitFor("| 1 strategies checked |", 240*time.Second)
 			time.Sleep(2 * time.Second)
 
 			shimA := dcIsoShimLines(t, shimLog)
@@ -350,6 +368,9 @@ func TestDashboardCandleIsolationProcesses(t *testing.T) {
 			var stB dcIsoStatus
 			var feedB string
 			for attempt := 1; ; attempt++ {
+				if mode == marketFeedShared {
+					dcIsoAwaitFeedSealGap(30 * time.Second)
+				}
 				stA, feedA := dcIsoReadStatus(t, port), feedPrint()
 				venueA := len(e.venue.snapshot())
 				time.Sleep(2 * time.Second)

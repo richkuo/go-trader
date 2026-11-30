@@ -354,13 +354,14 @@ func (g *manualRegimeHoldGuards) signalCauses(p RiskPartition, held bool, causes
 	if guard == nil || guard.f == nil {
 		return
 	}
-	if held || g.draining {
+	if g.draining {
 		guard.holdLocked()
-		if g.draining {
-			guard.withdrawCause()
-		} else {
-			guard.publishCause(g.nonce, causes)
-		}
+		guard.withdrawCause()
+		return
+	}
+	if held {
+		guard.publishCause(g.nonce, causes)
+		guard.holdLocked()
 		return
 	}
 	if guard.cause != "" {
