@@ -32,6 +32,7 @@ func RecordTrade(s *StrategyState, trade Trade) {
 		}
 	}
 	stampTradeCostModel(&trade)
+	applyTradeExecReference(s, &trade)
 	s.TradeHistory = append(s.TradeHistory, trade)
 	if tradeRecorder == nil || s.deferTradePersist {
 		return
@@ -112,6 +113,8 @@ type StrategyState struct {
 	robinhoodPartitionSavePending bool
 	replayCapture                 *[]ReplayDecision
 	bookClock                     time.Time
+	execReference                 *tradeExecReference
+	recoveringEntry               bool
 }
 
 func strategyBookNow(s *StrategyState) time.Time {

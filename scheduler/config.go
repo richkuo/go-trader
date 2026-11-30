@@ -347,6 +347,7 @@ type Config struct {
 	quoteLoad               *quoteLoadAdmission
 	regimeSideEvidence      *regimeSideEvidence
 	closeProfiles           []closeProfile
+	openCatalog             *openStrategyCatalog
 	closeProfileMatches     []closeProfileMatch
 }
 
@@ -1262,7 +1263,15 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
 	}
 
-	if errs := applyCloseProfiles(&cfg, fetchFuturesOpenStyles); len(errs) > 0 {
+	fetchProfileStyles := func() (map[string]string, error) {
+		cat, err := fetchOpenStrategyCatalog()
+		if err != nil {
+			return nil, err
+		}
+		cfg.openCatalog = cat
+		return cat.futuresStyles(), nil
+	}
+	if errs := applyCloseProfiles(&cfg, fetchProfileStyles); len(errs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
 	}
 

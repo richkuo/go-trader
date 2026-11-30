@@ -359,7 +359,7 @@ Harvest acts only on a leg with a successful mark in the running process that is
 
 ---
 
-**Dashboard partition selector.** The dashboard toolbar shows a partition selector whenever the process owns two or more partitions, which a live plus default-paper deployment already meets, folded sources or not. The selector lists live, the default paper partition and each folded source. The selection is carried on every panel read as `?partition=live|paper|paper:<source id>`, so the strategy list, overview, leaderboard, diagnostics, dead-strategy count, portfolio risk and correlation all show one partition at a time. Diagnostics pages and totals are filtered in the owning state file, so the count matches the rows you can page through. Cash flow stays live-owned and reports itself unavailable for a paper partition; the close-evaluator catalogue is shared by every partition. The selector stays hidden when the process owns one partition.
+**Dashboard partition selector.** The dashboard toolbar shows a partition selector whenever the process owns two or more partitions, which a live plus default-paper deployment already meets, folded sources or not. The selector lists live, the default paper partition and each folded source. The selection is carried on every panel read as `?partition=live|paper|paper:<source id>`, so the strategy list, overview, leaderboard, diagnostics, trade attribution, dead-strategy count, portfolio risk and correlation all show one partition at a time. Diagnostics pages and totals are filtered in the owning state file, so the count matches the rows you can page through. Cash flow stays live-owned and reports itself unavailable for a paper partition; the close-evaluator catalogue is shared by every partition. The selector stays hidden when the process owns one partition.
 
 ## Manual Trading on Hyperliquid
 
@@ -413,7 +413,15 @@ Full backfill procedure, skip reasons, and the cash-replay gate: [SKILL.md](SKIL
 Per-trade quality report over closed positions: MFE/MAE/capture ratio, win rate
 and NET PnL split by regime-at-open and direction, with sample-size-gated
 findings and the exact backtest command to validate each one. Read-only against
-the state DB; never blocks or alters a close.
+the state DB; never blocks or alters a close. Net PnL is the position's whole
+ledger (opening and closing fees and booked funding); an old row with no
+position ledger keeps its own recorded result and the report says how many do.
+
+The dashboard's **Trade attribution** panel (`GET /api/attribution`) groups
+closed positions by strategy, exit reason, entry regime or entry style and shows
+wins, losses, booked net, entry and exit quality, slippage, fees, funding and an
+unsplit remainder that reconciles every group to booked net. A value it cannot
+prove shows as unavailable with its reason (SKILL.md § Trade attribution).
 
 ---
 

@@ -168,7 +168,44 @@ func openStrategyStyleNames() []string {
 	return names
 }
 
-func fetchFuturesOpenStyles() (map[string]string, error) {
+type openCatalogEntry struct {
+	Style   string
+	Spot    bool
+	Futures bool
+}
+
+type openStrategyCatalog struct {
+	entries map[string]openCatalogEntry
+}
+
+func (c *openStrategyCatalog) futuresStyles() map[string]string {
+	out := make(map[string]string, len(c.entries))
+	for id, e := range c.entries {
+		if e.Futures {
+			out[id] = e.Style
+		}
+	}
+	return out
+}
+
+func (c *openStrategyCatalog) styleFor(platformTag, id string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	e, ok := c.entries[id]
+	if !ok {
+		return "", false
+	}
+	switch platformTag {
+	case "spot":
+		return e.Style, e.Spot
+	case "futures":
+		return e.Style, e.Futures
+	}
+	return "", false
+}
+
+func fetchOpenStrategyCatalog() (*openStrategyCatalog, error) {
 	args := []string{"--list-json", "--kind", "open"}
 	stdout, stderr, err := runPythonReadOnlyWithin(closeProfileCatalogTimeout, strategyCatalogScript, args,
 		pythonOutputLimits{Stdout: closeProfileCatalogStdoutLimit, Stderr: closeProfileCatalogStderrLimit})
@@ -190,10 +227,26 @@ func fetchFuturesOpenStyles() (map[string]string, error) {
 		}
 		return nil, fmt.Errorf("strategy catalog failed: %v", err)
 	}
-	return decodeFuturesOpenStyles(stdout)
+	return decodeOpenStrategyCatalog(stdout)
+}
+
+func fetchFuturesOpenStyles() (map[string]string, error) {
+	cat, err := fetchOpenStrategyCatalog()
+	if err != nil {
+		return nil, err
+	}
+	return cat.futuresStyles(), nil
 }
 
 func decodeFuturesOpenStyles(stdout []byte) (map[string]string, error) {
+	cat, err := decodeOpenStrategyCatalog(stdout)
+	if err != nil {
+		return nil, err
+	}
+	return cat.futuresStyles(), nil
+}
+
+func decodeOpenStrategyCatalog(stdout []byte) (*openStrategyCatalog, error) {
 	var doc strategyCatalogDoc
 	if err := json.Unmarshal(stdout, &doc); err != nil {
 		return nil, fmt.Errorf("strategy catalog: invalid JSON: %w", err)
@@ -207,8 +260,7 @@ func decodeFuturesOpenStyles(stdout []byte) (map[string]string, error) {
 	if len(doc.Entries) == 0 {
 		return nil, fmt.Errorf("strategy catalog: no open entries")
 	}
-	seen := make(map[string]bool, len(doc.Entries))
-	out := make(map[string]string, len(doc.Entries))
+	out := &openStrategyCatalog{entries: make(map[string]openCatalogEntry, len(doc.Entries))}
 	for i, e := range doc.Entries {
 		id := e.ID
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id {
@@ -217,15 +269,14 @@ func decodeFuturesOpenStyles(stdout []byte) (map[string]string, error) {
 		if e.Kind != "open" {
 			return nil, fmt.Errorf("strategy catalog: entry %q has kind %q, want open", id, e.Kind)
 		}
-		if seen[id] {
+		if _, dup := out.entries[id]; dup {
 			return nil, fmt.Errorf("strategy catalog: duplicate open entry %q", id)
 		}
-		seen[id] = true
 		if len(e.Platforms) == 0 {
 			return nil, fmt.Errorf("strategy catalog: open entry %q has no platform tags", id)
 		}
+		entry := openCatalogEntry{Style: e.Style}
 		platformSeen := map[string]bool{}
-		futures := false
 		for _, p := range e.Platforms {
 			if p != "spot" && p != "futures" {
 				return nil, fmt.Errorf("strategy catalog: open entry %q has unknown platform tag %q", id, p)
@@ -235,15 +286,15 @@ func decodeFuturesOpenStyles(stdout []byte) (map[string]string, error) {
 			}
 			platformSeen[p] = true
 			if p == "futures" {
-				futures = true
+				entry.Futures = true
+			} else {
+				entry.Spot = true
 			}
 		}
 		if !openStrategyStyles[e.Style] {
 			return nil, fmt.Errorf("strategy catalog: open entry %q has style %q (want one of %s)", id, e.Style, strings.Join(openStrategyStyleNames(), ", "))
 		}
-		if futures {
-			out[id] = e.Style
-		}
+		out.entries[id] = entry
 	}
 	return out, nil
 }

@@ -380,6 +380,11 @@
     leaderboardEmpty: document.getElementById("leaderboard-empty"),
     diagnosticsBody: document.getElementById("diagnostics-body"),
     diagnosticsEmpty: document.getElementById("diagnostics-empty"),
+    attributionGroup: document.getElementById("attribution-group"),
+    attributionPeriod: document.getElementById("attribution-period"),
+    attributionBody: document.getElementById("attribution-body"),
+    attributionSummary: document.getElementById("attribution-summary"),
+    attributionEmpty: document.getElementById("attribution-empty"),
     cashflowContent: document.getElementById("cashflow-content"),
     correlationContent: document.getElementById("correlation-content"),
     deadStrategiesContent: document.getElementById("dead-strategies-content"),
@@ -3734,6 +3739,96 @@
     }
   }
 
+  let attributionRequestSeq = 0;
+
+  function attributionCell(total, cost) {
+    if (!total || total.value === null || total.value === undefined) {
+      const reason = total && total.reason ? total.reason : "unavailable";
+      const coverage = total ? " " + (total.covered || 0) + "/" + (total.applicable || 0) : "";
+      return '<td class="panel-muted" title="' + escapeHTML(reason + coverage) + '">unavailable (' +
+        escapeHTML(reason.replace(/_/g, " ") + coverage) + ")</td>";
+    }
+    const v = Number(total.value);
+    const cls = cost ? opsPnlClass(-v) : opsPnlClass(v);
+    const basis = total.basis ? " " + total.basis.replace(/_/g, " ") : "";
+    return '<td class="' + cls + '" title="' + escapeHTML(basis.trim()) + '">' + escapeHTML(fmtMoney(v)) + "</td>";
+  }
+
+  function attributionSinceParam() {
+    const period = els.attributionPeriod ? els.attributionPeriod.value : "all";
+    const days = Number(period);
+    if (!period || period === "all" || !Number.isFinite(days) || days <= 0) return "";
+    return "&since=" + encodeURIComponent(new Date(Date.now() - days * 86400000).toISOString());
+  }
+
+  function attributionRows(block, multi) {
+    const out = [];
+    if (multi) {
+      out.push('<tr><th colspan="12">' + escapeHTML(block.partition) + "</th></tr>");
+    }
+    (block.groups || []).forEach(function (g) {
+      out.push("<tr>" +
+        "<td>" + escapeHTML(g.key) + "</td>" +
+        "<td>" + escapeHTML(String(g.positions)) + "</td>" +
+        "<td>" + escapeHTML(g.wins + "/" + g.losses + "/" + g.break_even) + "</td>" +
+        '<td class="' + opsPnlClass(g.net) + '">' + escapeHTML(fmtMoney(g.net)) + "</td>" +
+        '<td class="' + opsPnlClass(g.expectancy) + '">' + escapeHTML(fmtMoney(g.expectancy)) + "</td>" +
+        attributionCell(g.entry_quality, false) +
+        attributionCell(g.exit_quality, false) +
+        attributionCell(g.slippage, true) +
+        attributionCell(g.fees, true) +
+        attributionCell(g.funding, false) +
+        '<td class="' + opsPnlClass(g.unsplit) + '">' + escapeHTML(fmtMoney(g.unsplit)) + "</td>" +
+        "<td>" + escapeHTML(g.low_sample ? "low sample (" + g.positions + "/" + g.min_sample + ")" : "ok") + "</td>" +
+        "</tr>");
+    });
+    return out;
+  }
+
+  function attributionSummaryText(blocks) {
+    const parts = [];
+    blocks.forEach(function (block) {
+      const excluded = Object.keys(block.exclusions || {}).sort().filter(function (k) {
+        return block.exclusions[k] > 0;
+      }).map(function (k) {
+        return k.replace(/_/g, " ") + " " + block.exclusions[k];
+      });
+      let line = block.partition + ": net " + fmtMoney(block.total ? block.total.net : 0);
+      if (excluded.length) line += "; excluded: " + excluded.join(", ");
+      if (block.missing_position_id_rows) line += "; rows without a position id " + block.missing_position_id_rows;
+      if (block.funding_incomplete) line += "; funding history coverage is unproven";
+      parts.push(line);
+    });
+    return parts.join(" | ");
+  }
+
+  async function refreshAttributionPanel() {
+    if (!els.attributionBody) return;
+    const seq = ++attributionRequestSeq;
+    const group = els.attributionGroup ? els.attributionGroup.value : "strategy";
+    try {
+      const read = await getJSONForPartition("/api/attribution?group_by=" + encodeURIComponent(group) + attributionSinceParam());
+      if (seq !== attributionRequestSeq || !partitionStillSelected(read.partition)) return;
+      const blocks = read.data.blocks || [];
+      const rows = [];
+      blocks.forEach(function (block) {
+        if ((block.groups || []).length) {
+          Array.prototype.push.apply(rows, attributionRows(block, blocks.length > 1));
+        }
+      });
+      els.attributionEmpty.textContent = "No closed positions to attribute yet";
+      els.attributionEmpty.hidden = rows.length > 0;
+      els.attributionBody.innerHTML = rows.join("");
+      els.attributionSummary.textContent = attributionSummaryText(blocks);
+    } catch (_err) {
+      if (seq !== attributionRequestSeq) return;
+      els.attributionEmpty.hidden = false;
+      els.attributionEmpty.textContent = "-";
+      els.attributionBody.innerHTML = "";
+      els.attributionSummary.textContent = "";
+    }
+  }
+
   async function refreshCashflowPanel() {
     if (!els.cashflowContent) return;
     try {
@@ -3899,6 +3994,7 @@
       refreshPartitionRoster(),
       refreshLeaderboardPanel(),
       refreshDiagnosticsPanel(),
+      refreshAttributionPanel(),
       refreshCashflowPanel(),
       refreshCorrelationPanel(),
       refreshDeadStrategiesPanel(),
@@ -4427,6 +4523,13 @@
   if (els.tunerReset) {
     els.tunerReset.addEventListener("click", resetTunerToLive);
   }
+  [els.attributionGroup, els.attributionPeriod].forEach(function (el) {
+    if (el) {
+      el.addEventListener("change", function () {
+        refreshAttributionPanel();
+      });
+    }
+  });
   if (els.pauseToggle) {
     els.pauseToggle.addEventListener("click", function () {
       togglePause().catch(handleRefreshError);

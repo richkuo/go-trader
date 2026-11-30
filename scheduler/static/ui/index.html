@@ -144,6 +144,37 @@
                 </div>
                 <p id="diagnostics-empty" class="panel-muted" hidden>No diagnostics rows yet</p>
               </div>
+              <div class="ops-panel ops-panel--wide">
+                <h3>Trade attribution</h3>
+                <div class="panel-row">
+                  <label>Group by
+                    <select id="attribution-group" aria-label="Attribution grouping">
+                      <option value="strategy">Strategy</option>
+                      <option value="exit_reason">Exit reason</option>
+                      <option value="regime">Entry regime</option>
+                      <option value="entry_style">Entry style</option>
+                    </select>
+                  </label>
+                  <label>Period
+                    <select id="attribution-period" aria-label="Attribution period">
+                      <option value="all">All closed trades</option>
+                      <option value="7">Last 7 days</option>
+                      <option value="30">Last 30 days</option>
+                      <option value="90">Last 90 days</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="ops-table-scroll">
+                  <table class="ops-table">
+                    <thead>
+                      <tr><th>Group</th><th>Positions</th><th>W/L/BE</th><th>Net</th><th>Expectancy</th><th>Entry</th><th>Exit</th><th>Slippage</th><th>Fees</th><th>Funding</th><th>Unsplit</th><th>Sample</th></tr>
+                    </thead>
+                    <tbody id="attribution-body"></tbody>
+                  </table>
+                </div>
+                <p id="attribution-summary" class="panel-muted"></p>
+                <p id="attribution-empty" class="panel-muted" hidden>No closed positions to attribute yet</p>
+              </div>
               <div class="ops-panel">
                 <h3>Cashflow journal</h3>
                 <div id="cashflow-content" class="panel-list"></div>

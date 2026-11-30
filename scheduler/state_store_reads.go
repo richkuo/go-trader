@@ -317,36 +317,6 @@ func (st *StateStore) QueryClosedOptionPositions(strategyID, underlying string, 
 	return all[offset:end], total, nil
 }
 
-func (st *StateStore) TradeDiagnosticsRows(strategyID string) ([]TradeDiagnosticsRow, error) {
-	if st == nil {
-		return nil, fmt.Errorf("state store unavailable")
-	}
-	if strategyID != "" {
-		db, err := st.dbForStrategy(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := db.TradeDiagnosticsRows(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		return st.stampDiagnosticsScope(rows, db.storageRoleOf()), nil
-	}
-	if !st.layout.Split {
-		return st.primary().TradeDiagnosticsRows("")
-	}
-	var all []TradeDiagnosticsRow
-	for _, role := range st.order {
-		rows, err := st.file(role).TradeDiagnosticsRows("")
-		if err != nil {
-			return nil, fmt.Errorf("trade diagnostics (%s): %w", role, err)
-		}
-		all = append(all, st.stampDiagnosticsScope(rows, role)...)
-	}
-	sort.SliceStable(all, func(i, j int) bool { return diagnosticsLessAsc(all[i], all[j]) })
-	return all, nil
-}
-
 func (st *StateStore) stampDiagnosticsScope(rows []TradeDiagnosticsRow, role storageRole) []TradeDiagnosticsRow {
 	scope := st.stampScope(role)
 	for i := range rows {
@@ -364,113 +334,6 @@ func diagnosticsLessAsc(a, b TradeDiagnosticsRow) bool {
 		return a.Scope < b.Scope
 	}
 	return a.RowID < b.RowID
-}
-
-func (st *StateStore) TradeDiagnosticsRowsPage(strategyID string, limit, offset int) ([]TradeDiagnosticsRow, int, error) {
-	if st == nil {
-		return nil, 0, fmt.Errorf("state store unavailable")
-	}
-	if strategyID != "" {
-		db, err := st.dbForStrategy(strategyID)
-		if err != nil {
-			return nil, 0, err
-		}
-		rows, total, err := db.TradeDiagnosticsRowsPage(strategyID, limit, offset)
-		if err != nil {
-			return nil, 0, err
-		}
-		return st.stampDiagnosticsScope(rows, db.storageRoleOf()), total, nil
-	}
-	if !st.layout.Split {
-		return st.primary().TradeDiagnosticsRowsPage("", limit, offset)
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	window := offset + limit
-	var all []TradeDiagnosticsRow
-	total := 0
-	for _, role := range st.order {
-		rows, count, err := st.file(role).TradeDiagnosticsRowsPage("", window, 0)
-		if err != nil {
-			return nil, 0, fmt.Errorf("trade diagnostics page (%s): %w", role, err)
-		}
-		total += count
-		all = append(all, st.stampDiagnosticsScope(rows, role)...)
-	}
-	sort.SliceStable(all, func(i, j int) bool { return diagnosticsLessAsc(all[j], all[i]) })
-	if offset >= len(all) {
-		return []TradeDiagnosticsRow{}, total, nil
-	}
-	end := offset + limit
-	if end > len(all) {
-		end = len(all)
-	}
-	return all[offset:end], total, nil
-}
-
-func (st *StateStore) NetPnLForPositions(strategyID string, positionIDs []string) (map[string]map[string]float64, error) {
-	if st == nil {
-		return nil, fmt.Errorf("state store unavailable")
-	}
-	if strategyID != "" {
-		db, err := st.dbForStrategy(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		return db.NetPnLForPositions(strategyID, positionIDs)
-	}
-	if !st.layout.Split {
-		return st.primary().NetPnLForPositions("", positionIDs)
-	}
-	out := make(map[string]map[string]float64)
-	for _, role := range st.order {
-		rows, err := st.file(role).NetPnLForPositions("", positionIDs)
-		if err != nil {
-			return nil, fmt.Errorf("net pnl for positions (%s): %w", role, err)
-		}
-		st.mergeNetPnL(out, rows, role)
-	}
-	return out, nil
-}
-
-func (st *StateStore) NetPnLByPosition(strategyID string) (map[string]map[string]float64, error) {
-	if st == nil {
-		return nil, fmt.Errorf("state store unavailable")
-	}
-	if strategyID != "" {
-		db, err := st.dbForStrategy(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		return db.NetPnLByPosition(strategyID)
-	}
-	if !st.layout.Split {
-		return st.primary().NetPnLByPosition("")
-	}
-	out := make(map[string]map[string]float64)
-	for _, role := range st.order {
-		rows, err := st.file(role).NetPnLByPosition("")
-		if err != nil {
-			return nil, fmt.Errorf("net pnl by position (%s): %w", role, err)
-		}
-		st.mergeNetPnL(out, rows, role)
-	}
-	return out, nil
-}
-
-func (st *StateStore) mergeNetPnL(dst, src map[string]map[string]float64, role storageRole) {
-	for id, byPos := range src {
-		if !st.rowBelongsToRole(id, role) {
-			continue
-		}
-		if dst[id] == nil {
-			dst[id] = make(map[string]float64, len(byPos))
-		}
-		for pid, net := range byPos {
-			dst[id][pid] = net
-		}
-	}
 }
 
 // LoadPendingManualActions returns every owned file's queue with its source
@@ -772,29 +635,6 @@ func (st *StateStore) EarliestTradeTimestamp(strategyIDs []string) (time.Time, e
 		}
 	}
 	return earliest, nil
-}
-
-// TradeDiagnosticsRowsPageForPartition pages one partition's diagnostics from
-// the file that owns it, so the total counts the same rows the page walks.
-// Routing is by storage role, never by scope: a folded source keeps its own
-// file even though its scope is paper.
-func (st *StateStore) TradeDiagnosticsRowsPageForPartition(p RiskPartition, ids []string, limit, offset int) ([]TradeDiagnosticsRow, int, error) {
-	if st == nil {
-		return nil, 0, fmt.Errorf("state store unavailable")
-	}
-	if len(ids) == 0 {
-		return []TradeDiagnosticsRow{}, 0, nil
-	}
-	role := st.layout.roleForPartition(p)
-	db := st.file(role)
-	if db == nil {
-		return nil, 0, fmt.Errorf("state file for partition %s unavailable", p)
-	}
-	rows, total, err := db.TradeDiagnosticsRowsPageForStrategies(ids, limit, offset)
-	if err != nil {
-		return nil, 0, fmt.Errorf("trade diagnostics page (%s): %w", role, err)
-	}
-	return st.stampDiagnosticsScope(rows, role), total, nil
 }
 
 func (st *StateStore) ledgerDBForStrategy(processID string) (*StateDB, storageIdentity, error) {
