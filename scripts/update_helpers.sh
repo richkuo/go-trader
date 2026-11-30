@@ -1205,7 +1205,28 @@ update_robinhood_binding_rollback_check() {
     return 1
 }
 
+update_canonical_db_path_plain() {
+    local p="$1" LC_ALL=C
+    [[ "$p" == /* ]] || return 1
+    [[ "$p" != *//* ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    [[ "$p" != *[!\ -~]* ]] || return 1
+    return 0
+}
+
 update_canonical_db_path() {
+    local p="$1" resolved
+    if update_canonical_db_path_plain "$p"; then
+        [[ "$p" == "/" ]] || p="${p%/}"
+        if [[ ! -e "$p" ]]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+        if command -v realpath >/dev/null 2>&1 && resolved=$(realpath -- "$p" 2>/dev/null) && [[ "$resolved" == /* ]]; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+    fi
     python3 -c '
 import os, sys
 p = os.path.abspath(sys.argv[1])
@@ -1230,7 +1251,18 @@ update_file_fingerprint() {
         printf 'absent'
         return 0
     fi
-    python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$path"
+    local out
+    if command -v sha256sum >/dev/null 2>&1; then
+        out=$(sha256sum <"$path") || return 1
+    elif command -v shasum >/dev/null 2>&1; then
+        out=$(shasum -a 256 <"$path") || return 1
+    else
+        python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$path"
+        return
+    fi
+    out="${out%% *}"
+    [[ "$out" =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$out"
 }
 
 update_db_fingerprint() {

@@ -60,7 +60,7 @@ type sjStatusView struct {
 func sjWriteDaemonConfig(t *testing.T, path, dir string, strategy map[string]any) {
 	t.Helper()
 	blob, err := json.MarshalIndent(map[string]any{
-		"config_version": CurrentConfigVersion, "interval_seconds": 30,
+		"config_version": CurrentConfigVersion, "interval_seconds": 10,
 		"db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"),
 		"market_feed": "websocket", "auto_update": "off",
 		"strategies": []any{strategy},
@@ -93,7 +93,7 @@ func TestSettingsJournalRealSchedulerStartupReloadAndRestart(t *testing.T) {
 		return map[string]any{
 			"id": id, "type": "perps", "platform": "hyperliquid", "script": script,
 			"args": []any{"hold", "BTC", "1m", "--mode=paper"}, "capital": capital, "leverage": 1,
-			"max_drawdown_pct": 90, "stop_loss_pct": 3, "interval_seconds": 30,
+			"max_drawdown_pct": 90, "stop_loss_pct": 3, "interval_seconds": 10,
 		}
 	}
 	cfgPath := filepath.Join(dir, "config.json")
