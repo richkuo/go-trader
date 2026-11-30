@@ -1250,3 +1250,123 @@ func TestSettingsJournalKeepsCredentialsOutOfEvidence(t *testing.T) {
 		t.Fatal("the typed projection must still record safe parameters")
 	}
 }
+
+func TestSettingsJournalDeadlinesKeepTheStateFileConnectionSettings(t *testing.T) {
+	sjSetSource(t, sjTestCommit)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	db := filepath.Join(dir, "state.db")
+	sjWriteConfig(t, cfgPath, dir, nil, sjStrategy("hl-a", 1000, nil))
+	t.Cleanup(func() { settingsJournalFault = func(string, storageRole) error { return nil } })
+	settings := func(sdb *StateDB) (int, int) {
+		t.Helper()
+		var fk, busy int
+		if err := sdb.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+			t.Fatal(err)
+		}
+		if err := sdb.db.QueryRow("PRAGMA busy_timeout").Scan(&busy); err != nil {
+			t.Fatal(err)
+		}
+		return fk, busy
+	}
+	positionRows := func(sdb *StateDB, symbol string) int {
+		t.Helper()
+		var n int
+		if err := sdb.db.QueryRow("SELECT COUNT(*) FROM positions WHERE symbol = ?", symbol).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	settingsJournalFault = func(point string, role storageRole) error {
+		if point == "init_tx" {
+			time.Sleep(settingsJournalInitTimeout + 300*time.Millisecond)
+		}
+		return nil
+	}
+	h := sjStart(t, dir, cfgPath)
+	if h.j.files[storageRolePrimary].available {
+		t.Fatal("a schema creation whose deadline ends inside its transaction must leave the journal unavailable")
+	}
+	sdb := h.store.file(storageRolePrimary)
+	if fk, busy := settings(sdb); fk != 1 || busy != stateDBBusyTimeoutMillis {
+		t.Fatalf("a schema creation deadline must keep the state file connection settings, got foreign_keys=%d busy_timeout=%d", fk, busy)
+	}
+	settingsJournalFault = func(string, storageRole) error { return nil }
+	h.stop()
+
+	h = sjStart(t, dir, cfgPath)
+	h.runCycle()
+	sdb = h.store.file(storageRolePrimary)
+	jf := h.j.files[storageRolePrimary]
+	row := func(seq int64) []settingsJournalRow {
+		return []settingsJournalRow{newSettingsJournalRow("settings_journal_gaps", map[string]interface{}{
+			"owner_key": "deadline-probe", "run_id": h.j.runID, "gap_seq": seq, "at": formatTime(time.Now().UTC()),
+			"reason": "probe", "last_boundary_seq": int64(0), "detail": "",
+		})}
+	}
+	settingsJournalFault = func(point string, role storageRole) error {
+		if point == "append_tx" {
+			time.Sleep(settingsJournalAppendTimeout + 300*time.Millisecond)
+		}
+		return nil
+	}
+	if err := jf.append(row(1)); err == nil {
+		t.Fatal("an append whose deadline ends inside its transaction must fail")
+	}
+	settingsJournalFault = func(string, storageRole) error { return nil }
+	if fk, busy := settings(sdb); fk != 1 || busy != stateDBBusyTimeoutMillis {
+		t.Fatalf("an append deadline must keep the state file connection settings, got foreign_keys=%d busy_timeout=%d", fk, busy)
+	}
+
+	lock := sjOpenRaw(t, db)
+	ltx, err := lock.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ltx.Exec("INSERT INTO app_state (id, cycle_count, last_cycle, last_leaderboard_post_date, last_leaderboard_summaries, last_summary_post) VALUES (1, 0, '', '', '', '') ON CONFLICT(id) DO UPDATE SET cycle_count = cycle_count"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = jf.append(row(2))
+	waited := time.Since(start)
+	ltx.Rollback()
+	if err == nil || waited > time.Second {
+		t.Fatalf("an append against a write lock held elsewhere must fail within the journal busy limit, got %v after %v", err, waited)
+	}
+	if fk, busy := settings(sdb); fk != 1 || busy != stateDBBusyTimeoutMillis {
+		t.Fatalf("a bounded journal busy wait must restore the state file busy timeout, got foreign_keys=%d busy_timeout=%d", fk, busy)
+	}
+
+	conn, err := sdb.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	discardSettingsJournalWriter(conn)
+	if fk, busy := settings(sdb); fk != 1 || busy != stateDBBusyTimeoutMillis {
+		t.Fatalf("a replacement state file connection must carry the connection settings, got foreign_keys=%d busy_timeout=%d", fk, busy)
+	}
+
+	s := h.state.Strategies["hl-a"]
+	s.Positions["BTC"] = &Position{Symbol: "BTC", Quantity: 0.5, InitialQuantity: 0.5, AvgCost: 100, Side: "long", Leverage: 1, OwnerStrategyID: "hl-a", OpenedAt: time.Now().UTC()}
+	for i := 0; i < 2; i++ {
+		for p, err := range h.runCycle() {
+			if err != nil {
+				t.Fatalf("a cycle save with an open position must succeed after a journal deadline, %s: %v", partitionLabel(p), err)
+			}
+		}
+		if n := positionRows(sdb, "BTC"); n != 1 {
+			t.Fatalf("a cycle save with an open position must leave one positions row, got %d", n)
+		}
+	}
+	delete(s.Positions, "BTC")
+	for p, err := range h.runCycle() {
+		if err != nil {
+			t.Fatalf("a cycle save after the position closed must succeed, %s: %v", partitionLabel(p), err)
+		}
+	}
+	if n := positionRows(sdb, "BTC"); n != 0 {
+		t.Fatalf("a cycle save after the position closed must leave no positions row for it, got %d", n)
+	}
+	h.stop()
+}

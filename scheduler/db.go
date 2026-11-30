@@ -576,6 +576,19 @@ type StateDB struct {
 	readOnly bool
 }
 
+const stateDBBusyTimeoutMillis = 5000
+
+func stateDBDSN(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return fmt.Sprintf("%s%s_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)", path, sep, stateDBBusyTimeoutMillis)
+}
+
 func OpenStateDB(path string) (*StateDB, error) {
 	return openStateDB(path, true)
 }
@@ -585,7 +598,7 @@ func openStateDB(path string, migrate bool) (*StateDB, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", stateDBDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
@@ -593,7 +606,7 @@ func openStateDB(path string, migrate bool) (*StateDB, error) {
 
 	for _, pragma := range []string{
 		"PRAGMA journal_mode=WAL",
-		"PRAGMA busy_timeout=5000",
+		fmt.Sprintf("PRAGMA busy_timeout=%d", stateDBBusyTimeoutMillis),
 		"PRAGMA foreign_keys=ON",
 	} {
 		if _, err := db.Exec(pragma); err != nil {

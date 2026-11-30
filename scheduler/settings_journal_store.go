@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -276,9 +278,7 @@ func openSettingsJournalFile(sdb *StateDB, runID string) *settingsJournalFile {
 	}
 	db.SetMaxOpenConns(6)
 	db.SetMaxIdleConns(6)
-	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalInitTimeout)
-	defer cancel()
-	fileID, err := initSettingsJournalSchema(ctx, sdb.db, runID)
+	fileID, err := initSettingsJournalSchema(sdb.db, jf.role, runID)
 	if err != nil {
 		db.Close()
 		jf.reason = "initialization failed: " + err.Error()
@@ -291,12 +291,49 @@ func openSettingsJournalFile(sdb *StateDB, runID string) *settingsJournalFile {
 	return jf
 }
 
-func initSettingsJournalSchema(ctx context.Context, db *sql.DB, runID string) (string, error) {
-	tx, err := db.BeginTx(ctx, nil)
+func borrowSettingsJournalWriter(writer *sql.DB, wait time.Duration) (*sql.Conn, func(), error) {
+	waitCtx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	conn, err := writer.Conn(waitCtx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("state file connection unavailable: %w", err)
+	}
+	if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", settingsJournalBusyMillis)); err != nil {
+		discardSettingsJournalWriter(conn)
+		return nil, nil, fmt.Errorf("bound the journal busy wait: %w", err)
+	}
+	release := func() {
+		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", stateDBBusyTimeoutMillis)); err != nil {
+			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: the state file connection's busy timeout was not restored (%v); the connection is replaced\n", err)
+			discardSettingsJournalWriter(conn)
+			return
+		}
+		conn.Close()
+	}
+	return conn, release, nil
+}
+
+func discardSettingsJournalWriter(conn *sql.Conn) {
+	conn.Raw(func(interface{}) error { return driver.ErrBadConn })
+	conn.Close()
+}
+
+func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (string, error) {
+	conn, release, err := borrowSettingsJournalWriter(writer, settingsJournalInitTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalInitTimeout)
+	defer cancel()
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
+	if err := settingsJournalFault("init_tx", role); err != nil {
+		return "", err
+	}
 	for _, t := range settingsJournalTables {
 		if _, err := tx.ExecContext(ctx, t.ddl); err != nil {
 			return "", fmt.Errorf("create %s: %w", t.name, err)
@@ -435,20 +472,23 @@ func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
 	if err := settingsJournalFault("append", jf.role); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalAppendTimeout)
-	defer cancel()
-	conn, err := jf.writer.Conn(ctx)
+	conn, release, err := borrowSettingsJournalWriter(jf.writer, settingsJournalAppendTimeout)
 	if err != nil {
-		return fmt.Errorf("journal append: state file connection unavailable: %w", err)
+		return fmt.Errorf("journal append: %w", err)
 	}
-	defer conn.Close()
+	defer release()
 	jf.writeMu.Lock()
 	defer jf.writeMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalAppendTimeout)
+	defer cancel()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin journal append: %w", err)
 	}
 	defer tx.Rollback()
+	if err := settingsJournalFault("append_tx", jf.role); err != nil {
+		return err
+	}
 	for _, r := range rows {
 		spec, ok := settingsJournalTable(r.table)
 		if !ok {
