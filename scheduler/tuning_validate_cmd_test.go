@@ -122,3 +122,42 @@ func TestTuningValidateReportsEffectiveCloseAndStop(t *testing.T) {
 		}
 	})
 }
+
+func TestTuningValidateReportsTheResolvedGate(t *testing.T) {
+	sc := hlTuningValidateStrategy("hl-g", map[string]any{"name": "tiered_tp_atr", "params": map[string]any{"use_defaults": true}},
+		map[string]any{"stop_loss_atr_mult": 2.0, "allowed_regimes": []any{"trending_up", "ranging"}, "regime_gate_on_failure": "closed"})
+	list := []any{sc}
+	raw, err := json.Marshal(map[string]any{"config_version": 17, "strategies": list,
+		"regime": map[string]any{"enabled": true, "period": 14, "adx_threshold": 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runTuningValidateTo([]string{"--config", path, "--strategy", "hl-g"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d (stdout %s stderr %s)", code, stdout.String(), stderr.String())
+	}
+	var rep tuningValidateReport
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &rep); err != nil {
+		t.Fatal(err)
+	}
+	g := rep.Gate
+	if g == nil || !g.RegimeEnabled || g.GateOnFailure != RegimeGateOnFailureClosed || g.GateClassifier != regimeClassifierADX {
+		t.Fatalf("gate = %#v", g)
+	}
+	if len(g.AllowedRegimes) != 2 || g.AllowedRegimes[0] != "trending_up" || g.AllowedRegimes[1] != "ranging" {
+		t.Fatalf("allowed_regimes = %v, want the authored order", g.AllowedRegimes)
+	}
+	want := []string{"ranging", "trending_down", "trending_up"}
+	if len(g.GateVocabulary) != len(want) {
+		t.Fatalf("vocabulary = %v", g.GateVocabulary)
+	}
+	for i := range want {
+		if g.GateVocabulary[i] != want[i] {
+			t.Fatalf("vocabulary = %v, want %v", g.GateVocabulary, want)
+		}
+	}
+}

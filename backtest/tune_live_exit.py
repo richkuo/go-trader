@@ -76,7 +76,8 @@ def _field(container: dict, key: str) -> dict:
     return {"present": present, "value": copy.deepcopy(container[key]) if present else None}
 
 
-def capture_evidence_baseline(raw_cfg: dict, strategy_id: str, capital: Optional[float]) -> dict:
+def capture_evidence_baseline(raw_cfg: dict, strategy_id: str, capital: Optional[float],
+                              schema: str = EVIDENCE_BASELINE_SCHEMA) -> dict:
     strategies = [s for s in (raw_cfg.get("strategies") or []) if isinstance(s, dict)]
     sc = next(s for s in strategies if s.get("id") == strategy_id)
     user_defaults = raw_cfg.get("user_defaults")
@@ -87,7 +88,7 @@ def capture_evidence_baseline(raw_cfg: dict, strategy_id: str, capital: Optional
         risk = block.get("risk") if isinstance(block, dict) else None
         platform_risk[name] = _field(risk if isinstance(risk, dict) else {}, "max_drawdown_pct")
     return {
-        "schema": EVIDENCE_BASELINE_SCHEMA,
+        "schema": schema,
         "comparison": {
             "presence": "every field carries present; an absent field and an explicit null differ",
             "arrays": "ordered",
@@ -387,7 +388,7 @@ def engine_context(stack: dict, incumbent_stops: dict, resolution: dict) -> tupl
     return ctx, owner, None
 
 
-def resolve_validator(explicit: Optional[str]) -> tuple:
+def resolve_validator(explicit: Optional[str], capability: str = VALIDATOR_CAPABILITY) -> tuple:
     path = explicit or os.environ.get(VALIDATOR_ENV) or os.path.join(_REPO, "go-trader")
     path = os.path.abspath(path)
     if not os.path.isfile(path) or not os.access(path, os.X_OK):
@@ -398,8 +399,8 @@ def resolve_validator(explicit: Optional[str]) -> tuple:
         doc = json.loads(proc.stdout or "{}")
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return None, f"validator_unavailable:{type(exc).__name__}"
-    if proc.returncode != 0 or VALIDATOR_CAPABILITY not in (doc.get("capabilities") or []):
-        return None, f"validator_unavailable:{path} does not report {VALIDATOR_CAPABILITY}"
+    if proc.returncode != 0 or capability not in (doc.get("capabilities") or []):
+        return None, f"validator_unavailable:{path} does not report {capability}"
     return {"path": path, "version": doc.get("version"), "source_commit": doc.get("source_commit")}, None
 
 

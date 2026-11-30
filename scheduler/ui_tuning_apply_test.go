@@ -1057,6 +1057,34 @@ func v4ExitApplyArtifacts() map[string]any {
 	return sampleV4Results(stratA, stratB)
 }
 
+func v4GateApplyArtifacts() map[string]any {
+	artifacts := v4ExitApplyArtifacts()
+	strategies := artifacts["strategies"].([]any)
+	stratA := strategies[0].(map[string]any)
+	gatePatch := map[string]any{
+		"strategy_id": "spot-a",
+		"gate":        map[string]any{"allowed_regimes": []any{"ranging", "trending_up"}},
+		"field_changes": map[string]any{"allowed_regimes": map[string]any{
+			"from": []any{"trending_up"}, "to": []any{"ranging", "trending_up"}}},
+	}
+	stratA["dimension"] = "gate"
+	stratA["evidence_baseline"] = map[string]any{"schema": "tune_live_gate_baseline/v1"}
+	stratA["ranked"] = []any{
+		map[string]any{"key": "baseline", "verdict": "incumbent"},
+		map[string]any{
+			"key":          "g0",
+			"verdict":      "survivor",
+			"spec":         gatePatch["gate"],
+			"patch":        gatePatch,
+			"evidence":     map[string]any{},
+			"limitations":  []any{},
+			"completeness": map[string]any{"complete": true, "reasons": []any{}},
+		},
+	}
+	artifacts["dimensions"] = []any{"gate", "open"}
+	return artifacts
+}
+
 func TestTuningApplySchemaV4Rows(t *testing.T) {
 	t.Run("TuningApplyAppliesOpenV4Survivor", func(t *testing.T) {
 		configPath := writeTuningApplyTestConfig(t, t.TempDir(), nil)
@@ -1101,6 +1129,46 @@ func TestTuningApplySchemaV4Rows(t *testing.T) {
 		}
 		if string(before) != string(after) {
 			t.Fatal("a refused exit-only apply must leave the config byte-identical")
+		}
+	})
+	t.Run("TuningApplyRefusesGateOnlyV4Survivor", func(t *testing.T) {
+		configPath := writeTuningApplyTestConfig(t, t.TempDir(), nil)
+		ss, mgr := newTuningApplyServer(t, configPath)
+		before, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID := "20260720T120000000000000Z-appyv4gate"
+		seedCompletedTuningRun(t, mgr, runID, v4GateApplyArtifacts())
+
+		rr := postTuningApply(ss, `{"run_id":"`+runID+`","strategy_id":"spot-a","suggestion_key":"g0"}`, "", "", "localhost")
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), tuningReasonNotSurvivor) {
+			t.Fatalf("gate-only v4 apply = %d %s, want %d %s", rr.Code, rr.Body.String(), http.StatusConflict, tuningReasonNotSurvivor)
+		}
+		after, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(before) != string(after) {
+			t.Fatal("a refused gate-only apply must leave the config byte-identical")
+		}
+
+		ss.statusToken = "secret"
+		r := httptest.NewRequest(http.MethodGet, "/api/tuning/runs/"+runID, nil)
+		r.Header.Set("Authorization", "Bearer secret")
+		w := httptest.NewRecorder()
+		ss.handleAPITuningRun(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("detail status=%d body=%s", w.Code, w.Body.String())
+		}
+		var detail tuningRunDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		strategies := detail.Results["strategies"].([]any)
+		gateRow := strategies[0].(map[string]any)["ranked"].([]any)[1].(map[string]any)
+		if gateRow["apply_eligibility"] != tuningEligNotSurvivor {
+			t.Fatalf("gate-only survivor eligibility = %#v, want %s", gateRow["apply_eligibility"], tuningEligNotSurvivor)
 		}
 	})
 	t.Run("TuningEligibilityOverlayMarksExitOnlyV4RowNotEligible", func(t *testing.T) {

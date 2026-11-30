@@ -2180,6 +2180,41 @@ class Trade:
         return out
 
 
+def _research_trace_block(trace: dict, index, trades: list, initial_capital: float,
+                          final_equity: float) -> dict:
+    entries = {}
+    for k, t in enumerate(trades):
+        key = str(t.entry_date)
+        row = entries.get(key)
+        if row is None:
+            row = entries[key] = {"entry_date": key, "side": t.side, "legs": [], "gross_usd": 0.0,
+                                  "fees_usd": 0.0, "funding_usd": 0.0, "net_usd": 0.0,
+                                  "exit_reasons": []}
+        fees = float(t.entry_fee or 0.0) + float(t.exit_fee or 0.0)
+        funding = float(getattr(t, "funding_pnl", 0.0) or 0.0)
+        row["legs"].append(k)
+        row["gross_usd"] += float(t.pnl)
+        row["fees_usd"] += fees
+        row["funding_usd"] += funding
+        row["net_usd"] += float(t.pnl) - fees + funding
+        row["exit_reasons"].append(str(t.exit_reason or ""))
+    by_bar = {d["bar"]: d for d in trace["decisions"] if d["executed"]}
+    for key, row in entries.items():
+        row["decision"] = by_bar.get(key)
+    return {
+        "schema": "backtester_research_trace/v1",
+        "sample": "post_booking_close",
+        "initial_capital": float(initial_capital),
+        "final_equity": float(final_equity),
+        "bars": [str(ts) for ts in index],
+        "equity": [float(v) for v in trace["equity"]],
+        "gate_labels": list(trace["gate_labels"]),
+        "gate_ready": list(trace["gate_ready"]),
+        "decisions": list(trace["decisions"]),
+        "entries": list(entries.values()),
+    }
+
+
 class _HoldTracker:
 
     __slots__ = ("bars", "high", "low", "high_bar", "low_bar",
@@ -3364,8 +3399,12 @@ class Backtester:
             record_events: bool = False,
             stop_observer: Optional[Callable[[dict], None]] = None,
             warmup_prefix: Optional[pd.DataFrame] = None,
-            terminal_funding_accrual: Optional[float] = None) -> dict:
+            terminal_funding_accrual: Optional[float] = None,
+            research_trace: bool = False) -> dict:
         self._stop_observer = stop_observer
+        if research_trace and warmup_prefix is not None:
+            raise ValueError("research_trace samples one scored window from a flat start; "
+                             "it does not take a warmup_prefix handoff")
         if terminal_funding_accrual is not None:
             terminal_funding_accrual = float(terminal_funding_accrual)
             if not math.isfinite(terminal_funding_accrual):
@@ -3653,6 +3692,9 @@ class Backtester:
         current_trade = None
         equity_curve = []
         rec = _LedgerEventRecorder(self.initial_capital) if record_events else None
+        trace = ({"equity": [], "gate_labels": [], "gate_ready": [], "decisions": []}
+                 if research_trace else None)
+        trace_mark = 0.0
 
         avg_cost = 0.0
         initial_quantity = 0.0
@@ -4317,7 +4359,20 @@ class Backtester:
 
         regime_side_trace = []
         regime_side_counts = {}
+        trace_gate_ready = False
+        trace_gate_allows = False
+
+        def _trace_decision(side: str, executed: bool) -> None:
+            trace["decisions"].append({
+                "bar": str(idx), "decision_bar": str(decision_idx) if decision_idx is not None else None,
+                "side": side, "gate_label": str(gate_label or ""), "gate_ready": trace_gate_ready,
+                "gate_allows": trace_gate_allows, "regime_blocked": bool(regime_blocked),
+                "risk_blocked": bool(risk_entry_blocked), "executed": bool(executed),
+            })
+
         for i, (idx, row) in enumerate(df.iterrows()):
+            if trace is not None and i > 0:
+                trace["equity"].append(cash + position * trace_mark)
             if handoff_at and i == handoff_at:
                 handoff = _take_warmup_handoff(i)
                 regime_side_trace.clear()
@@ -4460,6 +4515,7 @@ class Backtester:
 
             equity = cash + position * mark_price
             equity_curve.append({"date": idx, "equity": equity})
+            trace_mark = mark_price
 
             regime_blocked = (
                 self.regime_enabled
@@ -4467,6 +4523,15 @@ class Backtester:
                 and (not _ready_at(row, "gate", "closed_candle" if gate_row == "payload" and payload_row == "closed_candle" else "decision_bar")
                      or not _regime_allows_entry(self.allowed_regimes, gate_label, self.regime_gate_on_failure))
             )
+
+            if trace is not None:
+                trace_gate_ready = bool(_ready_at(
+                    row, "gate",
+                    "closed_candle" if gate_row == "payload" and payload_row == "closed_candle" else "decision_bar"))
+                trace_gate_allows = bool(_regime_allows_entry(
+                    self.allowed_regimes, gate_label, self.regime_gate_on_failure))
+                trace["gate_labels"].append(str(gate_label or ""))
+                trace["gate_ready"].append(trace_gate_ready)
 
             if self.regime_directional_policy is not None and not _ready_at(row, "directional", payload_row):
                 regime_blocked = True
@@ -4531,6 +4596,7 @@ class Backtester:
                         int(row["_htf_trend"]) if self.htf_filter else 0, idx)
                     open_action = _open_action_from_signal(regime_side_step["mapped"])
 
+                trace_flat = position == 0
                 long_entry_ok = (
                     open_action == "long" and position == 0
                     and (self._sizing_cash > 0 if self._perps_sizing is not None else cash > 0)
@@ -4759,6 +4825,9 @@ class Backtester:
                     and position < 0
                 ):
                     _try_scale_in_add(i, "short", fill_price)
+
+                if trace is not None and trace_flat and open_action in ("long", "short"):
+                    _trace_decision(open_action, position != 0)
 
                 if position != 0:
                     hold.step(
@@ -5100,6 +5169,7 @@ class Backtester:
             cash_before, qty_before, avg_before = cash, position, avg_cost
             gross_realized = None
             entry_fee_allocated = None
+            trace_flat = position == 0
             if plain_short_for_bar and signal == -1 and position == 0 and (self._sizing_cash > 0 if self._perps_sizing is not None else cash > 0) and not regime_blocked and not risk_entry_blocked:
                 effective_price = fill_price * (1 - self.slippage_pct)
                 if self._perps_sizing is not None:
@@ -5337,6 +5407,12 @@ class Backtester:
             ):
                 _try_scale_in_add(i, "short", fill_price)
 
+            if trace is not None and trace_flat:
+                if plain_short_for_bar and signal == -1:
+                    _trace_decision("short", position != 0)
+                elif not plain_short_for_bar and signal == 1:
+                    _trace_decision("long", position != 0)
+
             if position != 0:
                 hold.step(
                     float(row.get("high", mark_price) or mark_price),
@@ -5476,6 +5552,8 @@ class Backtester:
             if position != 0:
                 sl_pierce_armed = True
 
+        if trace is not None and len(df):
+            trace["equity"].append(cash + position * trace_mark)
         if (terminal_funding_accrual is not None and book_funding and position != 0
                 and len(df) and terminal_funding_accrual != 0.0):
             terminal_mark = float(df["close"].iloc[-1])
@@ -5536,6 +5614,8 @@ class Backtester:
                 )
 
         final_equity = cash
+        if trace is not None and trace["equity"]:
+            trace["equity"][-1] = final_equity
         equity_df = pd.DataFrame(equity_curve).set_index("date")
         if handoff_at:
             df = df.iloc[handoff_at:]
@@ -5616,6 +5696,9 @@ class Backtester:
             store_backtest_result(metrics)
         if rec is not None:
             metrics["ledger_events"] = rec.envelope()
+        if trace is not None:
+            metrics["research_trace"] = _research_trace_block(
+                trace, df.index, trades, self.initial_capital, final_equity)
 
         return metrics
 
