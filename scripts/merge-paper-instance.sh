@@ -1596,7 +1596,19 @@ main()
 PY
 )
 
+MERGE_PY_CODE=""
+if [[ "$WORK" == /* ]] && python3 -c 'import marshal, sys
+with open(sys.argv[2], "wb") as f:
+    marshal.dump(compile(sys.argv[1], "<string>", "exec"), f)' "$MERGE_PY" "$WORK/merge-py.code" 2>/dev/null; then
+    MERGE_PY_CODE="$WORK/merge-py.code"
+fi
+
 py() {
+    if [[ -n "$MERGE_PY_CODE" && -s "$MERGE_PY_CODE" ]]; then
+        GO_TRADER_SCRIPT_DIR="$SCRIPT_DIR" MERGE_TARGET_LABEL="$TARGET_WORD" python3 -c 'import marshal as __merge_marshal, sys as __merge_sys
+exec(__merge_marshal.loads(open(__merge_sys.argv.pop(1), "rb").read()))' "$MERGE_PY_CODE" "$@"
+        return
+    fi
     GO_TRADER_SCRIPT_DIR="$SCRIPT_DIR" MERGE_TARGET_LABEL="$TARGET_WORD" python3 -c "$MERGE_PY" "$@"
 }
 
@@ -1685,7 +1697,40 @@ json.dump({"live_config": live, "new_target": new_target == "1", "root_key": roo
 ' "$path" "$COMPOSE_BASE_CFG" "$NT" "${FOLD_KEY[$ROOT_IDX]}" "$LIVE_DEPLOY" "${args[@]}"
 }
 
+CLASSIFY_CACHE_JSON=""
+declare -A CLASSIFY_CACHE=()
+
+classify_cache_load() {
+    local k v
+    CLASSIFY_CACHE_JSON=""
+    CLASSIFY_CACHE=()
+    while IFS= read -r -d '' k && IFS= read -r -d '' v; do
+        CLASSIFY_CACHE["$k"]="$v"
+    done < <(printf '%s' "$1" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if not isinstance(d, dict):
+    sys.exit(1)
+out = []
+for k, v in d.items():
+    s = "" if v is None else str(v)
+    if not k or "\0" in k or "\0" in s:
+        sys.exit(1)
+    out.append(k + "\0" + s + "\0")
+sys.stdout.write("".join(out))
+' 2>/dev/null || true)
+    if (( ${#CLASSIFY_CACHE[@]} > 0 )); then
+        CLASSIFY_CACHE_JSON="$1"
+    else
+        CLASSIFY_CACHE=()
+    fi
+}
+
 classify_field() {
+    if [[ -n "$CLASSIFY_CACHE_JSON" && "$1" == "$CLASSIFY_CACHE_JSON" && -n "$2" && -n "${CLASSIFY_CACHE[$2]+set}" ]]; then
+        printf '%s\n' "${CLASSIFY_CACHE[$2]}"
+        return 0
+    fi
     printf '%s' "$1" | python3 -c 'import json,sys; v = json.load(sys.stdin)[sys.argv[1]]; print("" if v is None else v)' "$2"
 }
 
@@ -1712,6 +1757,7 @@ else
     COMPOSE_BASE_CFG="$LIVE_CFG"
 fi
 live_class=$(py classify "$COMPOSE_BASE_CFG")
+classify_cache_load "$live_class"
 target_live_count=$(classify_field "$live_class" live)
 if [[ "$MODE" != "rollback" && "$target_live_count" != "0" ]]; then
     fail "$EXIT_PAPER_NOT_PAPER" "target config $LIVE_CFG runs $target_live_count live strategy(ies); paper and live never share a service. Fold paper deployments into a paper-only service: --new-target, or --live naming an existing paper service"
@@ -1766,6 +1812,7 @@ if [[ "$MODE" == "diff" ]]; then
         FOLD_COMPOSE_CFG[$i]="${FOLD_CFG[$i]}"
         FOLD_DB[$i]=""
         if fold_class=$(py classify "${FOLD_CFG[$i]}"); then
+            classify_cache_load "$fold_class"
             fold_db_rel=$(classify_field "$fold_class" db_file)
             if [[ -n "$fold_db_rel" ]]; then
                 FOLD_DB[$i]=$(update_canonical_db_path "$(update_resolve_config_db_path "${FOLD_DEPLOY[$i]}" "$fold_db_rel")")
@@ -2038,6 +2085,7 @@ for i in "${!FOLD_KEY[@]}"; do
         continue
     fi
     fold_class=$(py classify "${FOLD_CFG[$i]}")
+    classify_cache_load "$fold_class"
     fold_db_rel=$(classify_field "$fold_class" db_file)
     FOLD_DB[$i]=$(update_canonical_db_path "$(update_resolve_config_db_path "${FOLD_DEPLOY[$i]}" "$fold_db_rel")")
     FOLD_PORT[$i]=$(classify_field "$fold_class" status_port)
