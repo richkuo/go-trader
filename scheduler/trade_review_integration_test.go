@@ -25,6 +25,7 @@ type trEnv struct {
 	store      *StateStore
 	state      *AppState
 	mu         *sync.RWMutex
+	now        time.Time
 	base       time.Time
 	archiveDir string
 	archived   bool
@@ -48,9 +49,11 @@ func newTREnvWith(t *testing.T, token string, store *StateStore, cfgs []Strategy
 			Positions: map[string]*Position{}, OptionPositions: map[string]*OptionPosition{}}
 	}
 	mu := &sync.RWMutex{}
-	e := &trEnv{t: t, store: store, state: state, mu: mu, archiveDir: t.TempDir(),
-		base: time.Now().UTC().Truncate(time.Hour).Add(-100 * time.Hour)}
+	now := time.Now().UTC()
+	e := &trEnv{t: t, store: store, state: state, mu: mu, archiveDir: t.TempDir(), now: now,
+		base: now.Truncate(time.Hour).Add(-100 * time.Hour)}
 	e.ss = NewStatusServer(state, mu, token, cfgs, store)
+	e.ss.now = func() time.Time { return e.now }
 	return e
 }
 
@@ -61,9 +64,9 @@ func newTREnv(t *testing.T, token string) *trEnv {
 
 func (e *trEnv) latestCompleted() time.Time {
 	if e.expired {
-		return time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour).Add(-time.Hour)
+		return e.now.Add(-2 * time.Hour).Truncate(time.Hour).Add(-time.Hour)
 	}
-	return time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	return e.now.Truncate(time.Hour).Add(-time.Hour)
 }
 
 func (e *trEnv) defaultSeries() []testArchiveSeries {
@@ -88,10 +91,10 @@ func (e *trEnv) publishArchive() string {
 	if e.series != nil {
 		series = e.series(e)
 	}
-	spec := testArchiveSpec{Series: series}
+	spec := testArchiveSpec{PublishedAt: e.now, Series: series}
 	if e.expired {
-		spec.PublishedAt = time.Now().UTC().Add(-2 * time.Hour)
-		spec.ExpiresAt = time.Now().UTC().Add(-time.Hour)
+		spec.PublishedAt = e.now.Add(-2 * time.Hour)
+		spec.ExpiresAt = e.now.Add(-time.Hour)
 	}
 	id := writeTestCandleArchive(e.t, e.archiveDir, spec)
 	attachTestCandleArchive(e.t, e.ss, e.archiveDir)
@@ -443,7 +446,7 @@ func TestTradeReviewCoverage(t *testing.T) {
 
 	t.Run("too_long", func(t *testing.T) {
 		e := newTREnv(t, "")
-		e.base = time.Now().UTC().Truncate(time.Hour).Add(-3000 * time.Hour)
+		e.base = e.now.Truncate(time.Hour).Add(-3000 * time.Hour)
 		e.seedClosedLong(trSID, "pos-long", "ETH", e.at(1), e.at(1500))
 		rec, resp := e.review(trSID, "pos-long")
 		if reads := e.ss.candles.status().SourceReads; rec.Code != 200 || resp.Coverage.Status != tradeReviewCoverageTooLong || len(resp.Candles) != 0 || reads != 0 {
@@ -456,7 +459,7 @@ func TestTradeReviewCoverage(t *testing.T) {
 
 	t.Run("forming_close_bar_and_future_padding", func(t *testing.T) {
 		e := newTREnv(t, "")
-		now := time.Now().UTC()
+		now := e.now
 		e.seedClosedLong(trSID, "pos-now", "ETH", now.Add(-5*time.Hour), now)
 		_, resp := e.review(trSID, "pos-now")
 		if resp.Window == nil || resp.Window.CloseBarComplete || !resp.Window.FuturePaddingShortened || resp.SaveAvailable {
@@ -471,6 +474,7 @@ func TestTradeReviewCoverage(t *testing.T) {
 		}
 
 		recent := newTREnv(t, "")
+		recent.now = now
 		recent.base = now.Truncate(time.Hour).Add(-10 * time.Hour)
 		recent.seedClosedLong(trSID, "pos-recent", "ETH", recent.at(1), recent.at(3))
 		_, r2 := recent.review(trSID, "pos-recent")

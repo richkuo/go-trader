@@ -220,6 +220,16 @@ func dcIsoFeedConfig(t *testing.T, dir, consumer, sock string, port int) string 
 	return path
 }
 
+func dcIsoAwaitFeedSealGap(need time.Duration) {
+	step := int64(strategyDrawdownFastIntervalSeconds)
+	now := time.Now()
+	seal := time.Unix((now.Unix()/step+1)*step, 0).Add(feedSealSettleDelay)
+	if seal.Sub(now) >= need {
+		return
+	}
+	time.Sleep(time.Until(seal.Add(5 * time.Second)))
+}
+
 func dcIsoDrive(t *testing.T, port int, base time.Time, save bool) map[string]int {
 	t.Helper()
 	codes := map[string]int{}
@@ -350,6 +360,9 @@ func TestDashboardCandleIsolationProcesses(t *testing.T) {
 			var stB dcIsoStatus
 			var feedB string
 			for attempt := 1; ; attempt++ {
+				if mode == marketFeedShared {
+					dcIsoAwaitFeedSealGap(30 * time.Second)
+				}
 				stA, feedA := dcIsoReadStatus(t, port), feedPrint()
 				venueA := len(e.venue.snapshot())
 				time.Sleep(2 * time.Second)
