@@ -221,13 +221,27 @@ func dcIsoFeedConfig(t *testing.T, dir, consumer, sock string, port int) string 
 }
 
 func dcIsoAwaitFeedSealGap(need time.Duration) {
-	step := int64(strategyDrawdownFastIntervalSeconds)
-	now := time.Now()
-	seal := time.Unix((now.Unix()/step+1)*step, 0).Add(feedSealSettleDelay)
-	if seal.Sub(now) >= need {
-		return
+	for {
+		wait := dcIsoFeedSealWait(time.Now(), need)
+		if wait <= 0 {
+			return
+		}
+		time.Sleep(wait)
 	}
-	time.Sleep(time.Until(seal.Add(5 * time.Second)))
+}
+
+func dcIsoFeedSealWait(now time.Time, need time.Duration) time.Duration {
+	step := int64(strategyDrawdownFastIntervalSeconds)
+	boundary := time.Unix((now.Unix()/step)*step, 0)
+	settled := feedSealSettleDelay + 5*time.Second
+	if wait := boundary.Add(settled).Sub(now); wait > 0 {
+		return wait
+	}
+	next := boundary.Add(time.Duration(step) * time.Second)
+	if next.Add(feedSealSettleDelay).Sub(now) >= need {
+		return 0
+	}
+	return next.Add(settled).Sub(now)
 }
 
 func dcIsoDrive(t *testing.T, port int, base time.Time, save bool) map[string]int {
