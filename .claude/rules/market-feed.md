@@ -38,3 +38,4 @@ paths:
   - Weight recovery DM ONLY when every refused still-required input passed its OWN validation;removed input=retired,never recovered.
   - Correction:outside `feedMu`,closed bars only,never `LastRecvAt`/seals/readiness.
   - Weight file(not SQLite):no `flock` wait under mutex;never unlink locks;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
+- `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,never full close):live partial=`check_hyperliquid.py`,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle.
