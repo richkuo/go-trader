@@ -416,3 +416,54 @@ def test_price_medians_use_only_the_components_the_execution_split_accepts(tmp_p
         assert metrics[name]["samples"] == len(accepted)
         assert "status is available" in metrics[name]["sample"]
     assert metrics["exit_price_difference_median"]["samples"] < sum(1 for s in splits if s["component"] == "exit")
+
+
+def test_an_ambiguous_funding_row_nulls_the_booked_funding_totals(tmp_path):
+    fx = _copy(tmp_path)
+    key = "primary/trades/156"
+
+    def skew(doc):
+        ev = _event(doc, key)
+        _set(ev, "realized_pnl", ev["realized_pnl"]["value"] - 0.01)
+
+    _edit_export(fx, "export.json", skew)
+    rc, rep = _run(fx, tmp_path, "export.json")
+    funding = rep["drift_summary"]["funding"]
+    assert funding["booked_scope_gaps"] == [{"event_key": key, "label": "funding_row_amount_ambiguous"}]
+    totals, rest = funding["strategy_totals"], funding["unbound_remainder"]
+    assert totals["booked"] is None and totals["difference"] is None and rest["booked"] is None
+    assert totals["simulated"] == pytest.approx(rep["drift_summary"]["reconciliation"]["simulated"]["funding"],
+                                                abs=1e-12)
+    assert key in rest["booked_unbound_rows"]
+
+
+def test_a_producer_bound_ambiguous_paper_funding_row_keeps_its_pair_null_and_nulls_the_totals(tmp_path):
+    fx = _copy(tmp_path)
+    keys = []
+
+    def stamp(doc):
+        for ev in doc["events"]:
+            if ev["event_kind"]["value"] == "funding":
+                _set(ev, "exchange_order_id", f"paper_funding:BTC:{ev['timestamp']}")
+                _set(ev, "position_id", "pos-s-1")
+                keys.append(ev["event_key"])
+
+    def skew(doc):
+        stamp(doc)
+        start, end = "2026-01-05T00:00:00Z", "2026-01-06T20:00:00Z"
+        target = next(k for k in keys if start <= _event(doc, k)["timestamp"] < end)
+        ev = _event(doc, target)
+        _set(ev, "realized_pnl", ev["realized_pnl"]["value"] - 0.01)
+        keys[:] = [target]
+
+    _edit_export(fx, "export_paper.json", skew)
+    rc, rep = _run(fx, tmp_path, "export_paper.json")
+    funding = rep["drift_summary"]["funding"]
+    assert funding["booked_scope_gaps"] == [{"event_key": keys[0], "label": "funding_row_amount_ambiguous"}]
+    pairs = {p["booked_position_id"]: p for p in funding["pairs"]}
+    assert pairs["pos-s-1"]["booked"] is None and pairs["pos-s-1"]["difference"] is None
+    assert pairs["pos-s-1"]["booked_reason"] == (
+        "a producer-bound funding row of this position has an unclassified amount")
+    totals = funding["strategy_totals"]
+    assert totals["booked"] is None and totals["difference"] is None
+    assert funding["unbound_remainder"]["booked"] is None

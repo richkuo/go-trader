@@ -371,14 +371,27 @@ def pair_funding(matched: list, booked: dict, doc_events: dict, sim_funding: lis
     s_total = math.fsum(e.get("funding_cash") or 0.0 for e in sim_funding)
     b_pairs = math.fsum(r["booked"] for r in rows if r["booked"] is not None)
     s_pairs = math.fsum(r["simulated"] for r in rows)
+    gap_rows = sorted(
+        (r["event_key"], booked_terms[r["event_key"]]["label"]) for r in booked["funding_in"]
+        if METRIC_FUNDING in _scope_gap_metrics(booked_terms[r["event_key"]]["label"], r["kind"]))
+    gaps = [{"event_key": k, "label": label} for k, label in gap_rows]
+    b_remainder = b_total - b_pairs
+    if gaps:
+        b_total = b_remainder = None
     return {
         "binding_rule": "a booked funding row is position-bound only by producer evidence: a position id plus an "
                         "exchange_order_id starting 'paper_funding:' or details ending '(quote owner)'; a simulated "
                         "funding event is bound by position_local_id; wallet orphan funding stays outside",
         "pairs": rows,
-        "strategy_totals": {"booked": b_total, "simulated": s_total, "difference": b_total - s_total},
-        "unbound_remainder": {"booked": b_total - b_pairs, "simulated": s_total - s_pairs,
+        "strategy_totals": {"booked": b_total, "simulated": s_total,
+                            "difference": None if b_total is None else b_total - s_total},
+        "unbound_remainder": {"booked": b_remainder, "simulated": s_total - s_pairs,
                               "booked_unbound_rows": [x["event_key"] for x in unbound_b]},
+        "booked_scope_gaps": gaps,
+        "booked_null_rule": "the booked strategy total, the difference and the booked unbound remainder are null "
+                            "when an in-interval booked funding row is listed in booked_scope_gaps, because that "
+                            "row's funding cannot be split from its unclassified amount while the simulated total "
+                            "keeps its own funding",
         "zero_proven_for_unbound_pairs": zero_proven,
         "wallet_orphan_funding": "excluded",
     }
