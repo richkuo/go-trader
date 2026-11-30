@@ -1169,7 +1169,7 @@ func main() {
 		runPaperManualPositionWarnings(cfg, state, store, &mu, notifier, paperManualWarnings, ownership != nil)
 
 		tuningActivation.RunBoundary(tuningBoundaryDeps{Cfg: cfg, State: state, Store: store, Mu: &mu, Server: server,
-			Reload: reloadConfigWith, Venue: readHyperliquidFlatEvidence(feedOwnerCtx), Ctx: shutdownReadOnlyCtx})
+			Reload: reloadConfigWith, Venue: readHyperliquidFlatEvidence(feedOwnerCtx), Notify: tuningActivationNotify(notifier), Ctx: shutdownReadOnlyCtx})
 
 		resolveCapitalPct(cfg.Strategies)
 		settingsJournalRun.captureRuntime(cfg, "runtime_capital_resolution")

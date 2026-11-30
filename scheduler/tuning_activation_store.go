@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	tuningActivationRecordFile   = "tuning_activation.json"
+	tuningActivationRecordSuffix = ".tuning_activation.json"
 	tuningActivationRecordSchema = "tuning_activations/v1"
 	tuningActivationMarkerKey    = "tuning_activation"
 	tuningActivationMarkerSchema = "tuning_activation_marker/v1"
@@ -148,7 +148,7 @@ func tuningActivationRecordPath(configPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve config symlink %s: %w", abs, err)
 	}
-	return filepath.Join(filepath.Dir(resolved), tuningActivationRecordFile), nil
+	return filepath.Join(filepath.Dir(resolved), filepath.Base(resolved)+tuningActivationRecordSuffix), nil
 }
 
 func resolvedTuningConfigPath(configPath string) (string, error) {

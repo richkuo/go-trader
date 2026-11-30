@@ -32,6 +32,8 @@ type activationHarness struct {
 	act        *tuningActivator
 	venue      tuningVenueFlatReader
 	reloadHook func(allow *tuningActivationMarker) error
+	alertsMu   sync.Mutex
+	alerts     []string
 }
 
 func activationLadder(scale float64) []any {
@@ -73,6 +75,12 @@ func activationPeerStrategy() map[string]any {
 
 func writeActivationConfig(t *testing.T, dir string, target map[string]any, rootExtra map[string]any) string {
 	t.Helper()
+	return writeActivationConfigAt(t, filepath.Join(dir, "config.json"), target, rootExtra)
+}
+
+func writeActivationConfigAt(t *testing.T, path string, target map[string]any, rootExtra map[string]any) string {
+	t.Helper()
+	dir := filepath.Dir(path)
 	root := map[string]any{
 		"config_version": 17,
 		"db_file":        filepath.Join(dir, "state.db"),
@@ -85,16 +93,15 @@ func writeActivationConfig(t *testing.T, dir string, target map[string]any, root
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
 
-func newActivationHarnessAt(t *testing.T, dir string, cfg *Config) *activationHarness {
+func newActivationHarnessAt(t *testing.T, configPath string, cfg *Config) *activationHarness {
 	t.Helper()
-	h := &activationHarness{t: t, dir: dir, configPath: filepath.Join(dir, "config.json"), mu: &sync.RWMutex{}}
+	h := &activationHarness{t: t, dir: filepath.Dir(configPath), configPath: configPath, mu: &sync.RWMutex{}}
 	h.cfg = cfg
 	h.store = openSourceStore(t, cfg)
 	state, _, err := LoadStateWithStore(cfg, h.store)
@@ -127,12 +134,12 @@ func newActivationHarnessAt(t *testing.T, dir string, cfg *Config) *activationHa
 func newActivationHarness(t *testing.T, target map[string]any, rootExtra map[string]any) *activationHarness {
 	t.Helper()
 	dir := t.TempDir()
-	writeActivationConfig(t, dir, target, rootExtra)
-	cfg, err := LoadConfig(filepath.Join(dir, "config.json"))
+	path := writeActivationConfig(t, dir, target, rootExtra)
+	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newActivationHarnessAt(t, dir, cfg)
+	return newActivationHarnessAt(t, path, cfg)
 }
 
 func (h *activationHarness) restart() *activationHarness {
@@ -142,7 +149,7 @@ func (h *activationHarness) restart() *activationHarness {
 	if err != nil {
 		h.t.Fatalf("startup: %v", err)
 	}
-	return newActivationHarnessAt(h.t, h.dir, cfg)
+	return newActivationHarnessAt(h.t, h.configPath, cfg)
 }
 
 func (h *activationHarness) reload(allow *tuningActivationMarker) error {
@@ -163,7 +170,40 @@ func (h *activationHarness) reload(allow *tuningActivationMarker) error {
 
 func (h *activationHarness) deps() tuningBoundaryDeps {
 	return tuningBoundaryDeps{Cfg: h.cfg, State: h.state, Store: h.store, Mu: h.mu, Server: h.server,
-		Reload: h.reload, Venue: h.venue, Ctx: context.Background()}
+		Reload: h.reload, Venue: h.venue, Notify: h.notify, Ctx: context.Background()}
+}
+
+func (h *activationHarness) notify(msg string) {
+	h.alertsMu.Lock()
+	h.alerts = append(h.alerts, msg)
+	h.alertsMu.Unlock()
+}
+
+func (h *activationHarness) alertCount(substr string) int {
+	h.alertsMu.Lock()
+	defer h.alertsMu.Unlock()
+	n := 0
+	for _, a := range h.alerts {
+		if strings.Contains(a, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func (h *activationHarness) setPaused(sid string, paused bool) int {
+	h.t.Helper()
+	h.server.reloadConfig = func() error { return h.reload(nil) }
+	body := `{"paused":false}`
+	if paused {
+		body = `{"paused":true}`
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/strategies/"+sid+"/pause", strings.NewReader(body))
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.server.handleAPIStrategyPause(w, req, sid)
+	return w.Code
 }
 
 func (h *activationHarness) boundary() { h.act.RunBoundary(h.deps()) }
@@ -781,23 +821,17 @@ func TestTuningActivationInterruptionAndRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("recovery refuses when the strategy is no longer flat", func(t *testing.T) {
+	t.Run("recovery restores the running incumbent when the strategy is no longer flat", func(t *testing.T) {
 		h := newActivationHarness(t, activationTargetStrategy(nil), nil)
 		key := h.seedRun("20261130T000000000000000Z-intrnotflat", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+		before := h.configBytes()
 		crashAfterWrite(t, h, key)
 		r := h.restart()
 		if err := r.store.InsertPendingManualAction(PendingManualAction{StrategyID: actTarget, Action: "open", Symbol: "BTC", Side: "long", Quantity: 0.01, FillPrice: 100}); err != nil {
 			t.Fatal(err)
 		}
 		r.boundary()
-		rec, _ := r.record(key.id())
-		if rec.State != tuningActPendingWrite || *r.runningTarget().StopLossATRMult != 2.0 {
-			t.Fatalf("recovery activated without flat proof: %s", rec.State)
-		}
-		st, _, _ := r.act.statusFor(key)
-		if st.Reason != tuningReasonNotFlat {
-			t.Fatalf("status reason = %s", st.Reason)
-		}
+		requireRestoredWithoutFlatProof(t, r, key, before)
 	})
 
 	t.Run("reload refusal restores the incumbent", func(t *testing.T) {
@@ -1000,5 +1034,230 @@ func TestTuningActivationManualReviewStartsHeldAndPaused(t *testing.T) {
 	}
 	if !pausedBlocksSignal(1, 0, 0, "", true, true) || pausedBlocksSignal(-1, 1, 1, "long", true, false) {
 		t.Fatal("the pause hold must block entries and pass closes")
+	}
+}
+
+func requireRestoredWithoutFlatProof(t *testing.T, r *activationHarness, key tuningOperationKey, before []byte) {
+	t.Helper()
+	rec, _ := r.record(key.id())
+	if rec.State != tuningActRefused || rec.ActivatedAt != nil {
+		t.Fatalf("record = %s %s", rec.State, rec.Detail)
+	}
+	if !strings.Contains(rec.Detail, "could not prove the strategy paused and flat") {
+		t.Fatalf("record detail = %s", rec.Detail)
+	}
+	a, _ := tuningConfigDigest(before)
+	b, _ := tuningConfigDigest(r.configBytes())
+	if a != b || strings.Contains(string(r.configBytes()), tuningActivationMarkerKey) {
+		t.Fatal("the incumbent is not on disk after a recovery without a flat proof")
+	}
+	if sc := r.runningTarget(); *sc.StopLossATRMult != 2.0 || !sc.Paused {
+		t.Fatalf("running target after recovery: stop=%v paused=%v", *sc.StopLossATRMult, sc.Paused)
+	}
+	if paused, found := strategyPausedInRoot(mustRoot(t, r.configBytes()), actTarget); !found || !paused {
+		t.Fatal("the target is not paused on disk")
+	}
+	if r.alertCount(key.id()) != 1 {
+		t.Fatalf("operator alerts = %v", r.alerts)
+	}
+	if code := r.setPaused(actPeer, true); code != http.StatusOK {
+		t.Fatalf("pause of a different strategy after recovery = %d", code)
+	}
+	if paused, _ := strategyPausedInRoot(mustRoot(t, r.configBytes()), actPeer); !paused {
+		t.Fatal("the peer pause did not reach the config")
+	}
+	if msg := tuningActivationEntryHold(r.configPath)(actTarget); msg != "" {
+		t.Fatalf("the refused activation still holds entry: %s", msg)
+	}
+	r.boundary()
+	if r.alertCount(key.id()) != 1 {
+		t.Fatal("a later boundary repeated the alert")
+	}
+}
+
+func mustRoot(t *testing.T, raw []byte) map[string]json.RawMessage {
+	t.Helper()
+	root, err := parseConfigRootStrict(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestTuningActivationLiveRecoveryWithoutFlatProof(t *testing.T) {
+	withHandlerWait(t, 50*time.Millisecond)
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0x"+strings.Repeat("ab", 20))
+	t.Setenv("HYPERLIQUID_SECRET_KEY", "0x"+strings.Repeat("cd", 32))
+	live := activationTargetStrategy(map[string]any{"args": []any{"sma_crossover", "BTC", "1h", "--mode=live"}, "allow_no_edge": true})
+	crashAt := func(t *testing.T, h *activationHarness, key tuningOperationKey, call int, want string) {
+		t.Helper()
+		calls := 0
+		withWriteHook(t, func(stage string) error {
+			if stage == "record" {
+				calls++
+				if calls == call {
+					return errors.New("injected crash")
+				}
+			}
+			return nil
+		})
+		_ = h.post(key)
+		h.boundary()
+		tuningActivationWriteHook = nil
+		if !strings.Contains(string(h.configBytes()), tuningActivationMarkerKey) {
+			t.Fatal("the crash left no marked candidate on disk")
+		}
+		if rec, ok := h.record(key.id()); !ok || rec.State != want {
+			t.Fatalf("record after crash = %+v", rec)
+		}
+	}
+
+	t.Run("restart with a written record and an unreadable venue", func(t *testing.T) {
+		h := newActivationHarness(t, live, nil)
+		h.venue = (&fakeVenue{}).read
+		key := h.seedRun("20261130T000000000000000Z-livercvr01", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+		before := h.configBytes()
+		crashAt(t, h, key, 3, tuningActWritten)
+		r := h.restart()
+		r.venue = (&fakeVenue{err: errors.New("http 500")}).read
+		if *r.runningTarget().StopLossATRMult != 2.0 {
+			t.Fatal("restart started the unacknowledged candidate")
+		}
+		r.boundary()
+		requireRestoredWithoutFlatProof(t, r, key, before)
+	})
+
+	t.Run("restart with a pending record and a peer position on the coin", func(t *testing.T) {
+		h := newActivationHarness(t, live, nil)
+		h.venue = (&fakeVenue{}).read
+		key := h.seedRun("20261130T000000000000000Z-livercvr02", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+		before := h.configBytes()
+		crashAt(t, h, key, 2, tuningActPendingWrite)
+		r := h.restart()
+		r.venue = (&fakeVenue{positions: []HLPosition{{Coin: "BTC", Size: 0.3}}}).read
+		r.boundary()
+		requireRestoredWithoutFlatProof(t, r, key, before)
+	})
+
+	t.Run("in process, the acknowledgement fails and then the venue fails", func(t *testing.T) {
+		h := newActivationHarness(t, live, nil)
+		h.venue = (&fakeVenue{}).read
+		key := h.seedRun("20261130T000000000000000Z-livercvr03", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+		calls := 0
+		withWriteHook(t, func(stage string) error {
+			if stage == "record" {
+				calls++
+				if calls == 3 || calls == 4 {
+					return errors.New("injected acknowledgement failure")
+				}
+			}
+			return nil
+		})
+		reloads := 0
+		h.reloadHook = func(allow *tuningActivationMarker) error {
+			reloads++
+			return nil
+		}
+		_ = h.post(key)
+		h.boundary()
+		if *h.runningTarget().StopLossATRMult != 2.5 || reloads != 1 {
+			t.Fatalf("the candidate was not effective after the first boundary (reloads=%d)", reloads)
+		}
+		h.venue = (&fakeVenue{err: errors.New("http 500")}).read
+		h.boundary()
+		rec, _ := h.record(key.id())
+		if rec.State != tuningActWritten || *h.runningTarget().StopLossATRMult != 2.5 || !h.runningTarget().Paused {
+			t.Fatalf("a failed acknowledgement retry changed the effective settings: %s", rec.State)
+		}
+		if reloads != 1 {
+			t.Fatalf("recovery reloaded without a flat proof (reloads=%d)", reloads)
+		}
+		if msg := tuningActivationEntryHold(h.configPath)(actTarget); msg == "" {
+			t.Fatal("the target is not held while the acknowledgement is pending")
+		}
+		if h.alertCount(key.id()) != 1 {
+			t.Fatalf("operator alerts = %v", h.alerts)
+		}
+		h.boundary()
+		rec, _ = h.record(key.id())
+		if rec.State != tuningActApplied || *h.runningTarget().StopLossATRMult != 2.5 || !h.runningTarget().Paused {
+			t.Fatalf("acknowledgement retry = %s %s", rec.State, rec.Detail)
+		}
+		if reloads != 1 {
+			t.Fatalf("the acknowledgement retry reloaded the config (reloads=%d)", reloads)
+		}
+		if strings.Contains(string(h.configBytes()), tuningActivationMarkerKey) {
+			t.Fatal("the marker stayed after the acknowledgement")
+		}
+	})
+}
+
+func TestTuningActivationRecordsBelongToTheirConfig(t *testing.T) {
+	withHandlerWait(t, 50*time.Millisecond)
+	dir := t.TempDir()
+	pathA := writeActivationConfigAt(t, filepath.Join(dir, "a.json"), activationTargetStrategy(nil), map[string]any{"db_file": filepath.Join(dir, "a.db")})
+	pathB := writeActivationConfigAt(t, filepath.Join(dir, "b.json"), activationTargetStrategy(nil), map[string]any{"db_file": filepath.Join(dir, "b.db")})
+	recA, _ := tuningActivationRecordPath(pathA)
+	recB, _ := tuningActivationRecordPath(pathB)
+	if recA == recB {
+		t.Fatalf("two configs in one directory share the record %s", recA)
+	}
+	cfgA, err := LoadConfig(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newActivationHarnessAt(t, pathA, cfgA)
+	key := a.seedRun("20261130T000000000000000Z-twoconfigs", tuningDimensionExit, exitPayload(1.25, 2.5), nil)
+	calls := 0
+	withWriteHook(t, func(stage string) error {
+		if stage == "record" {
+			calls++
+			if calls == 2 {
+				return errors.New("injected crash after the config write")
+			}
+		}
+		return nil
+	})
+	_ = a.post(key)
+	a.boundary()
+	tuningActivationWriteHook = nil
+	if rec, ok := a.record(key.id()); !ok || rec.State != tuningActPendingWrite {
+		t.Fatalf("A record = %+v", rec)
+	}
+	recordSnapshot, err := os.ReadFile(recA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configSnapshot := a.configBytes()
+
+	cfgB, holdsB, _, err := loadStartupConfig(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := holdsB[actTarget]; ok {
+		t.Fatal("B started with a hold from A's record")
+	}
+	b := newActivationHarnessAt(t, pathB, cfgB)
+	b.boundary()
+	if got, _ := os.ReadFile(recA); string(got) != string(recordSnapshot) {
+		t.Fatal("B's boundary rewrote A's record")
+	}
+	if string(a.configBytes()) != string(configSnapshot) {
+		t.Fatal("B's boundary changed A's config")
+	}
+	if msg := tuningActivationEntryHold(pathB)(actTarget); msg != "" {
+		t.Fatalf("B holds entry on A's record: %s", msg)
+	}
+	if code := b.setPaused(actPeer, true); code != http.StatusOK {
+		t.Fatalf("B config write while A's activation is in flight = %d", code)
+	}
+
+	r := a.restart()
+	if msg := tuningActivationEntryHold(r.configPath)(actTarget); msg == "" {
+		t.Fatal("A's record no longer holds A after the restart")
+	}
+	r.boundary()
+	if rec, _ := r.record(key.id()); rec.State != tuningActApplied {
+		t.Fatalf("A recovery = %s %s", rec.State, rec.Detail)
 	}
 }

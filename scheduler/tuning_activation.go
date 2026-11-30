@@ -60,6 +60,7 @@ type tuningBoundaryDeps struct {
 	Server *StatusServer
 	Reload func(allow *tuningActivationMarker) error
 	Venue  tuningVenueFlatReader
+	Notify func(string)
 	Now    func() time.Time
 	Ctx    context.Context
 }
@@ -71,9 +72,12 @@ type tuningActivator struct {
 	wake       chan struct{}
 	now        func() time.Time
 
-	mu       sync.Mutex
-	status   map[string]tuningActivationStatus
-	inflight map[string]*tuningActivationJob
+	mu        sync.Mutex
+	status    map[string]tuningActivationStatus
+	inflight  map[string]*tuningActivationJob
+	confirmed map[string]string
+	alerted   map[string]string
+	alerts    []string
 }
 
 func newTuningActivator(configPath string) (*tuningActivator, error) {
@@ -93,6 +97,8 @@ func newTuningActivator(configPath string) (*tuningActivator, error) {
 		now:        func() time.Time { return time.Now().UTC() },
 		status:     map[string]tuningActivationStatus{},
 		inflight:   map[string]*tuningActivationJob{},
+		confirmed:  map[string]string{},
+		alerted:    map[string]string{},
 	}, nil
 }
 
@@ -108,6 +114,48 @@ func (a *tuningActivator) setStatus(st tuningActivationStatus) {
 	a.mu.Lock()
 	a.status[st.OperationID] = st
 	a.mu.Unlock()
+}
+
+func (a *tuningActivator) alert(opID, kind, msg string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.alerted[opID] == kind {
+		return
+	}
+	a.alerted[opID] = kind
+	a.alerts = append(a.alerts, msg)
+}
+
+func (a *tuningActivator) flushAlerts(d tuningBoundaryDeps) {
+	a.mu.Lock()
+	pending := a.alerts
+	a.alerts = nil
+	a.mu.Unlock()
+	for _, msg := range pending {
+		log.Printf("[tuning-activation] operator alert: %s", msg)
+		if d.Notify != nil {
+			d.Notify(msg)
+		}
+	}
+}
+
+func (a *tuningActivator) rememberConfirmed(opID, generation string) {
+	a.mu.Lock()
+	a.confirmed[opID] = generation
+	a.mu.Unlock()
+}
+
+func (a *tuningActivator) forgetConfirmed(opID string) {
+	a.mu.Lock()
+	delete(a.confirmed, opID)
+	a.mu.Unlock()
+}
+
+func (a *tuningActivator) wasConfirmed(rec tuningActivationRecord) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g, ok := a.confirmed[rec.OperationID]
+	return ok && g == rec.Generation
 }
 
 func (a *tuningActivator) memoryStatus(opID string) (tuningActivationStatus, bool) {
@@ -216,6 +264,7 @@ func (a *tuningActivator) RunBoundary(d tuningBoundaryDeps) {
 		d.Ctx = context.Background()
 	}
 	a.recoverPending(d)
+	a.flushAlerts(d)
 	for {
 		select {
 		case job := <-a.queue:
@@ -224,6 +273,7 @@ func (a *tuningActivator) RunBoundary(d tuningBoundaryDeps) {
 			st := a.commit(job.target, d)
 			a.setStatus(st)
 			a.finish(job)
+			a.flushAlerts(d)
 		default:
 			return
 		}
@@ -646,6 +696,7 @@ func (a *tuningActivator) commit(target *tuningTypedTarget, d tuningBoundaryDeps
 		rec.Detail = "the config rename succeeded but its durability is uncertain: " + werr.Error()
 	}
 	if err := upsertTuningActivationRecord(a.recordPath, rec); err != nil {
+		a.alert(rec.OperationID, "written_record_failed", fmt.Sprintf("Tuning activation %s for %s: the candidate config is on disk but its record update failed (%v). Config writes and reloads wait; the next cycle boundary activates it after a new pause and flat proof, or restores the incumbent.", rec.OperationID, rec.Operation.StrategyID, err))
 		return tuningActivationStatus{OperationID: rec.OperationID, Operation: key, Dimension: target.Dimension, State: tuningActPendingWrite,
 			Reason: tuningReasonAwaitingReload, Detail: "the candidate is on disk; the record update failed and recovery resumes at the next boundary: " + err.Error()}
 	}
@@ -670,6 +721,8 @@ func (a *tuningActivator) manualReview(rec tuningActivationRecord, detail string
 	now := a.now()
 	rec.State, rec.Reason, rec.Detail, rec.UpdatedAt = tuningActManualReview, tuningReasonManualReview, detail, now
 	log.Printf("[tuning-activation] CRITICAL: %s %s needs operator review: %s", rec.OperationID, rec.Operation.StrategyID, detail)
+	a.forgetConfirmed(rec.OperationID)
+	a.alert(rec.OperationID, tuningActManualReview, fmt.Sprintf("CRITICAL: tuning activation %s for %s needs operator review and the strategy stays held and paused: %s. Run `go-trader tuning-activation --config <path>` to list the record.", rec.OperationID, rec.Operation.StrategyID, detail))
 	if err := upsertTuningActivationRecord(a.recordPath, rec); err != nil {
 		log.Printf("[tuning-activation] CRITICAL: could not persist manual review for %s: %v", rec.OperationID, err)
 	}
@@ -684,27 +737,51 @@ func (a *tuningActivator) activate(rec tuningActivationRecord, marker tuningActi
 	if err := d.Reload(&marker); err != nil {
 		return a.restoreIncumbent(rec, &marker, d, "the daemon refused the candidate reload: "+err.Error())
 	}
+	if cause := runningMatchesApproved(d, rec.Operation.StrategyID, want); cause != "" {
+		return a.restoreIncumbent(rec, &marker, d, cause)
+	}
+	return a.acknowledge(rec, d)
+}
+
+func tuningActivationNotify(n *MultiNotifier) func(string) {
+	return func(msg string) {
+		if n.HasOwner() {
+			n.SendOwnerDM(msg)
+			return
+		}
+		n.SendToAllChannels(msg)
+	}
+}
+
+func runningMatchesApproved(d tuningBoundaryDeps, sid string, want tuningValidateReport) string {
 	d.Mu.RLock()
-	got := tuningValidateReportFor(d.Cfg, rec.Operation.StrategyID)
+	got := tuningValidateReportFor(d.Cfg, sid)
 	paused := false
 	for _, sc := range d.Cfg.Strategies {
-		if sc.ID == rec.Operation.StrategyID {
+		if sc.ID == sid {
 			paused = sc.Paused
 		}
 	}
 	d.Mu.RUnlock()
 	if !jsonEqual(got, want) {
-		return a.restoreIncumbent(rec, &marker, d, "the reloaded effective settings are not the approved values")
+		return "the reloaded effective settings are not the approved values"
 	}
 	if !paused {
-		return a.restoreIncumbent(rec, &marker, d, "the strategy is not paused after the reload")
+		return "the strategy is not paused after the reload"
 	}
+	return ""
+}
+
+func (a *tuningActivator) acknowledge(rec tuningActivationRecord, d tuningBoundaryDeps) tuningActivationStatus {
 	acked := d.Now()
 	rec.State, rec.ActivatedAt, rec.UpdatedAt, rec.Detail = tuningActActivated, &acked, acked, "the daemon confirmed the approved effective values"
 	if err := upsertTuningActivationRecord(a.recordPath, rec); err != nil {
+		a.rememberConfirmed(rec.OperationID, rec.Generation)
+		a.alert(rec.OperationID, "ack_failed", fmt.Sprintf("Tuning activation %s for %s: the approved settings are effective and the strategy stays held and paused, but the acknowledgement could not be saved (%v). Config writes and reloads wait; the scheduler retries the acknowledgement at each cycle boundary.", rec.OperationID, rec.Operation.StrategyID, err))
 		return tuningActivationStatus{OperationID: rec.OperationID, Operation: rec.Operation, Dimension: rec.Dimension, State: tuningActWritten,
 			Reason: tuningReasonAwaitingReload, Detail: "effective values confirmed, but the acknowledgement could not be persisted; recovery resumes at the next boundary: " + err.Error()}
 	}
+	a.forgetConfirmed(rec.OperationID)
 	return a.clearMarker(rec, d)
 }
 
@@ -805,6 +882,7 @@ func (a *tuningActivator) restoreIncumbent(rec tuningActivationRecord, marker *t
 	if !jsonEqual(running, tuningValidateReportFor(incCfg, rec.Operation.StrategyID)) {
 		return a.manualReview(rec, cause+"; the running settings are not the restored incumbent")
 	}
+	a.forgetConfirmed(rec.OperationID)
 	now := d.Now()
 	rec.State, rec.Reason, rec.Detail, rec.UpdatedAt = tuningActRefused, tuningReasonActivationRefused, cause+"; the proved incumbent is restored and effective", now
 	if err := upsertTuningActivationRecord(a.recordPath, rec); err != nil {
@@ -936,13 +1014,35 @@ func (a *tuningActivator) recoverRecord(rec tuningActivationRecord, d tuningBoun
 	if ref != nil {
 		return a.restoreIncumbent(rec, marker, d, "the candidate no longer validates: "+ref.Error())
 	}
+	if a.wasConfirmed(rec) && runningMatchesApproved(d, sid, reports.Candidate) == "" {
+		return a.acknowledge(rec, d)
+	}
 	if _, ref := a.guardPausedFlat(d, root, sid); ref != nil {
-		st := statusFromRecord(rec)
-		st.Durable = false
-		st.Reason, st.Detail = ref.Reason, "recovery holds entry until the strategy is proved paused and flat again: "+ref.Error()
-		return st
+		return a.recoverWithoutFlatProof(rec, marker, incBytes, d, ref)
 	}
 	return a.activate(rec, *marker, reports.Candidate, d)
+}
+
+func (a *tuningActivator) recoverWithoutFlatProof(rec tuningActivationRecord, marker *tuningActivationMarker, incBytes []byte, d tuningBoundaryDeps, ref *tuningApplyRefusal) tuningActivationStatus {
+	sid := rec.Operation.StrategyID
+	incCfg, err := loadTuningActivationConfig(a.configPath, incBytes)
+	if err == nil {
+		d.Mu.RLock()
+		running := tuningValidateReportFor(d.Cfg, sid)
+		d.Mu.RUnlock()
+		if jsonEqual(running, tuningValidateReportFor(incCfg, sid)) {
+			st := a.restoreIncumbent(rec, marker, d, "recovery could not prove the strategy paused and flat again ("+ref.Error()+") while the proved incumbent was already effective; retry the apply")
+			if st.State == tuningActRefused {
+				a.alert(rec.OperationID, tuningActRefused, fmt.Sprintf("Tuning activation %s for %s was interrupted and could not be finished: %s. The proved incumbent settings stay effective and are restored on disk; the strategy stays paused. Retry the apply once it is flat.", rec.OperationID, sid, ref.Error()))
+			}
+			return st
+		}
+	}
+	st := statusFromRecord(rec)
+	st.Durable = false
+	st.Reason, st.Detail = ref.Reason, "recovery holds entry until the strategy is proved paused and flat again; the running settings are not the proved incumbent, so the incumbent is not reloaded without a flat proof: "+ref.Error()
+	a.alert(rec.OperationID, "recovery_wait", fmt.Sprintf("Tuning activation %s for %s waits: %s. The strategy stays held and paused, and config writes and reloads wait until the scheduler proves it paused and flat or an operator reviews it.", rec.OperationID, sid, ref.Error()))
+	return st
 }
 
 type tuningStartupPlan struct {
