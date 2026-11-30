@@ -930,6 +930,120 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 			t.Fatalf("contention on the journal must leave the save alone, %s: %v", partitionLabel(p), err)
 		}
 	}
+
+	h.runCycle()
+	sdb := h.store.file(storageRolePrimary)
+	jf := h.j.files[storageRolePrimary]
+	probeRow := func(seq int64) settingsJournalRow {
+		return newSettingsJournalRow("settings_journal_gaps", map[string]interface{}{
+			"owner_key": "contention-probe", "run_id": h.j.runID, "gap_seq": seq, "at": formatTime(time.Now().UTC()),
+			"reason": "probe", "last_boundary_seq": int64(0), "detail": "",
+		})
+	}
+	trade, err := sdb.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cycles int64
+	if err := trade.QueryRow("SELECT COUNT(*) FROM app_state").Scan(&cycles); err != nil {
+		t.Fatal(err)
+	}
+	appendDone := make(chan error, 1)
+	go func() { appendDone <- jf.append([]settingsJournalRow{probeRow(1)}) }()
+	select {
+	case err := <-appendDone:
+		t.Fatalf("a journal append must wait for the open trading transaction, it returned %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if _, err := trade.Exec("INSERT INTO app_state (id, cycle_count, last_cycle, last_leaderboard_post_date, last_leaderboard_summaries, last_summary_post) VALUES (1, 0, '', '', '', '') ON CONFLICT(id) DO UPDATE SET cycle_count = cycle_count"); err != nil {
+		t.Fatalf("a read-then-write trading transaction must not fail because of a journal append: %v", err)
+	}
+	if err := trade.Commit(); err != nil {
+		t.Fatalf("a read-then-write trading transaction must commit beside a journal append: %v", err)
+	}
+	if err := <-appendDone; err != nil {
+		t.Fatalf("the waiting journal append must commit after the trading transaction: %v", err)
+	}
+
+	h.cycle++
+	h.j.captureRuntime(h.cfg, "runtime_capital_resolution")
+	plan1 := h.j.prepareCycle(h.cfg, h.cfg.Strategies, h.state, h.cycle)
+	out1 := h.store.SaveAllCycle(h.state, plan1.probe)
+	entered := make(chan struct{})
+	storeCommitHook = func(role storageRole) error {
+		storeCommitHook = nil
+		close(entered)
+		time.Sleep(settingsJournalAppendTimeout + 500*time.Millisecond)
+		return nil
+	}
+	h.cycle++
+	plan2 := h.j.prepareCycle(h.cfg, h.cfg.Strategies, h.state, h.cycle)
+	saveDone := make(chan map[RiskPartition]error, 1)
+	go func() { saveDone <- h.store.SaveAllCycle(h.state, plan2.probe) }()
+	<-entered
+	start = time.Now()
+	plan1.finish(out1)
+	h.settle()
+	elapsed = time.Since(start)
+	if elapsed > settingsJournalAppendTimeout+time.Second {
+		t.Fatalf("a journal append blocked by a held save connection must stay bounded, took %v", elapsed)
+	}
+	if v := h.j.strategyView("hl-a"); v.LastGap == nil || v.LastGap.Reason != settingsGapAppendFailed {
+		t.Fatalf("a journal append blocked by the save must record append_failed, got %+v", v.LastGap)
+	}
+	out2 := <-saveDone
+	for p, err := range out2 {
+		if err != nil {
+			t.Fatalf("a journal append waiting on the save must leave the save outcome alone, %s: %v", partitionLabel(p), err)
+		}
+	}
+	plan2.finish(out2)
+	h.settle()
+
+	cash := h.state.Strategies["hl-a"].Cash
+	h.j.noteCash(h.cfg.Strategies[0], "fixed_capital_reload", &cash, cash)
+	h.settle()
+	var lateAppendErr error
+	lateBlocked := false
+	lateDone := make(chan struct{})
+	storeCommitHook = func(role storageRole) error {
+		storeCommitHook = nil
+		go func() {
+			lateAppendErr = jf.append([]settingsJournalRow{probeRow(2)})
+			close(lateDone)
+		}()
+		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-lateDone:
+		default:
+			lateBlocked = true
+		}
+		return nil
+	}
+	h.cycle++
+	h.j.captureRuntime(h.cfg, "runtime_capital_resolution")
+	plan3 := h.j.prepareCycle(h.cfg, h.cfg.Strategies, h.state, h.cycle)
+	out3 := h.store.SaveAllCycle(h.state, plan3.probe)
+	for p, err := range out3 {
+		if err != nil {
+			t.Fatalf("an append pending at the save commit must leave the save alone, %s: %v", partitionLabel(p), err)
+		}
+	}
+	<-lateDone
+	if lateAppendErr != nil {
+		t.Fatalf("the append pending at the save commit must commit after the pin: %v", lateAppendErr)
+	}
+	if !lateBlocked {
+		t.Fatal("a journal append started inside the cycle save must wait until the save and its pin release the connection")
+	}
+	if plan3.input.Views[storageRolePrimary] == nil {
+		t.Fatalf("an append pending at the save commit must not stop the pin, got reason %q", plan3.input.ViewReason[storageRolePrimary])
+	}
+	plan3.finish(out3)
+	h.settle()
+	if v := h.j.strategyView("hl-a"); v.OpenSegment == nil || v.OpenSegment.Anchor != settingsJournalAnchorProven {
+		t.Fatalf("the segment that starts at a save with a pending append must carry a proven anchor, got %+v", v.OpenSegment)
+	}
 	h.stop()
 }
 

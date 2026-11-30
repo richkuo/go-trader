@@ -106,12 +106,23 @@ type settingsStops struct {
 }
 
 type settingsClose struct {
-	CloseStrategy         *settingsStrategyRef `json:"close_strategy,omitempty"`
-	CloseProfile          string               `json:"close_profile,omitempty"`
-	CloseProfileStyle     string               `json:"close_profile_style,omitempty"`
-	CloseProfileTimeframe string               `json:"close_profile_timeframe,omitempty"`
-	RestingTPTradeThrough bool                 `json:"resting_tp_trade_through"`
-	UserDefaults          *UserDefaultsConfig  `json:"user_defaults,omitempty"`
+	CloseStrategy         *settingsStrategyRef  `json:"close_strategy,omitempty"`
+	CloseProfile          string                `json:"close_profile,omitempty"`
+	CloseProfileStyle     string                `json:"close_profile_style,omitempty"`
+	CloseProfileTimeframe string                `json:"close_profile_timeframe,omitempty"`
+	RestingTPTradeThrough bool                  `json:"resting_tp_trade_through"`
+	UserDefaults          *settingsUserDefaults `json:"user_defaults,omitempty"`
+}
+
+type settingsUserCloseDefault struct {
+	Name   string          `json:"name"`
+	Params []settingsParam `json:"params,omitempty"`
+}
+
+type settingsUserDefaults struct {
+	Close     []settingsUserCloseDefault `json:"close,omitempty"`
+	RegimeATR []settingsParam            `json:"regime_atr,omitempty"`
+	Manual    *ManualDefaultsConfig      `json:"manual,omitempty"`
 }
 
 type settingsRegime struct {
@@ -288,6 +299,41 @@ func settingsProjectRef(ref StrategyRef, unsupported *[]string, prefix string) s
 	return settingsStrategyRef{Name: ref.Name, Params: settingsProjectParams(ref.Params, unsupported, prefix)}
 }
 
+func settingsProjectUserDefaults(cfg *Config, sc StrategyConfig, unsupported *[]string) *settingsUserDefaults {
+	if cfg == nil || cfg.UserDefaults == nil {
+		return nil
+	}
+	out := &settingsUserDefaults{}
+	closeDefaults := cfg.userDefaultsClose()
+	names := []string{trailingTPRatchetRegimeCloseName}
+	for _, ref := range sc.closeRefs() {
+		names = append(names, strings.ToLower(strings.TrimSpace(ref.Name)))
+	}
+	sort.Strings(names)
+	seen := map[string]bool{}
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		entry, ok := closeDefaultsEntry(closeDefaults, name)
+		if !ok {
+			continue
+		}
+		label := name
+		if !settingsSafeTextPattern.MatchString(label) {
+			label = "digest:" + settingsDigestOf(name)[:16]
+		}
+		out.Close = append(out.Close, settingsUserCloseDefault{Name: label, Params: settingsProjectParams(entry, unsupported, "user_defaults.close."+label)})
+	}
+	out.RegimeATR = settingsProjectParams(cfg.userDefaultsRegimeATR(), unsupported, "user_defaults.regime_atr")
+	out.Manual = cfg.userDefaultsManual()
+	if len(out.Close) == 0 && len(out.RegimeATR) == 0 && out.Manual == nil {
+		return nil
+	}
+	return out
+}
+
 func cloneBoolPtr(v *bool) *bool {
 	if v == nil {
 		return nil
@@ -422,9 +468,7 @@ func buildSettingsProjection(cfg *Config, sc StrategyConfig) settingsProjection 
 		ref := settingsProjectRef(*sc.CloseStrategy, &unsupported, "close_strategy")
 		p.Close.CloseStrategy = &ref
 	}
-	if cfg != nil {
-		p.Close.UserDefaults = cfg.UserDefaults
-	}
+	p.Close.UserDefaults = settingsProjectUserDefaults(cfg, sc, &unsupported)
 	if sc.closeProfile != nil {
 		p.Close.CloseProfile = sc.closeProfile.Profile
 		p.Close.CloseProfileStyle = sc.closeProfile.Style

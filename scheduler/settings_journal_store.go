@@ -188,6 +188,7 @@ type settingsJournalFile struct {
 	role      storageRole
 	path      string
 	db        *sql.DB
+	writer    *sql.DB
 	fileID    string
 	available bool
 	reason    string
@@ -266,7 +267,7 @@ func openSettingsJournalFile(sdb *StateDB, runID string) *settingsJournalFile {
 	}
 	q := url.Values{}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", settingsJournalBusyMillis))
-	q.Set("_txlock", "immediate")
+	q.Add("_pragma", "query_only(1)")
 	dsn := (&url.URL{Scheme: "file", Path: abs, RawQuery: q.Encode()}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -277,13 +278,14 @@ func openSettingsJournalFile(sdb *StateDB, runID string) *settingsJournalFile {
 	db.SetMaxIdleConns(6)
 	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalInitTimeout)
 	defer cancel()
-	fileID, err := initSettingsJournalSchema(ctx, db, runID)
+	fileID, err := initSettingsJournalSchema(ctx, sdb.db, runID)
 	if err != nil {
 		db.Close()
 		jf.reason = "initialization failed: " + err.Error()
 		return jf
 	}
 	jf.db = db
+	jf.writer = sdb.db
 	jf.fileID = fileID
 	jf.available = true
 	return jf
@@ -433,11 +435,16 @@ func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
 	if err := settingsJournalFault("append", jf.role); err != nil {
 		return err
 	}
-	jf.writeMu.Lock()
-	defer jf.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalAppendTimeout)
 	defer cancel()
-	tx, err := jf.db.BeginTx(ctx, nil)
+	conn, err := jf.writer.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("journal append: state file connection unavailable: %w", err)
+	}
+	defer conn.Close()
+	jf.writeMu.Lock()
+	defer jf.writeMu.Unlock()
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin journal append: %w", err)
 	}
