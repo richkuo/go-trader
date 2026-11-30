@@ -53,6 +53,55 @@ EXIT_CLASS_TABLE = {
 EXECUTION_SPLIT_REASONS = ("time_not_aligned", "side_unknown", "side_mismatch", "raw_price_unavailable",
                            "price_not_finite")
 
+METRIC_FEE = "fee_cost_difference_usd"
+METRIC_FUNDING = "funding_cash_difference_usd"
+METRIC_EXECUTION = "execution_residual_usd"
+SCOPE_GAP_RULES = {
+    "legacy_fee_embedded": "a legacy close holds its exchange fee inside its unclassified amount, so the booked fee "
+                           "total leaves that fee out while the simulated fee total keeps it",
+    "funding_row_amount_ambiguous": "a funding row whose amounts disagree moves its whole delta, fee and funding "
+                                    "included, into its unclassified amount, so the booked fee and funding totals "
+                                    "leave it out while the simulated totals keep theirs",
+    "row_amount_unavailable": "a row without a finite fee or realized PnL moves its whole delta into its "
+                              "unclassified amount, so its fee and any funding cannot be split from it",
+}
+
+
+def _scope_gap_metrics(label: str, kind) -> tuple:
+    if label == "legacy_fee_embedded":
+        return (METRIC_FEE, METRIC_EXECUTION)
+    if label == "funding_row_amount_ambiguous":
+        return (METRIC_FEE, METRIC_FUNDING, METRIC_EXECUTION)
+    if label == "row_amount_unavailable":
+        if kind == "funding":
+            return (METRIC_FEE, METRIC_FUNDING, METRIC_EXECUTION)
+        return (METRIC_FEE, METRIC_EXECUTION)
+    return ()
+
+
+def booked_scope_gaps(in_records: list, booked_terms: dict) -> tuple:
+    groups = {}
+    for r in in_records:
+        t = booked_terms[r["event_key"]]
+        affected = _scope_gap_metrics(t["label"], r["kind"])
+        if not affected:
+            continue
+        g = groups.setdefault(t["label"], {"label": t["label"], "rows": 0, "amounts": [], "event_keys": [],
+                                           "metrics": set()})
+        g["rows"] += 1
+        g["amounts"].append(t["x"])
+        g["event_keys"].append(r["event_key"])
+        g["metrics"].update(affected)
+    gaps, reasons = [], {}
+    for label in sorted(groups):
+        g = groups[label]
+        metrics = sorted(g["metrics"])
+        gaps.append({"label": label, "rows": g["rows"], "amount_usd": math.fsum(g["amounts"]),
+                     "event_keys": sorted(g["event_keys"]), "metrics": metrics, "rule": SCOPE_GAP_RULES[label]})
+        for m in metrics:
+            reasons.setdefault(m, []).append(label)
+    return gaps, {m: sorted(v) for m, v in sorted(reasons.items())}
+
 
 def _is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -469,6 +518,11 @@ def build_drift_summary(*, doc: dict, booked: dict, simulated: Optional[dict], s
     terms = recon.get("terms") or {}
     net = recon.get("net_difference")
     execution_residual = (terms["matched"] + terms["unmatched"] + terms["remaining"]) if terms else None
+    scope_gaps, scope_nulled = booked_scope_gaps(in_records, booked_terms)
+    scoped = {METRIC_FEE: terms.get("fee_cost_difference"), METRIC_FUNDING: terms.get("funding_cash_difference"),
+              METRIC_EXECUTION: execution_residual}
+    for m in scope_nulled:
+        scoped[m] = None
     metrics = {
         "scope": {"partition": doc["selection"]["partition"],
                   "process_strategy_id": doc["selection"]["process_strategy_id"],
@@ -494,15 +548,20 @@ def build_drift_summary(*, doc: dict, booked: dict, simulated: Optional[dict], s
                                               "median", _median),
         "exit_agreement": None if exits is None else {"value": exits["agreement_rate"],
                                                       "coverage": exits["coverage"], **exits["counts"]},
-        "fee_cost_difference_usd": terms.get("fee_cost_difference"),
-        "funding_cash_difference_usd": terms.get("funding_cash_difference"),
-        "execution_residual_usd": execution_residual,
+        METRIC_FEE: scoped[METRIC_FEE],
+        METRIC_FUNDING: scoped[METRIC_FUNDING],
+        METRIC_EXECUTION: scoped[METRIC_EXECUTION],
+        "booked_scope_gaps": scope_gaps,
+        "scope_nulled_metrics": scope_nulled,
         "net_difference_usd": net,
         "net_difference_per_matched_pair_usd": _ratio(net, len(matched)),
         "net_difference_bps_of_simulated_opening_notional": (
             None if _ratio(net, open_notional) is None else net / open_notional * 1e4),
         "simulated_opening_notional_usd": open_notional,
-        "null_rule": "null marks an unavailable metric or a zero or unproven denominator",
+        "null_rule": "null marks an unavailable metric, a zero or unproven denominator, or a fee, funding or "
+                     "execution residual difference whose booked side holds a row listed in booked_scope_gaps, so "
+                     "its two sides differ in scope; scope_nulled_metrics names the labels behind each such null "
+                     "and reconciliation.terms keeps every term unchanged",
     }
 
     reasons = []

@@ -344,3 +344,60 @@ def test_failed_booked_conservation_blocks_a_verified_drift_label(tmp_path):
     residual = [u for u in recon["unclassified_components"] if u["event_key"] == key]
     assert len(residual) == 1 and residual[0]["label"] == "row_accounting_residual"
     assert residual[0]["amount"] == pytest.approx(1.0, abs=1e-9)
+
+
+def test_legacy_close_fees_null_the_fee_and_execution_metrics_and_keep_the_terms(tmp_path):
+    rc, rep = _run(_copy(tmp_path), tmp_path, "export_scale_in.json", mode="approximate")
+    assert rc == 1 and rep["outcome"] == "incomplete"
+    drift = rep["drift_summary"]
+    recon = _assert_identity(rep)
+    metrics = drift["metrics"]
+    legacy = [u for u in recon["unclassified_components"] if u["label"] == "legacy_fee_embedded"]
+    assert metrics["booked_scope_gaps"] == [{
+        "label": "legacy_fee_embedded", "rows": 1, "amount_usd": sum(u["amount"] for u in legacy),
+        "event_keys": ["primary/trades/317"], "metrics": ["execution_residual_usd", "fee_cost_difference_usd"],
+        "rule": metrics["booked_scope_gaps"][0]["rule"]}]
+    assert metrics["scope_nulled_metrics"] == {"execution_residual_usd": ["legacy_fee_embedded"],
+                                               "fee_cost_difference_usd": ["legacy_fee_embedded"]}
+    assert metrics["fee_cost_difference_usd"] is None and metrics["execution_residual_usd"] is None
+    assert metrics["funding_cash_difference_usd"] == recon["terms"]["funding_cash_difference"]
+    assert isinstance(recon["terms"]["fee_cost_difference"], float)
+    assert metrics["net_difference_usd"] == rep["strategy_totals"]["deltas"]["net"]
+
+
+def test_strict_fixture_without_scope_gaps_keeps_the_fee_funding_and_execution_metrics(tmp_path):
+    rc, rep = _run(_copy(tmp_path), tmp_path, "export.json")
+    assert rc == 0
+    terms = rep["drift_summary"]["reconciliation"]["terms"]
+    metrics = rep["drift_summary"]["metrics"]
+    assert metrics["booked_scope_gaps"] == [] and metrics["scope_nulled_metrics"] == {}
+    assert metrics["fee_cost_difference_usd"] == terms["fee_cost_difference"]
+    assert metrics["funding_cash_difference_usd"] == terms["funding_cash_difference"]
+    assert metrics["execution_residual_usd"] == terms["matched"] + terms["unmatched"] + terms["remaining"]
+
+
+def test_an_ambiguous_funding_row_nulls_the_fee_funding_and_execution_metrics(tmp_path):
+    fx = _copy(tmp_path)
+    key = "primary/trades/156"
+
+    def skew(doc):
+        ev = _event(doc, key)
+        _set(ev, "realized_pnl", ev["realized_pnl"]["value"] - 0.01)
+
+    _edit_export(fx, "export.json", skew)
+    rc, rep = _run(fx, tmp_path, "export.json")
+    drift = rep["drift_summary"]
+    recon = drift["reconciliation"]
+    assert recon["terms"] is not None
+    ambiguous = [u for u in recon["unclassified_components"] if u["label"] == "funding_row_amount_ambiguous"]
+    assert [u["event_key"] for u in ambiguous] == [key]
+    metrics = drift["metrics"]
+    assert [g["label"] for g in metrics["booked_scope_gaps"]] == ["funding_row_amount_ambiguous"]
+    assert metrics["booked_scope_gaps"][0]["event_keys"] == [key]
+    assert metrics["scope_nulled_metrics"] == {
+        "execution_residual_usd": ["funding_row_amount_ambiguous"],
+        "fee_cost_difference_usd": ["funding_row_amount_ambiguous"],
+        "funding_cash_difference_usd": ["funding_row_amount_ambiguous"]}
+    for name in ("fee_cost_difference_usd", "funding_cash_difference_usd", "execution_residual_usd"):
+        assert metrics[name] is None
+    assert metrics["net_difference_usd"] == rep["strategy_totals"]["deltas"]["net"]
