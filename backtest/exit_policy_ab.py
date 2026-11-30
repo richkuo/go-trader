@@ -513,9 +513,12 @@ def _backtester_kwargs(open_name: str, params: Optional[dict],
                        comparison_mode: Optional[str] = None,
                        perps_sizing: Optional[dict] = None) -> dict:
     from backtester import STOP_OWNERS_NEEDING_LABEL
-    use_regime = (bool(gate.get("allowed_regimes"))
-                  or _arm_stop_owner(close_refs, stops, gate.get("windows_spec"))
-                  in STOP_OWNERS_NEEDING_LABEL)
+    if gate.get("regime_enabled") is not None:
+        use_regime = bool(gate["regime_enabled"])
+    else:
+        use_regime = (bool(gate.get("allowed_regimes"))
+                      or _arm_stop_owner(close_refs, stops, gate.get("windows_spec"))
+                      in STOP_OWNERS_NEEDING_LABEL)
     kw = dict(
         comparison_mode=comparison_mode,
         initial_capital=capital, platform=FEE_PLATFORM,
@@ -554,18 +557,27 @@ def _stop_only_frame(df_signals):
     return out
 
 
+def _pinned_run_kwargs(pinned_run: Optional[dict]) -> dict:
+    if not pinned_run:
+        return {}
+    return {"indicator_frame": pinned_run["indicator_frame"],
+            "terminal_funding_accrual": pinned_run["terminal_funding_accrual"]}
+
+
 def run_free_arm(reg, open_name: str, params: Optional[dict], df_signals,
                  close_refs: Optional[Sequence[dict]], direction: Optional[str],
                  capital: float, gate: dict, symbol: str, timeframe: str,
                  stops: Optional[dict] = None,
                  comparison_mode: Optional[str] = None,
-                 perps_sizing: Optional[dict] = None) -> dict:
+                 perps_sizing: Optional[dict] = None,
+                 pinned_run: Optional[dict] = None) -> dict:
     from backtester import Backtester
     bt = Backtester(**_backtester_kwargs(open_name, params, close_refs, direction,
                                          capital, gate, stops, comparison_mode,
                                          perps_sizing))
     return bt.run(df_signals.copy(), strategy_name=open_name, symbol=symbol,
-                  timeframe=timeframe, params=params, save=False)
+                  timeframe=timeframe, params=params, save=False,
+                  **_pinned_run_kwargs(pinned_run))
 
 
 def replay_candidate_for_entry(reg, open_name: str, params: Optional[dict], df_signals,
@@ -574,7 +586,8 @@ def replay_candidate_for_entry(reg, open_name: str, params: Optional[dict], df_s
                                capital: float, gate: dict, symbol: str,
                                timeframe: str, stops: Optional[dict] = None,
                                comparison_mode: Optional[str] = None,
-                               perps_sizing: Optional[dict] = None) -> Optional[dict]:
+                               perps_sizing: Optional[dict] = None,
+                               pinned_run: Optional[dict] = None) -> Optional[dict]:
     from backtester import Backtester
     one = df_signals.copy()
     sig_col = one.columns.get_loc("signal")
@@ -584,24 +597,42 @@ def replay_candidate_for_entry(reg, open_name: str, params: Optional[dict], df_s
                                          capital, gate, stops, comparison_mode,
                                          perps_sizing))
     results = bt.run(one, strategy_name=open_name, symbol=symbol,
-                     timeframe=timeframe, params=params, save=False)
+                     timeframe=timeframe, params=params, save=False,
+                     **_pinned_run_kwargs(pinned_run))
     return collapse_entry(results.get("trades", []) or [])
 
 
+def _pinned_window_frame(spec: dict, symbol: str, timeframe: str, window_name: str):
+    import tune_evidence as te
+    pinned = spec["pinned"]
+    win = pinned["windows"][window_name]
+    ds = te.dataset(pinned, dataset_key(symbol, timeframe))
+    full, scored_index, coverage = te.window_frames(
+        ds, int(win["start_ms"]), int(win["end_ms"]), int(spec["warmup_bars"]))
+    mode = spec.get("funding_mode") or "charge"
+    full, info = te.attach_pinned_funding(full, ds, scored_index, mode)
+    return full, scored_index, {"candles": coverage, "funding": info}
+
+
 def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
-                            window: tuple) -> Optional[dict]:
+                            window: tuple, window_name: Optional[str] = None) -> Optional[dict]:
     from data_fetcher import load_cached_data
     from run_backtest import _attach_funding_if_needed
 
     start, end = window
-    df = load_cached_data(symbol, timeframe, start_date=start, end_date=end)
-    if df.empty:
-        return None
-    df = _attach_funding_if_needed(
-        df, spec["open_name"], symbol, start,
-        platform=FEE_PLATFORM, strategy_type="perps",
-        mode=spec.get("funding_mode") or "charge", timeframe=timeframe,
-    )
+    pinned_evidence = None
+    scored_index = None
+    if spec.get("pinned"):
+        df, scored_index, pinned_evidence = _pinned_window_frame(spec, symbol, timeframe, window_name)
+    else:
+        df = load_cached_data(symbol, timeframe, start_date=start, end_date=end)
+        if df.empty:
+            return None
+        df = _attach_funding_if_needed(
+            df, spec["open_name"], symbol, start,
+            platform=FEE_PLATFORM, strategy_type="perps",
+            mode=spec.get("funding_mode") or "charge", timeframe=timeframe,
+        )
 
     df_signals = _prepare_signals(reg, spec["open_name"], spec.get("params"), df)
     from funding_fetcher import rejoin_funding_columns
@@ -632,6 +663,15 @@ def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
         gate["regime_label_columns"] = cols
         gate["regime_feature_labels"] = feature_label_kwargs(plan)["regime_feature_labels"]
     regime_series = _regime_label_series(df_signals, {**regime_cfg, **gate})
+    pinned_run = None
+    if scored_index is not None:
+        full_signals = df_signals
+        keep = full_signals.index.isin(scored_index)
+        regime_series = [label for label, k in zip(regime_series, keep) if k]
+        df_signals = full_signals.loc[scored_index]
+        pinned_run = {"indicator_frame": full_signals,
+                      "terminal_funding_accrual": pinned_evidence["funding"]["terminal_accrual"]}
+    arm_pinned = {"pinned_run": pinned_run} if pinned_run is not None else {}
     pos_by_date = {str(ts): i for i, ts in enumerate(df_signals.index)}
 
     candidate_signals = (_stop_only_frame(df_signals) if spec.get("candidate_stop_only")
@@ -642,13 +682,13 @@ def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
         spec.get("incumbent_close"), spec.get("direction"), spec["capital"],
         gate, symbol, timeframe, spec.get("control_stops"),
         comparison_mode=spec.get("comparison_mode"),
-        perps_sizing=spec.get("perps_sizing"))
+        perps_sizing=spec.get("perps_sizing"), **arm_pinned)
     candidate_results = run_free_arm(
         reg, spec["open_name"], spec.get("params"), candidate_signals,
         spec.get("candidate_close"), spec.get("direction"), spec["capital"],
         gate, symbol, timeframe, spec.get("candidate_stops"),
         comparison_mode=spec.get("comparison_mode"),
-        perps_sizing=spec.get("perps_sizing"))
+        perps_sizing=spec.get("perps_sizing"), **arm_pinned)
 
     control_entries = free_arm_entries(control_results.get("trades", []) or [])
 
@@ -674,7 +714,7 @@ def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
                 spec["capital"], gate, symbol, timeframe,
                 spec.get("candidate_stops"),
                 comparison_mode=spec.get("comparison_mode"),
-                perps_sizing=spec.get("perps_sizing"))
+                perps_sizing=spec.get("perps_sizing"), **arm_pinned)
         paired_rows, paired_diag = build_paired_rows(
             control_entries, candidate_by_date, regime_by_date)
         paired_diag["replayable"] = True
@@ -700,8 +740,24 @@ def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
         return mode == "partial" and not block.get("complete")
 
     funding_incomplete = _incomplete(control_results) or _incomplete(candidate_results)
+    out_evidence = None
+    if pinned_evidence is not None:
+        info = pinned_evidence["funding"]
+        funding_incomplete = funding_incomplete or not info["complete"]
+        out_evidence = {
+            "source": "pinned",
+            "window": window_name,
+            "scored_first": str(df_signals.index[0]) if len(df_signals) else None,
+            "scored_last": str(df_signals.index[-1]) if len(df_signals) else None,
+            "scored_bars": int(len(df_signals)),
+            "warmup_bars": int(spec["warmup_bars"]),
+            "candles": pinned_evidence["candles"],
+            "funding": {k: info[k] for k in ("complete", "window_coverage", "terminal_accrual",
+                                             "sha256", "settled_through")},
+        }
     return {
         "dataset": dataset_key(symbol, timeframe),
+        "evidence": out_evidence,
         "funding": {
             "control": control_results.get("funding"),
             "candidate": candidate_results.get("funding"),
@@ -858,16 +914,30 @@ def _candidate_stacks_on_inherited_stop(candidate_close: Optional[Sequence[dict]
                for r in candidate_close)
 
 
+def read_config_snapshot(config_path: str, expected_digest: Optional[str] = None) -> dict:
+    import hashlib
+    with open(config_path, "rb") as fh:
+        data = fh.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_digest and digest != expected_digest:
+        raise ValueError(f"{config_path}: config bytes changed (sha256 {digest}, expected {expected_digest})")
+    cfg = json.loads(data.decode("utf-8"))
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{config_path}: config root must be a JSON object")
+    return cfg
+
+
 def resolve_from_baseline(config_path: str, strategy_id: str,
-                          comparison_mode: Optional[str] = None) -> dict:
-    from run_backtest import load_strategy_config
-    import json as _json
-    kwargs = load_strategy_config(config_path, strategy_id,
-                                  comparison_mode=comparison_mode)
+                          comparison_mode: Optional[str] = None,
+                          inject_user_defaults: bool = False,
+                          expected_digest: Optional[str] = None) -> dict:
+    from run_backtest import load_strategy_config_data
+    cfg = read_config_snapshot(config_path, expected_digest)
+    kwargs = load_strategy_config_data(cfg, config_path, strategy_id,
+                                       inject_user_defaults=inject_user_defaults,
+                                       comparison_mode=comparison_mode)
     _reject_unreplayable_entry_shapers(kwargs)
     open_ref = kwargs.get("open_strategy") or {}
-    with open(config_path) as fh:
-        cfg = _json.load(fh)
     sc = next((s for s in cfg.get("strategies", []) or []
                if s.get("id") == strategy_id), {})
     return {
@@ -883,6 +953,11 @@ def resolve_from_baseline(config_path: str, strategy_id: str,
         "regime_label_windows": kwargs.get("regime_label_windows"),
         "regime_gate_on_failure": kwargs.get("regime_gate_on_failure") or "open",
         "resolved_gate_window": ((kwargs.get("regime_label_windows") or {}).get("windows") or {}).get("gate"),
+        "regime_enabled": bool(kwargs.get("regime_enabled")),
+        "regime_period": kwargs.get("regime_period"),
+        "regime_adx_threshold": kwargs.get("regime_adx_threshold"),
+        "regime_windows_spec": kwargs.get("regime_windows_spec"),
+        "comparison_mode": kwargs.get("comparison_mode"),
     }
 
 
@@ -1096,6 +1171,25 @@ def build_parser() -> argparse.ArgumentParser:
                         "and HL-live-only closes. 'approximate' A/Bs research "
                         "exits; the JSON carries close_validation with incomplete "
                         "parity.")
+    p.add_argument("--baseline-defaults", dest="baseline_defaults", choices=["none", "user"],
+                   default="none",
+                   help="How --baseline-config resolves the incumbent close: 'none' (default) "
+                        "reads the strategy's own fields; 'user' applies close profiles and "
+                        "user defaults the way the daemon does")
+    p.add_argument("--baseline-digest", dest="baseline_digest", default=None,
+                   help="sha256 the --baseline-config bytes must match")
+    p.add_argument("--pinned-inputs", dest="pinned_inputs", default=None,
+                   help="tune_live pinned evidence manifest: every window reads its frozen "
+                        "candles and funding, never the cache or the venue")
+    p.add_argument("--pinned-digest", dest="pinned_digest", default=None,
+                   help="sha256 of the --pinned-inputs manifest")
+    p.add_argument("--execution-context", dest="execution_context", default=None,
+                   help="tune_live execution context JSON: the resolved open, stops, sizing, "
+                        "capital and regime plan both arms and the replay must use")
+    p.add_argument("--execution-context-digest", dest="execution_context_digest", default=None,
+                   help="sha256 of the --execution-context file")
+    p.add_argument("--run-id", dest="run_id", default=None,
+                   help="Caller run identity echoed in the JSON output")
     return p
 
 
@@ -1130,10 +1224,13 @@ def _resolve_spec(args) -> dict:
     regime_span_section = None
     regime_span_strategy = None
 
+    context = load_execution_context(args)
     if args.baseline_config:
         try:
             resolved = resolve_from_baseline(args.baseline_config, args.strategy,
-                                             args.comparison_mode)
+                                             args.comparison_mode,
+                                             inject_user_defaults=args.baseline_defaults == "user",
+                                             expected_digest=args.baseline_digest)
         except ValueError as exc:
             raise SystemExit(str(exc))
         if not resolved["open_name"]:
@@ -1218,6 +1315,14 @@ def _resolve_spec(args) -> dict:
                 f"--gate-window {args.gate_window!r} names no window in the resolved "
                 f"windows_spec (keys: {sorted(ws)}).")
     allowed_regimes = args.allowed_regimes or config_allowed_regimes
+    explicit_regime = None
+    if context is not None:
+        check_execution_context(context, resolved, args)
+        explicit_regime = context["regime"]
+        allowed_regimes = (list(explicit_regime["allowed_regimes"] or [])
+                           if explicit_regime["enabled"] else None)
+        regime_cfg = {**regime_cfg, "period": int(explicit_regime["period"]),
+                      "adx_threshold": float(explicit_regime["adx_threshold"])}
     gate = {
         "allowed_regimes": allowed_regimes,
         "classifier": regime_cfg["classifier"],
@@ -1228,6 +1333,10 @@ def _resolve_spec(args) -> dict:
         "regime_label_windows": label_plan,
         "regime_gate_on_failure": regime_gate_on_failure,
     }
+    if explicit_regime is not None:
+        gate["regime_enabled"] = bool(explicit_regime["enabled"])
+        gate["windows_spec"] = (explicit_regime.get("windows_spec")
+                                if explicit_regime["enabled"] else gate["windows_spec"])
     if isinstance(stop_selection, dict):
         try:
             candidate_stops, _ = resolve_candidate_stop_policy(
@@ -1263,7 +1372,89 @@ def _resolve_spec(args) -> dict:
         "ci": args.ci,
         "seed": args.seed,
         "perps_sizing": resolved["perps_sizing"] if args.baseline_config else None,
+        "execution_context": context,
+        "warmup_bars": int(context["warmup_bars"]) if context is not None else None,
     }
+
+
+EXECUTION_CONTEXT_SCHEMA = "tune_live_execution_context/v1"
+
+
+def _sha256_file(path: str) -> str:
+    import hashlib
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def load_execution_context(args) -> Optional[dict]:
+    if not args.execution_context:
+        if args.pinned_inputs:
+            raise SystemExit("--pinned-inputs needs --execution-context (the pinned run's "
+                             "warm-up, capital and regime plan)")
+        return None
+    if not args.execution_context_digest:
+        raise SystemExit("--execution-context needs --execution-context-digest")
+    got = _sha256_file(args.execution_context)
+    if got != args.execution_context_digest:
+        raise SystemExit(f"--execution-context changed (sha256 {got}, expected "
+                         f"{args.execution_context_digest})")
+    with open(args.execution_context) as fh:
+        context = json.load(fh)
+    if not isinstance(context, dict) or context.get("schema") != EXECUTION_CONTEXT_SCHEMA:
+        raise SystemExit(f"--execution-context schema must be {EXECUTION_CONTEXT_SCHEMA!r}")
+    if not args.baseline_config or args.baseline_defaults != "user":
+        raise SystemExit("--execution-context needs --baseline-config with --baseline-defaults user")
+    for key in ("strategy_id", "open", "direction", "capital", "control_stops", "perps_sizing",
+                "regime", "warmup_bars", "funding_mode", "comparison_mode"):
+        if key not in context:
+            raise SystemExit(f"--execution-context is missing {key!r}")
+    return context
+
+
+def _canonical(value) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def check_execution_context(context: dict, resolved: dict, args) -> None:
+    from run_backtest import stop_context_to_json
+    mismatches = []
+    if context["strategy_id"] != args.strategy:
+        mismatches.append("strategy_id")
+    want_open = {"name": resolved["open_name"], "params": dict(resolved["params"] or {})}
+    if _canonical(context["open"]) != _canonical(want_open):
+        mismatches.append("open")
+    if context["direction"] != resolved["direction"]:
+        mismatches.append("direction")
+    if _canonical(context["perps_sizing"]) != _canonical(resolved["perps_sizing"]):
+        mismatches.append("perps_sizing")
+    if _canonical(context["control_stops"]) != _canonical(stop_context_to_json(resolved["stops"])):
+        mismatches.append("control_stops")
+    if float(context["capital"]) != float(args.capital):
+        mismatches.append("capital")
+    if (context.get("funding_mode") or "charge") != (args.funding or "charge"):
+        mismatches.append("funding_mode")
+    if (context.get("comparison_mode") or None) != (resolved.get("comparison_mode") or None):
+        mismatches.append("comparison_mode")
+    regime = context["regime"]
+    if bool(regime.get("enabled")) != bool(resolved["regime_enabled"]):
+        mismatches.append("regime.enabled")
+    if bool(regime.get("enabled")):
+        if list(regime.get("allowed_regimes") or []) != list(resolved["allowed_regimes"] or []):
+            mismatches.append("regime.allowed_regimes")
+        if int(regime.get("period")) != int(resolved["regime_period"]):
+            mismatches.append("regime.period")
+        if float(regime.get("adx_threshold")) != float(resolved["regime_adx_threshold"]):
+            mismatches.append("regime.adx_threshold")
+        if _canonical(regime.get("windows_spec")) != _canonical(resolved["regime_windows_spec"]):
+            mismatches.append("regime.windows_spec")
+        if (regime.get("gate_on_failure") or "open") != (resolved["regime_gate_on_failure"] or "open"):
+            mismatches.append("regime.gate_on_failure")
+        if _canonical(regime.get("label_plan")) != _canonical(resolved["regime_label_windows"]):
+            mismatches.append("regime.label_plan")
+    if mismatches:
+        raise SystemExit(
+            "the worker's resolution of the pinned config disagrees with the driver's "
+            f"execution context on {mismatches}; refusing to score a different incumbent")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1284,6 +1475,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         datasets = [parse_dataset_arg(d) for d in args.datasets.split(",") if d.strip()]
     else:
         datasets = list(DATASETS)
+
+    window_bounds = {w: tuple(WINDOWS[w]) for w in window_names}
+    if args.pinned_inputs:
+        import tune_evidence as te
+        try:
+            pinned = te.load_pinned(args.pinned_inputs, args.pinned_digest)
+        except te.EvidenceError as exc:
+            raise SystemExit(f"--pinned-inputs: {exc}")
+        if not args.windows or not args.datasets:
+            raise SystemExit("--pinned-inputs needs explicit --windows and --datasets")
+        missing_w = [w for w in window_names if w not in (pinned.get("windows") or {})]
+        keys = [dataset_key(sym, tf) for sym, tf in datasets]
+        missing_d = [k for k in keys if k not in (pinned.get("datasets") or {})]
+        if missing_w or missing_d or len(set(keys)) != len(keys) or len(set(window_names)) != len(window_names):
+            raise SystemExit(f"--pinned-inputs does not cover the requested matrix uniquely "
+                             f"(missing windows {missing_w}, missing datasets {missing_d})")
+        if (spec.get("execution_context") or {}).get("pinned_digest") != args.pinned_digest:
+            raise SystemExit("--pinned-digest disagrees with the execution context")
+        spec["pinned"] = pinned
+        window_bounds = {w: (pinned["windows"][w]["start"], pinned["windows"][w]["end"])
+                         for w in window_names}
 
     from registry_loader import load_registry
     reg = load_registry(args.registry)
@@ -1315,10 +1527,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     per_window: "OrderedDict[str, List[dict]]" = OrderedDict()
     for wname in window_names:
-        window = WINDOWS[wname]
+        window = window_bounds[wname]
         results = []
         for symbol, timeframe in datasets:
-            res = evaluate_dataset_window(reg, spec, symbol, timeframe, window)
+            res = evaluate_dataset_window(reg, spec, symbol, timeframe, window, wname)
             if res is not None:
                 results.append(res)
         per_window[wname] = results
@@ -1358,7 +1570,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             "gate_allowed_regimes": spec["gate"]["allowed_regimes"],
             "registry": args.registry,
             "intrabar_resolution": INTRABAR_RESOLUTION,
-            "windows": {w: list(WINDOWS[w]) for w in window_names},
+            "windows": {w: list(window_bounds[w]) for w in window_names},
+            "run_id": args.run_id,
+            "baseline_digest": args.baseline_digest,
+            "baseline_defaults": args.baseline_defaults,
+            "pinned_digest": args.pinned_digest,
+            "execution_context_digest": args.execution_context_digest,
+            "capital": spec["capital"],
+            "regime_enabled": spec["gate"].get("regime_enabled"),
             "datasets": [dataset_key(s, t) for s, t in datasets],
             "bootstrap": {"n_resamples": spec["n_resamples"], "ci": spec["ci"],
                           "seed": spec["seed"]},

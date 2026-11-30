@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import itertools
 import json
 import os
+import re
+import shutil
 import sys
 import tempfile
+import time
+import uuid
+from typing import Optional
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.abspath(os.path.join(_THIS_DIR, ".."))
@@ -16,8 +22,10 @@ for _p in (_THIS_DIR, os.path.join(_REPO, "shared_tools")):
         sys.path.insert(0, _p)
 
 import auto_suggest
+import tune_evidence as te
+import tune_live_exit as tx
 from data_fetcher import load_cached_data
-from eval_windows import WINDOWS as M1_WINDOWS, PLATFORM as DATA_PLATFORM, FEE_PLATFORM
+from eval_windows import WINDOWS as M1_WINDOWS, PLATFORM as DATA_PLATFORM, FEE_PLATFORM, dataset_key
 from backtester import CloseCapabilityError
 from optimizer import DEFAULT_PARAM_RANGES, generate_param_grid, walk_forward_optimize
 from registry_loader import load_registry, registry_for_strategy_type
@@ -25,12 +33,18 @@ from run_backtest import (
     FUNDING_COLUMN_STRATEGIES,
     _attach_funding_if_needed,
     live_stop_kwargs,
-    load_strategy_config,
+    load_strategy_config_data,
     stop_context_to_json,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 ISSUE = 1338
+EXIT_ISSUE = 2188
+
+DIMENSIONS = ("open", "exit")
+RESERVED_DIMENSIONS = ("gate",)
+OVERRIDE_KEYS = ("params", "freeze", "dimension", "exit_grid", "gate", "gate_grid")
+SAFE_ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 DEFAULT_SINCE = "2019-01-01"
 DEFAULT_STAGE2_WINDOWS = ["is", "oos"]
@@ -47,7 +61,7 @@ FOOTER = ("Suggest-only. tune_live never wrote a config, a live default, or a "
           "PR — every ranked patch is a proposal a human must promote.")
 
 _PRODUCTIVE_STATUSES = frozenset({"ranked", "dry_run"})
-_BENIGN_SKIP_STATUSES = frozenset({"unsupported"})
+_BENIGN_SKIP_STATUSES = frozenset({"unsupported", "no_viable_alternatives"})
 
 _UNSUPPORTED_STOP_OWNERS = (
     "stop_loss_atr_mult_regime", "trailing_stop_atr_mult_regime",
@@ -279,30 +293,174 @@ def research_unsupported_reason(resolution: dict, timeframe) -> str | None:
     return None
 
 
-def research_support(config_path: str, strategy_id: str) -> dict:
-    entries = config_strategy_entries(config_path, strategy_id)
-    _, symbol, timeframe, registry = entries[0]
-    try:
-        resolution = load_strategy_config(
-            config_path, strategy_id,
-            inject_user_defaults=True,
-            include_promotion_baseline=True,
-        )
-    except CloseCapabilityError as exc:
-        return {"supported": False, "status": "close_capability_refused", "reason": str(exc)}
-    except ValueError as exc:
-        return {"supported": False, "status": "config_error", "reason": str(exc)}
-    if not symbol or not timeframe:
-        return {"supported": False, "status": "no_market",
-                "reason": f"strategy {strategy_id!r} has no resolvable symbol/timeframe (args[1]/args[2])"}
-    reason = research_unsupported_reason(resolution, timeframe)
+def _reject_duplicate_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key {key!r}; the config is ambiguous")
+        out[key] = value
+    return out
+
+
+class ConfigSnapshot:
+    def __init__(self, path: str):
+        self.path = os.path.abspath(path)
+        self.realpath = os.path.realpath(self.path)
+        with open(self.path, "rb") as fh:
+            self.data = fh.read()
+        self.digest = hashlib.sha256(self.data).hexdigest()
+        st = os.stat(self.path)
+        self.identity = (st.st_dev, st.st_ino)
+        try:
+            raw = json.loads(self.data.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{self.path}: config is not UTF-8: {exc}") from None
+        if not isinstance(raw, dict):
+            raise ValueError(f"{self.path}: config root must be a JSON object")
+        strategies = raw.get("strategies")
+        if strategies is None:
+            strategies = []
+        if not isinstance(strategies, list) or not all(isinstance(sc, dict) for sc in strategies):
+            raise ValueError(f"{self.path}: strategies must be a list of objects")
+        ids = [sc.get("id") for sc in strategies]
+        if any(not isinstance(i, str) or not i for i in ids):
+            raise ValueError(f"{self.path}: every strategy needs a non-empty string id")
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        if dup:
+            raise ValueError(f"{self.path}: duplicate strategy ids {dup}")
+        self.raw = raw
+        self.secrets = _credential_values(raw)
+
+    def strategy(self, strategy_id: str) -> dict:
+        for sc in self.raw.get("strategies") or []:
+            if sc.get("id") == strategy_id:
+                return sc
+        raise ValueError(f"{self.path}: no strategy with id={strategy_id!r}")
+
+    def redact(self, text) -> str:
+        out = str(text)
+        for secret in sorted(self.secrets, key=len, reverse=True):
+            out = out.replace(secret, "[redacted]")
+        return out
+
+
+def read_config_snapshot(path: str) -> ConfigSnapshot:
+    return ConfigSnapshot(path)
+
+
+def as_snapshot(config) -> ConfigSnapshot:
+    return config if isinstance(config, ConfigSnapshot) else read_config_snapshot(config)
+
+
+_CREDENTIAL_KEY_PARTS = ("secret", "password", "passphrase", "api_key", "private_key", "webhook",
+                         "mnemonic", "credential")
+_CREDENTIAL_KEYS = ("token", "bot_token", "report_github_token", "status_token", "auth_token")
+
+
+def _is_credential_key(key) -> bool:
+    k = str(key).strip().lower()
+    return k in _CREDENTIAL_KEYS or k.endswith("_token") or any(p in k for p in _CREDENTIAL_KEY_PARTS)
+
+
+def _credential_values(node) -> set:
+    found = set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if _is_credential_key(k) and isinstance(v, str) and len(v) >= 4:
+                found.add(v)
+            else:
+                found |= _credential_values(v)
+    elif isinstance(node, list):
+        for v in node:
+            found |= _credential_values(v)
+    return found
+
+
+def redact_credentials(node):
+    if isinstance(node, dict):
+        return {k: ("[redacted]" if _is_credential_key(k) and isinstance(v, str) and v
+                    else redact_credentials(v)) for k, v in node.items()}
+    if isinstance(node, list):
+        return [redact_credentials(v) for v in node]
+    return copy.deepcopy(node)
+
+
+def resolve_strategy(snapshot: ConfigSnapshot, strategy_id: str, raw=None) -> dict:
+    return load_strategy_config_data(
+        snapshot.raw if raw is None else raw, snapshot.path, strategy_id,
+        inject_user_defaults=True, include_promotion_baseline=True)
+
+
+def admit(snapshot: ConfigSnapshot, strategy_id: str, dimension: str, *, reg_mod=None,
+          datasets=None, funding_mode: str = "charge") -> dict:
+    sid, symbol, timeframe, registry = config_strategy_entries(snapshot, strategy_id)[0]
+    out = {"ok": False, "strategy_id": sid, "symbol": symbol, "timeframe": timeframe,
+           "registry": registry, "dimension": dimension, "resolution": None}
+    if dimension in RESERVED_DIMENSIONS:
+        out.update(status="unsupported", reason=f"reserved_dimension:{dimension}")
+        return out
+    if dimension not in DIMENSIONS:
+        out.update(status="override_error", error=f"unknown dimension {dimension!r}; known: {list(DIMENSIONS)}")
+        return out
+    sc = snapshot.strategy(sid)
+    reason = tx.authored_refusal(sc)
+    if reason is None and dimension == "exit":
+        reason = tx.authored_exit_refusal(sc)
     if reason:
-        return {"supported": False, "status": "unsupported", "reason": reason}
+        out.update(status="unsupported", reason=reason)
+        return out
+    try:
+        resolution = resolve_strategy(snapshot, sid)
+    except CloseCapabilityError as exc:
+        out.update(status="close_capability_refused", error=snapshot.redact(exc),
+                   close_capability=exc.to_dict())
+        return out
+    except ValueError as exc:
+        out.update(status="config_error", error=snapshot.redact(exc))
+        return out
+    out["resolution"] = resolution
+    if not symbol or not timeframe:
+        out.update(status="no_market",
+                   error=f"strategy {sid!r} has no resolvable symbol/timeframe (args[1]/args[2])")
+        return out
+    reason = None
+    if dimension == "exit":
+        reason = tx.exit_refusal(sc, resolution, timeframe,
+                                 datasets or [f"{symbol}:{timeframe}"], funding_mode)
+    if reason is None:
+        reason = research_unsupported_reason(resolution, timeframe)
+    if reason:
+        out.update(status="unsupported", reason=reason)
+        return out
     open_name = resolution["open_strategy"]["name"]
-    if open_name not in load_registry(registry).STRATEGY_REGISTRY:
-        return {"supported": False, "status": "unknown_open_strategy",
-                "reason": f"open strategy {open_name!r} not in {registry} registry"}
-    return {"supported": True, "status": "supported", "reason": "", "open_strategy": open_name}
+    reg_mod = reg_mod or load_registry(registry)
+    if open_name not in reg_mod.STRATEGY_REGISTRY:
+        out.update(status="unknown_open_strategy",
+                   error=f"open strategy {open_name!r} not in {registry} registry")
+        return out
+    out.update(ok=True, status="supported", reason="")
+    return out
+
+
+def _support_row(adm: dict) -> dict:
+    if adm["ok"]:
+        row = {"supported": True, "status": "supported", "reason": "",
+               "open_strategy": adm["resolution"]["open_strategy"]["name"]}
+    else:
+        row = {"supported": False, "status": adm["status"],
+               "reason": adm.get("reason") or adm.get("error") or ""}
+    row["dimension"] = adm["dimension"]
+    return row
+
+
+def research_support(config_path: str, strategy_id: str, dimension: str = "open",
+                     include_dimensions: bool = False) -> dict:
+    snapshot = read_config_snapshot(config_path)
+    out = _support_row(admit(snapshot, strategy_id, dimension))
+    if include_dimensions:
+        out["dimensions"] = {d: (dict(out) if d == dimension else _support_row(admit(snapshot, strategy_id, d)))
+                             for d in DIMENSIONS + RESERVED_DIMENSIONS}
+    return out
 
 
 def stage1_skip_reason(resolution: dict) -> str | None:
@@ -311,11 +469,11 @@ def stage1_skip_reason(resolution: dict) -> str | None:
     return None
 
 
-def config_strategy_entries(config_path: str,
+def config_strategy_entries(config,
                             only_id: str | list[str] | None) -> list:
-    with open(config_path) as fh:
-        cfg = json.load(fh)
-    strategies = cfg.get("strategies") or []
+    snapshot = as_snapshot(config)
+    config_path = snapshot.path
+    strategies = snapshot.raw.get("strategies") or []
     requested = ([only_id] if isinstance(only_id, str)
                  else list(only_id) if only_id is not None else None)
     if requested is not None and len(set(requested)) != len(requested):
@@ -512,34 +670,51 @@ def write_progress(out_dir: str, payload: dict) -> None:
     write_json_atomic(_progress_path(out_dir), payload)
 
 
-def tune_strategy(config_path: str, strategy_id: str, symbol: str,
-                  timeframe: str, registry: str, reg_mod, args,
-                  overrides_map: dict, out_dir: str) -> dict:
-    result = {"strategy_id": strategy_id, "symbol": symbol,
-              "timeframe": timeframe, "notes": []}
+def resolve_dimension(strategy_id: str, args, overrides_map: dict) -> tuple:
+    entry = (overrides_map or {}).get(strategy_id)
+    if entry is None:
+        entry = {}
+    if not isinstance(entry, dict):
+        raise ValueError(f"{strategy_id}: overrides entry must be an object")
+    unknown = sorted(set(entry) - set(OVERRIDE_KEYS))
+    if unknown:
+        raise ValueError(f"{strategy_id}: overrides entry has unknown keys {unknown}; "
+                         f"known: {list(OVERRIDE_KEYS)}")
+    for key in ("gate", "gate_grid"):
+        if key in entry:
+            raise ValueError(f"reserved_dimension:gate ({strategy_id}: {key!r} is reserved for gate "
+                             f"research, which this release does not run)")
+    cli = getattr(args, "dimension", None)
+    file_dim = entry.get("dimension")
+    if file_dim is not None and not isinstance(file_dim, str):
+        raise ValueError(f"{strategy_id}: overrides dimension must be a string")
+    for dim in (cli, file_dim):
+        if dim in RESERVED_DIMENSIONS:
+            raise ValueError(f"reserved_dimension:{dim} ({strategy_id}: gate research is reserved)")
+        if dim is not None and dim not in DIMENSIONS:
+            raise ValueError(f"{strategy_id}: unknown dimension {dim!r}; known: {list(DIMENSIONS)}")
+    if cli is not None and file_dim is not None and cli != file_dim:
+        raise ValueError(f"{strategy_id}: --dimension {cli} conflicts with the overrides file "
+                         f"dimension {file_dim}")
+    dimension = cli or file_dim or "open"
+    if dimension == "exit":
+        mixed = [k for k in ("params", "freeze") if k in entry]
+        if getattr(args, "param", None):
+            mixed.append("--param")
+        if mixed:
+            raise ValueError(f"{strategy_id}: exit research cannot take entry search fields {mixed}")
+        if "exit_grid" in entry and (not isinstance(entry["exit_grid"], list) or not entry["exit_grid"]):
+            raise ValueError(f"{strategy_id}: exit_grid must be a non-empty list")
+    elif "exit_grid" in entry:
+        raise ValueError(f"{strategy_id}: exit_grid needs dimension exit")
+    return dimension, entry
 
-    try:
-        resolution = load_strategy_config(
-            config_path, strategy_id,
-            inject_user_defaults=True,
-            include_promotion_baseline=True,
-        )
-    except CloseCapabilityError as exc:
-        result["status"] = "close_capability_refused"
-        result["error"] = str(exc)
-        result["close_capability"] = exc.to_dict()
-        return result
-    except ValueError as exc:
-        result["status"] = "config_error"
-        result["error"] = str(exc)
-        return result
 
-    open_name = resolution["open_strategy"]["name"]
-    baseline_params = dict(resolution["open_strategy"]["params"])
-    result["open_strategy"] = open_name
+def _fill_resolution_fields(result: dict, resolution: dict) -> None:
+    result["open_strategy"] = resolution["open_strategy"]["name"]
     result["direction"] = resolution.get("direction")
-    result["baseline_params"] = baseline_params
-    result["promotion_baseline"] = resolution.pop("promotion_baseline")
+    result["baseline_params"] = dict(resolution["open_strategy"]["params"])
+    result["promotion_baseline"] = copy.deepcopy(resolution.get("promotion_baseline"))
     result["close_strategies"] = copy.deepcopy(resolution.get("close_strategies") or [])
     context = resolution.get("capability_context")
     live_units = {}
@@ -561,23 +736,50 @@ def tune_strategy(config_path: str, strategy_id: str, symbol: str,
         "trailing_stop_atr_mult_regime": "atr_multiple",
     }
 
-    if not symbol or not timeframe:
-        result["status"] = "no_market"
-        result["error"] = (f"strategy {strategy_id!r} has no resolvable "
-                           f"symbol/timeframe (args[1]/args[2])")
-        return result
 
-    reason = research_unsupported_reason(resolution, timeframe)
-    if reason:
-        result["status"] = "unsupported"
-        result["reason"] = reason
+def tune_strategy(config_path, strategy_id: str, symbol: str,
+                  timeframe: str, registry: str, reg_mod, args,
+                  overrides_map: dict, out_dir: str) -> dict:
+    snapshot = as_snapshot(config_path)
+    result = {"strategy_id": strategy_id, "symbol": symbol,
+              "timeframe": timeframe, "notes": []}
+    try:
+        dimension, file_entry = resolve_dimension(strategy_id, args, overrides_map)
+    except ValueError as exc:
+        result["dimension"] = getattr(args, "dimension", None) or "open"
+        result["status"] = "override_error"
+        result["error"] = str(exc)
         return result
-
-    if open_name not in reg_mod.STRATEGY_REGISTRY:
-        result["status"] = "unknown_open_strategy"
-        result["error"] = (f"open strategy {open_name!r} not in {registry} "
-                           f"registry")
+    result["dimension"] = dimension
+    datasets = getattr(args, "datasets", None) or [f"{symbol}:{timeframe}"]
+    adm = admit(snapshot, strategy_id, dimension, reg_mod=reg_mod, datasets=datasets,
+                funding_mode=getattr(args, "funding", "charge"))
+    if adm["resolution"] is not None:
+        _fill_resolution_fields(result, adm["resolution"])
+    if not adm["ok"]:
+        result["status"] = adm["status"]
+        if adm.get("reason"):
+            result["reason"] = adm["reason"]
+        if adm.get("error"):
+            result["error"] = adm["error"]
+        if adm.get("close_capability") is not None:
+            result["close_capability"] = adm["close_capability"]
         return result
+    resolution = adm["resolution"]
+    resolution.pop("promotion_baseline", None)
+    if dimension == "exit":
+        run = getattr(args, "run_context", None)
+        owned = run is None
+        if owned:
+            run = RunContext(snapshot, out_dir, args)
+        try:
+            return tune_exit(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
+                             file_entry, out_dir, resolution, result, run)
+        finally:
+            if owned:
+                run.close()
+    open_name = resolution["open_strategy"]["name"]
+    baseline_params = dict(resolution["open_strategy"]["params"])
     default_params = dict(reg_mod.STRATEGY_REGISTRY[open_name]["default_params"])
     eff = effective_params(baseline_params, default_params)
     known = set(default_params)
@@ -721,6 +923,610 @@ def tune_strategy(config_path: str, strategy_id: str, symbol: str,
     return result
 
 
+class RunContext:
+    def __init__(self, snapshot: ConfigSnapshot, out_dir: str, args):
+        self.snapshot = snapshot
+        self.out_dir = os.path.abspath(out_dir)
+        self.run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
+        self.args = args
+        self._private = None
+        self._projection = None
+        self._validator = None
+        self._validator_error = None
+        self._validator_resolved = False
+        self._published = []
+
+    @property
+    def private_dir(self) -> str:
+        if self._private is None:
+            os.makedirs(self.out_dir, exist_ok=True)
+            self._private = tempfile.mkdtemp(prefix=f".tune_live_private-{self.run_id}-", dir=self.out_dir)
+            os.chmod(self._private, 0o700)
+        return self._private
+
+    def projection(self) -> tuple:
+        if self._projection is None:
+            raw = redact_credentials(self.snapshot.raw)
+            path = os.path.join(self.private_dir, "config.projection.json")
+            data = json.dumps(raw, indent=2, sort_keys=True).encode("utf-8")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            self._projection = (raw, path, hashlib.sha256(data).hexdigest())
+        return self._projection
+
+    def validator(self) -> tuple:
+        if not self._validator_resolved:
+            self._validator, self._validator_error = tx.resolve_validator(
+                getattr(self.args, "scheduler_bin", None))
+            self._validator_resolved = True
+        return self._validator, self._validator_error
+
+    def strategy_dir(self, strategy_id: str) -> str:
+        path = os.path.join(self.private_dir, strategy_id)
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        return path
+
+    def publish_evidence(self, strategy_id: str, src_dir: str) -> str:
+        dest = os.path.join(self.out_dir, f"evidence.{strategy_id}.{self.run_id}")
+        shutil.copytree(src_dir, dest)
+        self._published.append(dest)
+        return dest
+
+    def close(self) -> None:
+        if self._private is not None:
+            shutil.rmtree(self._private, ignore_errors=True)
+            self._private = None
+
+
+def _resolution_fingerprint(resolution: dict) -> str:
+    from exit_policy_ab import _stops_from_kwargs
+    return tx.canonical({
+        "open": resolution.get("open_strategy"),
+        "close": resolution.get("close_strategies"),
+        "stops": stop_context_to_json(_stops_from_kwargs(resolution)),
+        "sizing": resolution.get("perps_sizing"),
+        "direction": resolution.get("direction"),
+        "regime": [resolution.get(k) for k in ("regime_enabled", "regime_period", "regime_adx_threshold",
+                                               "regime_windows_spec", "regime_label_windows",
+                                               "allowed_regimes", "regime_gate_on_failure")],
+        "comparison_mode": resolution.get("comparison_mode"),
+    })
+
+
+def _parse_dataset_keys(datasets: list) -> list:
+    from eval_windows import parse_dataset_arg
+    out = []
+    for raw in datasets:
+        symbol, timeframe = parse_dataset_arg(raw)
+        out.append((symbol, timeframe, dataset_key(symbol, timeframe), f"{symbol}:{timeframe}"))
+    keys = [k for _, _, k, _ in out]
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"duplicate evidence dataset in {datasets}")
+    return out
+
+
+def _exit_lookback(resolution: dict, eff: dict) -> int:
+    ints = [v for v in eff.values() if isinstance(v, int) and not isinstance(v, bool)]
+    from optimizer import ATR_CLOSE_WARMUP
+    return max([ATR_CLOSE_WARMUP, tx.regime_lookback(resolution)] + ints)
+
+
+def _execution_context(strategy_id: str, resolution: dict, capital: float, warmup: int,
+                       pinned_digest: Optional[str], run_id: str) -> dict:
+    from exit_policy_ab import _stops_from_kwargs
+    enabled = bool(resolution.get("regime_enabled"))
+    return {
+        "schema": tx.EXECUTION_CONTEXT_SCHEMA,
+        "run_id": run_id,
+        "strategy_id": strategy_id,
+        "open": {"name": resolution["open_strategy"]["name"],
+                 "params": dict(resolution["open_strategy"]["params"])},
+        "direction": resolution.get("direction"),
+        "capital": float(capital),
+        "fee_platform": FEE_PLATFORM,
+        "control_stops": stop_context_to_json(_stops_from_kwargs(resolution)),
+        "perps_sizing": copy.deepcopy(resolution.get("perps_sizing")),
+        "regime": {
+            "enabled": enabled,
+            "allowed_regimes": list(resolution.get("allowed_regimes") or []) if enabled else [],
+            "period": int(resolution.get("regime_period") or 14),
+            "adx_threshold": float(resolution.get("regime_adx_threshold") or 20.0),
+            "windows_spec": copy.deepcopy(resolution.get("regime_windows_spec")),
+            "gate_on_failure": resolution.get("regime_gate_on_failure") or "open",
+            "label_plan": copy.deepcopy(resolution.get("regime_label_windows")),
+        },
+        "warmup_bars": int(warmup),
+        "funding_mode": "charge",
+        "comparison_mode": resolution.get("comparison_mode"),
+        "pinned_digest": pinned_digest,
+    }
+
+
+def _write_private_json(path: str, payload: dict) -> str:
+    data = json.dumps(payload, indent=2, sort_keys=True, default=str).encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def preflight_exit_stacks(snapshot, strategy_id, resolution, incumbent, stacks, run) -> tuple:
+    from exit_policy_ab import _stops_from_kwargs
+    raw, _, _ = run.projection()
+    incumbent_stops = _stops_from_kwargs(resolution)
+    inc_ctx, inc_owner, inc_err = tx.engine_context(incumbent, incumbent_stops, resolution)
+    candidates, valid = [], []
+    global_reasons = []
+    if inc_err:
+        global_reasons.append(f"incumbent_{inc_err}")
+    validator, validator_error = run.validator()
+    if validator_error:
+        global_reasons.append(validator_error)
+    elif not global_reasons:
+        rep = tx.go_validate(validator, raw, strategy_id, run.private_dir, "incumbent")
+        if not rep["ok"]:
+            global_reasons.append(("validator_inconclusive:" if rep.get("inconclusive") else "validator_incumbent_refused:")
+                                  + snapshot.redact(rep.get("error")))
+        else:
+            mismatch = tx.go_matches_incumbent(rep["report"], incumbent)
+            if mismatch:
+                global_reasons.append(mismatch)
+    seen = {tx.stack_identity(incumbent): "baseline"}
+    for i, stack in enumerate(stacks):
+        key = f"x{i}"
+        row = {"key": key, "label": tx.stack_label(stack), "identity": tx.stack_identity(stack),
+               "spec": tx.stack_spec(stack), "source": stack["source"],
+               "ladder_factor": stack.get("ladder_factor"), "stop_factor": stack.get("stop_factor"),
+               "reasons": [], "promotion_eligible": False}
+        if row["identity"] in seen:
+            row["status"] = "incumbent_equivalent" if seen[row["identity"]] == "baseline" else "duplicate"
+            row["duplicate_of"] = seen[row["identity"]]
+            candidates.append(row)
+            continue
+        seen[row["identity"]] = key
+        reasons = list(global_reasons)
+        ctx = None
+        if not reasons:
+            ctx, owner, err = tx.engine_context(stack, incumbent_stops, resolution)
+            if err:
+                reasons.append(err)
+            elif owner != inc_owner:
+                reasons.append(f"effective_owner_changed:{inc_owner}->{owner}")
+        if not reasons:
+            err = tx.python_patch_check(raw, snapshot.path, strategy_id, stack)
+            if err:
+                reasons.append(snapshot.redact(err))
+        if not reasons:
+            rep = tx.go_validate(validator, tx.apply_patch(raw, strategy_id, stack), strategy_id,
+                                 run.private_dir, key)
+            if not rep["ok"]:
+                reasons.append(("validator_inconclusive:" if rep.get("inconclusive") else "config_rule:")
+                               + snapshot.redact(rep.get("error")))
+            else:
+                mismatch = tx.go_matches_stack(rep["report"], stack)
+                if mismatch:
+                    reasons.append(mismatch)
+        row["reasons"] = reasons
+        row["status"] = "invalid" if reasons else "valid"
+        row["promotion_eligible"] = not reasons
+        candidates.append(row)
+        if not reasons:
+            valid.append((row, stack, ctx))
+    return candidates, valid, inc_ctx, global_reasons
+
+
+def pin_exit_evidence(run, strategy_id, symbol, timeframe, datasets, args, warmup) -> tuple:
+    evidence_dir = os.path.join(run.strategy_dir(strategy_id), "evidence")
+    os.makedirs(evidence_dir, mode=0o700, exist_ok=True)
+    tfs = sorted({tf for _, tf, _, _ in datasets} | {timeframe})
+    if getattr(args, "cutoff", None):
+        cutoff = te.to_ms(args.cutoff)
+    else:
+        cutoff = te.closed_cutoff_ms(int(time.time() * 1000), tfs)
+    windows = te.resolve_windows(args.windows, M1_WINDOWS, cutoff, tfs)
+    selection_end = min(w["start_ms"] for w in windows.values())
+    targets = list(datasets)
+    own_key = dataset_key(symbol, timeframe)
+    if own_key not in [k for _, _, k, _ in targets]:
+        targets.append((symbol, timeframe, own_key, f"{symbol}:{timeframe}"))
+    pinned = {}
+    for sym, tf, key, _ in targets:
+        step = te.timeframe_ms(tf)
+        spans = [(w["start_ms"] - (warmup + 1) * step, w["end_ms"] + step) for w in windows.values()]
+        if key == own_key:
+            spans.append((te.to_ms(DEFAULT_SINCE), selection_end + step))
+        pinned[key] = te.pin_dataset(sym, tf, DEFAULT_SINCE, cutoff, evidence_dir, key,
+                                     DATA_PLATFORM, price_funding=True, funding_spans=spans)
+    manifest = {
+        "schema": te.PINNED_SCHEMA,
+        "run_id": run.run_id,
+        "strategy_id": strategy_id,
+        "cutoff": te.iso_ms(cutoff),
+        "cutoff_ms": cutoff,
+        "since": DEFAULT_SINCE,
+        "candle_source": {"kind": "proxy", "exchange": DATA_PLATFORM,
+                          "note": "the research candle cache the open stages read; pinned and hashed here"},
+        "funding_source": {"kind": "venue", "venue": "hyperliquid", "settlement": "right-closed hourly"},
+        "fee_platform": FEE_PLATFORM,
+        "warmup_bars": int(warmup),
+        "windows": windows,
+        "selection": {"end": te.iso_ms(selection_end), "end_ms": selection_end,
+                      "dataset": own_key, "half_open": True},
+        "datasets": pinned,
+    }
+    path = os.path.join(evidence_dir, "pinned.json")
+    digest = te.write_manifest(path, manifest)
+    loaded = te.load_pinned(path, digest)
+    checks = {}
+    for _, _, key, _ in datasets:
+        for wname, win in windows.items():
+            checks[f"{wname}:{key}"] = te.require_window_evidence(
+                loaded, key, win["start_ms"], win["end_ms"], warmup, priced=True)
+    return loaded, path, digest, evidence_dir, checks
+
+
+def run_exit_stage1(pinned, resolution, stacks, contexts, symbol, timeframe, registry, args, eff):
+    from funding_fetcher import continuous_history_start
+    ds = te.dataset(pinned, dataset_key(symbol, timeframe))
+    candles = te.load_candles(ds)
+    end_ms = int(pinned["selection"]["end_ms"])
+    ts = (candles.index.as_unit("ns").asi8 // 1_000_000)
+    df = candles[ts < end_ms]
+    if len(df) < MIN_STAGE1_BARS:
+        raise ValueError(f"stage-1 selection slice before {pinned['selection']['end']} has only "
+                         f"{len(df)} bars (need >= {MIN_STAGE1_BARS})")
+    ev_t, _ = te.load_events(ds)
+    start = continuous_history_start(df, ev_t, absent_hours=tuple(ds.get("venue_absent_hours") or ()))
+    trimmed = None
+    if start is not None and start != df.index[0]:
+        df = df[df.index >= start]
+        trimmed = str(start)
+    if len(df) < MIN_STAGE1_BARS:
+        raise ValueError(f"stage-1 continuous funding history leaves only {len(df)} bars before "
+                         f"{pinned['selection']['end']} (need >= {MIN_STAGE1_BARS}); the kept start is {trimmed}.")
+    df, info = te.attach_pinned_funding(df, ds, df.index, "charge")
+    if not info["complete"]:
+        raise ValueError("stage-1 pinned funding is incomplete over the selection slice")
+    enabled = bool(resolution.get("regime_enabled"))
+    plan = resolution.get("regime_label_windows") if enabled else None
+    if plan:
+        from regime_label_columns import attach_regime_label_columns
+        df, _ = attach_regime_label_columns(df, plan)
+    summary = walk_forward_optimize(
+        df, resolution["open_strategy"]["name"], {p: [v] for p, v in eff.items()},
+        n_splits=args.splits, initial_capital=args.capital,
+        symbol=symbol, timeframe=timeframe, registry=registry, platform=FEE_PLATFORM,
+        verbose=args.verbose, regime_enabled=enabled,
+        regime_period=int(resolution.get("regime_period") or 14),
+        regime_adx_threshold=float(resolution.get("regime_adx_threshold") or 20.0),
+        allowed_regimes=(resolution.get("allowed_regimes") if enabled else None),
+        regime_windows_spec=resolution.get("regime_windows_spec"),
+        regime_gate_on_failure=resolution.get("regime_gate_on_failure") or "open",
+        regime_label_plan=plan,
+        close_stack_grid=[tx.engine_stack(s) for s in stacks],
+        stack_contexts=contexts, flat_start=True,
+        terminal_funding_accrual=info["terminal_accrual"],
+        optimize_metric=args.optimize_metric, direction=resolution.get("direction"),
+        comparison_mode=resolution.get("comparison_mode"),
+    )
+    meta = {"n_bars": int(len(df)), "trimmed_start": trimmed, "first": str(df.index[0]),
+            "last": str(df.index[-1]), "selection_end": pinned["selection"]["end"],
+            "funding_settled_through": info["settled_through"],
+            "close_validation": summary.get("close_validation")}
+    if summary.get("error"):
+        return {"error": summary["error"], **meta}
+    winners = []
+    for w in summary.get("window_results") or []:
+        idx = w.get("best_close_stack_index")
+        if isinstance(idx, int) and idx not in winners:
+            winners.append(idx)
+    return {"winners": winners, "n_folds": int(summary.get("n_valid_folds") or 0), **meta}
+
+
+def tune_exit(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
+              file_entry, out_dir, resolution, result, run) -> dict:
+    result["schema"] = {"dimension": "exit", "issue": EXIT_ISSUE}
+    missing = [w for w in te.PROTOCOL_WINDOWS if w not in (args.windows or [])]
+    if missing:
+        result["status"] = "override_error"
+        result["error"] = f"exit evidence needs the {list(te.PROTOCOL_WINDOWS)} windows (missing {missing})"
+        return result
+    ref = (resolution.get("close_strategies") or [None])[0]
+    try:
+        incumbent_close = tx.materialize_close(ref)
+    except ValueError as exc:
+        result["status"] = "unsupported"
+        result["reason"] = f"unsupported_exit_family:{ref.get('name')}"
+        result["error"] = str(exc)
+        return result
+    key, value = tx.incumbent_owner(resolution)
+    incumbent = tx.make_stack(incumbent_close, key, value, source="incumbent",
+                              ladder_factor=1.0, stop_factor=1.0)
+    provenance = {"ladder": tx.ladder_provenance(snapshot.raw, strategy_id, snapshot.path),
+                  "stop": tx.stop_provenance(snapshot.raw, strategy_id, key)}
+    result["evidence_baseline"] = tx.capture_evidence_baseline(snapshot.raw, strategy_id, args.capital)
+    result["incumbent"] = {"label": tx.stack_label(incumbent), "identity": tx.stack_identity(incumbent),
+                           "spec": tx.stack_spec(incumbent), "provenance": provenance}
+    try:
+        datasets = _parse_dataset_keys(getattr(args, "datasets", None) or [f"{symbol}:{timeframe}"])
+        if "exit_grid" in file_entry:
+            items = tx.parse_exit_grid(file_entry["exit_grid"], incumbent)
+            stacks, invalid_items = [], []
+            for item in items:
+                try:
+                    stacks.append(tx.normalize_grid_entry(item, incumbent))
+                except ValueError as exc:
+                    invalid_items.append({"source": item["source"], "status": "invalid", "reasons": [str(exc)]})
+            result["grid"] = "exit_grid"
+        else:
+            stacks, invalid_items = tx.default_grid(incumbent), []
+            result["grid"] = "default"
+        fingerprint = _resolution_fingerprint(resolution)
+        raw, _, projection_digest = run.projection()
+        if _resolution_fingerprint(resolve_strategy(snapshot, strategy_id, raw)) != fingerprint:
+            raise ValueError("the credential-free worker projection changes this strategy's resolution")
+    except (ValueError, CloseCapabilityError) as exc:
+        result["status"] = "override_error"
+        result["error"] = snapshot.redact(exc)
+        return result
+
+    candidates, valid, inc_ctx, global_reasons = preflight_exit_stacks(
+        snapshot, strategy_id, resolution, incumbent, stacks, run)
+    result["candidates"] = candidates + invalid_items
+    result["rejections"] = [c for c in result["candidates"] if c["status"] != "valid"]
+    if global_reasons:
+        result["notes"].append("every alternative failed preflight: " + "; ".join(global_reasons))
+    n_valid = len(valid)
+    family = {"distinct_valid_alternatives": n_valid, "windows": len(args.windows),
+              "datasets": len(datasets), "size": n_valid * len(args.windows) * len(datasets)}
+    result["family"] = family
+    result["searched_family_size"] = family["size"]
+    result["n_alternatives"] = n_valid
+    result["limitations"] = ["venue_lot_rounding_not_modeled"]
+    if n_valid == 0:
+        result["status"] = "no_viable_alternatives"
+        return result
+
+    default_params = dict(reg_mod.STRATEGY_REGISTRY[resolution["open_strategy"]["name"]]["default_params"])
+    eff = effective_params(dict(resolution["open_strategy"]["params"]), default_params)
+    warmup = te.warmup_bars_for(_exit_lookback(resolution, eff))
+    skip = "dry_run" if args.dry_run else stage1_skip_reason(resolution)
+    if skip is not None and n_valid > args.max_candidates:
+        result["status"] = "too_many_candidates"
+        result["error"] = (f"{n_valid} exit alternatives exceeds --max-candidates={args.max_candidates}; "
+                           f"narrow the exit_grid or raise the cap")
+        return result
+
+    spec_path = os.path.join(out_dir, f"suggest.{strategy_id}.json")
+    if args.dry_run:
+        _write_exit_spec(spec_path, strategy_id, registry, args, datasets, family["size"],
+                         [(row, stack) for row, stack, _ in valid], resolution, run,
+                         baseline=snapshot.path, pinned=None)
+        result["stage1"] = {"ran": False, "skipped_reason": "dry_run"}
+        result["stage2_spec"] = os.path.relpath(spec_path, _REPO)
+        result["n_candidates"] = n_valid
+        result["status"] = "dry_run"
+        return result
+
+    try:
+        pinned, pinned_path, pinned_digest, evidence_dir, checks = pin_exit_evidence(
+            run, strategy_id, symbol, timeframe, datasets, args, warmup)
+    except (te.EvidenceError, ValueError, OSError) as exc:
+        result["status"] = "evidence_incomplete"
+        result["error"] = snapshot.redact(exc)
+        return result
+    result["evidence"] = {"pinned_digest": pinned_digest, "cutoff": pinned["cutoff"],
+                          "windows": {w: {k: v for k, v in b.items() if k in ("start", "end", "open_ended")}
+                                      for w, b in pinned["windows"].items()},
+                          "selection": pinned["selection"], "warmup_bars": warmup, "checks": checks,
+                          "candle_source": pinned["candle_source"], "funding_source": pinned["funding_source"]}
+
+    if skip is None:
+        try:
+            s1 = run_exit_stage1(pinned, resolution, [incumbent] + [s for _, s, _ in valid],
+                                 [inc_ctx] + [c for _, _, c in valid], symbol, timeframe, registry, args, eff)
+        except (ValueError, te.EvidenceError) as exc:
+            result["status"] = "stage1_error"
+            result["error"] = snapshot.redact(exc)
+            return result
+        if s1.get("error"):
+            result["status"] = "stage1_failed"
+            result["error"] = s1["error"]
+            result["stage1"] = {"ran": True, **{k: v for k, v in s1.items() if k != "error"}}
+            return result
+        chosen = [valid[i - 1] for i in s1["winners"] if i > 0]
+        result["stage1"] = {"ran": True, "n_folds": s1["n_folds"], "n_bars": s1["n_bars"],
+                            "trimmed_start": s1["trimmed_start"], "first": s1["first"], "last": s1["last"],
+                            "selection_end": s1["selection_end"],
+                            "funding_settled_through": s1["funding_settled_through"],
+                            "selected": [row["key"] for row, _, _ in chosen],
+                            "incumbent_won_folds": 0 in s1["winners"],
+                            "close_validation": s1.get("close_validation")}
+    else:
+        result["stage1"] = {"ran": False, "skipped_reason": skip}
+        result["notes"].append(f"stage-1 skipped ({skip}); every valid alternative sent to stage 2")
+        chosen = list(valid)
+    if len(chosen) > args.max_candidates:
+        result["status"] = "too_many_candidates"
+        result["error"] = f"{len(chosen)} stage-2 exit variants exceeds --max-candidates={args.max_candidates}"
+        return result
+    result["n_candidates"] = len(chosen)
+    if not chosen:
+        result["status"] = "ranked"
+        result["ranked"] = [_exit_baseline_row(incumbent)]
+        result["survivors"] = []
+        result["notes"].append("stage 1 selected no alternative over the incumbent; no M6 evidence ran")
+        result["evidence_dir"] = os.path.relpath(run.publish_evidence(strategy_id, evidence_dir), _REPO)
+        return result
+
+    _, projection_path, projection_digest = run.projection()
+    context = _execution_context(strategy_id, resolution, args.capital, warmup, pinned_digest, run.run_id)
+    context_path = os.path.join(run.strategy_dir(strategy_id), "execution_context.json")
+    context_digest = _write_private_json(context_path, context)
+    m6_extra = {"baseline_digest": projection_digest, "pinned_inputs": pinned_path,
+                "pinned_digest": pinned_digest, "execution_context": context_path,
+                "execution_context_digest": context_digest}
+    _write_exit_spec(spec_path, strategy_id, registry, args, datasets, family["size"],
+                     [(row, stack) for row, stack, _ in chosen], resolution, run,
+                     baseline=projection_path, pinned=m6_extra)
+    result["stage2_spec"] = os.path.relpath(spec_path, _REPO)
+    private_json = os.path.join(run.strategy_dir(strategy_id), "stage2.json")
+    try:
+        report = run_exit_stage2(spec_path, private_json, run.strategy_dir(strategy_id), args.jobs)
+    except Exception as exc:
+        result["status"] = "stage2_failed"
+        result["error"] = snapshot.redact(f"{type(exc).__name__}: {exc}")
+        return result
+    stage2_json = os.path.join(out_dir, f"stage2.{strategy_id}.json")
+    write_json_atomic(stage2_json, report)
+    result["evidence_dir"] = os.path.relpath(run.publish_evidence(strategy_id, evidence_dir), _REPO)
+    result["status"] = "ranked"
+    result["correction"] = report.get("correction")
+    result["stage2_exit_code"] = report.get("_exit_code")
+    window_keys = list(args.windows)
+    dataset_keys = [k for _, _, k, _ in datasets]
+    by_key = {f"m6.{row['key']}": (row, stack) for row, stack, _ in chosen}
+    ranked = [_exit_baseline_row(incumbent)]
+    seen = set()
+    for entry in report.get("ranked") or []:
+        hit = by_key.get(entry.get("key"))
+        if hit is None:
+            continue
+        row, stack = hit
+        seen.add(entry["key"])
+        identity = {
+            "run_id": run.run_id, "baseline_digest": projection_digest, "baseline_defaults": "user",
+            "pinned_digest": pinned_digest, "execution_context_digest": context_digest,
+            "capital": float(args.capital), "regime_enabled": bool(resolution.get("regime_enabled")),
+            "windows": {w: [pinned["windows"][w]["start"], pinned["windows"][w]["end"]] for w in window_keys},
+            "datasets": dataset_keys, "funding_mode": "charge",
+            "candidate_close": [stack["close_strategy"]],
+            "candidate_stops_selection": {stack["stop_key"]: stack["stop_value"]},
+        }
+        reasons = tx.completeness(entry, window_keys, dataset_keys, identity)
+        out = {"key": row["key"], "verdict": entry.get("verdict"), "label": row["label"],
+               "identity": row["identity"], "spec": row["spec"], "evidence": entry.get("evidence"),
+               "limitations": list(entry.get("limitations") or []) + result["limitations"],
+               "completeness": {"complete": not reasons, "reasons": reasons}}
+        if reasons:
+            out["stage2_verdict"] = out["verdict"]
+            out["verdict"] = "incomplete_evidence"
+        elif out["verdict"] == "survivor" and row["promotion_eligible"]:
+            out["patch"] = tx.build_exit_patch(strategy_id, snapshot.raw, incumbent, stack, provenance)
+        ranked.append(out)
+    for key_, (row, _) in by_key.items():
+        if key_ not in seen:
+            ranked.append({"key": row["key"], "verdict": "incomplete_evidence", "label": row["label"],
+                           "identity": row["identity"], "spec": row["spec"], "evidence": None,
+                           "limitations": list(result["limitations"]),
+                           "completeness": {"complete": False, "reasons": ["missing_stage2_entry"]}})
+    result["ranked"] = ranked
+    result["survivors"] = [r for r in ranked if r.get("verdict") == "survivor" and r.get("patch")]
+    return result
+
+
+def _exit_baseline_row(incumbent: dict) -> dict:
+    return {"key": "baseline", "verdict": "incumbent", "label": tx.stack_label(incumbent),
+            "identity": tx.stack_identity(incumbent), "spec": tx.stack_spec(incumbent)}
+
+
+def _write_exit_spec(spec_path, strategy_id, registry, args, datasets, family_size, chosen,
+                     resolution, run, *, baseline, pinned) -> None:
+    m6 = {"baseline_config": baseline, "strategy_id": strategy_id, "baseline_defaults": "user",
+          "run_id": run.run_id, "capital": float(args.capital),
+          "candidate_close_variants": [
+              {"key": row["key"], "candidate_close": [stack["close_strategy"]],
+               "candidate_stops": {stack["stop_key"]: stack["stop_value"]},
+               "hypothesis": row["label"]}
+              for row, stack in chosen]}
+    if resolution.get("comparison_mode") is not None:
+        m6["comparison_mode"] = resolution["comparison_mode"]
+    if pinned:
+        m6.update(pinned)
+    else:
+        m6["dry_run"] = True
+    spec = {
+        "study": f"tune_live_{strategy_id}_exit",
+        "registry": registry,
+        "harnesses": ["m6"],
+        "windows": list(args.windows),
+        "datasets": [cli for _, _, _, cli in datasets],
+        "correction": {"method": "benjamini_hochberg", "alpha": args.alpha,
+                       "family_size": int(family_size)},
+        "candidates": [],
+        "m6": m6,
+    }
+    write_json_atomic(spec_path, spec)
+
+
+def run_exit_stage2(spec_path: str, out_json: str, private_dir: str, jobs: int) -> dict:
+    previous = auto_suggest.HARNESS_ENV
+    auto_suggest.HARNESS_ENV = tx.worker_env()
+    try:
+        rc = auto_suggest.main([
+            "--spec", spec_path, "--json", out_json,
+            "--out-dir", os.path.join(private_dir, "harness_runs"),
+            "--jobs", str(jobs), "--funding", "charge",
+        ])
+    finally:
+        auto_suggest.HARNESS_ENV = previous
+    with open(out_json) as fh:
+        report = json.load(fh)
+    report["_exit_code"] = int(rc)
+    return report
+
+
+def check_destinations(snapshot: ConfigSnapshot, out_dir: str, json_out: Optional[str],
+                       strategy_ids: list) -> list:
+    errors = []
+    out_real = os.path.realpath(out_dir)
+    cfg_real = snapshot.realpath
+
+    def aliases_config(path: str) -> bool:
+        if os.path.realpath(path) == cfg_real:
+            return True
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return False
+        return (st.st_dev, st.st_ino) == snapshot.identity
+
+    if out_real == cfg_real or aliases_config(out_dir):
+        errors.append(f"--out-dir {out_dir} is the input config")
+    lowered = {}
+    for sid in strategy_ids:
+        if not SAFE_ARTIFACT_NAME.fullmatch(sid) or ".." in sid:
+            errors.append(f"strategy id {sid!r} is not a safe artifact file name")
+            continue
+        prev = lowered.setdefault(sid.lower(), sid)
+        if prev != sid:
+            errors.append(f"strategy ids {prev!r} and {sid!r} map to the same artifact file names")
+    managed = [os.path.join(out_dir, "tune_live.progress.json"), os.path.join(out_dir, "harness_runs")]
+    if json_out is None:
+        managed.append(os.path.join(out_dir, "tune_live.artifact.json"))
+    for sid in strategy_ids:
+        if SAFE_ARTIFACT_NAME.fullmatch(sid) and ".." not in sid:
+            managed += [os.path.join(out_dir, f"suggest.{sid}.json"),
+                        os.path.join(out_dir, f"stage2.{sid}.json")]
+    for path in managed:
+        real = os.path.realpath(path)
+        if not real.startswith(out_real + os.sep):
+            errors.append(f"managed artifact {path} resolves outside the run directory")
+        if os.path.islink(path):
+            errors.append(f"managed artifact {path} is a symlink")
+        if aliases_config(path):
+            errors.append(f"managed artifact {path} aliases the input config")
+    if json_out is not None:
+        if aliases_config(json_out):
+            errors.append(f"--json {json_out} aliases the input config")
+        if os.path.realpath(json_out) in {os.path.realpath(p) for p in managed}:
+            errors.append(f"--json {json_out} collides with a managed artifact")
+        if os.path.isdir(json_out):
+            errors.append(f"--json {json_out} is a directory")
+    return errors
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True, help="Path to a live go-trader config.json")
@@ -770,6 +1576,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", dest="dry_run",
                    help="Resolve baselines + emit specs, run no harnesses")
     p.add_argument("--verbose", action="store_true", help="Verbose walk-forward output")
+    p.add_argument("--dimension", choices=list(DIMENSIONS) + list(RESERVED_DIMENSIONS), default=None,
+                   help="Single-strategy research dimension: open (entry params, the default) or "
+                        "exit (close ladder and scalar ATR stop). gate is reserved.")
+    p.add_argument("--scheduler-bin", default=None, dest="scheduler_bin",
+                   help=f"go-trader binary whose tuning-validate command checks exit patches "
+                        f"(default: ${tx.VALIDATOR_ENV}, else <repo>/go-trader)")
+    p.add_argument("--cutoff", default=None,
+                   help="Closed-candle cutoff (ISO UTC) that bounds open-ended exit evidence "
+                        "windows (default: the last closed grid boundary at least one hour old)")
     return p
 
 
@@ -781,11 +1596,23 @@ def main(argv=None) -> int:
                      if args.datasets else None)
 
     config_path = os.path.abspath(args.config)
-    entries = config_strategy_entries(config_path, args.strategy)
+    try:
+        snapshot = read_config_snapshot(config_path)
+        entries = config_strategy_entries(snapshot, args.strategy)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc))
     if args.param and len(entries) > 1:
         raise SystemExit("--param applies to a single strategy; use --strategy "
                          "<id>, or --overrides <file> for a fleet run")
+    if args.dimension is not None and len(entries) > 1:
+        raise SystemExit("--dimension applies to a single strategy; use --strategy <id>, or "
+                         "the overrides file's per-strategy dimension for a fleet run")
     earliest_stage2_start(args.windows, M1_WINDOWS)
+    if args.datasets:
+        try:
+            _parse_dataset_keys(args.datasets)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
 
     overrides_map = {}
     if args.overrides:
@@ -794,17 +1621,32 @@ def main(argv=None) -> int:
         if not isinstance(overrides_map, dict):
             raise SystemExit("--overrides file must be a JSON object "
                              "{strategy_id: {...}}")
-        all_ids = {sid for sid, _, _, _ in config_strategy_entries(config_path, None)}
+        all_ids = {sid for sid, _, _, _ in config_strategy_entries(snapshot, None)}
         unknown_ids = set(overrides_map) - all_ids
         if unknown_ids:
             raise SystemExit(
                 f"--overrides references unknown strategy ids "
                 f"{sorted(unknown_ids)}; the config defines {sorted(all_ids)}")
 
-    out_dir = args.out_dir or os.path.join(os.path.dirname(config_path),
-                                           "tune_live_runs")
+    out_dir = os.path.abspath(args.out_dir or os.path.join(os.path.dirname(config_path),
+                                                           "tune_live_runs"))
+    problems = check_destinations(snapshot, out_dir, args.json_out,
+                                  [sid for sid, _, _, _ in entries])
+    if problems:
+        raise SystemExit("refusing to write: " + "; ".join(problems))
     os.makedirs(out_dir, exist_ok=True)
     registry_modules = {}
+    run = RunContext(snapshot, out_dir, args)
+    args.run_context = run
+    try:
+        return _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
+                         registry_modules, run)
+    finally:
+        run.close()
+
+
+def _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
+              registry_modules, run) -> int:
 
     n = len(entries)
     write_progress(out_dir, {"phase": "start", "n_strategies": n,
@@ -818,7 +1660,7 @@ def main(argv=None) -> int:
         if registry not in registry_modules:
             registry_modules[registry] = load_registry(registry)
         reg_mod = registry_modules[registry]
-        res = tune_strategy(config_path, sid, symbol, timeframe, registry,
+        res = tune_strategy(snapshot, sid, symbol, timeframe, registry,
                             reg_mod, args, overrides_map, out_dir)
         results.append(res)
         write_progress(out_dir, {
@@ -832,6 +1674,10 @@ def main(argv=None) -> int:
         "tool": "tune_live",
         "issue": ISSUE,
         "config": config_path,
+        "exit_issue": EXIT_ISSUE,
+        "config_digest": snapshot.digest,
+        "run_id": run.run_id,
+        "dimensions": sorted({r.get("dimension") or "open" for r in results}),
         "registry": args.registry,
         "stage2_windows": args.windows,
         "correction_alpha": args.alpha,
@@ -860,7 +1706,7 @@ def format_summary(artifact: dict) -> str:
     lines = [f"== tune_live: {os.path.basename(artifact['config'])} "
              f"(schema v{artifact['schema_version']}) =="]
     for r in artifact["strategies"]:
-        head = f"  {r['strategy_id']:<28} {r.get('status', '?'):<20}"
+        head = f"  {r['strategy_id']:<28} {r.get('dimension') or 'open':<5} {r.get('status', '?'):<20}"
         if r.get("status") == "ranked":
             nsurv = len(r.get("survivors") or [])
             head += (f" N={r.get('searched_family_size')} "
@@ -874,8 +1720,9 @@ def format_summary(artifact: dict) -> str:
             head += f" {r['reason']}"
         lines.append(head)
         for s in r.get("survivors") or []:
+            patch = s.get("patch") or {}
             lines.append(f"      SURVIVOR {s['key']}: "
-                         f"{(s.get('patch') or {}).get('param_changes')}")
+                         f"{patch.get('param_changes') if 'open_strategy' in patch else patch.get('field_changes')}")
     if artifact.get("close_capability_refusals"):
         lines.append("")
         lines.append("*** INCOMPLETE — close capability refused: "

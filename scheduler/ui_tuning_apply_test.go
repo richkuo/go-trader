@@ -982,3 +982,150 @@ func TestTuningEligibilityOverlay(t *testing.T) {
 		}
 	})
 }
+
+func sampleV4Results(strategyA, strategyB map[string]any) map[string]any {
+	return map[string]any{
+		"schema_version": 4,
+		"tool":           "tune_live",
+		"dimensions":     []any{"exit", "open"},
+		"strategies":     []any{strategyA, strategyB},
+	}
+}
+
+func v4OpenApplyArtifacts() map[string]any {
+	v2 := defaultApplyArtifacts(nil)
+	strategies := v2["strategies"].([]any)
+	stratA := strategies[0].(map[string]any)
+	stratB := strategies[1].(map[string]any)
+	stratA["dimension"] = "open"
+	stratB["dimension"] = "open"
+	return sampleV4Results(stratA, stratB)
+}
+
+func v4ExitApplyArtifacts() map[string]any {
+	baselineOpen := map[string]any{
+		"name":   "sma_crossover",
+		"params": map[string]any{"fast": 10.0, "slow": 50.0},
+	}
+	exitPatch := map[string]any{
+		"strategy_id": "spot-a",
+		"exit": map[string]any{
+			"close_strategy": map[string]any{
+				"name": "tiered_tp_atr",
+				"params": map[string]any{"tp_tiers": []any{
+					map[string]any{"atr_multiple": 1.875, "close_fraction": 0.4},
+					map[string]any{"atr_multiple": 3.75, "close_fraction": 0.8},
+					map[string]any{"atr_multiple": 6.25, "close_fraction": 1.0},
+				}},
+			},
+			"stop_loss_atr_mult": 2.5,
+		},
+		"field_changes": map[string]any{"stop_loss_atr_mult": map[string]any{"from": 2.0, "to": 2.5}},
+	}
+	stratA := map[string]any{
+		"strategy_id":        "spot-a",
+		"dimension":          "exit",
+		"status":             "ranked",
+		"open_strategy":      "sma_crossover",
+		"baseline_params":    baselineOpen["params"],
+		"promotion_baseline": samplePromotionBaseline(baselineOpen, nil, false, nil, false),
+		"evidence_baseline":  map[string]any{"schema": "tune_live_exit_baseline/v1"},
+		"ranked": []any{
+			map[string]any{"key": "baseline", "verdict": "incumbent"},
+			map[string]any{
+				"key":          "x9",
+				"verdict":      "survivor",
+				"spec":         exitPatch["exit"],
+				"patch":        exitPatch,
+				"evidence":     map[string]any{},
+				"limitations":  []any{},
+				"completeness": map[string]any{"complete": true, "reasons": []any{}},
+			},
+		},
+	}
+	stratB := map[string]any{
+		"strategy_id":     "spot-b",
+		"dimension":       "open",
+		"status":          "ok",
+		"open_strategy":   "sma_crossover",
+		"baseline_params": map[string]any{"fast": 12.0, "slow": 40.0},
+		"promotion_baseline": samplePromotionBaseline(map[string]any{
+			"name": "sma_crossover", "params": map[string]any{"fast": 12.0, "slow": 40.0},
+		}, nil, false, nil, false),
+		"ranked": []any{},
+	}
+	return sampleV4Results(stratA, stratB)
+}
+
+func TestTuningApplySchemaV4Rows(t *testing.T) {
+	t.Run("TuningApplyAppliesOpenV4Survivor", func(t *testing.T) {
+		configPath := writeTuningApplyTestConfig(t, t.TempDir(), nil)
+		ss, mgr := newTuningApplyServer(t, configPath)
+		runID := "20260720T120000000000000Z-appyv4open"
+		seedCompletedTuningRun(t, mgr, runID, v4OpenApplyArtifacts())
+
+		rr := postTuningApply(ss, `{"run_id":"`+runID+`","strategy_id":"spot-a","suggestion_key":"cand_1"}`, "", "", "localhost")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("v4 open apply status = %d body=%s", rr.Code, rr.Body.String())
+		}
+		root, err := readConfigRootMap(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, err := extractLivePromotionBaseline(root, "spot-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := json.RawMessage(`{"name":"sma_crossover","params":{"fast":20,"slow":50}}`)
+		if !canonicalJSONEqual(live.OpenStrategy, want) {
+			t.Fatalf("spot-a open_strategy = %s", live.OpenStrategy)
+		}
+	})
+	t.Run("TuningApplyRefusesExitOnlyV4Survivor", func(t *testing.T) {
+		configPath := writeTuningApplyTestConfig(t, t.TempDir(), nil)
+		ss, mgr := newTuningApplyServer(t, configPath)
+		before, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID := "20260720T120000000000000Z-appyv4exit"
+		seedCompletedTuningRun(t, mgr, runID, v4ExitApplyArtifacts())
+
+		rr := postTuningApply(ss, `{"run_id":"`+runID+`","strategy_id":"spot-a","suggestion_key":"x9"}`, "", "", "localhost")
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), tuningReasonNotSurvivor) {
+			t.Fatalf("exit-only v4 apply = %d %s, want %d %s", rr.Code, rr.Body.String(), http.StatusConflict, tuningReasonNotSurvivor)
+		}
+		after, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(before) != string(after) {
+			t.Fatal("a refused exit-only apply must leave the config byte-identical")
+		}
+	})
+	t.Run("TuningEligibilityOverlayMarksExitOnlyV4RowNotEligible", func(t *testing.T) {
+		configPath := writeTuningApplyTestConfig(t, t.TempDir(), nil)
+		ss, mgr := newTuningApplyServer(t, configPath)
+		ss.statusToken = "secret"
+		runID := "20260720T120000000000000Z-appyv4elig"
+		seedCompletedTuningRun(t, mgr, runID, v4ExitApplyArtifacts())
+
+		r := httptest.NewRequest(http.MethodGet, "/api/tuning/runs/"+runID, nil)
+		r.Header.Set("Authorization", "Bearer secret")
+		w := httptest.NewRecorder()
+		ss.handleAPITuningRun(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("detail status=%d body=%s", w.Code, w.Body.String())
+		}
+		var detail tuningRunDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		strategies := detail.Results["strategies"].([]any)
+		ranked := strategies[0].(map[string]any)["ranked"].([]any)
+		exitRow := ranked[1].(map[string]any)
+		if exitRow["apply_eligibility"] != tuningEligNotSurvivor {
+			t.Fatalf("exit-only survivor eligibility = %#v, want %s", exitRow["apply_eligibility"], tuningEligNotSurvivor)
+		}
+	})
+}

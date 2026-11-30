@@ -45,6 +45,7 @@ var knownSubcommands = []string{
 	"egress-anchor",
 	"cpu-class",
 	"feed-weight-release",
+	"tuning-validate",
 }
 
 func validateDaemonInvocation(extra []string) error {
@@ -128,6 +129,8 @@ func main() {
 			os.Exit(runCPUClass(os.Args[2:]))
 		case "feed-weight-release":
 			os.Exit(runFeedWeightRelease(os.Args[2:]))
+		case "tuning-validate":
+			os.Exit(runTuningValidate(os.Args[2:]))
 		case "candle-archive":
 			os.Exit(runCandleArchiveCommand(os.Args[2:], os.Stdout, os.Stderr))
 		}

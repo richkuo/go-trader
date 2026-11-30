@@ -3363,8 +3363,16 @@ class Backtester:
             indicator_frame: Optional[pd.DataFrame] = None,
             record_events: bool = False,
             stop_observer: Optional[Callable[[dict], None]] = None,
-            warmup_prefix: Optional[pd.DataFrame] = None) -> dict:
+            warmup_prefix: Optional[pd.DataFrame] = None,
+            terminal_funding_accrual: Optional[float] = None) -> dict:
         self._stop_observer = stop_observer
+        if terminal_funding_accrual is not None:
+            terminal_funding_accrual = float(terminal_funding_accrual)
+            if not math.isfinite(terminal_funding_accrual):
+                raise ValueError("terminal_funding_accrual must be a finite rate sum")
+            if record_events:
+                raise ValueError("terminal_funding_accrual is a pinned-window research input; "
+                                 "the ledger event export does not take it")
         handoff_at = 0
         if warmup_prefix is not None:
             df = self._join_warmup_prefix(warmup_prefix, df, starting_long, record_events)
@@ -5468,6 +5476,15 @@ class Backtester:
             if position != 0:
                 sl_pierce_armed = True
 
+        if (terminal_funding_accrual is not None and book_funding and position != 0
+                and len(df) and terminal_funding_accrual != 0.0):
+            terminal_mark = float(df["close"].iloc[-1])
+            funding_cash = -position * terminal_mark * terminal_funding_accrual
+            cash += funding_cash
+            total_funding_pnl += funding_cash
+            if current_trade is not None and attribute_trade_funding:
+                current_trade.funding_pnl += funding_cash
+            self._note_funding(funding_cash)
         if rec is not None:
             rec.mark_interval_end(bar=df.index[-1], cash=cash, position=position,
                                   avg_cost=avg_cost, hold=hold)

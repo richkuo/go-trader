@@ -191,6 +191,10 @@ def load_spec(raw: dict, spec_dir: str) -> dict:
         if bc and isinstance(bc, str):
             m6["baseline_config"] = (bc if os.path.isabs(bc)
                                      else os.path.join(spec_dir, bc))
+        for key in M6_PATH_KEYS:
+            value = m6.get(key)
+            if value and isinstance(value, str) and not os.path.isabs(value):
+                m6[key] = os.path.join(spec_dir, value)
         if bool(m6.get("baseline_config")) == bool(m6.get("incumbent_close")):
             raise ValueError(
                 "m6 block needs EXACTLY one of 'baseline_config' (resolve the "
@@ -257,7 +261,9 @@ def _incumbent_stop_inputs(m6: dict, strategy_id, comparison_mode) -> tuple:
         return {}, None
     try:
         resolved = resolve_from_baseline(m6["baseline_config"], strategy_id,
-                                         comparison_mode)
+                                         comparison_mode,
+                                         inject_user_defaults=m6.get("baseline_defaults") == "user",
+                                         expected_digest=m6.get("baseline_digest"))
     except (ValueError, SystemExit) as exc:
         raise ValueError(
             f"m6 candidate_stops replacement needs the incumbent stops from "
@@ -305,6 +311,9 @@ def _exit_ab_entry(key: str, variant: dict, m6: dict) -> dict:
         "candidate_stop_only": is_stop_only_candidate(close_refs, selection),
         "allowed_regimes": list(variant.get("allowed_regimes") or []),
     }
+    for pinned_key in M6_PINNED_KEYS:
+        if m6.get(pinned_key) is not None:
+            candidate[pinned_key] = m6[pinned_key]
     if comparison_mode is not None:
         candidate["comparison_mode"] = comparison_mode
     entry = {
@@ -319,6 +328,11 @@ def _exit_ab_entry(key: str, variant: dict, m6: dict) -> dict:
     if refusal is not None:
         entry["close_capability_refusal"] = refusal
     return entry
+
+
+M6_PINNED_KEYS = ("baseline_defaults", "baseline_digest", "pinned_inputs", "pinned_digest",
+                  "execution_context", "execution_context_digest", "run_id", "capital")
+M6_PATH_KEYS = ("pinned_inputs", "execution_context")
 
 
 def _stack_stop_selection(stack: dict):
@@ -497,6 +511,18 @@ def m6_argv_tail(m6_candidate, registry, windows, datasets, resamples, seed, out
         tail += ["--allowed-regimes", label]
     if m6_candidate.get("comparison_mode") is not None:
         tail += ["--comparison-mode", m6_candidate["comparison_mode"]]
+    if m6_candidate.get("baseline_defaults"):
+        tail += ["--baseline-defaults", m6_candidate["baseline_defaults"]]
+    for key, flag in (("baseline_digest", "--baseline-digest"),
+                      ("pinned_inputs", "--pinned-inputs"),
+                      ("pinned_digest", "--pinned-digest"),
+                      ("execution_context", "--execution-context"),
+                      ("execution_context_digest", "--execution-context-digest"),
+                      ("run_id", "--run-id")):
+        if m6_candidate.get(key):
+            tail += [flag, str(m6_candidate[key])]
+    if m6_candidate.get("capital") is not None:
+        tail += ["--capital", repr(float(m6_candidate["capital"]))]
     if datasets:
         tail += ["--datasets", _csv(datasets)]
     return tail
@@ -555,7 +581,20 @@ def m6_window_rollup(payload: dict) -> dict:
                 votes_neg += 1
         total_n = sum(n for _, n in deltas)
         pooled = round(sum(m * n for m, n in deltas) / total_n, 4) if total_n else None
+        cells = []
+        for d in results or []:
+            t = d.get("per_regime") or {}
+            delta = (t.get("all") or {}).get("paired_delta") or {}
+            cells.append({
+                "dataset": d.get("dataset"),
+                "n": (t.get("all") or {}).get("n"),
+                "mean": delta.get("mean"),
+                "p": (delta.get("signed_rank") or {}).get("p_value"),
+                "funding_incomplete": bool(d.get("funding_incomplete")),
+                "evidence": d.get("evidence"),
+            })
         out[wname] = {
+            "cells": cells,
             "paired_n": n_paired,
             "pooled_delta_net_pct_per_entry": pooled,
             "datasets_delta_pos": votes_pos,
@@ -576,6 +615,16 @@ M6_STOP_POLICY_KEYS = (
 
 def m6_stop_policy(payload: dict) -> dict:
     return {k: payload.get(k) for k in M6_STOP_POLICY_KEYS}
+
+
+M6_IDENTITY_KEYS = ("run_id", "baseline_digest", "baseline_defaults", "pinned_digest",
+                    "execution_context_digest", "capital", "regime_enabled", "windows",
+                    "datasets", "funding_mode", "candidate_close", "candidate_stops_selection",
+                    "control_stop_owner", "candidate_stop_owner")
+
+
+def m6_identity(payload: dict) -> dict:
+    return {k: payload.get(k) for k in M6_IDENTITY_KEYS}
 
 
 def describe_candidate_stops(candidate: dict) -> str:
@@ -998,9 +1047,12 @@ def _m5_family_key(candidate: dict) -> str:
                        "direction": _direction_for(candidate)}, sort_keys=True)
 
 
+HARNESS_ENV = None
+
+
 def _run_harness(harness: str, tail: list, out_json: str) -> dict:
     argv = [sys.executable, HARNESS_ABS[harness]] + tail
-    proc = subprocess.run(argv, capture_output=True, text=True)
+    proc = subprocess.run(argv, capture_output=True, text=True, env=HARNESS_ENV)
     ok = proc.returncode == 0 and os.path.exists(out_json)
     run = {"harness": harness, "argv_tail": tail, "status": "ok" if ok else "failed"}
     if ok:
@@ -1128,6 +1180,7 @@ def run_exit_ab_entry(entry: dict, spec: dict, out_dir: str) -> dict:
     if run["status"] == "ok":
         run["close_validation"] = run["payload"].get("close_validation")
         run["stop_policy"] = m6_stop_policy(run["payload"])
+        run["identity"] = m6_identity(run["payload"])
         run["data"] = m6_window_rollup(run.pop("payload"))
     entry["results"] = {"m6": run}
     return entry
@@ -1201,6 +1254,8 @@ def _serializable(entry: dict) -> dict:
     for h, r in (entry.get("results") or {}).items():
         if "stop_policy" in r:
             out["evidence"][h]["stop_policy"] = r["stop_policy"]
+        if "identity" in r:
+            out["evidence"][h]["identity"] = r["identity"]
     if entry.get("close_capability_refusal") is not None:
         out["close_capability_refusal"] = entry["close_capability_refusal"]
     out["reproduce"] = reproduction_command(entry)
