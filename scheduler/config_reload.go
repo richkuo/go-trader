@@ -169,6 +169,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 			}
 		}
 		sc.leverageDefaulted = ns.leverageDefaulted
+		sc.stopLossATRMultDefaulted = ns.stopLossATRMultDefaulted
 		sc.paperCircuitBreakerOff = ns.paperCircuitBreakerOff
 		if sc.Leverage != ns.Leverage {
 			addChange("strategy[%s].leverage: %.2fx -> %.2fx", sc.ID, sc.Leverage, ns.Leverage)

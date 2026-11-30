@@ -27,31 +27,32 @@ type storageRiskRow struct {
 }
 
 type storageFileInspection struct {
-	Role            storageRole          `json:"role"`
-	Path            string               `json:"path"`
-	Canonical       string               `json:"canonical_path"`
-	Present         bool                 `json:"present"`
-	LockHeld        bool                 `json:"lock_held"`
-	LockHolderPID   int                  `json:"lock_holder_pid,omitempty"`
-	ScopesOwned     []PortfolioScope     `json:"scopes_owned"`
-	PartitionsOwned []string             `json:"partitions_owned"`
-	Strategies      []storageStrategyRow `json:"strategies"`
-	Orphans         []storageStrategyRow `json:"orphans"`
-	PendingActions  int                  `json:"pending_manual_actions"`
-	RiskRows        []storageRiskRow     `json:"portfolio_risk_rows"`
-	LegacyUnscoped  bool                 `json:"legacy_unscoped_risk_row"`
-	EntryDecisions  int                  `json:"entry_decision_rows"`
-	EntryUnmapped   int                  `json:"entry_unmapped_rows"`
-	EntryHeld       []string             `json:"unresolved_entry_intents"`
-	RobinhoodRows   int                  `json:"robinhood_order_attempt_rows"`
-	RobinhoodHeld   []string             `json:"unresolved_robinhood_order_attempts"`
-	RobinhoodBooks  []string             `json:"robinhood_account_bindings"`
-	OKXStopRows     int                  `json:"okx_protection_rows"`
-	OKXStopHeld     []string             `json:"unresolved_okx_stops"`
-	QuoteReplayRuns []string             `json:"quote_replay_runs,omitempty"`
-	QuoteOwners     int                  `json:"quote_owner_contracts"`
-	QuotePending    []string             `json:"pending_quote_recovery"`
-	EngineHeld      []string             `json:"engine_held_strategies,omitempty"`
+	Role            storageRole                `json:"role"`
+	Path            string                     `json:"path"`
+	Canonical       string                     `json:"canonical_path"`
+	Present         bool                       `json:"present"`
+	LockHeld        bool                       `json:"lock_held"`
+	LockHolderPID   int                        `json:"lock_holder_pid,omitempty"`
+	ScopesOwned     []PortfolioScope           `json:"scopes_owned"`
+	PartitionsOwned []string                   `json:"partitions_owned"`
+	Strategies      []storageStrategyRow       `json:"strategies"`
+	Orphans         []storageStrategyRow       `json:"orphans"`
+	PendingActions  int                        `json:"pending_manual_actions"`
+	RiskRows        []storageRiskRow           `json:"portfolio_risk_rows"`
+	LegacyUnscoped  bool                       `json:"legacy_unscoped_risk_row"`
+	EntryDecisions  int                        `json:"entry_decision_rows"`
+	EntryUnmapped   int                        `json:"entry_unmapped_rows"`
+	EntryHeld       []string                   `json:"unresolved_entry_intents"`
+	RobinhoodRows   int                        `json:"robinhood_order_attempt_rows"`
+	RobinhoodHeld   []string                   `json:"unresolved_robinhood_order_attempts"`
+	RobinhoodBooks  []string                   `json:"robinhood_account_bindings"`
+	OKXStopRows     int                        `json:"okx_protection_rows"`
+	OKXStopHeld     []string                   `json:"unresolved_okx_stops"`
+	QuoteReplayRuns []string                   `json:"quote_replay_runs,omitempty"`
+	QuoteOwners     int                        `json:"quote_owner_contracts"`
+	QuotePending    []string                   `json:"pending_quote_recovery"`
+	EngineHeld      []string                   `json:"engine_held_strategies,omitempty"`
+	SettingsJournal *settingsJournalInspection `json:"settings_journal,omitempty"`
 }
 
 type storageInspection struct {
@@ -458,6 +459,9 @@ func formatStorageInspection(si storageInspection) string {
 		}
 		for _, line := range fi.QuoteReplayRuns {
 			fmt.Fprintf(&b, "  OFFLINE QUOTE REPLAY RUN %s\n", line)
+		}
+		for _, line := range formatSettingsJournalInspection(fi.SettingsJournal) {
+			b.WriteString(line + "\n")
 		}
 	}
 	if len(si.Rejections) == 0 {

@@ -27,6 +27,8 @@ type StatusServer struct {
 	candles        *candleService
 	tuning         *tuningRunManager
 
+	settingsJournal *settingsJournal
+
 	strategiesMu      sync.RWMutex
 	strategies        []StrategyConfig
 	paperSourceLabels map[string]string
@@ -274,6 +276,7 @@ func bindHostWithFallback(host string, port, maxAttempts int) (net.Listener, int
 func (ss *StatusServer) Start(host string, port int) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", ss.handleStatus)
+	mux.HandleFunc("/status/settings-journal", ss.handleSettingsJournal)
 	mux.HandleFunc("/health", ss.handleHealth)
 	mux.HandleFunc("/history", ss.handleHistory)
 	mux.HandleFunc("/dashboard", ss.handleDashboard)
@@ -380,37 +383,38 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	defer ss.mu.RUnlock()
 
 	type StratStatus struct {
-		ID                             string                     `json:"id"`
-		Type                           string                     `json:"type"`
-		Cash                           float64                    `json:"cash"`
-		InitialCapital                 float64                    `json:"initial_capital"`
-		Positions                      map[string]*Position       `json:"positions"`
-		OptionPositions                map[string]*OptionPosition `json:"option_positions"`
-		TradeCount                     int                        `json:"trade_count"`
-		PortfolioValue                 float64                    `json:"portfolio_value"`
-		PnL                            float64                    `json:"pnl"`
-		PnLPct                         float64                    `json:"pnl_pct"`
-		PoolBudget                     bool                       `json:"pool_budget,omitempty"`
-		RiskState                      RiskState                  `json:"risk_state"`
-		Regime                         string                     `json:"regime,omitempty"`
-		RegimeSnapshots                map[string]RegimeSnapshot  `json:"regime_snapshots,omitempty"`
-		RegimeGateFailClosed           bool                       `json:"regime_gate_fail_closed,omitempty"`
-		BaseDirection                  string                     `json:"base_direction,omitempty"`
-		BaseInvertSignal               bool                       `json:"base_invert_signal,omitempty"`
-		EffectiveDirection             string                     `json:"effective_direction,omitempty"`
-		EffectiveInvertSignal          bool                       `json:"effective_invert_signal,omitempty"`
-		RegimeDirectionalPolicy        bool                       `json:"regime_directional_policy,omitempty"`
-		EffectivePolicyRegime          string                     `json:"effective_policy_regime,omitempty"`
-		DirectionalCertificationStatus string                     `json:"directional_certification_status,omitempty"`
-		DirectionalCertificationCell   string                     `json:"directional_certification_cell,omitempty"`
-		RegimeDivergence               *RegimeDivergenceState     `json:"regime_divergence,omitempty"`
-		RegimeProfile                  *RegimeProfileState        `json:"regime_profile,omitempty"`
-		RegimeSide                     *regimeSideResolution      `json:"regime_side,omitempty"`
-		Paused                         bool                       `json:"paused,omitempty"`
-		Hedge                          *HedgeStatus               `json:"hedge,omitempty"`
-		Partition                      string                     `json:"partition,omitempty"`
-		PaperSource                    string                     `json:"paper_source,omitempty"`
-		EngineHold                     *engineHoldView            `json:"engine_hold,omitempty"`
+		ID                             string                       `json:"id"`
+		Type                           string                       `json:"type"`
+		Cash                           float64                      `json:"cash"`
+		InitialCapital                 float64                      `json:"initial_capital"`
+		Positions                      map[string]*Position         `json:"positions"`
+		OptionPositions                map[string]*OptionPosition   `json:"option_positions"`
+		TradeCount                     int                          `json:"trade_count"`
+		PortfolioValue                 float64                      `json:"portfolio_value"`
+		PnL                            float64                      `json:"pnl"`
+		PnLPct                         float64                      `json:"pnl_pct"`
+		PoolBudget                     bool                         `json:"pool_budget,omitempty"`
+		RiskState                      RiskState                    `json:"risk_state"`
+		Regime                         string                       `json:"regime,omitempty"`
+		RegimeSnapshots                map[string]RegimeSnapshot    `json:"regime_snapshots,omitempty"`
+		RegimeGateFailClosed           bool                         `json:"regime_gate_fail_closed,omitempty"`
+		BaseDirection                  string                       `json:"base_direction,omitempty"`
+		BaseInvertSignal               bool                         `json:"base_invert_signal,omitempty"`
+		EffectiveDirection             string                       `json:"effective_direction,omitempty"`
+		EffectiveInvertSignal          bool                         `json:"effective_invert_signal,omitempty"`
+		RegimeDirectionalPolicy        bool                         `json:"regime_directional_policy,omitempty"`
+		EffectivePolicyRegime          string                       `json:"effective_policy_regime,omitempty"`
+		DirectionalCertificationStatus string                       `json:"directional_certification_status,omitempty"`
+		DirectionalCertificationCell   string                       `json:"directional_certification_cell,omitempty"`
+		RegimeDivergence               *RegimeDivergenceState       `json:"regime_divergence,omitempty"`
+		RegimeProfile                  *RegimeProfileState          `json:"regime_profile,omitempty"`
+		RegimeSide                     *regimeSideResolution        `json:"regime_side,omitempty"`
+		Paused                         bool                         `json:"paused,omitempty"`
+		Hedge                          *HedgeStatus                 `json:"hedge,omitempty"`
+		Partition                      string                       `json:"partition,omitempty"`
+		PaperSource                    string                       `json:"paper_source,omitempty"`
+		EngineHold                     *engineHoldView              `json:"engine_hold,omitempty"`
+		SettingsJournal                *settingsJournalStrategyView `json:"settings_journal,omitempty"`
 	}
 
 	type PaperSourceStatus struct {
@@ -448,6 +452,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Partitions           []PartitionStatus               `json:"partitions,omitempty"`
 		Egress               egressStatus                    `json:"egress"`
 		DashboardCandles     dashboardCandlesStatus          `json:"dashboard_candles"`
+		SettingsJournal      *settingsJournalStatus          `json:"settings_journal,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -501,6 +506,10 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		MarketFeed:           marketFeedStatusBlock(),
 		Egress:               processEgress.status(),
 		DashboardCandles:     ss.dashboardCandlesStatus(),
+	}
+	if ss.settingsJournal != nil {
+		js := ss.settingsJournal.status()
+		resp.SettingsJournal = &js
 	}
 	// Only sources this process actually owns are listed, so the dashboard's
 	// selector can never offer a deployment this process does not read.
@@ -584,6 +593,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		if configured {
 			st := resp.Strategies[id]
 			st.EngineHold = engineHoldViewFor(sc)
+			st.SettingsJournal = ss.settingsJournal.strategyView(id)
 			resp.Strategies[id] = st
 		}
 	}

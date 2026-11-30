@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -1603,6 +1604,7 @@ type scopeSaveRequest struct {
 	WriteMeta       bool
 	AckActionID     []int64
 	Extra           func(tx *sql.Tx) error
+	AfterCommit     func(w *sql.Conn, preCommitDataVersion int64, preCommitErr error)
 }
 
 func sortedStrategyStates(m map[string]*StrategyState) []*StrategyState {
@@ -1689,7 +1691,19 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 		storageIDs[i] = sid
 	}
 
-	tx, err := sdb.db.Begin()
+	var writer *sql.Conn
+	var tx *sql.Tx
+	var err error
+	if req.AfterCommit != nil {
+		writer, err = sdb.db.Conn(context.Background())
+		if err != nil {
+			return fmt.Errorf("begin tx: %w", err)
+		}
+		defer writer.Close()
+		tx, err = writer.BeginTx(context.Background(), nil)
+	} else {
+		tx, err = sdb.db.Begin()
+	}
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -2100,8 +2114,16 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 		}
 	}
 
+	var preCommitDataVersion int64
+	var preCommitErr error
+	if req.AfterCommit != nil {
+		preCommitErr = tx.QueryRow("PRAGMA data_version").Scan(&preCommitDataVersion)
+	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if req.AfterCommit != nil {
+		runSaveAfterCommit(req.AfterCommit, writer, preCommitDataVersion, preCommitErr)
 	}
 	for _, s := range req.Strategies {
 		s.ClosedPositions = nil
@@ -2117,6 +2139,15 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 	}
 	enqueueFlushedDiagnostics(flushedDiags)
 	return nil
+}
+
+func runSaveAfterCommit(hook func(*sql.Conn, int64, error), w *sql.Conn, v int64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "[state] WARN: post-commit evidence probe failed: %v\n", r)
+		}
+	}()
+	hook(w, v, err)
 }
 
 func applyInitialCapitalGuard(s *StrategyState, existing float64) {

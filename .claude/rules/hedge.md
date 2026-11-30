@@ -28,6 +28,7 @@ paths:
   - "scheduler/regime_side.go"
   - "scheduler/risk.go"
   - "scheduler/server.go"
+  - "scheduler/settings_journal_projection.go"
   - "scheduler/shared_wallet_reconcile.go"
   - "scheduler/state.go"
   - "scheduler/state_store.go"

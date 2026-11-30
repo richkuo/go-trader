@@ -118,8 +118,20 @@ func (ss *StatusServer) removeStrategyQueuedRowRefusal(id string) string {
 const removeStrategyRestartNote = "A removal always restarts the daemon, whatever the restart box says, and dashboard open and add refuse the strategy until then."
 
 func (ss *StatusServer) removeStrategyGuarded(id string) error {
+	sc, configured, err := ss.removeStrategyLocked(id)
+	if err != nil {
+		return err
+	}
+	if configured {
+		ss.settingsJournal.retire(sc, "removed")
+	}
+	return nil
+}
+
+func (ss *StatusServer) removeStrategyLocked(id string) (StrategyConfig, bool, error) {
 	ss.tradeActionMu.Lock()
 	defer ss.tradeActionMu.Unlock()
+	sc, configured := ss.strategyConfig(id)
 	err := ss.mutateConfigRoot(func(root map[string]json.RawMessage) error {
 		if reason := ss.removeStrategyRefusal(id); reason != "" {
 			return fmt.Errorf("%s", reason)
@@ -127,7 +139,7 @@ func (ss *StatusServer) removeStrategyGuarded(id string) error {
 		return removeStrategyFromRoot(root, id)
 	})
 	if err != nil {
-		return err
+		return sc, configured, err
 	}
 	ss.removedMu.Lock()
 	if ss.removedStrategies == nil {
@@ -135,7 +147,7 @@ func (ss *StatusServer) removeStrategyGuarded(id string) error {
 	}
 	ss.removedStrategies[id] = true
 	ss.removedMu.Unlock()
-	return nil
+	return sc, configured, nil
 }
 
 func (ss *StatusServer) removedStrategyRefusal(id string) string {

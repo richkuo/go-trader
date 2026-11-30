@@ -190,6 +190,18 @@ func (st *StateStore) dbForStrategy(processID string) (*StateDB, error) {
 	return db, nil
 }
 
+func (st *StateStore) settingsJournalIdentity(processID string) (storageRole, string, error) {
+	db, err := st.dbForStrategy(processID)
+	if err != nil {
+		return "", "", err
+	}
+	sid, err := db.toStorageID(processID)
+	if err != nil {
+		return "", "", err
+	}
+	return db.storageRoleOf(), sid, nil
+}
+
 func (st *StateStore) scopeForStrategy(processID string) (PortfolioScope, bool) {
 	if st == nil {
 		return scopeUnassigned, false
@@ -300,6 +312,10 @@ func scopesOfPartitions(parts []RiskPartition) []PortfolioScope {
 // file leaves its partitions' in-memory state untouched for retry; the other
 // files' committed effects are already durable and are never replayed.
 func (st *StateStore) SaveAll(state *AppState) map[RiskPartition]error {
+	return st.SaveAllCycle(state, nil)
+}
+
+func (st *StateStore) SaveAllCycle(state *AppState, probe func(role storageRole) func(*sql.Conn, int64, error)) map[RiskPartition]error {
 	out := make(map[RiskPartition]error, 2)
 	if st == nil || state == nil {
 		return out
@@ -308,6 +324,9 @@ func (st *StateStore) SaveAll(state *AppState) map[RiskPartition]error {
 		db := st.file(role)
 		parts := st.layout.partitionsForRole(role)
 		req := st.buildRequest(state, role, parts, true, role == storageRolePrimary)
+		if probe != nil {
+			req.AfterCommit = probe(role)
+		}
 		err := db.saveStateSubset(state, req)
 		if err == nil {
 			st.clearAcks(strategyIDs(req.Strategies))

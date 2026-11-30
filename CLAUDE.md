@@ -1,6 +1,6 @@
 # go-trader
 
-Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.`AGENTS.md`=generated guide for Codex/Cursor,never hand-edit.
+Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.`AGENTS.md`=generated(Codex/Cursor),never hand-edit.
 After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule file<=8000B,any line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail.
 
 ## Agent guide contract
@@ -11,7 +11,7 @@ After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule 
 - Command files: `scripts/agent_guide.py`, `scripts/check_pre_pr.sh`
 
 ## Area rules
-- Rule files load per `paths:`;in a subagent/worktree/after compaction/before creating an area file,Read it first.
+- Rule files load per `paths:`;in a subagent/worktree/after compaction/before creating an area file,Read first.
 - `.claude/rules/backtest.md`:backtest harness,`shared_strategies/`,`shared_tools/`,registry
 - `.claude/rules/deploy.md`:update,layout+feed conversion scripts,units
 - `.claude/rules/discord.md`:Discord commands,config
@@ -42,19 +42,20 @@ After source edits regenerate+verify.Limits:this file<17500B(target 17000),rule 
 - `close_{defaults,profiles}.go`:system>user>1st-match profile>strategy;explicit `tp_tiers`/stop wins;profiles+`applyUserCloseDefaultRatchetRegimeTrails` BEFORE scalar ATR-stop default;profile exit changes=flat-only(reload+restart)
 - `PortfolioScope` from `isLiveArgs`=SOLE mode classifier;`RiskPartition{Scope,Source}`(`live`/`paper`/`paper:<id>`;`paper_source`=`paper_sources` id,never live)=SOLE risk+storage owner.New surface:`activePartitions`,`filterStatesByPartition`/`strategiesInPartition`,never roster.Paper nice ONLY `checkChildPriority`/`hlBatchGroupPriority`;CPU drop-in ONLY `paper_only`
 - State:SQLite-only,idempotent migrations.`AppState.PortfolioRisk`/`CorrelationSnapshot`=per-`RiskPartition` maps,read only via `partitionRisk(IfPresent)`/`partitionCorrelation`;`initial_capital` only via `SetInitialCapital`
-- Storage:identity map immutable;1 distinct file/partition;lock+save primary>paper>sources by id.
-  - EVERY DB caller via `StateStore`(`dbForStrategy`,live-only `liveFile`);ids translate INSIDE `StateDB`;load maps(file,scope)->partition;diagnostics route by `SourceRole`,NEVER scope.
-  - New table=SKILL.md Storage Ownership row.
+- Storage:identity map immutable;1 distinct file/partition;lock+save primary>paper>sources by id
+  - EVERY DB caller via `StateStore`(`dbForStrategy`,live-only `liveFile`);ids translate INSIDE `StateDB`;load maps(file,scope)->partition;diagnostics route by `SourceRole`,NEVER scope
+  - New table=SKILL.md Storage Ownership row
+  - `settings_journal*`:never gates trading/saves;seal ONLY `SaveAllCycle`
   - Manual acks by ROW ID in-tx,NEVER high-water;book+queued row=ONE tx;failing rows end;unknown ownership errs BEFORE mutation;combined reads fail whole
-- `risk.go`:`CheckRisk` skips `manual`.
-  - Corrupt pos(qty/avgCost<=0)=zero-PnL `*_corrupt` leg,cash untouched.
-  - Latch:ONE owner/cycle+partition;`DrawdownReadingSubstituted` always labelled;untrusted over-limit defers,never vetoes.
-  - Paper `equityTrusted`=true.
-  - `ResetPortfolioKillSwitchManual`=sole DM reset,applied ONLY at cycle boundary(prompt code+latch instance);`AutoResetConfirmedFlatKillSwitch` live+paper;`ClearLatchedKillSwitchSharedWallet` `ScopeLive` only.
-  - Every reset keeps peak+sets `PeakRebaselinePending`;new peak ONLY first eligible reading(`scopePeakRebaselineEligible`),ONE `SavePartition` tx;new latch cancels;pending blocks peak raise(zero peak still seeds)+basis migrations.
-  - `daily_loss.go`:hold-only,UNLATCHED pure read,PRE-FEE realized PnL,never force-closes,per partition;new `portfolio_risk` gates copy it.
-  - `exposure_cap.go`:blocking-only,direction-aware;1 exposure model `computeAssetDeltas`(+`ComputeCorrelation`).
-  - `notional_cap.go`:hold-only via `pausedBlocksSignal`,never skips cycle,restart-required.
+- `risk.go`:`CheckRisk` skips `manual`
+  - Corrupt pos(qty/avgCost<=0)=zero-PnL `*_corrupt` leg,cash untouched
+  - Latch:ONE owner/cycle+partition;`DrawdownReadingSubstituted` always labelled;untrusted over-limit defers,never vetoes
+  - Paper `equityTrusted`=true
+  - `ResetPortfolioKillSwitchManual`=sole DM reset,applied ONLY at cycle boundary(prompt code+latch instance);`AutoResetConfirmedFlatKillSwitch` live+paper;`ClearLatchedKillSwitchSharedWallet` `ScopeLive` only
+  - Every reset keeps peak+sets `PeakRebaselinePending`;new peak ONLY first eligible reading(`scopePeakRebaselineEligible`),ONE `SavePartition` tx;new latch cancels;pending blocks peak raise(zero peak still seeds)+basis migrations
+  - `daily_loss.go`:hold-only,UNLATCHED pure read,PRE-FEE realized PnL,never force-closes,per partition;new `portfolio_risk` gates copy it
+  - `exposure_cap.go`:blocking-only,direction-aware;1 exposure model `computeAssetDeltas`(+`ComputeCorrelation`)
+  - `notional_cap.go`:hold-only via `pausedBlocksSignal`,never skips cycle,restart-required
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script error,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
