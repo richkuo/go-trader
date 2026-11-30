@@ -580,9 +580,12 @@ func regimeSidePreviewCertification(sc StrategyConfig, rc *RegimeConfig, ev *reg
 		return out
 	}
 	out["source"] = ev.Path
-	entry, found := ev.Set.entryFor(certCell)
-	if !found || ev.Set.CellStatus(certCell, now) != CertActive {
+	entry, match := ev.Set.entryMatch(certCell)
+	if match == certMatchNone || ev.Set.CellStatus(certCell, now) != CertActive {
 		return out
+	}
+	if note := directionalCertOtherWindowNote(certCell, entry, match); note != "" {
+		out["window_note"] = note
 	}
 	out["states"] = cloneStringMap(entry.States)
 	switch {

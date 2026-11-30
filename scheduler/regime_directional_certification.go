@@ -118,9 +118,18 @@ func (s *DirectionalCertSet) buildIndex() {
 	}
 }
 
-func (s *DirectionalCertSet) entryFor(cell directionalCertCell) (DirectionalCertEntry, bool) {
+type certEntryMatch int
+
+const (
+	certMatchNone certEntryMatch = iota
+	certMatchExact
+	certMatchLegacy
+	certMatchOther
+)
+
+func (s *DirectionalCertSet) entryMatch(cell directionalCertCell) (DirectionalCertEntry, certEntryMatch) {
 	if s == nil {
-		return DirectionalCertEntry{}, false
+		return DirectionalCertEntry{}, certMatchNone
 	}
 	var match, legacy, other *DirectionalCertEntry
 	entries := s.byKey[cell.key()]
@@ -138,15 +147,32 @@ func (s *DirectionalCertSet) entryFor(cell directionalCertCell) (DirectionalCert
 	}
 	switch {
 	case match != nil:
-		return *match, true
+		return *match, certMatchExact
 	case cell.RequireWindow:
-		return DirectionalCertEntry{}, false
+		return DirectionalCertEntry{}, certMatchNone
 	case legacy != nil:
-		return *legacy, true
+		return *legacy, certMatchLegacy
 	case other != nil:
-		return *other, true
+		return *other, certMatchOther
 	}
-	return DirectionalCertEntry{}, false
+	return DirectionalCertEntry{}, certMatchNone
+}
+
+func (s *DirectionalCertSet) entryFor(cell directionalCertCell) (DirectionalCertEntry, bool) {
+	entry, match := s.entryMatch(cell)
+	return entry, match != certMatchNone
+}
+
+func directionalCertOtherWindowNote(cell directionalCertCell, entry DirectionalCertEntry, match certEntryMatch) string {
+	if match != certMatchOther || entry.Window == nil {
+		return ""
+	}
+	recorded := directionalCertWindowJSON(*entry.Window, nil)
+	configured := cell.Window
+	if recorded == "" || configured == "" || recorded == configured {
+		return ""
+	}
+	return fmt.Sprintf("certified on window %s, configured window %s", recorded, configured)
 }
 
 func parseDirectionalCertSet(data []byte) (*DirectionalCertSet, error) {
@@ -355,9 +381,12 @@ func directionalCertStartupSummary(cfg *Config) []string {
 		cell := certCell.String()
 		switch store.CellStatus(certCell, now) {
 		case CertActive:
-			states, _ := store.CellCertified(certCell, now)
+			entry, match := store.entryMatch(certCell)
 			line := fmt.Sprintf("[#1085] %s: regime_directional_policy CERTIFIED for %s — directional selection ACTIVE", sc.ID, cell)
-			if mm := directionalCertSignMismatches(sc, states); len(mm) > 0 {
+			if note := directionalCertOtherWindowNote(certCell, entry, match); note != "" {
+				line += "; " + note
+			}
+			if mm := directionalCertSignMismatches(sc, entry.States); len(mm) > 0 {
 				line += fmt.Sprintf("; [WARN] config contradicts certified evidence — these states resolve to BASE direction (the configured side is NOT traded): %s", strings.Join(mm, ", "))
 			}
 			out = append(out, line)
@@ -379,11 +408,17 @@ func directionalCertInspectStatus(sc StrategyConfig, cfg *Config) (status, cell 
 	if !ok {
 		return "unresolvable (policy inert → base direction)", "(no symbol/timeframe)"
 	}
-	st := getDirectionalCertStore().CellStatus(certCell, time.Now().UTC())
+	store := getDirectionalCertStore()
+	st := store.CellStatus(certCell, time.Now().UTC())
 	cell = certCell.String()
 	switch st {
 	case CertActive:
-		return "certified — directional selection ACTIVE", cell
+		status := "certified — directional selection ACTIVE"
+		entry, match := store.entryMatch(certCell)
+		if note := directionalCertOtherWindowNote(certCell, entry, match); note != "" {
+			status += "; " + note
+		}
+		return status, cell
 	case CertExpired:
 		return "expired — DEFAULT-OFF for new entries (base direction); open positions ride their open stamp", cell
 	default:

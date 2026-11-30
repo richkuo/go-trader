@@ -241,22 +241,67 @@ def _parse_expiry(value: str) -> Optional[datetime]:
         return None
 
 
-def _lookup_cert_entry(certs: dict, asset: str, timeframe: str, classifier: str,
+def _lookup_cert_match(certs: dict, asset: str, timeframe: str, classifier: str,
                        window: str = "", require_window: bool = False):
-    """Mirror Go entryFor: a matching window-qualified entry first, then a legacy
-    entry unless the configured window is a span."""
+    """Mirror Go entryMatch. The branch is exact, legacy, other, or ""."""
     key = _cert_key(asset, timeframe, classifier)
     if window:
         entry = certs.get(key + _WINDOW_KEY_SEP + window)
         if entry:
-            return entry
+            return entry, "exact"
     if require_window:
-        return None
+        return None, ""
     entry = certs.get(key)
     if entry:
-        return entry
+        return entry, "legacy"
     qualified = [k for k in certs if k.startswith(key + _WINDOW_KEY_SEP)]
-    return certs.get(qualified[-1]) if qualified else None
+    if qualified:
+        return certs.get(qualified[-1]), "other"
+    return None, ""
+
+
+def _lookup_cert_entry(certs: dict, asset: str, timeframe: str, classifier: str,
+                       window: str = "", require_window: bool = False):
+    """Mirror Go entryFor: a matching window-qualified entry first, then a legacy
+    entry unless the configured window is a span."""
+    entry, _branch = _lookup_cert_match(certs, asset, timeframe, classifier, window, require_window)
+    return entry
+
+
+def _cert_window_json(spec, default_adx_threshold: float = 20.0) -> str:
+    """Compact window JSON in Go's resolvedForEmit field order."""
+    if isinstance(spec, int) and not isinstance(spec, bool):
+        spec = {"classifier": "adx", "period": spec}
+    if not isinstance(spec, dict) or "span" in spec:
+        return ""
+    period = spec.get("period")
+    if type(period) is not int or period < 2:
+        return ""
+    classifier = str(spec.get("classifier") or "adx").strip().lower() or "adx"
+
+    def num(value: float):
+        return int(value) if value == int(value) else value
+
+    if classifier == "adx":
+        th = spec.get("adx_threshold")
+        th = float(th) if isinstance(th, (int, float)) and not isinstance(th, bool) and th > 0 else float(default_adx_threshold or 20.0)
+        body = {"classifier": "adx", "period": period, "adx_threshold": num(th)}
+    elif classifier == "composite":
+        from regime import normalize_composite_thresholds
+        th = normalize_composite_thresholds(spec.get("thresholds") or {})
+        body = {"classifier": "composite", "period": period,
+                "thresholds": {k: num(float(th[k])) for k in sorted(th)}}
+    else:
+        return ""
+    return json.dumps(body, separators=(",", ":"))
+
+
+def _other_window_note(entry: dict, configured, default_adx_threshold: float) -> str:
+    recorded = _cert_window_json(entry.get("window"), default_adx_threshold)
+    wanted = _cert_window_json(configured, default_adx_threshold)
+    if not recorded or not wanted or recorded == wanted:
+        return ""
+    return f"certified on window {recorded}, configured window {wanted}"
 
 
 def is_directional_certified(
@@ -413,16 +458,19 @@ def regime_side_certification_context(strategy: Optional[dict], regime: Optional
     if identity.get("require_window"):
         out["window"] = identity.get("window") or ""
     table = art.get("table") or {}
-    entry = None
-    if identity.get("window"):
-        entry = table.get(identity["key"] + _WINDOW_KEY_SEP + identity["window"])
-    if not entry and not identity.get("require_window"):
-        entry = table.get(identity["key"])
-        if not entry:
-            qualified = [k for k in table if k.startswith(identity["key"] + _WINDOW_KEY_SEP)]
-            entry = table.get(qualified[-1]) if qualified else None
+    entry, branch = _lookup_cert_match(
+        table, identity["asset"], identity["timeframe"], identity["classifier"],
+        identity.get("window") or "", bool(identity.get("require_window")))
     if not entry:
         return out
+    if branch == "other":
+        from regime import resolve_regime_for_strategy, resolve_strategy_regime_window
+        resolved = resolve_regime_for_strategy(regime or {}, strategy or {})
+        window = resolve_strategy_regime_window(strategy or {}, "directional", resolved)
+        spec = (resolved.get("windows") or {}).get(window)
+        note = _other_window_note(entry, spec, float((regime or {}).get("adx_threshold") or 20.0))
+        if note:
+            out["window_note"] = note
     out["states"] = dict(entry.get("states") or {})
     out["expires_at"] = entry.get("expires_at") or None
     out["active_from"] = entry.get("generated_at") or art.get("generated_at") or None
