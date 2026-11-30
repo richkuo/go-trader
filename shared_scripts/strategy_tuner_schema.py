@@ -19,6 +19,7 @@ def main() -> None:
     parser.add_argument("--research-support", action="store_true")
     parser.add_argument("--config", default="")
     parser.add_argument("--strategy-id", default="")
+    parser.add_argument("--dimension", default="open", choices=["open", "exit", "gate"])
     args = parser.parse_args()
 
     if args.probe_only:
@@ -45,7 +46,8 @@ def main() -> None:
             sys.exit(1)
         from tune_live import research_support
         try:
-            out["research"] = research_support(args.config, args.strategy_id)
+            out["research"] = research_support(args.config, args.strategy_id, args.dimension,
+                                               include_dimensions=True)
         except (OSError, ValueError) as exc:
             out["research"] = {"supported": False, "status": "config_error", "reason": str(exc)}
     print(json.dumps(out))

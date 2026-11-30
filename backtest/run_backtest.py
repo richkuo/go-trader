@@ -2017,7 +2017,21 @@ def load_strategy_config(config_path: str, strategy_id: str,
                          comparison_mode: Optional[str] = None) -> dict:
     import json as _json
     with open(config_path) as fh:
-        cfg = _normalize_atr_regime_keys(_json.load(fh))
+        raw = _json.load(fh)
+    return load_strategy_config_data(
+        raw, config_path, strategy_id,
+        inject_user_defaults=inject_user_defaults,
+        include_promotion_baseline=include_promotion_baseline,
+        comparison_mode=comparison_mode)
+
+
+def load_strategy_config_data(raw_cfg: dict, config_path: str, strategy_id: str,
+                              inject_user_defaults: bool = False,
+                              include_promotion_baseline: bool = False,
+                              comparison_mode: Optional[str] = None) -> dict:
+    if not isinstance(raw_cfg, dict):
+        raise ValueError(f"{config_path}: config root must be a JSON object")
+    cfg = _normalize_atr_regime_keys(deepcopy(raw_cfg))
     user_defaults = _effective_user_close_defaults(cfg)
     _validate_user_close_defaults_regime_atr(user_defaults)
     close_profile_selections = (resolve_close_profile_selections(cfg)

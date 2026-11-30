@@ -199,7 +199,7 @@ def test_full_main_writes_versioned_artifact_progress_and_searched_family_size(t
                   "--out-dir", str(tmp_path), "--json", out, "--jobs", "1"])
     assert rc == 0
     art = json.loads((tmp_path / "art.json").read_text())
-    assert art["schema_version"] == 3
+    assert art["schema_version"] == 4
     s = art["strategies"][0]
     assert s["status"] == "ranked"
     assert s["baseline_params"] == {"fast_period": 18, "slow_period": 50}
@@ -217,7 +217,7 @@ def test_full_main_writes_versioned_artifact_progress_and_searched_family_size(t
     assert surv and "patch" in surv[0]
     assert surv[0]["patch"]["open_strategy"]["name"] == "sma_crossover"
     prog = json.loads((tmp_path / "tune_live.progress.json").read_text())
-    assert prog["schema_version"] == 3
+    assert prog["schema_version"] == 4
     assert prog["phase"] == "done"
 
     case = "test_stage2_spec_family_size_is_searched_N_not_survivor_count"

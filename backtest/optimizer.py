@@ -380,6 +380,9 @@ def walk_forward_optimize(
     regime_windows_spec: Optional[dict] = None,
     regime_gate_on_failure: str = "open",
     regime_label_plan: Optional[dict] = None,
+    stack_contexts: Optional[List[dict]] = None,
+    flat_start: bool = False,
+    terminal_funding_accrual: Optional[float] = None,
 ) -> dict:
     from book_inputs import refuse_book_input_strategy
     refuse_book_input_strategy(strategy_name, "walk-forward optimization")
@@ -394,6 +397,21 @@ def walk_forward_optimize(
             "close_stack_grid is mutually exclusive with the fixed "
             "close_strategies / stop_loss_atr_mult / trailing_stop_atr_mult / "
             "stop_kwargs inputs — the grid owns the close stack")
+    if stack_contexts is not None:
+        if not close_stack_grid or len(stack_contexts) != len(close_stack_grid):
+            raise ValueError(
+                "stack_contexts needs a close_stack_grid with one validated stop context per stack")
+        for i, (stack, ctx) in enumerate(zip(close_stack_grid, stack_contexts)):
+            if not isinstance(ctx, dict):
+                raise ValueError(f"stack_contexts[{i}] must be a dict of engine stop inputs")
+            for ref in stack.get("close_strategies") or []:
+                if ref.get("name") == "time_stop":
+                    raise ValueError("stack_contexts does not take a time_stop stack")
+            for key in ("stop_loss_atr_mult", "trailing_stop_atr_mult"):
+                if ctx.get(key) != stack.get(key):
+                    raise ValueError(
+                        f"stack_contexts[{i}].{key}={ctx.get(key)!r} disagrees with the "
+                        f"stack's {key}={stack.get(key)!r}")
     extra_stop_kwargs = {}
     for key, value in (stop_kwargs or {}).items():
         if key in ("stop_loss_atr_mult", "trailing_stop_atr_mult"):
@@ -463,6 +481,12 @@ def walk_forward_optimize(
             "direction='both' requires a close evaluator on every close "
             "stack — a no-close (baseline) stack runs the plain single-leg "
             "path, which cannot open one side and close the other")
+    def _stack_stop_kwargs(i: int) -> dict:
+        if stack_contexts is None:
+            return extra_stop_kwargs
+        return {k: v for k, v in stack_contexts[i].items()
+                if k not in ("stop_loss_atr_mult", "trailing_stop_atr_mult")}
+
     stack_bts = [
         (stack, Backtester(
             initial_capital=initial_capital, platform=platform,
@@ -478,10 +502,20 @@ def walk_forward_optimize(
             direction=direction,
             comparison_mode=comparison_mode,
             **feature_labels,
-            **extra_stop_kwargs,
+            **_stack_stop_kwargs(i),
         ))
-        for stack in stacks
+        for i, stack in enumerate(stacks)
     ]
+
+    def _terminal_accrual(next_idx: int):
+        if not flat_start:
+            return None
+        if next_idx < total_len:
+            if "funding_accrual" not in df.columns:
+                return None
+            value = df["funding_accrual"].iloc[next_idx]
+            return float(value) if value == value else 0.0
+        return terminal_funding_accrual
     stack_validations = [
         {"label": stack["label"], "close_validation": stack_bt._close_validation.to_dict()}
         for stack, stack_bt in stack_bts
@@ -561,19 +595,30 @@ def walk_forward_optimize(
                     print(f"    [skip] fold {fold+1} {strategy_name} {params}: {type(e).__name__}: {e}")
                 continue
             signals_ext = rejoin_funding_columns(signals_ext, train_ext_df)
-            signals_df = signals_ext.iloc[train_boundary_idx:]
-            train_prefix = signals_ext.iloc[:train_boundary_idx] if seed_warmup \
-                else signals_ext.iloc[:0]
+            if flat_start:
+                signals_df = signals_ext.iloc[train_trim:]
+                train_prefix = signals_ext.iloc[:0]
+            else:
+                signals_df = signals_ext.iloc[train_boundary_idx:]
+                train_prefix = signals_ext.iloc[:train_boundary_idx] if seed_warmup \
+                    else signals_ext.iloc[:0]
             horizon = strategy_horizon(strategy_name, params, default_params)
             for (stack, stack_bt), stack_horizon in zip(stack_bts, stack_horizons):
                 if stack_horizon is not None and stack_horizon != horizon:
                     continue
                 try:
                     train_prefix_run = warmup_handoff_prefix(stack_bt, train_prefix, signals_df)
-                    result = stack_bt.run(signals_df, strategy_name=strategy_name,
-                                          symbol=symbol, timeframe=timeframe,
-                                          params=params, save=False,
-                                          warmup_prefix=train_prefix_run)
+                    if flat_start:
+                        result = stack_bt.run(signals_df, strategy_name=strategy_name,
+                                              symbol=symbol, timeframe=timeframe,
+                                              params=params, save=False,
+                                              indicator_frame=signals_ext,
+                                              terminal_funding_accrual=_terminal_accrual(train_boundary))
+                    else:
+                        result = stack_bt.run(signals_df, strategy_name=strategy_name,
+                                              symbol=symbol, timeframe=timeframe,
+                                              params=params, save=False,
+                                              warmup_prefix=train_prefix_run)
                     if charge_funding_rejected(result):
                         funding_skipped_candidates += 1
                         fold_funding_rejects += 1
@@ -610,14 +655,22 @@ def walk_forward_optimize(
             if uses_exits:
                 test_signals_ext = ensure_atr_indicator(test_signals_ext)
             test_signals_ext = rejoin_funding_columns(test_signals_ext, test_ext_df)
-            test_signals = test_signals_ext.iloc[test_boundary_idx:]
-            test_prefix = test_signals_ext.iloc[:test_boundary_idx] if seed_warmup \
-                else test_signals_ext.iloc[:0]
-            test_prefix_run = warmup_handoff_prefix(best_bt, test_prefix, test_signals)
-            test_result = best_bt.run(test_signals, strategy_name=strategy_name,
-                                      symbol=symbol, timeframe=timeframe,
-                                      params=best_params, save=False,
-                                      warmup_prefix=test_prefix_run)
+            if flat_start:
+                test_signals = test_signals_ext.iloc[test_trim:]
+                test_result = best_bt.run(test_signals, strategy_name=strategy_name,
+                                          symbol=symbol, timeframe=timeframe,
+                                          params=best_params, save=False,
+                                          indicator_frame=test_signals_ext,
+                                          terminal_funding_accrual=_terminal_accrual(end_idx))
+            else:
+                test_signals = test_signals_ext.iloc[test_boundary_idx:]
+                test_prefix = test_signals_ext.iloc[:test_boundary_idx] if seed_warmup \
+                    else test_signals_ext.iloc[:0]
+                test_prefix_run = warmup_handoff_prefix(best_bt, test_prefix, test_signals)
+                test_result = best_bt.run(test_signals, strategy_name=strategy_name,
+                                          symbol=symbol, timeframe=timeframe,
+                                          params=best_params, save=False,
+                                          warmup_prefix=test_prefix_run)
             if charge_funding_rejected(test_result):
                 funding_skipped_folds += 1
                 continue
@@ -637,6 +690,7 @@ def walk_forward_optimize(
                 ("close_strategies", "stop_loss_atr_mult", "trailing_stop_atr_mult")
             },
             "best_close_stack_validation": best_bt._close_validation.to_dict(),
+            "best_close_stack_index": next(i for i, (_, bt) in enumerate(stack_bts) if bt is best_bt),
             "train_metric": best_metric,
             "test_result": test_result,
             "train_period": f"{train_df.index[0].strftime('%Y-%m-%d')} to {train_df.index[-1].strftime('%Y-%m-%d')}",
