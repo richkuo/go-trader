@@ -29,6 +29,7 @@ func runStorageInspect(args []string) int {
 		return 1
 	}
 	addSettingsJournalInspection(&si, cfg, openStateDBReadOnly)
+	addImprovementInspection(&si, cfg, openStateDBReadOnly)
 	if *jsonOut {
 		out, err := json.MarshalIndent(si, "", "  ")
 		if err != nil {

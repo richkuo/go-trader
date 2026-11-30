@@ -437,6 +437,11 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	}
 	cfg.TradeFeedbackAnalysis = next.TradeFeedbackAnalysis.clone()
 
+	if !reflect.DeepEqual(cfg.StrategyImprovementAnalysis, next.StrategyImprovementAnalysis) {
+		addChange("strategy_improvement_analysis: %s -> %s (applies to analyses admitted after this reload)", cfg.strategyImprovementSettings(), next.strategyImprovementSettings())
+	}
+	cfg.StrategyImprovementAnalysis = next.StrategyImprovementAnalysis.clone()
+
 	cfg.ConfigVersion = next.ConfigVersion
 	cfg.Platforms = next.Platforms
 

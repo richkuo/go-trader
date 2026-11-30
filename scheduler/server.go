@@ -47,6 +47,14 @@ type StatusServer struct {
 	feedbackAnalysisAdapters map[string]tradeFeedbackAnalysisAdapter
 	feedbackAnalysisDown     string
 
+	improvement         *strategyImprovementService
+	improvementSettings strategyImprovementSettings
+	improvementDown     string
+	improvementMeta     improvementMetaFunc
+
+	improvementProviderOverride  tradeFeedbackAnalysisAdapter
+	improvementValidatorOverride improvementValidatorFactory
+
 	globalNotifyRatchet *bool
 	reloadConfig        func() error
 
@@ -306,6 +314,8 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/tuning/runs/", ss.handleAPITuningRun)
 	mux.HandleFunc("/api/tuning/apply", ss.handleAPITuningApply)
 	mux.HandleFunc("/api/tuning/support", ss.handleAPITuningSupport)
+	mux.HandleFunc(improvementRoute, ss.handleAPIImprovementAnalyses)
+	mux.HandleFunc(improvementRoute+"/", ss.handleAPIImprovementAnalyses)
 	mux.HandleFunc("/api/config/notifications", ss.handleAPIConfigNotifications)
 	mux.HandleFunc("/api/confirm", ss.handleAPIConfirm)
 	mux.HandleFunc("/api/config/add-strategy", ss.handleAPIAddStrategy)

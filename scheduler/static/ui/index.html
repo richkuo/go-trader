@@ -208,6 +208,16 @@
                 <p id="edge-summary" class="panel-muted"></p>
                 <p id="edge-empty" class="panel-muted" hidden>No strategies to check</p>
               </div>
+              <div class="ops-panel ops-panel--wide" id="improvement-panel">
+                <h3>Strategy improvement analysis</h3>
+                <p class="panel-muted">Finds each eligible strategy's largest supported loss source, asks a model for at most one change per strategy, and tests the proposals on held-out data. It changes no setting; approval uses the existing apply path.</p>
+                <div class="panel-row">
+                  <button type="button" class="tuner-button primary" id="improvement-analyze" disabled>Analyze strategies</button>
+                </div>
+                <p id="improvement-status" class="panel-muted"></p>
+                <div id="improvement-eligibility"></div>
+                <div id="improvement-history"></div>
+              </div>
               <div class="ops-panel">
                 <h3>Cashflow journal</h3>
                 <div id="cashflow-content" class="panel-list"></div>
