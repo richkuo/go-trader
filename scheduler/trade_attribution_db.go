@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -93,10 +96,12 @@ func (sdb *StateDB) scanAttributionTrade(rows *sql.Rows) (Trade, error) {
 }
 
 type attributionFileRead struct {
-	Role        storageRole
-	Trades      []Trade
-	Diagnostics []TradeDiagnosticsRow
-	Book        []attributionBookRow
+	Role             storageRole
+	Trades           []Trade
+	Diagnostics      []TradeDiagnosticsRow
+	Book             []attributionBookRow
+	DiagnosticsTable bool
+	RowsRead         int
 }
 
 type attributionBookRow struct {
@@ -202,7 +207,130 @@ func (sdb *StateDB) attributionStorageIDs(ids []string) ([]string, error) {
 	return out, nil
 }
 
+var errAttributionReadBudget = errors.New("read budget exceeded")
+
+type attributionReadLimits struct {
+	Edge    bool
+	MaxRows int
+}
+
+type attributionRowBudget struct {
+	max  int
+	used int
+}
+
+func (b *attributionRowBudget) limitClause() (string, []interface{}) {
+	if b == nil || b.max <= 0 {
+		return "", nil
+	}
+	return " LIMIT ?", []interface{}{b.max - b.used + 1}
+}
+
+func (b *attributionRowBudget) take() error {
+	if b == nil {
+		return nil
+	}
+	b.used++
+	if b.max > 0 && b.used > b.max {
+		return fmt.Errorf("%w: more than %d rows are needed to verify coverage", errAttributionReadBudget, b.max)
+	}
+	return nil
+}
+
+const attributionWellFormedTimestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z"
+
+func attributionTimeAtOrAfter(col string) string {
+	return "(" + col + " >= ? OR " + col + " IS NULL OR NOT (" + col + " GLOB '" + attributionWellFormedTimestamp + "'))"
+}
+
+func edgeSinceQueries(projection, stratCond string, stratArgs []interface{}, hasDiag bool, since time.Time) attributionReadQueries {
+	var q attributionReadQueries
+	bound := attributionSinceBound(since)
+	withArgs := func(extra ...interface{}) []interface{} {
+		out := append([]interface{}(nil), stratArgs...)
+		return append(out, extra...)
+	}
+	tradeCols := "SELECT " + tradeAttributionLedgerColumns + ", " + projection
+	keys := "SELECT strategy_id, position_id FROM trades" + attributionWhere(stratCond, "position_id IS NOT NULL", "position_id <> ''", attributionTimeAtOrAfter("timestamp"))
+	keyArgs := withArgs(bound)
+	if hasDiag {
+		keys += " UNION SELECT strategy_id, position_id FROM trade_diagnostics" + attributionWhere(stratCond, "position_id IS NOT NULL", "position_id <> ''", attributionTimeAtOrAfter("closed_at"))
+		keyArgs = append(keyArgs, withArgs(bound)...)
+	}
+	with := "WITH attribution_keys(k_sid, k_pid) AS (" + keys + ") "
+	q.trades = with + tradeCols + " FROM trades JOIN attribution_keys ON trades.strategy_id = attribution_keys.k_sid AND trades.position_id = attribution_keys.k_pid" +
+		" UNION ALL " + tradeCols + " FROM trades" + attributionWhere(stratCond, "(position_id IS NULL OR position_id = '')", attributionTimeAtOrAfter("timestamp")) +
+		" ORDER BY strategy_id ASC, position_id ASC, timestamp ASC, rowid ASC"
+	q.tradeArgs = append(append([]interface{}(nil), keyArgs...), withArgs(bound)...)
+	q.diags = with + "SELECT " + attributionDiagnosticsColumns + " FROM trade_diagnostics JOIN attribution_keys ON trade_diagnostics.strategy_id = attribution_keys.k_sid AND trade_diagnostics.position_id = attribution_keys.k_pid" +
+		" UNION ALL SELECT " + attributionDiagnosticsColumns + " FROM trade_diagnostics" + attributionWhere(stratCond, "(position_id IS NULL OR position_id = '')", attributionTimeAtOrAfter("closed_at")) +
+		" ORDER BY rowid ASC"
+	q.diagArgs = append(append([]interface{}(nil), keyArgs...), withArgs(bound)...)
+	return q
+}
+
+func edgeSupplementLowerBound(trades []Trade, diags []TradeDiagnosticsRow) (time.Time, bool) {
+	opens := map[string]time.Time{}
+	keys := map[string]bool{}
+	for _, d := range diags {
+		if d.PositionID != "" {
+			keys[d.StrategyID+"\x00"+d.PositionID] = true
+		}
+	}
+	for _, t := range trades {
+		if t.PositionID == "" || t.TradeType == TradeTypeFunding || t.TradeType == quoteFeeAdjustmentType {
+			continue
+		}
+		k := t.StrategyID + "\x00" + t.PositionID
+		keys[k] = true
+		if t.IsClose || t.Timestamp.IsZero() {
+			continue
+		}
+		if cur, ok := opens[k]; !ok || t.Timestamp.Before(cur) {
+			opens[k] = t.Timestamp
+		}
+	}
+	var lower time.Time
+	for k := range keys {
+		at, ok := opens[k]
+		if !ok {
+			return time.Time{}, false
+		}
+		if lower.IsZero() || at.Before(lower) {
+			lower = at
+		}
+	}
+	return lower, true
+}
+
+func (sdb *StateDB) queryAttributionTrades(ctx context.Context, tx *sql.Tx, budget *attributionRowBudget, query string, args []interface{}, out []Trade) ([]Trade, error) {
+	limit, limitArgs := budget.limitClause()
+	rows, err := tx.QueryContext(ctx, query+limit, append(append([]interface{}(nil), args...), limitArgs...)...)
+	if err != nil {
+		return nil, fmt.Errorf("query attribution trades: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := budget.take(); err != nil {
+			return nil, err
+		}
+		t, err := sdb.scanAttributionTrade(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate attribution trades: %w", err)
+	}
+	return out, nil
+}
+
 func (sdb *StateDB) readAttributionFile(ids []string, since time.Time) (*attributionFileRead, error) {
+	return sdb.readAttributionFileWith(context.Background(), ids, since, attributionReadLimits{})
+}
+
+func (sdb *StateDB) readAttributionFileWith(ctx context.Context, ids []string, since time.Time, limits attributionReadLimits) (*attributionFileRead, error) {
 	if sdb == nil || sdb.db == nil {
 		return nil, fmt.Errorf("state db unavailable")
 	}
@@ -214,9 +342,10 @@ func (sdb *StateDB) readAttributionFile(ids []string, since time.Time) (*attribu
 	if err != nil {
 		return nil, err
 	}
+	budget := &attributionRowBudget{max: limits.MaxRows}
 	stratCond, args := attributionStorageCondition(storageIDs)
 	where := attributionWhere(stratCond)
-	tx, err := sdb.db.Begin()
+	tx, err := sdb.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin attribution read: %w", err)
 	}
@@ -230,27 +359,20 @@ func (sdb *StateDB) readAttributionFile(ids []string, since time.Time) (*attribu
 	if err != nil {
 		return nil, err
 	}
-	queries := attributionQueries(projection, stratCond, args, hasDiag, since)
-	rows, err := tx.Query(queries.trades, queries.tradeArgs...)
+	out.DiagnosticsTable = hasDiag
+	var queries attributionReadQueries
+	if limits.Edge && !since.IsZero() {
+		queries = edgeSinceQueries(projection, stratCond, args, hasDiag, since)
+	} else {
+		queries = attributionQueries(projection, stratCond, args, hasDiag, since)
+	}
+	trades, err := sdb.queryAttributionTrades(ctx, tx, budget, queries.trades, queries.tradeArgs, nil)
 	if err != nil {
-		return nil, fmt.Errorf("query attribution trades: %w", err)
+		return nil, err
 	}
-	for rows.Next() {
-		t, err := sdb.scanAttributionTrade(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out.Trades = append(out.Trades, t)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, fmt.Errorf("iterate attribution trades: %w", err)
-	}
-	rows.Close()
-
 	if hasDiag {
-		diagRows, err := tx.Query(queries.diags, queries.diagArgs...)
+		limit, limitArgs := budget.limitClause()
+		diagRows, err := tx.QueryContext(ctx, queries.diags+limit, append(append([]interface{}(nil), queries.diagArgs...), limitArgs...)...)
 		if err != nil {
 			return nil, fmt.Errorf("query attribution diagnostics: %w", err)
 		}
@@ -259,14 +381,53 @@ func (sdb *StateDB) readAttributionFile(ids []string, since time.Time) (*attribu
 		if err != nil {
 			return nil, err
 		}
+		for range diags {
+			if err := budget.take(); err != nil {
+				return nil, err
+			}
+		}
 		out.Diagnostics = diags
 	}
 
-	bookRows, err := tx.Query("SELECT strategy_id, COALESCE(position_id, ''), symbol, quantity, side FROM positions"+where+" ORDER BY strategy_id, symbol", args...)
+	if limits.Edge && !since.IsZero() {
+		seen := make(map[int64]bool, len(trades))
+		for _, t := range trades {
+			seen[t.sourceRowID] = true
+		}
+		lower, bounded := edgeSupplementLowerBound(trades, out.Diagnostics)
+		conds := []string{stratCond, "(trade_type IN ('" + TradeTypeFunding + "', '" + quoteFeeAdjustmentType + "') OR position_id IS NULL OR position_id = '')"}
+		supArgs := append([]interface{}(nil), args...)
+		if bounded {
+			if lower.IsZero() {
+				lower = since
+			}
+			conds = append(conds, attributionTimeAtOrAfter("timestamp"))
+			supArgs = append(supArgs, attributionSinceBound(lower))
+		}
+		sup, err := sdb.queryAttributionTrades(ctx, tx, budget, "SELECT "+tradeAttributionLedgerColumns+", "+projection+" FROM trades"+attributionWhere(conds...)+" ORDER BY rowid ASC", supArgs, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range sup {
+			if !seen[t.sourceRowID] {
+				seen[t.sourceRowID] = true
+				trades = append(trades, t)
+			}
+		}
+		sortAttributionTrades(trades)
+	}
+	out.Trades = trades
+
+	limit, limitArgs := budget.limitClause()
+	bookRows, err := tx.QueryContext(ctx, "SELECT strategy_id, COALESCE(position_id, ''), symbol, quantity, side FROM positions"+where+" ORDER BY strategy_id, symbol"+limit, append(append([]interface{}(nil), args...), limitArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("query attribution book rows: %w", err)
 	}
 	for bookRows.Next() {
+		if err := budget.take(); err != nil {
+			bookRows.Close()
+			return nil, err
+		}
 		var b attributionBookRow
 		if err := bookRows.Scan(&b.StrategyID, &b.PositionID, &b.Symbol, &b.Quantity, &b.Side); err != nil {
 			bookRows.Close()
@@ -283,7 +444,24 @@ func (sdb *StateDB) readAttributionFile(ids []string, since time.Time) (*attribu
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("finish attribution read: %w", err)
 	}
+	out.RowsRead = budget.used
 	return out, nil
+}
+
+func sortAttributionTrades(trades []Trade) {
+	sort.SliceStable(trades, func(i, j int) bool {
+		a, b := trades[i], trades[j]
+		if a.StrategyID != b.StrategyID {
+			return a.StrategyID < b.StrategyID
+		}
+		if a.PositionID != b.PositionID {
+			return a.PositionID < b.PositionID
+		}
+		if !a.Timestamp.Equal(b.Timestamp) {
+			return a.Timestamp.Before(b.Timestamp)
+		}
+		return a.sourceRowID < b.sourceRowID
+	})
 }
 
 type diagnosticsLedgerPage struct {

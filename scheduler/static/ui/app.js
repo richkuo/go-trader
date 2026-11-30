@@ -385,6 +385,12 @@
     attributionBody: document.getElementById("attribution-body"),
     attributionSummary: document.getElementById("attribution-summary"),
     attributionEmpty: document.getElementById("attribution-empty"),
+    edgeThreshold: document.getElementById("edge-threshold"),
+    edgePeriod: document.getElementById("edge-period"),
+    edgeCutBody: document.getElementById("edge-cut-body"),
+    edgeOtherBody: document.getElementById("edge-other-body"),
+    edgeSummary: document.getElementById("edge-summary"),
+    edgeEmpty: document.getElementById("edge-empty"),
     cashflowContent: document.getElementById("cashflow-content"),
     correlationContent: document.getElementById("correlation-content"),
     deadStrategiesContent: document.getElementById("dead-strategies-content"),
@@ -622,6 +628,7 @@
     if (state.partitionFilter === value) return;
     state.partitionFilter = value;
     renderPartitionSelect();
+    dropEdgePanelForPartition();
     // A strategy outside the new partition cannot stay selected: its detail
     // panels would read a partition the operator is no longer looking at.
     const active = state.strategies.filter(function (item) {
@@ -3837,6 +3844,162 @@
     }
   }
 
+  let edgeRequestSeq = 0;
+  const EDGE_TICK_MIN_MS = 60000;
+  const edgeTick = { key: "", at: 0 };
+  let edgeRenderedPartition = null;
+
+  const EDGE_VERDICT_LABELS = {
+    below_threshold: "below threshold",
+    above_threshold: "above threshold",
+    inconclusive: "inconclusive",
+    evidence_incomplete: "evidence incomplete",
+    not_enough_data: "not enough data",
+    unsupported: "unsupported",
+  };
+
+  function edgeWords(v) {
+    return String(v || "").replace(/_/g, " ");
+  }
+
+  function edgeNumber(v, digits) {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return "-";
+    return Number(v).toFixed(digits);
+  }
+
+  function edgePartitionLabel(part) {
+    const scope = part.scope === "live" ? "LIVE" : "PAPER";
+    return scope + " " + part.partition;
+  }
+
+  function edgeReasonsText(s) {
+    const out = [];
+    (s.shortfalls || []).forEach(function (f) {
+      out.push(edgeWords(f.metric) + " " + f.have + "/" + f.need);
+    });
+    (s.verdict_reasons || []).forEach(function (r) {
+      if (r !== "eligible_positions_below_floor" && r !== "close_days_below_floor") out.push(edgeWords(r));
+    });
+    const ex = s.sample && s.sample.exclusions ? s.sample.exclusions : {};
+    const excluded = Object.keys(ex).sort().filter(function (k) { return ex[k] > 0; }).map(function (k) {
+      return edgeWords(k) + " " + ex[k];
+    });
+    if (excluded.length) out.push("excluded: " + excluded.join(", "));
+    if ((s.coverage_reasons || []).length) out.push("coverage: " + s.coverage_reasons.map(edgeWords).join(", "));
+    return out.join("; ");
+  }
+
+  function edgeRow(part, s) {
+    const st = s.stats;
+    const sample = s.sample;
+    const booked = s.booked;
+    const mean = st ? st.mean_bps : (booked ? booked.mean_return_bps : null);
+    const status = [];
+    if (s.paused) status.push("paused");
+    if (s.registry_edge_label) status.push("registry " + edgeWords(s.registry_edge_label));
+    if (s.allow_no_edge) status.push("allow_no_edge");
+    const net = booked ? booked.net_usd : 0;
+    return "<tr>" +
+      '<td><button type="button" class="tuner-button secondary" data-edge-strategy="' + escapeHTML(s.strategy_id) + '" title="Open this strategy and its Controls panel">' + escapeHTML(s.strategy_id) + "</button></td>" +
+      "<td>" + escapeHTML(edgePartitionLabel(part)) + "</td>" +
+      "<td>" + escapeHTML(EDGE_VERDICT_LABELS[s.verdict] || edgeWords(s.verdict)) + "</td>" +
+      '<td class="' + opsPnlClass(Number(mean || 0)) + '">' + escapeHTML(edgeNumber(mean, 1)) + "</td>" +
+      "<td>" + escapeHTML(st ? edgeNumber(st.ci_low_bps, 1) + " to " + edgeNumber(st.ci_high_bps, 1) : "-") + "</td>" +
+      "<td>" + escapeHTML(sample ? sample.eligible_positions + " / " + sample.close_days : "-") + "</td>" +
+      '<td class="' + opsPnlClass(net) + '">' + escapeHTML(booked ? fmtMoney(net) : "-") + "</td>" +
+      "<td>" + escapeHTML(st ? edgeNumber(st.q_below, 4) + " / " + edgeNumber(st.q_above, 4) : "-") + "</td>" +
+      '<td class="panel-muted">' + escapeHTML(edgeReasonsText(s)) + "</td>" +
+      "<td>" + escapeHTML(status.join(", ") || "-") + "</td>" +
+      "</tr>";
+  }
+
+  function edgeSinceParam() {
+    const period = els.edgePeriod ? els.edgePeriod.value : "all";
+    const days = Number(period);
+    if (!period || period === "all" || !Number.isFinite(days) || days <= 0) return "";
+    return "&since=" + encodeURIComponent(new Date(Date.now() - days * 86400000).toISOString());
+  }
+
+  function renderEdgePanel(parts) {
+    const cut = [];
+    const other = [];
+    const summary = [];
+    parts.forEach(function (part) {
+      let below = 0;
+      (part.strategies || []).forEach(function (s) {
+        if (s.verdict === "below_threshold") {
+          below++;
+          cut.push(edgeRow(part, s));
+        } else {
+          other.push(edgeRow(part, s));
+        }
+      });
+      summary.push(edgePartitionLabel(part) + ": " + below + " below " + (part.rule ? part.rule.min_edge_bps : 0) +
+        " bps; " + part.tested_strategy_count + " tested, " + part.family_size + " hypotheses");
+    });
+    const header = function (text, count) {
+      return '<tr><th colspan="10">' + escapeHTML(text + " (" + count + ")") + "</th></tr>";
+    };
+    els.edgeCutBody.innerHTML = header("Cut list: below threshold", cut.length) + cut.join("");
+    els.edgeOtherBody.innerHTML = other.length ? header("Other verdicts", other.length) + other.join("") : "";
+    els.edgeEmpty.textContent = "No strategies to check";
+    els.edgeEmpty.hidden = cut.length + other.length > 0;
+    const note = parts.length && parts[0].rule && parts[0].rule.notes ? " | " + parts[0].rule.notes.join(" | ") : "";
+    els.edgeSummary.textContent = summary.join(" | ") + note;
+  }
+
+  function clearEdgePanel(text) {
+    els.edgeCutBody.innerHTML = "";
+    els.edgeOtherBody.innerHTML = "";
+    els.edgeSummary.textContent = "";
+    els.edgeEmpty.hidden = false;
+    els.edgeEmpty.textContent = text;
+  }
+
+  function dropEdgePanelForPartition() {
+    if (!els.edgeCutBody) return;
+    edgeRequestSeq++;
+    edgeRenderedPartition = null;
+    clearEdgePanel("Loading");
+  }
+
+  function edgeErrorText(err) {
+    if (!err || !err.message) return "-";
+    try {
+      const body = JSON.parse(err.message);
+      if (body && body.error) return "Edge check unavailable: " + body.error;
+    } catch (_parseErr) {
+      return "Edge check unavailable: " + err.message;
+    }
+    return "Edge check unavailable: " + err.message;
+  }
+
+  async function refreshEdgePanel(options) {
+    if (!els.edgeCutBody) return;
+    const threshold = els.edgeThreshold ? els.edgeThreshold.value : "0";
+    const period = els.edgePeriod ? els.edgePeriod.value : "all";
+    const key = state.partitionFilter + "|" + threshold + "|" + period;
+    const now = Date.now();
+    if (options && options.tick && edgeTick.key === key && now - edgeTick.at < EDGE_TICK_MIN_MS) return;
+    edgeTick.key = key;
+    edgeTick.at = now;
+    const seq = ++edgeRequestSeq;
+    if (edgeRenderedPartition !== state.partitionFilter) {
+      edgeRenderedPartition = null;
+      clearEdgePanel("Loading");
+    }
+    try {
+      const read = await getJSONForPartition("/api/strategies/edge?min_edge_bps=" + encodeURIComponent(threshold) + edgeSinceParam());
+      if (seq !== edgeRequestSeq || !partitionStillSelected(read.partition)) return;
+      edgeRenderedPartition = read.partition;
+      renderEdgePanel(read.data.partitions || []);
+    } catch (err) {
+      if (seq !== edgeRequestSeq || (err && err.partition && !partitionStillSelected(err.partition))) return;
+      edgeRenderedPartition = null;
+      clearEdgePanel(edgeErrorText(err));
+    }
+  }
+
   async function refreshCashflowPanel() {
     if (!els.cashflowContent) return;
     try {
@@ -4003,6 +4166,7 @@
       refreshLeaderboardPanel(),
       refreshDiagnosticsPanel(),
       refreshAttributionPanel(options),
+      refreshEdgePanel(options),
       refreshCashflowPanel(),
       refreshCorrelationPanel(),
       refreshDeadStrategiesPanel(),
@@ -4531,6 +4695,22 @@
   if (els.tunerReset) {
     els.tunerReset.addEventListener("click", resetTunerToLive);
   }
+  [els.edgeThreshold, els.edgePeriod].forEach(function (el) {
+    if (el) {
+      el.addEventListener("change", function () {
+        refreshEdgePanel();
+      });
+    }
+  });
+  [els.edgeCutBody, els.edgeOtherBody].forEach(function (el) {
+    if (el) {
+      el.addEventListener("click", function (event) {
+        const button = event.target.closest("[data-edge-strategy]");
+        if (!button) return;
+        selectStrategy(button.dataset.edgeStrategy, { switchToDetail: true }).catch(handleRefreshError);
+      });
+    }
+  });
   [els.attributionGroup, els.attributionPeriod].forEach(function (el) {
     if (el) {
       el.addEventListener("change", function () {

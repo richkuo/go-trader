@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -23,6 +24,46 @@ func (st *StateStore) ReadAttributionPartition(p RiskPartition, ids []string, si
 		return nil, fmt.Errorf("trade attribution (%s): %w", role, err)
 	}
 	return read, nil
+}
+
+func (st *StateStore) ReadEdgePartition(ctx context.Context, p RiskPartition, ids []string, since time.Time, maxRows int) (*attributionFileRead, error) {
+	if st == nil {
+		return nil, fmt.Errorf("state store unavailable")
+	}
+	role := st.layout.roleForPartition(p)
+	db := st.file(role)
+	if db == nil {
+		return nil, fmt.Errorf("state file for partition %s unavailable", p)
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	reader, release, err := db.edgeReadHandle()
+	if err != nil {
+		return nil, fmt.Errorf("edge check (%s): %w", role, err)
+	}
+	defer release()
+	read, err := reader.readAttributionFileWith(ctx, ids, since, attributionReadLimits{Edge: true, MaxRows: maxRows})
+	if err != nil {
+		return nil, fmt.Errorf("edge check (%s): %w", role, err)
+	}
+	return read, nil
+}
+
+func (sdb *StateDB) edgeReadHandle() (*StateDB, func(), error) {
+	if sdb == nil || sdb.db == nil {
+		return nil, nil, fmt.Errorf("state db unavailable")
+	}
+	if sdb.readOnly || isInMemoryDBPath(sdb.path) {
+		return sdb, func() {}, nil
+	}
+	ro, err := openStateDBReadOnly(sdb.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	ro.role = sdb.role
+	ro.ident = sdb.ident
+	return ro, func() { ro.Close() }, nil
 }
 
 func (st *StateStore) ReadAttributionFiles(strategyID string) ([]*attributionFileRead, func(storageRole, string) bool, error) {
