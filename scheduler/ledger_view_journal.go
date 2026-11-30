@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -52,8 +53,9 @@ type ledgerJournalCutCheck struct {
 	BoundaryRecordDigest string                   `json:"boundary_record_digest"`
 	AnchorCash           float64                  `json:"anchor_cash"`
 	AnchorCut            settingsJournalLedgerCut `json:"anchor_cut"`
-	Recomputed           ledgerJournalCutDigest   `json:"recomputed"`
+	Recomputed           *ledgerJournalCutDigest  `json:"recomputed"`
 	Match                bool                     `json:"match"`
+	Reason               string                   `json:"reason,omitempty"`
 	LateRows             []string                 `json:"late_rows"`
 	Rule                 string                   `json:"rule"`
 }
@@ -393,7 +395,7 @@ func readLedgerJournalEvidence(ctx context.Context, q ledgerCtxQueryer, role sto
 	if ev.Segments, err = readLedgerJournalSegments(ctx, q, budget, ownerKey); err != nil {
 		return nil, err
 	}
-	if ev.CutChecks, err = readLedgerJournalCutChecks(ctx, q, budget, role, ident.StorageID, ownerKey, ev.Segments); err != nil {
+	if ev.CutChecks, err = readLedgerJournalCutChecks(ctx, q, budget, role, ident.StorageID, ownerKey, ev.Segments, req.Kind == ledgerSourceCapture); err != nil {
 		return nil, err
 	}
 	ev.RowDigests = ledgerJournalRowDigestsOK
@@ -483,7 +485,7 @@ type ledgerJournalAnchorRef struct {
 	cutoff int64
 }
 
-func readLedgerJournalCutChecks(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, role storageRole, storageID, ownerKey string, segs []ledgerJournalSegment) ([]ledgerJournalCutCheck, error) {
+func readLedgerJournalCutChecks(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, role storageRole, storageID, ownerKey string, segs []ledgerJournalSegment, capture bool) ([]ledgerJournalCutCheck, error) {
 	var refs []ledgerJournalAnchorRef
 	for i := range segs {
 		s := &segs[i]
@@ -539,28 +541,32 @@ func readLedgerJournalCutChecks(ctx context.Context, q ledgerCtxQueryer, budget 
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !(capture && errors.Is(err, errSettingsJournalLedgerTooLarge)) {
 		return nil, fmt.Errorf("recompute journal ledger cuts: %w", err)
 	}
-	points := make(map[int64]settingsJournalCutPoint, len(scan.Points))
-	for _, p := range scan.Points {
-		points[p.StopRowID] = p
+	points := make(map[int64]settingsJournalCutPoint, len(stops))
+	if scan != nil {
+		for _, p := range scan.Points {
+			points[p.StopRowID] = p
+		}
 	}
 	for i, r := range refs {
-		p := points[r.anchor.Ledger.MaxRowID]
 		digest, _ := r.seg.First["record_digest"].(string)
-		lr := late[i]
-		if lr == nil {
-			lr = []string{}
-		}
-		out = append(out, ledgerJournalCutCheck{
+		check := ledgerJournalCutCheck{
 			OwnerKey: ownerKey, RunID: r.seg.RunID, BoundarySeq: r.seg.MinBoundarySeq, BoundaryRecordDigest: digest,
-			AnchorCash: *r.anchor.Cash, AnchorCut: *r.anchor.Ledger,
-			Recomputed: ledgerJournalCutDigest{Rows: p.Rows, Digest: p.Digest},
-			Match:      p.Digest == r.anchor.Ledger.Digest && p.Rows == r.anchor.Ledger.Rows,
-			LateRows:   lr,
-			Rule:       ledgerJournalCutRule,
-		})
+			AnchorCash: *r.anchor.Cash, AnchorCut: *r.anchor.Ledger, LateRows: []string{}, Rule: ledgerJournalCutRule,
+		}
+		if err != nil {
+			check.Reason = "ledger_too_large"
+		} else {
+			p := points[r.anchor.Ledger.MaxRowID]
+			check.Recomputed = &ledgerJournalCutDigest{Rows: p.Rows, Digest: p.Digest}
+			check.Match = p.Digest == r.anchor.Ledger.Digest && p.Rows == r.anchor.Ledger.Rows
+			if late[i] != nil {
+				check.LateRows = late[i]
+			}
+		}
+		out = append(out, check)
 	}
 	return out, nil
 }
