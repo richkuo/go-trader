@@ -435,18 +435,23 @@ def _m1_returns(payload) -> dict:
     return out
 
 
-def attach_open_rank(result: dict, out_dir: str, windows: list, datasets: list) -> None:
+def attach_open_rank(result: dict, runs: str, windows: list, datasets: list) -> None:
     from eval_windows import dataset_key
     keys = []
     for d in datasets:
         sym, _, tf = str(d).rpartition(":")
         keys.append(dataset_key(sym, tf))
-    runs = os.path.join(out_dir, "harness_runs")
-    base = _m1_returns(_read_json(os.path.join(runs, "baseline.m1.json")))
-    for row in result.get("ranked") or []:
+    ranked = result.get("ranked") or []
+    returns_by_key = {
+        row["key"]: _m1_returns(_read_json(os.path.join(runs, f"{row['key']}.m1.json")))
+        for row in ranked
+        if ((row.get("evidence") or {}).get("m1") or {}).get("status") == "ok"
+    }
+    base = returns_by_key.get("baseline", {})
+    for row in ranked:
         if row.get("key") == "baseline":
             continue
-        cand = _m1_returns(_read_json(os.path.join(runs, f"{row.get('key')}.m1.json")))
+        cand = returns_by_key.get(row.get("key"), {})
         cells = []
         for w in windows:
             for ds in keys:

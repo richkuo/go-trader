@@ -639,10 +639,10 @@ def write_stage2_spec(spec_path: str, study: str, registry: str,
 
 
 def run_stage2(spec_path: str, out_json: str, out_dir: str, jobs: int,
-               funding_mode: str = "charge") -> dict:
+               funding_mode: str = "charge", *, harness_dir: Optional[str] = None) -> dict:
     rc = auto_suggest.main([
         "--spec", spec_path, "--json", out_json,
-        "--out-dir", os.path.join(out_dir, "harness_runs"),
+        "--out-dir", harness_dir or os.path.join(out_dir, "harness_runs"),
         "--jobs", str(jobs),
         "--funding", funding_mode,
     ])
@@ -916,9 +916,20 @@ def tune_strategy(config_path, strategy_id: str, symbol: str,
     if args.dry_run:
         result["status"] = "dry_run"
         return result
+    rank_improvement = getattr(args, "improvement_rank", False)
+    harness_dir = None
     try:
-        report = run_stage2(spec_path, stage2_json, out_dir, args.jobs,
-                            getattr(args, "funding", "charge"))
+        if rank_improvement:
+            harness_root = os.path.join(out_dir, "harness_runs")
+            os.makedirs(harness_root, exist_ok=True)
+            harness_dir = tempfile.mkdtemp(prefix="open-", dir=harness_root)
+            private_report = os.path.join(harness_dir, "stage2.json")
+            report = run_stage2(spec_path, private_report, out_dir, args.jobs,
+                                getattr(args, "funding", "charge"), harness_dir=harness_dir)
+            write_json_atomic(stage2_json, {k: v for k, v in report.items() if k != "_exit_code"})
+        else:
+            report = run_stage2(spec_path, stage2_json, out_dir, args.jobs,
+                                getattr(args, "funding", "charge"))
     except Exception as exc:
         result["status"] = "stage2_failed"
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -943,8 +954,8 @@ def tune_strategy(config_path, strategy_id: str, symbol: str,
     result["ranked"] = ranked
     result["survivors"] = [r for r in ranked if r.get("verdict") == "survivor"
                            and r["key"] != "baseline"]
-    if getattr(args, "improvement_rank", False):
-        ti.attach_open_rank(result, out_dir, list(args.windows), list(stage2_datasets))
+    if harness_dir is not None:
+        ti.attach_open_rank(result, harness_dir, list(args.windows), list(stage2_datasets))
     return result
 
 
