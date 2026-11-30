@@ -85,6 +85,7 @@ BEGIN SELECT RAISE(ABORT, 'strategy improvement event has no accepted request in
 var (
 	errImprovementUnknownRequest = errors.New("no accepted improvement analysis with this id in the partition")
 	errImprovementConflict       = errors.New("improvement analysis transition conflicts with the stored history")
+	errImprovementPending        = errors.New("the partition already has an analysis waiting for its provider outcome")
 )
 
 func (sdb *StateDB) migrateStrategyImprovementSchema() error {

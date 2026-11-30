@@ -327,7 +327,7 @@ func (svc *strategyImprovementService) launch(ctx context.Context, p RiskPartiti
 	if refusal == "" {
 		ev := improvementEvent{Partition: p.String(), RequestID: requestID, Kind: improvementTuningRequested, Attempt: cur.attempt,
 			SpecSHA256: cur.req.Outcome.SpecSHA256, ConfigSHA256: cur.req.Accepted.ConfigSHA256, SnapshotSHA256: cur.req.Accepted.SnapshotSHA256}
-		_, appendErr = cur.db.AppendImprovementEvent(&ev, build.snapshotCheck(cur.req.Accepted.SnapshotSHA256))
+		_, appendErr = cur.db.AppendImprovementEvent(&ev, nil)
 	}
 	svc.ss.configWriteMu.Unlock()
 	if refusal != "" {
@@ -339,6 +339,13 @@ func (svc *strategyImprovementService) launch(ctx context.Context, p RiskPartiti
 	fail := func(status int, msg string) *tradeReviewError {
 		svc.appendEnd(cur.db, p, requestID, cur.attempt, improvementTuningFailed, "", "", msg)
 		return reviewErr(status, "%s", msg)
+	}
+	if verr := build.verifySnapshot(svc.ss.stateDB, cur.req.Accepted.SnapshotSHA256); verr != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(verr, errImprovementConflict) || errors.Is(verr, errImprovementReadBudget) || errors.Is(verr, context.DeadlineExceeded) {
+			status = http.StatusConflict
+		}
+		return fail(status, verr.Error()+"; nothing was started")
 	}
 	if err := svc.tuning.reserveSlot(); err != nil {
 		return fail(http.StatusTooManyRequests, "the tuning queue is full; nothing was started")

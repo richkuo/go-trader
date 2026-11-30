@@ -1968,7 +1968,12 @@ Evidence cutoff: the worker publishes it (`strategy_tuner_schema.py --improvemen
 
 Eligibility per strategy, in order: options or manual type, fewer than `min_closed_trades` positions, unresolved allocation (unattached funding, fee corrections, keyless rows), provisional fees, any incomplete applicable component, no negative contribution, unavailable metadata, no supported tunable; then the first `max_strategies` by id. Signed contributions: entry, exit, `-fees`, funding, `-slippage`; the most negative complete one is the loss source (ties: entry, exit, fees, funding, slippage). The bundle (version 1) has opaque evidence keys and the worker's allow-list tunables, no request time, and `bundle_sha256` over the bytes without it.
 
-Paid lane: the trade mark manager's one running job and four waiting slots (429 when full); 409 while the partition has a request without a provider outcome. The validator child refuses the whole result on any unknown or repeated strategy, wrong loss source, foreign evidence key, unsupported field, bad value, incumbent-only change, or a family over 64; it emits normalized `tuning_launch/v1` overrides that `validateTuningStartRequest` must accept.
+Paid lane: the trade mark manager's one running job and four waiting slots (429 when full); 409 while the partition has a request without a provider outcome.
+The pending check runs again inside the admission transaction, so two simultaneous requests for one partition give one 202 and one 409.
+The writer transaction holds no evidence read: after the accepted row commits, the evidence is read again on the read-only handle with the first read's 20 s deadline and row budget, and a changed snapshot digest or a failed read records `failed` and refuses the request before any provider call.
+A launch records its intent, then runs the same recheck; a failure ends that attempt with `tuning_failed`.
+The tuning metadata cache keeps only the current config digest.
+The validator child refuses the whole result on any unknown or repeated strategy, wrong loss source, foreign evidence key, unsupported field, bad value, incumbent-only change, or a family over 64; it emits normalized `tuning_launch/v1` overrides that `validateTuningStartRequest` must accept.
 
 Launch: one tuning run per attempt with origin, `expected_config_sha256` and `evidence_before` in the spec; `tune_live.py` exits before research when the config bytes differ or the scoring window starts before the cutoff, and adds `improvement_rank` (`tune_live_improvement_rank/v1`, equal-weight mean of candidate minus incumbent net return in percentage points over every window and dataset cell). Results stay schema v4. Any config file write between admission and launch refuses the attempt; a new analysis is needed. Ranking keeps per strategy the promotable non-baseline survivor with the largest positive complete value (ties by key) and orders strategies by value then id.
 
@@ -4217,7 +4222,7 @@ The other lanes:
 - `robinhood-orders` (`go`): `TestRobinhoodLiveOrder*`.
 - `merge-paper-instance` (`go-python-integration`): only `TestMergePaperInstance`, under the step-level `merge_paper` gate. The suite runs its three sections (single paper fold, several sources, new target) at the same time, each with its own directory.
 - `feed-quotes` (`go`): `TestFeedWeightSharedProcesses`, `TestDashboardCandleIsolation*`, `TestCheckQuotePrecision*` and the Robinhood and IBKR option-mark families.
-- `regime-gates` (`go`): `TestRegimeReadinessContractIntegration`, `TestRegimeSide*`, `TestUpdateHelpersEnvfileParsing790` and `TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop`.
+- `regime-gates` (`go`): `TestRegimeReadinessContractIntegration`, `TestRegimeSide*`, `TestUpdateHelpersEnvfileParsing790`, `TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop` and `TestStrategyImprovementReal*`.
 - `process-cycles` (`go-python-integration-process-cycles`): `TestRegimeReadinessContractProcesses`, which mostly waits for real processes. Add no lane to this job and do not raise `-parallel`: the pending tests hold a three-second request deadline, and a regime check that starts under heavy load can miss it.
 - `paper-manual` (`go-python-integration-paper-manual`): `TestPaperManualVenueGuard*` (the lifecycle, schema and warning tests run in parallel with their own fixtures, and one lifecycle per storage layout proves the position proof and the warning delivery).
 

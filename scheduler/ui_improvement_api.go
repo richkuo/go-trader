@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -216,7 +218,7 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 		}
 	}
 	if refusal == "" {
-		err = db.InsertImprovementAccepted(ev, build.snapshotCheck(build.evidence.digest))
+		err = db.InsertImprovementAccepted(ev, improvementPendingCheck(p.String()))
 	}
 	ss.configWriteMu.Unlock()
 	if refusal != "" {
@@ -224,13 +226,34 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 		writeJSONError(w, http.StatusConflict, refusal+"; nothing was started")
 		return
 	}
+	if errors.Is(err, errImprovementPending) {
+		svc.lane.release(res)
+		writeJSONError(w, http.StatusConflict, fmt.Sprintf("partition %s already has an analysis waiting for its provider outcome; nothing was started", p))
+		return
+	}
 	if err != nil {
 		svc.lane.release(res)
 		status := http.StatusInternalServerError
-		if errors.Is(err, errImprovementConflict) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errAttributionReadBudget) {
+		if errors.Is(err, errImprovementConflict) {
 			status = http.StatusConflict
 		}
 		writeJSONError(w, status, "record analysis admission: "+tradeFeedbackRedact(err.Error(), ss.statusToken)+"; nothing was started")
+		return
+	}
+	if verr := build.verifySnapshot(ss.stateDB, build.evidence.digest); verr != nil {
+		svc.lane.release(res)
+		msg := truncateUTF8(tradeFeedbackRedact(verr.Error(), ss.statusToken), tradeFeedbackAnalysisErrorLimit)
+		failed := improvementEvent{Partition: p.String(), RequestID: requestID, Kind: improvementFailed, Provider: improvementProvider,
+			Model: settings.APIModel, Effort: settings.APIEffort, Error: msg + "; the provider was not called"}
+		if _, aerr := db.AppendImprovementEvent(&failed, nil); aerr != nil {
+			svc.setUnresolved(p, requestID, aerr.Error())
+			log.Printf("[strategy-improvement] %s %s: WARN: record the refused admission: %v", p, requestID, aerr)
+		}
+		status := http.StatusInternalServerError
+		if errors.Is(verr, errImprovementConflict) || errors.Is(verr, errImprovementReadBudget) || errors.Is(verr, context.DeadlineExceeded) {
+			status = http.StatusConflict
+		}
+		writeJSONError(w, status, msg+"; nothing was started")
 		return
 	}
 	job := &tradeFeedbackAnalysisJob{
@@ -637,12 +660,33 @@ func (ss *StatusServer) listImprovementAnalyses(w http.ResponseWriter, r *http.R
 	writeJSON(w, resp)
 }
 
+type improvementQuerier interface {
+	QueryRow(query string, args ...interface{}) *sql.Row
+}
+
+func improvementPendingCheck(partition string) improvementTxCheck {
+	return func(tx *sql.Tx) error {
+		n, err := countPendingImprovementOutcomes(tx, partition)
+		if err != nil {
+			return fmt.Errorf("read pending analyses: %w", err)
+		}
+		if n > 0 {
+			return errImprovementPending
+		}
+		return nil
+	}
+}
+
 func (sdb *StateDB) pendingImprovementOutcomes(partition string) (int, error) {
 	if sdb == nil || sdb.db == nil {
 		return 0, fmt.Errorf("state db unavailable")
 	}
+	return countPendingImprovementOutcomes(sdb.db, partition)
+}
+
+func countPendingImprovementOutcomes(q improvementQuerier, partition string) (int, error) {
 	var n int
-	err := sdb.db.QueryRow(`SELECT COUNT(*) FROM strategy_improvement_events a WHERE a.partition = ? AND a.event_kind = 'accepted'
+	err := q.QueryRow(`SELECT COUNT(*) FROM strategy_improvement_events a WHERE a.partition = ? AND a.event_kind = 'accepted'
 		AND NOT EXISTS (SELECT 1 FROM strategy_improvement_events o WHERE o.partition = a.partition AND o.request_id = a.request_id
 		AND o.event_kind IN ('ok', 'invalid', 'failed'))`, partition).Scan(&n)
 	return n, err

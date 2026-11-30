@@ -19,7 +19,6 @@ const (
 	improvementBundleVersion        = 1
 	improvementReadRowBudget        = 500000
 	improvementReadDeadline         = 20 * time.Second
-	improvementRecheckDeadline      = 2 * time.Second
 	improvementBundleByteLimit      = 1 << 20
 	improvementGroupsPerKind        = 12
 	improvementLossEntry            = "entry_quality"
@@ -384,13 +383,16 @@ func improvementTypeRefusal(sc StrategyConfig) string {
 	return ""
 }
 
-func improvementCloseBarEnd(p attributionPosition, diags []TradeDiagnosticsRow, sc StrategyConfig) (time.Time, bool) {
-	tf := ""
+func improvementDiagTimeframes(diags []TradeDiagnosticsRow) map[attributionKey]string {
+	out := make(map[attributionKey]string, len(diags))
 	for _, d := range diags {
-		if d.StrategyID == p.StrategyID && d.PositionID == p.PositionID {
-			tf = d.Timeframe
-		}
+		out[attributionKey{StrategyID: d.StrategyID, PositionID: d.PositionID}] = d.Timeframe
 	}
+	return out
+}
+
+func improvementCloseBarEnd(p attributionPosition, timeframes map[attributionKey]string, sc StrategyConfig) (time.Time, bool) {
+	tf := timeframes[attributionKey{StrategyID: p.StrategyID, PositionID: p.PositionID}]
 	if strings.TrimSpace(tf) == "" {
 		tf = strategyDisplayTimeframe(sc)
 	}
@@ -435,6 +437,7 @@ func reduceImprovementEvidence(p RiskPartition, members []StrategyConfig, snap *
 		read.Diagnostics = append(read.Diagnostics, d)
 	}
 	writers := attributionFundingWriters(members)
+	timeframes := improvementDiagTimeframes(read.Diagnostics)
 	for _, sc := range members {
 		se := &improvementStrategyEvidence{sc: sc, positionCounts: map[string]int{}}
 		ev.strategies[sc.ID] = se
@@ -450,7 +453,7 @@ func reduceImprovementEvidence(p RiskPartition, members []StrategyConfig, snap *
 			}
 		}
 		for _, pos := range block.Positions {
-			end, ok := improvementCloseBarEnd(pos, read.Diagnostics, sc)
+			end, ok := improvementCloseBarEnd(pos, timeframes, sc)
 			switch {
 			case !ok:
 				se.positionCounts[improvementExCutoffUnproven]++
@@ -815,21 +818,19 @@ func (ss *StatusServer) buildImprovementBundle(ctx context.Context, p RiskPartit
 	return out, nil
 }
 
-func (b *improvementBuild) snapshotCheck(want string) improvementTxCheck {
-	return func(tx *sql.Tx) error {
-		ctx, cancel := context.WithTimeout(context.Background(), improvementRecheckDeadline)
-		defer cancel()
-		snap, err := b.db.readImprovementSnapshotTx(ctx, tx, memberIDs(b.members), b.cutoff, improvementReadRowBudget)
-		if err != nil {
-			return fmt.Errorf("recheck the attribution snapshot: %w", err)
-		}
-		ev, err := reduceImprovementEvidence(b.partition, b.members, snap, b.cutoff)
-		if err != nil {
-			return err
-		}
-		if ev.digest != want {
-			return fmt.Errorf("%w: the attribution evidence before the cutoff changed while the request was prepared", errImprovementConflict)
-		}
-		return nil
+func (b *improvementBuild) verifySnapshot(store *StateStore, want string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), improvementReadDeadline)
+	defer cancel()
+	snap, err := store.ReadImprovementPartition(ctx, b.partition, memberIDs(b.members), b.cutoff, improvementReadRowBudget)
+	if err != nil {
+		return fmt.Errorf("recheck the attribution snapshot: %w", err)
 	}
+	ev, err := reduceImprovementEvidence(b.partition, b.members, snap, b.cutoff)
+	if err != nil {
+		return err
+	}
+	if ev.digest != want {
+		return fmt.Errorf("%w: the attribution evidence before the cutoff changed while the request was prepared", errImprovementConflict)
+	}
+	return nil
 }

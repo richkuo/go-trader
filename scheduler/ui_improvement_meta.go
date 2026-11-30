@@ -119,10 +119,14 @@ func (ss *StatusServer) loadImprovementAllowlist(ctx context.Context, digest str
 	improvementMetaMu.Lock()
 	head, haveHead := improvementMetaHead[digest]
 	var missing []string
+	have := map[string]improvementAllowlistStrategy{}
 	for _, id := range sorted {
-		if _, ok := improvementMetaCache[digest+"\x00"+id]; !ok {
+		s, ok := improvementMetaCache[digest+"\x00"+id]
+		if !ok {
 			missing = append(missing, id)
+			continue
 		}
+		have[id] = cloneImprovementStrategy(s)
 	}
 	improvementMetaMu.Unlock()
 	if !haveHead || len(missing) > 0 {
@@ -139,6 +143,16 @@ func (ss *StatusServer) loadImprovementAllowlist(ctx context.Context, digest str
 		improvementMetaMu.Lock()
 		h := *got
 		h.Strategies = nil
+		for k := range improvementMetaHead {
+			if k != digest {
+				delete(improvementMetaHead, k)
+			}
+		}
+		for k := range improvementMetaCache {
+			if !strings.HasPrefix(k, digest+"\x00") {
+				delete(improvementMetaCache, k)
+			}
+		}
 		improvementMetaHead[digest] = h
 		for _, id := range missing {
 			s, ok := got.Strategies[id]
@@ -158,21 +172,14 @@ func (ss *StatusServer) loadImprovementAllowlist(ctx context.Context, digest str
 				out.Strategies[id] = cloneImprovementStrategy(s)
 				continue
 			}
-			improvementMetaMu.Lock()
-			if s, ok := improvementMetaCache[digest+"\x00"+id]; ok {
-				out.Strategies[id] = cloneImprovementStrategy(s)
+			if s, ok := have[id]; ok {
+				out.Strategies[id] = s
 			}
-			improvementMetaMu.Unlock()
 		}
 		return &out, nil
 	}
 	out := head
-	out.Strategies = map[string]improvementAllowlistStrategy{}
-	improvementMetaMu.Lock()
-	for _, id := range sorted {
-		out.Strategies[id] = cloneImprovementStrategy(improvementMetaCache[digest+"\x00"+id])
-	}
-	improvementMetaMu.Unlock()
+	out.Strategies = have
 	return &out, nil
 }
 

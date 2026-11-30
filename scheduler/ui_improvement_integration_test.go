@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -717,16 +718,14 @@ func TestStrategyImprovementBundle(t *testing.T) {
 		t.Fatalf("cap: eligible %v exclusions %+v", capped.eligible, capped.bundle.Exclusions)
 	}
 
-	check := b.snapshotCheck(e.build().evidence.digest)
+	want := e.build().evidence.digest
+	if err := b.verifySnapshot(e.store, want); err != nil {
+		t.Fatalf("an unchanged snapshot failed the recheck: %v", err)
+	}
 	e.seedPosition("hl-a", "race", siaAt(300), -2)
-	tx, err := e.store.primary().db.Begin()
-	if err != nil {
-		t.Fatal(err)
+	if err := b.verifySnapshot(e.store, want); err == nil || !errors.Is(err, errImprovementConflict) {
+		t.Fatalf("a racing pre-cutoff write passed the snapshot recheck: %v", err)
 	}
-	if err := check(tx); err == nil {
-		t.Fatal("a racing pre-cutoff write passed the snapshot check")
-	}
-	tx.Rollback()
 }
 
 func TestStrategyImprovementZeroEligibleAndUnprovenCutoff(t *testing.T) {
@@ -1213,5 +1212,188 @@ func TestStrategyImprovementLaunchBinding(t *testing.T) {
 	}
 	if rerr := e.svc.launch(context.Background(), defaultPaperPartition, id, true); rerr == nil || rerr.Status != http.StatusConflict {
 		t.Fatalf("launch after a ranked attempt = %+v", rerr)
+	}
+}
+
+func (e *siaEnv) laneWaiting() int {
+	e.lane.mu.Lock()
+	defer e.lane.mu.Unlock()
+	return e.lane.waiting
+}
+
+func (e *siaEnv) waitLaneWaiting(n int) {
+	e.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for e.laneWaiting() != n {
+		if time.Now().After(deadline) {
+			e.t.Fatalf("lane waiting = %d, want %d", e.laneWaiting(), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (e *siaEnv) waitPartitionStatus(p RiskPartition, id string, want string) {
+	e.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	last := ""
+	for time.Now().Before(deadline) {
+		req, err := e.store.primary().ReadImprovementRequest(p.String(), id)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		if last = improvementRequestStatus(req); last == want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.t.Fatalf("analysis %s in %s stayed %s, want %s", id, p, last, want)
+}
+
+func (e *siaEnv) submitHeld(partitions ...string) []*httptest.ResponseRecorder {
+	e.t.Helper()
+	before := e.laneWaiting()
+	out := make([]*httptest.ResponseRecorder, len(partitions))
+	var wg sync.WaitGroup
+	e.ss.configWriteMu.Lock()
+	for i, part := range partitions {
+		wg.Add(1)
+		go func(i int, part string) {
+			defer wg.Done()
+			out[i] = e.do(http.MethodPost, "/api/improvement-analyses?partition="+part, []byte(`{"provider":"anthropic_api"}`), siaAuth)
+		}(i, part)
+	}
+	e.waitLaneWaiting(before + len(partitions))
+	e.ss.configWriteMu.Unlock()
+	wg.Wait()
+	return out
+}
+
+func TestStrategyImprovementConcurrentAdmission(t *testing.T) {
+	e := newSIAEnv(t)
+	e.cfgs = append(e.cfgs, StrategyConfig{ID: "hl-live", Type: "perps", Platform: "hyperliquid", Symbol: "ETH", Timeframe: "1h",
+		Args: []string{"momentum", "ETH", "1h", "--mode=live"}})
+	siaWriteConfig(t, e.configPath, e.cfgs, nil)
+	e.seedEligible("hl-a", 6)
+	e.seedEligible("hl-live", 6)
+	e.provider.result = siaResult()
+	e.start()
+
+	both := e.submitHeld("live", "paper")
+	liveID, paperID := siaRequestID(t, both[0]), siaRequestID(t, both[1])
+	e.waitPartitionStatus(livePartition, liveID, "completed_no_proposals")
+	e.waitPartitionStatus(defaultPaperPartition, paperID, "completed_no_proposals")
+	if n := e.provider.callCount(); n != 2 {
+		t.Fatalf("provider calls after one request per partition = %d, want 2", n)
+	}
+
+	race := e.submitHeld("paper", "paper")
+	var won string
+	conflicts := 0
+	for _, rec := range race {
+		switch rec.Code {
+		case http.StatusAccepted:
+			if won != "" {
+				t.Fatal("two simultaneous requests for one partition were both accepted")
+			}
+			won = siaRequestID(t, rec)
+		case http.StatusConflict:
+			if !strings.Contains(rec.Body.String(), "waiting for its provider outcome") {
+				t.Fatalf("simultaneous refusal = %s", rec.Body.String())
+			}
+			conflicts++
+		default:
+			t.Fatalf("simultaneous submit = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if won == "" || conflicts != 1 {
+		t.Fatalf("simultaneous submits: accepted %q, conflicts %d", won, conflicts)
+	}
+	e.waitPartitionStatus(defaultPaperPartition, won, "completed_no_proposals")
+	if n := e.provider.callCount(); n != 3 {
+		t.Fatalf("provider calls after the simultaneous pair = %d, want 3", n)
+	}
+	if e.laneWaiting() != 0 {
+		t.Fatalf("the refused request kept a lane slot: %d", e.laneWaiting())
+	}
+
+	after := siaRequestID(t, e.submit())
+	e.waitPartitionStatus(defaultPaperPartition, after, "completed_no_proposals")
+	if n := e.provider.callCount(); n != 4 {
+		t.Fatalf("provider calls after the outcome committed = %d, want 4", n)
+	}
+
+	db := e.store.primary()
+	before := e.provider.callCount()
+	var raced *httptest.ResponseRecorder
+	var wg sync.WaitGroup
+	e.ss.configWriteMu.Lock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		raced = e.submit()
+	}()
+	e.waitLaneWaiting(1)
+	e.seedPosition("hl-a", "race-admission", siaAt(300), -2)
+	e.ss.configWriteMu.Unlock()
+	wg.Wait()
+	if raced.Code != http.StatusConflict || !strings.Contains(raced.Body.String(), "evidence before the cutoff changed") {
+		t.Fatalf("a pre-cutoff write between the build and the admission = %d %s", raced.Code, raced.Body.String())
+	}
+	if e.provider.callCount() != before || e.laneWaiting() != 0 {
+		t.Fatalf("the refused admission called the provider (%d) or kept a slot (%d)", e.provider.callCount()-before, e.laneWaiting())
+	}
+	refused := ""
+	for _, a := range e.analyses() {
+		if a.Status == improvementFailed {
+			refused = a.RequestID
+		}
+	}
+	if refused == "" {
+		t.Fatal("the refused admission left no failed analysis")
+	}
+	if got := strings.Join(siaKinds(t, db, refused), ","); got != "accepted,failed" {
+		t.Fatalf("refused admission events = %s", got)
+	}
+	if req := e.request(refused); !strings.Contains(req.Outcome.Error, "the provider was not called") {
+		t.Fatalf("refused admission outcome = %+v", req.Outcome)
+	}
+	next := siaRequestID(t, e.submit())
+	e.waitPartitionStatus(defaultPaperPartition, next, "completed_no_proposals")
+}
+
+func TestStrategyImprovementMetadataCacheKeepsOneDigest(t *testing.T) {
+	e := newSIAEnv(t)
+	e.seedEligible("hl-a", 6)
+	e.start()
+	for i := 0; i < 100; i++ {
+		siaWriteConfig(t, e.configPath, e.cfgs, map[string]interface{}{"edit": i})
+		e.list("")
+		digest := siaFileSHA(t, e.configPath)
+		improvementMetaMu.Lock()
+		heads := len(improvementMetaHead)
+		_, current := improvementMetaHead[digest]
+		stale := 0
+		for k := range improvementMetaCache {
+			if !strings.HasPrefix(k, digest+"\x00") {
+				stale++
+			}
+		}
+		improvementMetaMu.Unlock()
+		if heads != 1 || !current || stale != 0 {
+			t.Fatalf("edit %d: %d cached digests (current cached %v), %d entries of other digests", i, heads, current, stale)
+		}
+	}
+	e.metaMu.Lock()
+	calls := e.metaCalls
+	e.metaMu.Unlock()
+	id := siaRequestID(t, e.submit())
+	e.waitStatus(id, improvementRanked)
+	if e.runner.callCount() != 1 {
+		t.Fatalf("tuning runs = %d, want 1", e.runner.callCount())
+	}
+	e.metaMu.Lock()
+	defer e.metaMu.Unlock()
+	if e.metaCalls != calls {
+		t.Fatalf("an admission and its launch under an unchanged config read the metadata again: %d calls, want %d", e.metaCalls, calls)
 	}
 }
