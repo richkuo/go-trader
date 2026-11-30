@@ -14,7 +14,7 @@ for _p in (_BACKTEST, _ROOT, os.path.join(_ROOT, "shared_tools")):
         sys.path.insert(0, _p)
 
 from regime_stats import benjamini_hochberg
-from directional_certification import normalize_cert_asset
+from directional_certification import normalize_cert_asset, window_qualifier
 import regime_1076_directional_premise as premise
 
 DEFAULT_ARTIFACT = os.path.join(_THIS_DIR, "regime_directional_certifications.json")
@@ -111,10 +111,22 @@ BASIS_SURVIVED_ALIGNED = "survived_and_aligned"
 BASIS_CERTIFIED_HELD_OUT = "certified_held_out_forward"
 
 
+def _row_window_qualifier(r) -> str:
+    spec = r.get("window_spec")
+    if spec is None:
+        return ""
+    qualifier = window_qualifier(spec)
+    if not qualifier:
+        raise ValueError(f"row window_spec {spec!r} is not a resolved period-only window")
+    return qualifier
+
+
 def cell_verdicts(rows, fdr_q=0.05, held_out_windows=HELD_OUT_FORWARD) -> dict:
     def _key(r):
-        return (normalize_cert_asset(r["symbol"]), str(r["timeframe"]),
+        base = (normalize_cert_asset(r["symbol"]), str(r["timeframe"]),
                 str(r["classifier"]).strip().lower())
+        qualifier = _row_window_qualifier(r)
+        return base + (qualifier,) if qualifier else base
 
     n_screened = {}
     for r in rows:
@@ -136,6 +148,7 @@ def cell_verdicts(rows, fdr_q=0.05, held_out_windows=HELD_OUT_FORWARD) -> dict:
         idxs = cell_idx.get(key, [])
         entry = {
             "asset": key[0], "timeframe": key[1], "classifier": key[2],
+            **({"window": key[3]} if len(key) > 3 else {}),
             "n_screened_rows": n_screened[key],
             "n_directional_rows": len(idxs),
             "global_bh_family_size": family_size,
@@ -224,6 +237,7 @@ def certify(rows, fdr_q=0.05, held_out_windows=HELD_OUT_FORWARD,
     global_bh = benjamini_hochberg(pvals, alpha=fdr_q) if pvals else []
 
     cells: dict[tuple, dict] = {}
+    windows: dict[tuple, dict] = {}
     for survives, r in zip(global_bh, directional):
         if not survives:
             continue
@@ -232,10 +246,12 @@ def certify(rows, fdr_q=0.05, held_out_windows=HELD_OUT_FORWARD,
         if r.get("window") not in held_out_windows:
             continue
         key = (normalize_cert_asset(r["symbol"]), str(r["timeframe"]),
-               str(r["classifier"]).strip().lower())
+               str(r["classifier"]).strip().lower(), _row_window_qualifier(r))
         label = _canonical_trend_label(str(r["state"]))
         direction = _policy_direction_label(int(r["policy_dir"]))
         cells.setdefault(key, {})[label] = direction
+        if r.get("window_spec") is not None:
+            windows[key] = dict(r["window_spec"])
 
     criteria = {
         "global_correction": "benjamini-hochberg",
@@ -255,15 +271,19 @@ def certify(rows, fdr_q=0.05, held_out_windows=HELD_OUT_FORWARD,
         criteria["universe"] = {k: list(v) for k, v in sorted(universe.items())}
 
     certified = []
-    for (asset, timeframe, classifier), states in sorted(cells.items()):
-        certified.append({
+    for key, states in sorted(cells.items()):
+        asset, timeframe, classifier, _qualifier = key
+        entry = {
             "asset": asset,
             "timeframe": timeframe,
             "classifier": classifier,
             "generated_at": gen_iso,
             "expires_at": expires_iso,
             "states": dict(sorted(states.items())),
-        })
+        }
+        if key in windows:
+            entry["window"] = windows[key]
+        certified.append(entry)
 
     return {
         "schema_version": 1,

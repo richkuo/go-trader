@@ -129,7 +129,7 @@ func hlBatchKeyForStrategy(sc StrategyConfig, cfg *Config) (hlBatchKey, bool) {
 	}
 	limit := hlBatchPythonDefaultOhlcvLimit
 	if rc != nil && rc.Enabled {
-		limit = regimeRequiredOhlcvLimit(rc)
+		limit = regimeRequiredOhlcvLimit(regimeConfigForStrategy(sc, rc))
 	}
 	return hlBatchKey{
 		DataPlatform: strategyRegimeDataPlatform(sc),
@@ -291,6 +291,32 @@ func hlBatchSharedArgs(key hlBatchKey, regime *RegimeConfig, regimePayloadJSON s
 		args = append(args, marketStdinFlag)
 	}
 	return args
+}
+
+func hlBatchGroupRegimeConfig(members []StrategyConfig, rc *RegimeConfig, ohlcvLimit int) (*RegimeConfig, bool) {
+	if rc == nil || !rc.Enabled || !regimeConfigHasSpans(rc) {
+		return rc, true
+	}
+	var shared *RegimeConfig
+	spec := ""
+	for _, sc := range members {
+		resolved := regimeConfigForStrategy(sc, rc)
+		blob := regimeWindowsSpecJSON(resolved)
+		if blob == "" || regimeRequiredOhlcvLimit(resolved) != ohlcvLimit {
+			return nil, false
+		}
+		if shared == nil {
+			shared, spec = resolved, blob
+			continue
+		}
+		if blob != spec {
+			return nil, false
+		}
+	}
+	if shared == nil {
+		return nil, false
+	}
+	return shared, true
 }
 
 func hlBatchDecisionRegimeTimeframe(members []StrategyConfig, rc *RegimeConfig) (string, bool) {
@@ -506,7 +532,12 @@ func runHyperliquidBatchGroups(inputs []hlBatchGroupInput, cfg *Config, notifier
 			logf("[WARN] hl-batch %s: closed-bar members disagree on the decision regime timeframe; falling back to per-strategy checks", in.Key)
 			continue
 		}
-		args := hlBatchSharedArgs(in.Key, rc, payloadJSON, hasPayload, in.MarkPrice, market != nil, decisionRegimeTF)
+		groupRegime, uniformRegime := hlBatchGroupRegimeConfig(in.Members, rc, in.Key.OhlcvLimit)
+		if !uniformRegime {
+			logf("[WARN] hl-batch %s: members disagree on the resolved regime window spec; falling back to per-strategy checks", in.Key)
+			continue
+		}
+		args := hlBatchSharedArgs(in.Key, groupRegime, payloadJSON, hasPayload, in.MarkPrice, market != nil, decisionRegimeTF)
 		req := hlBatchRequest{Version: hlBatchProtocolVersion, Market: market}
 		if market != nil {
 			req.Version = hlBatchProtocolVersionMarket

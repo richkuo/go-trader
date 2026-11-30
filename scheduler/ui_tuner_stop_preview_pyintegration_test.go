@@ -273,8 +273,8 @@ func TestTunerPreviewHandlerAppliesCertifiedDirectionalPolicy(t *testing.T) {
 	}}
 	withPolicy := tunerHandlerStrategy(func(sc *StrategyConfig) { sc.RegimeDirectionalPolicy = policy })
 
-	setDirectionalCertStore(&DirectionalCertSet{byKey: map[string]DirectionalCertEntry{
-		certKey("BTC", "1h", "adx"): {States: map[string]string{"trending_down": DirectionShort}},
+	setDirectionalCertStore(&DirectionalCertSet{byKey: map[string][]DirectionalCertEntry{
+		certKey("BTC", "1h", "adx"): {{States: map[string]string{"trending_down": DirectionShort}}},
 	}})
 	code, certified := postTunerSimulate(t, withPolicy, regime, `{"stop_loss_pct":40}`)
 	if code != http.StatusOK || certified.LiveRefusal != "" {

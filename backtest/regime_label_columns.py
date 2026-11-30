@@ -61,6 +61,7 @@ def resolve_feature_windows(strategy: dict | None, regime: dict | None, *,
         CLASSIFIER_ADX,
         classifier_for_window,
         primary_regime_window_key,
+        regime_config_has_spans,
         required_ohlcv_limit,
         resolve_strategy_regime_window,
         valid_labels_for_classifier,
@@ -68,6 +69,10 @@ def resolve_feature_windows(strategy: dict | None, regime: dict | None, *,
 
     strategy = strategy or {}
     regime = regime if isinstance(regime, dict) else {}
+    if regime_config_has_spans(regime):
+        raise ValueError(
+            f"{label + ': ' if label else ''}regime span windows must be resolved with the regime "
+            "candle timeframe before the label windows are planned")
     windows = regime.get("windows") or {}
     if not isinstance(windows, dict):
         windows = {}

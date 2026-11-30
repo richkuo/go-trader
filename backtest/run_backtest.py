@@ -25,6 +25,7 @@ from directional_certification import (
     is_directional_certified,
     certified_states,
     backtest_classifier,
+    directional_cert_identity,
     regime_side_certification_context,
 )
 
@@ -146,12 +147,60 @@ def _normalize_regime_window_spec(spec) -> dict:
     return out
 
 
+def _resolve_config_regime_spans(cfg: dict, sc: dict, label: str) -> Optional[str]:
+    """Resolve span windows in cfg["regime"] in place for this strategy.
+
+    Returns the regime candle timeframe the spans resolved on, or None when
+    the config has no span windows. Period-only configs are left unchanged.
+    """
+    from regime import effective_regime_timeframe, regime_config_has_spans, strategy_args_timeframe
+    regime_cfg = cfg.get("regime")
+    if not isinstance(regime_cfg, dict) or not regime_config_has_spans(regime_cfg):
+        return None
+    timeframe = effective_regime_timeframe(regime_cfg, strategy_args_timeframe(sc))
+    cfg["regime"] = regime_cfg_for_strategy(regime_cfg, sc, label)
+    return timeframe
+
+
+def regime_cfg_for_strategy(regime_cfg: dict, sc: dict, label: str = "") -> dict:
+    """Return regime_cfg with span windows resolved on this strategy's regime timeframe."""
+    from regime import regime_config_has_spans, resolve_regime_for_strategy
+    if not isinstance(regime_cfg, dict) or not regime_config_has_spans(regime_cfg):
+        return regime_cfg
+    return resolve_regime_for_strategy(regime_cfg, sc, label=label)
+
+
+def require_regime_span_candles(config_path: str, strategy_id: str, candle_timeframe: str,
+                                label: str = "") -> None:
+    """Refuse a run whose classified candles differ from the frame its spans resolve on."""
+    import json as _json
+    from regime import effective_regime_timeframe, regime_config_has_spans, strategy_args_timeframe
+    with open(config_path) as fh:
+        cfg = _json.load(fh)
+    regime_cfg = cfg.get("regime") if isinstance(cfg.get("regime"), dict) else {}
+    if not regime_config_has_spans(regime_cfg):
+        return
+    sc = next((s for s in cfg.get("strategies", []) or [] if isinstance(s, dict) and s.get("id") == strategy_id), {})
+    span_tf = effective_regime_timeframe(regime_cfg, strategy_args_timeframe(sc))
+    regime_tf = str(regime_cfg.get("timeframe") or "").strip().lower()
+    classified = regime_tf or str(candle_timeframe or "").strip()
+    if classified.lower() != span_tf.lower():
+        prefix = f"{label}: " if label else ""
+        raise ValueError(
+            f"{prefix}regime span windows resolved on {span_tf!r} candles, but this run classifies "
+            f"{classified or 'unknown'!r} candles; run on {span_tf!r} or use period windows")
+
+
 def _resolve_regime_windows_spec(regime_cfg: dict) -> Optional[dict]:
     if not regime_cfg or not regime_cfg.get("enabled"):
         return None
     windows = regime_cfg.get("windows") or {}
     if not windows:
         return None
+    from regime import regime_config_has_spans
+    if regime_config_has_spans(regime_cfg):
+        raise ValueError("regime span windows must be resolved with the regime candle timeframe "
+                         "before the window spec is built")
     top_period = int(regime_cfg.get("period", 14) or 14)
     top_adx = float(regime_cfg.get("adx_threshold", 20.0) or 20.0)
     raw: dict = {}
@@ -1292,6 +1341,7 @@ def _close_profile_pair_errors(profile: dict, sc: dict, cfg: dict, user_defaults
     ctx = f"{_close_profile_label(profile)} for strategy[{sc.get('id')}]"
     labels = tuple(CANONICAL_TREND_REGIME_LABELS)
     if regime_cfg.get("enabled"):
+        regime_cfg = regime_cfg_for_strategy(regime_cfg, sc, ctx)
         from regime_label_columns import resolve_feature_windows
         plan = resolve_feature_windows(sc, regime_cfg, label=ctx)
         labels = tuple(plan["parser_labels"]["atr"] or labels)
@@ -1982,6 +2032,8 @@ def load_strategy_config(config_path: str, strategy_id: str,
     for sc in cfg.get("strategies", []) or []:
         if sc.get("id") != strategy_id:
             continue
+        configured_regime = cfg.get("regime") if isinstance(cfg.get("regime"), dict) else {}
+        _resolve_config_regime_spans(cfg, sc, f"{config_path}: strategy {strategy_id!r}")
         promotion_baseline = (
             _capture_promotion_baseline(cfg, sc)
             if include_promotion_baseline else None
@@ -2249,8 +2301,11 @@ def load_strategy_config(config_path: str, strategy_id: str,
         if regime_directional_policy and cert_symbol and cert_timeframe:
             _certs = load_certifications()
             _clf = config_directional_classifier(regime_cfg, sc)
+            _identity = directional_cert_identity(sc, configured_regime) or {}
             regime_directional_certified_states = certified_states(
                 _certs, cert_symbol, cert_timeframe, _clf,
+                window=_identity.get("window") or "",
+                require_window=bool(_identity.get("require_window")),
             )
             regime_directional_certified = regime_directional_certified_states is not None
         regime_side = bool(sc.get("regime_side"))
@@ -2259,7 +2314,7 @@ def load_strategy_config(config_path: str, strategy_id: str,
                 f"{config_path}: strategy {strategy_id!r} regime_side requires an explicit "
                 f"close_strategy after defaults resolve")
         regime_side_certification = (
-            regime_side_certification_context(sc, regime_cfg, live=_args_mode(cfg_args) == "live")
+            regime_side_certification_context(sc, configured_regime, live=_args_mode(cfg_args) == "live")
             if regime_side else None)
         refuse_live_isolated_bankruptcy(sc, close_refs)
         perps_sizing = resolve_perps_sizing(cfg, sc)
@@ -3336,6 +3391,12 @@ def _main():
                 args.config, args.strategy,
                 inject_user_defaults=(args.defaults == "user"),
                 comparison_mode=args.comparison_mode)
+        except ValueError as exc:
+            print(exc)
+            sys.exit(1)
+        try:
+            require_regime_span_candles(args.config, args.strategy, args.timeframe,
+                                        f"{args.config}: strategy {args.strategy!r}")
         except ValueError as exc:
             print(exc)
             sys.exit(1)

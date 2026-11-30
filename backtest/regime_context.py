@@ -380,7 +380,9 @@ def _selector_refusal(strategy, regime, field) -> Optional[dict]:
 def resolve_regime_context(segment: dict, evidence: dict, binding: dict, market: dict,
                            stop_needs_labels: bool, mode: str, base_dir: str) -> dict:
     strategy = segment.get("strategy") or {}
-    regime = segment.get("regime") or {}
+    from regime import resolve_regime_for_strategy
+    regime = resolve_regime_for_strategy(segment.get("regime") or {}, strategy,
+                                         label=f"historical strategy {strategy.get('id')!r}")
     evidence = evidence or {}
     windows = _windows(regime)
     enabled = bool(regime.get("enabled"))

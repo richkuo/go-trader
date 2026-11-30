@@ -523,7 +523,11 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 		fmt.Fprintf(&b, "  allowed_regimes:     %v\n", sc.AllowedRegimes)
 	}
 	if cfg != nil && cfg.Regime != nil && len(cfg.Regime.Windows) > 0 {
-		fmt.Fprintf(&b, "  regime_windows:      %s\n", formatRegimeWindowsInspectMap(cfg.Regime.Windows, cfg.Regime))
+		inspectTF := ""
+		if sc.Type != "options" {
+			inspectTF = regimeEffectiveTimeframe(sc, cfg.Regime)
+		}
+		fmt.Fprintf(&b, "  regime_windows:      %s\n", formatRegimeWindowsInspectMapAt(cfg.Regime.Windows, cfg.Regime, inspectTF))
 		fmt.Fprintf(&b, "  regime_gate_window:  %s\n", formatRegimeWindowSelectorInspect(sc, "gate", cfg.Regime))
 		fmt.Fprintf(&b, "  regime_atr_window:   %s\n", formatRegimeWindowSelectorInspect(sc, "atr", cfg.Regime))
 		fmt.Fprintf(&b, "  regime_directional_window: %s\n", formatRegimeWindowSelectorInspect(sc, "directional", cfg.Regime))
@@ -657,6 +661,17 @@ func buildStrategyInspectionJSON(sc StrategyConfig, explicit map[string]bool, cf
 	}
 	if cfg != nil && cfg.Regime != nil && len(cfg.Regime.Windows) > 0 {
 		out["regime_windows"] = cfg.Regime.Windows
+		if regimeConfigHasSpans(cfg.Regime) && sc.Type != "options" {
+			tf := regimeEffectiveTimeframe(sc, cfg.Regime)
+			resolvedView := map[string]interface{}{"timeframe": tf}
+			if resolved, err := regimeConfigForTimeframe(cfg.Regime, tf); err != nil {
+				resolvedView["error"] = err.Error()
+			} else {
+				resolvedView["windows"] = resolved.Windows
+				resolvedView["ohlcv_limit"] = regimeRequiredOhlcvLimit(resolved)
+			}
+			out["regime_windows_resolved"] = resolvedView
+		}
 		out["regime_gate_window"] = regimeWindowSelectorJSON(sc, "gate", cfg.Regime)
 		out["regime_atr_window"] = regimeWindowSelectorJSON(sc, "atr", cfg.Regime)
 		out["regime_directional_window"] = regimeWindowSelectorJSON(sc, "directional", cfg.Regime)

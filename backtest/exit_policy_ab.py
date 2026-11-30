@@ -607,7 +607,18 @@ def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
     from funding_fetcher import rejoin_funding_columns
     df_signals = rejoin_funding_columns(df_signals, df)
     gate = dict(spec["gate"])
+    regime_cfg = dict(spec["regime_cfg"])
+    span_label = f"dataset {symbol}:{timeframe}"
+    gate["windows_spec"] = resolve_windows_for_timeframe(gate.get("windows_spec"), timeframe, span_label)
+    regime_cfg["windows_spec"] = resolve_windows_for_timeframe(regime_cfg.get("windows_spec"), timeframe, span_label)
     plan = gate.get("regime_label_windows")
+    span_section = spec.get("regime_span_section")
+    if plan and span_section:
+        from regime import resolve_regime_spans_for_candles
+        from regime_label_columns import resolve_feature_windows
+        resolved_section = resolve_regime_spans_for_candles(span_section, timeframe, label=span_label)
+        plan = resolve_feature_windows(spec.get("regime_span_strategy") or {}, resolved_section, label=span_label)
+        gate["regime_label_windows"] = plan
     if plan:
         from regime_label_columns import (attach_regime_label_columns,
                                           feature_label_kwargs)
@@ -620,7 +631,7 @@ def evaluate_dataset_window(reg, spec: dict, symbol: str, timeframe: str,
         df_signals, cols = attach_regime_label_columns(df_signals, plan)
         gate["regime_label_columns"] = cols
         gate["regime_feature_labels"] = feature_label_kwargs(plan)["regime_feature_labels"]
-    regime_series = _regime_label_series(df_signals, {**spec["regime_cfg"], **gate})
+    regime_series = _regime_label_series(df_signals, {**regime_cfg, **gate})
     pos_by_date = {str(ts): i for i, ts in enumerate(df_signals.index)}
 
     candidate_signals = (_stop_only_frame(df_signals) if spec.get("candidate_stop_only")
@@ -868,6 +879,7 @@ def resolve_from_baseline(config_path: str, strategy_id: str,
         "perps_sizing": kwargs.get("perps_sizing"),
         "allowed_regimes": sc.get("allowed_regimes") or None,
         "regime_section": cfg.get("regime") or {},
+        "baseline_strategy": sc,
         "regime_label_windows": kwargs.get("regime_label_windows"),
         "regime_gate_on_failure": kwargs.get("regime_gate_on_failure") or "open",
         "resolved_gate_window": ((kwargs.get("regime_label_windows") or {}).get("windows") or {}).get("gate"),
@@ -878,11 +890,36 @@ def _composite_windows_spec(period: int) -> dict:
     return {"attribution": {"classifier": "composite", "period": int(period)}}
 
 
+def _span_skeleton(windows):
+    """Keep span windows as objects so classifier lookups work before resolution."""
+    if not isinstance(windows, dict):
+        return windows
+    from regime import regime_config_has_spans
+    if not regime_config_has_spans({"windows": windows}):
+        return windows
+    return {name: ({"classifier": "adx", "span": value} if isinstance(value, str) else value)
+            for name, value in windows.items()}
+
+
+def resolve_windows_for_timeframe(windows, timeframe: str, label: str = ""):
+    """Resolve span windows of a windows_spec to bar periods on one dataset timeframe."""
+    if not isinstance(windows, dict):
+        return windows
+    from regime import regime_config_has_spans, resolve_regime_window_spans
+    if not regime_config_has_spans({"windows": windows}):
+        return windows
+    try:
+        return resolve_regime_window_spans({"windows": windows}, timeframe)["windows"]
+    except ValueError as exc:
+        prefix = f"{label}: " if label else ""
+        raise ValueError(f"{prefix}{exc}") from None
+
+
 def resolve_regime_cfg(args, regime_section: dict) -> dict:
     base = {"period": args.regime_period, "adx_threshold": args.regime_adx_threshold,
             "gate_window": args.gate_window or ""}
     if args.regime_windows_json:
-        spec = json.loads(args.regime_windows_json)
+        spec = _span_skeleton(json.loads(args.regime_windows_json))
         return {**base, "classifier": "composite", "windows_spec": spec}
     if args.regime_classifier == "composite":
         return {**base, "classifier": "composite",
@@ -892,7 +929,7 @@ def resolve_regime_cfg(args, regime_section: dict) -> dict:
         return {**base, "classifier": "adx", "windows_spec": None}
     windows = (regime_section or {}).get("windows")
     if windows:
-        return {**base, "classifier": "composite", "windows_spec": windows}
+        return {**base, "classifier": "composite", "windows_spec": _span_skeleton(windows)}
     return {**base, "classifier": "adx", "windows_spec": None}
 
 
@@ -1090,6 +1127,8 @@ def _resolve_spec(args) -> dict:
     label_plan = None
     resolved_gate = ""
     regime_gate_on_failure = "open"
+    regime_span_section = None
+    regime_span_strategy = None
 
     if args.baseline_config:
         try:
@@ -1110,6 +1149,10 @@ def _resolve_spec(args) -> dict:
             direction = resolved["direction"]
         config_allowed_regimes = resolved["allowed_regimes"]
         regime_section = resolved["regime_section"]
+        from regime import regime_config_has_spans
+        if regime_config_has_spans(regime_section):
+            regime_span_section = regime_section
+            regime_span_strategy = resolved.get("baseline_strategy") or {}
         label_plan = resolved.get("regime_label_windows")
         resolved_gate = str(resolved.get("resolved_gate_window") or "")
         regime_gate_on_failure = resolved.get("regime_gate_on_failure") or "open"
@@ -1212,6 +1255,8 @@ def _resolve_spec(args) -> dict:
         "comparison_mode": args.comparison_mode,
         "gate": gate,
         "regime_cfg": regime_cfg,
+        "regime_span_section": regime_span_section,
+        "regime_span_strategy": regime_span_strategy,
         "capital": args.capital,
         "funding_mode": getattr(args, "funding", "charge"),
         "n_resamples": args.bootstrap_resamples,

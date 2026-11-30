@@ -433,6 +433,20 @@ def _simulate_arm(cfg: dict, candles: List[dict]) -> tuple:
     return markers, (results.get("regime_side") if side_kwargs else None)
 
 
+def _resolve_preview_regime_spans(cfg: dict) -> dict:
+    from regime import regime_config_has_spans, resolve_regime_spans_for_candles
+    regime_cfg = cfg.get("regime")
+    if not isinstance(regime_cfg, dict) or not regime_config_has_spans(regime_cfg):
+        return cfg
+    try:
+        resolved = resolve_regime_spans_for_candles(regime_cfg, cfg.get("timeframe"), label="regime")
+    except ValueError as exc:
+        raise ArmRefusal(str(exc)) from exc
+    out = dict(cfg)
+    out["regime"] = resolved
+    return out
+
+
 def _run_payload(payload: dict) -> dict:
     candles = list(payload.get("candles") or [])
     configs = list(payload.get("configs") or [])
@@ -448,6 +462,7 @@ def _run_payload(payload: dict) -> dict:
         label = str(item.get("label") or "default")
         cfg = dict(item.get("config") or item)
         try:
+            cfg = _resolve_preview_regime_spans(cfg)
             out[label], summary = _simulate_arm(cfg, candles)
             if summary is not None:
                 regime_side[label] = summary

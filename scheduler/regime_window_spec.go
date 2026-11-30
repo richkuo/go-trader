@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -102,6 +104,222 @@ type RegimeWindowSpec struct {
 	Period       int                        `json:"period"`
 	ADXThreshold float64                    `json:"adx_threshold,omitempty"`
 	Thresholds   *RegimeCompositeThresholds `json:"thresholds,omitempty"`
+	Span         string                     `json:"-"`
+	spanMinutes  int64
+}
+
+type regimeWindowSpecWire struct {
+	Classifier   string                     `json:"classifier,omitempty"`
+	Period       int                        `json:"period"`
+	ADXThreshold float64                    `json:"adx_threshold,omitempty"`
+	Thresholds   *RegimeCompositeThresholds `json:"thresholds,omitempty"`
+}
+
+type regimeWindowSpecSpanWire struct {
+	Classifier   string                     `json:"classifier,omitempty"`
+	Span         string                     `json:"span"`
+	ADXThreshold float64                    `json:"adx_threshold,omitempty"`
+	Thresholds   *RegimeCompositeThresholds `json:"thresholds,omitempty"`
+}
+
+func (s RegimeWindowSpec) MarshalJSON() ([]byte, error) {
+	if s.Span != "" {
+		return json.Marshal(regimeWindowSpecSpanWire{Classifier: s.Classifier, Span: s.Span, ADXThreshold: s.ADXThreshold, Thresholds: s.Thresholds})
+	}
+	return json.Marshal(regimeWindowSpecWire{Classifier: s.Classifier, Period: s.Period, ADXThreshold: s.ADXThreshold, Thresholds: s.Thresholds})
+}
+
+func (s *RegimeWindowSpec) UnmarshalJSON(data []byte) error {
+	spec, err := parseRegimeWindowSpecBlob(data)
+	if err != nil {
+		return err
+	}
+	*s = spec
+	return nil
+}
+
+func (s RegimeWindowSpec) hasSpan() bool {
+	return s.Span != ""
+}
+
+const (
+	regimeSpanMinutesPerHour = 60
+	regimeSpanMinutesPerDay  = 24 * 60
+	regimeSpanMinutesPerWeek = 7 * 24 * 60
+)
+
+func regimeSpanUnitMinutes(unit byte) (int64, bool) {
+	switch unit {
+	case 'm':
+		return 1, true
+	case 'h':
+		return regimeSpanMinutesPerHour, true
+	case 'd':
+		return regimeSpanMinutesPerDay, true
+	case 'w':
+		return regimeSpanMinutesPerWeek, true
+	}
+	return 0, false
+}
+
+func regimeDurationLooksCalendar(text string) bool {
+	return strings.ContainsRune(text, 'M') || strings.Contains(strings.ToLower(text), "mo") || strings.HasSuffix(strings.ToLower(text), "y")
+}
+
+func parseRegimeDurationMinutes(raw string) (int64, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return 0, fmt.Errorf("must be a positive whole number followed by m, h, d or w (for example \"7d\"), got %q", raw)
+	}
+	if regimeDurationLooksCalendar(text) {
+		return 0, fmt.Errorf("%q is a calendar duration; months and years have no fixed length, so use m, h, d or w", raw)
+	}
+	unit, ok := regimeSpanUnitMinutes(text[len(text)-1])
+	digits := text[:len(text)-1]
+	if !ok || digits == "" {
+		return 0, fmt.Errorf("must be a positive whole number followed by m, h, d or w (for example \"7d\"), got %q", raw)
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, fmt.Errorf("must be a positive whole number followed by m, h, d or w (for example \"7d\"), got %q", raw)
+		}
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%q is too large", raw)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("must be greater than zero, got %q", raw)
+	}
+	if n > math.MaxInt64/unit {
+		return 0, fmt.Errorf("%q is too large", raw)
+	}
+	return n * unit, nil
+}
+
+func regimeTimeframeFixedMinutes(timeframe string) (int64, error) {
+	text := strings.TrimSpace(timeframe)
+	if text == "" {
+		return 0, fmt.Errorf("the candle timeframe is unknown")
+	}
+	if regimeDurationLooksCalendar(text) {
+		return 0, fmt.Errorf("candle timeframe %q is a calendar interval with no fixed length", timeframe)
+	}
+	minutes, err := parseRegimeDurationMinutes(text)
+	if err != nil {
+		return 0, fmt.Errorf("candle timeframe %q has no fixed length", timeframe)
+	}
+	return minutes, nil
+}
+
+func regimeSpanBars(spanMinutes, timeframeMinutes int64) int64 {
+	bars := spanMinutes / timeframeMinutes
+	if spanMinutes%timeframeMinutes != 0 {
+		bars++
+	}
+	return bars
+}
+
+func (s RegimeWindowSpec) resolveSpanForTimeframe(timeframe string) (RegimeWindowSpec, error) {
+	if !s.hasSpan() {
+		return s, nil
+	}
+	tfMinutes, err := regimeTimeframeFixedMinutes(timeframe)
+	if err != nil {
+		return s, err
+	}
+	bars := regimeSpanBars(s.spanMinutes, tfMinutes)
+	if bars < 2 {
+		return s, fmt.Errorf("span %q is %d bar(s) on %s candles; a window needs at least 2 bars", s.Span, bars, timeframe)
+	}
+	if bars > int64(regimeSpanMaxBars) {
+		return s, fmt.Errorf("span %q is %d bars on %s candles, above the %d-bar limit", s.Span, bars, timeframe, regimeSpanMaxBars)
+	}
+	out := s
+	out.Span = ""
+	out.spanMinutes = 0
+	out.Period = int(bars)
+	return out, nil
+}
+
+const regimeSpanMaxBars = 1 << 20
+
+var regimeWindowObjectKeys = map[string]bool{
+	"classifier": true, "period": true, "span": true, "adx_threshold": true, "thresholds": true,
+}
+
+func parseRegimeWindowSpecBlob(data []byte) (RegimeWindowSpec, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return RegimeWindowSpec{}, fmt.Errorf("must be a period, a span or an object, not null")
+	}
+	switch trimmed[0] {
+	case '"':
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return RegimeWindowSpec{}, err
+		}
+		minutes, err := parseRegimeDurationMinutes(text)
+		if err != nil {
+			return RegimeWindowSpec{}, fmt.Errorf("span: %w", err)
+		}
+		return RegimeWindowSpec{Classifier: regimeClassifierADX, Span: strings.TrimSpace(text), spanMinutes: minutes}, nil
+	case '{':
+	default:
+		var asInt int
+		if err := json.Unmarshal(data, &asInt); err != nil {
+			return RegimeWindowSpec{}, fmt.Errorf("must be a whole-number period, a span string or an object: %w", err)
+		}
+		return RegimeWindowSpec{Classifier: regimeClassifierADX, Period: asInt}, nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return RegimeWindowSpec{}, err
+	}
+	keys := make([]string, 0, len(raw))
+	for key := range raw {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out RegimeWindowSpec
+	for _, key := range keys {
+		blob := raw[key]
+		if !regimeWindowObjectKeys[key] {
+			return RegimeWindowSpec{}, fmt.Errorf("unknown field %q (valid: adx_threshold, classifier, period, span, thresholds)", key)
+		}
+		if strings.TrimSpace(string(blob)) == "null" {
+			return RegimeWindowSpec{}, fmt.Errorf("%s: must not be null", key)
+		}
+		var err error
+		switch key {
+		case "classifier":
+			err = json.Unmarshal(blob, &out.Classifier)
+		case "period":
+			err = json.Unmarshal(blob, &out.Period)
+		case "span":
+			var text string
+			if err = json.Unmarshal(blob, &text); err == nil {
+				out.spanMinutes, err = parseRegimeDurationMinutes(text)
+				out.Span = strings.TrimSpace(text)
+			}
+		case "adx_threshold":
+			err = json.Unmarshal(blob, &out.ADXThreshold)
+		case "thresholds":
+			var th RegimeCompositeThresholds
+			if err = json.Unmarshal(blob, &th); err == nil {
+				out.Thresholds = &th
+			}
+		}
+		if err != nil {
+			return RegimeWindowSpec{}, fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	_, hasPeriod := raw["period"]
+	_, hasSpan := raw["span"]
+	if hasPeriod == hasSpan {
+		return RegimeWindowSpec{}, fmt.Errorf("set exactly one of period or span")
+	}
+	return out, nil
 }
 
 func (s RegimeWindowSpec) effectiveClassifier() string {
@@ -132,7 +350,7 @@ func (s RegimeWindowSpec) compositeThresholds() RegimeCompositeThresholds {
 func (s RegimeWindowSpec) resolvedForEmit(rc *RegimeConfig) RegimeWindowSpec {
 	out := s
 	out.Classifier = out.effectiveClassifier()
-	if out.Period <= 0 && rc != nil && rc.Period > 0 {
+	if !out.hasSpan() && out.Period <= 0 && rc != nil && rc.Period > 0 {
 		out.Period = rc.Period
 	}
 	if out.effectiveClassifier() == regimeClassifierADX {
@@ -157,13 +375,8 @@ func (m *RegimeWindowsMap) UnmarshalJSON(data []byte) error {
 		if trimmed == "" {
 			return fmt.Errorf("regime.windows: window names must be non-empty")
 		}
-		var asInt int
-		if err := json.Unmarshal(blob, &asInt); err == nil {
-			out[trimmed] = RegimeWindowSpec{Classifier: regimeClassifierADX, Period: asInt}
-			continue
-		}
-		var spec RegimeWindowSpec
-		if err := json.Unmarshal(blob, &spec); err != nil {
+		spec, err := parseRegimeWindowSpecBlob(blob)
+		if err != nil {
 			return fmt.Errorf("regime.windows[%q]: %w", trimmed, err)
 		}
 		out[trimmed] = spec
@@ -215,7 +428,7 @@ func regimeLabelsForStrategyWindow(sc StrategyConfig, rc *RegimeConfig, field st
 func validateRegimeWindowSpec(name string, spec RegimeWindowSpec, rc *RegimeConfig) []string {
 	var errs []string
 	prefix := fmt.Sprintf("regime.windows[%q]", name)
-	if spec.Period < 2 {
+	if !spec.hasSpan() && spec.Period < 2 {
 		errs = append(errs, fmt.Sprintf("%s: period must be >= 2, got %d", prefix, spec.Period))
 	}
 	switch spec.effectiveClassifier() {
@@ -251,6 +464,9 @@ func regimeWindowsSpecJSON(rc *RegimeConfig) string {
 	ordered := make(map[string]RegimeWindowSpec)
 	if len(rc.Windows) > 0 {
 		for name, spec := range rc.Windows {
+			if spec.hasSpan() {
+				return ""
+			}
 			ordered[name] = spec.resolvedForEmit(rc)
 		}
 	} else {
@@ -387,14 +603,29 @@ func validateStrategyRegimeVocabulary(cfg *Config) []string {
 }
 
 func formatRegimeWindowSpecInspect(name string, spec RegimeWindowSpec, rc *RegimeConfig) string {
+	return formatRegimeWindowSpecInspectAt(name, spec, rc, "")
+}
+
+func formatRegimeWindowSpecInspectAt(name string, spec RegimeWindowSpec, rc *RegimeConfig, timeframe string) string {
 	resolved := spec.resolvedForEmit(rc)
 	cls := resolved.effectiveClassifier()
+	length := fmt.Sprintf("period=%d", resolved.Period)
+	if spec.hasSpan() {
+		length = fmt.Sprintf("span=%s period=unresolved", spec.Span)
+		if timeframe != "" {
+			if bars, err := spec.resolveSpanForTimeframe(timeframe); err == nil {
+				length = fmt.Sprintf("span=%s period=%d (%s bars)", spec.Span, bars.Period, timeframe)
+			} else {
+				length = fmt.Sprintf("span=%s period=refused on %s (%v)", spec.Span, timeframe, err)
+			}
+		}
+	}
 	if cls == regimeClassifierComposite && resolved.Thresholds != nil {
 		th := resolved.Thresholds
-		return fmt.Sprintf("%s: classifier=%s period=%d thresholds(return_eff=%g range_eff=%g adx=%g efficiency=%g)",
-			name, cls, resolved.Period, th.ReturnEff, th.RangeEff, th.ADX, th.Efficiency)
+		return fmt.Sprintf("%s: classifier=%s %s thresholds(return_eff=%g range_eff=%g adx=%g efficiency=%g)",
+			name, cls, length, th.ReturnEff, th.RangeEff, th.ADX, th.Efficiency)
 	}
-	return fmt.Sprintf("%s: classifier=%s period=%d adx_threshold=%g", name, cls, resolved.Period, resolved.ADXThreshold)
+	return fmt.Sprintf("%s: classifier=%s %s adx_threshold=%g", name, cls, length, resolved.ADXThreshold)
 }
 
 func regimeDisplayWindowAllowSet(rc *RegimeConfig) map[string]bool {
@@ -451,6 +682,10 @@ func formatStrategyRegimeDisplay(ss *StrategyState, rc *RegimeConfig) string {
 }
 
 func formatRegimeWindowsInspectMap(windows RegimeWindowsMap, rc *RegimeConfig) string {
+	return formatRegimeWindowsInspectMapAt(windows, rc, "")
+}
+
+func formatRegimeWindowsInspectMapAt(windows RegimeWindowsMap, rc *RegimeConfig, timeframe string) string {
 	if len(windows) == 0 {
 		return "(none)"
 	}
@@ -461,7 +696,7 @@ func formatRegimeWindowsInspectMap(windows RegimeWindowsMap, rc *RegimeConfig) s
 	sort.Strings(names)
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
-		parts = append(parts, formatRegimeWindowSpecInspect(name, windows[name], rc))
+		parts = append(parts, formatRegimeWindowSpecInspectAt(name, windows[name], rc, timeframe))
 	}
 	return strings.Join(parts, "; ")
 }

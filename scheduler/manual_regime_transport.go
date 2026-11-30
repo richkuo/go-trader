@@ -630,7 +630,7 @@ func manualRegimeBindingFor(cfg *Config, ident storageIdentityMap, sc StrategyCo
 	}
 	allowed := append([]string(nil), norm.AllowedRegimes...)
 	sort.Strings(allowed)
-	rc := cfg.Regime
+	rc := regimeConfigForStrategy(norm, cfg.Regime)
 	contract := manualRegimeContract{
 		Version:     manualRegimeContractVersion,
 		StrategyID:  sc.ID,

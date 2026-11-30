@@ -118,6 +118,14 @@ def _policy_direction(label: str) -> int:
     return 0
 
 
+def label_window_spec(classifier, th):
+    """The resolved window the labels were evaluated with, carried into certification."""
+    if classifier == "composite":
+        return {"classifier": "composite", "period": COMPOSITE_PERIOD,
+                "thresholds": {k: float(v) for k, v in sorted(dict(th or _DEFAULT_COMPOSITE_THRESHOLDS).items())}}
+    return {"classifier": "adx", "period": ADX_PERIOD, "adx_threshold": float(ADX_THRESHOLD)}
+
+
 def _label_stream(close_df, classifier, th):
     if classifier == "composite":
         labels = compute_regime_composite(close_df, period=COMPOSITE_PERIOD,
@@ -175,7 +183,8 @@ def run(symbols, timeframes, windows, horizons, classifiers, th, n_perm, seed):
                             gap = float(r["gap"])
                             aligned = bool(pol != 0 and np.sign(gap) == pol)
                             rows.append({
-                                "classifier": classifier, "symbol": symbol,
+                                "classifier": classifier, "window_spec": label_window_spec(classifier, th),
+                                "symbol": symbol,
                                 "source": source, "n_bars": int(d["n_bars"]),
                                 "timeframe": timeframe, "window": window, "horizon": int(h),
                                 "state": str(state), "gap": gap,

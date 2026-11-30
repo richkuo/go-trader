@@ -262,7 +262,8 @@ def _incumbent_stop_inputs(m6: dict, strategy_id, comparison_mode) -> tuple:
         raise ValueError(
             f"m6 candidate_stops replacement needs the incumbent stops from "
             f"{m6['baseline_config']} strategy {strategy_id!r}: {exc}") from None
-    return resolved["stops"], (resolved["regime_section"] or {}).get("windows") or None
+    from exit_policy_ab import _span_skeleton
+    return resolved["stops"], _span_skeleton((resolved["regime_section"] or {}).get("windows")) or None
 
 
 def _candidate_stop_refusal(close_refs, selection, m6: dict, strategy_id,

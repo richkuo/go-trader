@@ -1367,6 +1367,10 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
 	}
 
+	if errs := validateRegimeWindowSpans(&cfg); len(errs) > 0 {
+		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(errs, "\n  "))
+	}
+
 	if err := validateMarketFeedConfig(&cfg); err != nil {
 		return nil, err
 	}
