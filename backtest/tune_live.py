@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -54,6 +55,7 @@ DEFAULT_CAPITAL = 1000.0
 DEFAULT_METRIC = "sharpe_ratio"
 MIN_STAGE1_BARS = 50 * DEFAULT_SPLITS
 DEFAULT_MAX_CANDIDATES = 64
+EXECUTION_CONTEXT_FILE = "execution_context.json"
 
 STAGE2_HARNESSES = ["m1_noise", "m1", "m3", "m5"]
 
@@ -1285,7 +1287,11 @@ def tune_exit(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
     result["n_alternatives"] = n_valid
     result["limitations"] = ["venue_lot_rounding_not_modeled"]
     if n_valid == 0:
-        result["status"] = "no_viable_alternatives"
+        if global_reasons:
+            result["status"] = "preflight_failed"
+            result["error"] = snapshot.redact("every alternative failed preflight: " + "; ".join(global_reasons))
+        else:
+            result["status"] = "no_viable_alternatives"
         return result
 
     default_params = dict(reg_mod.STRATEGY_REGISTRY[resolution["open_strategy"]["name"]]["default_params"])
@@ -1362,25 +1368,47 @@ def tune_exit(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
 
     _, projection_path, projection_digest = run.projection()
     context = _execution_context(strategy_id, resolution, args.capital, warmup, pinned_digest, run.run_id)
-    context_path = os.path.join(run.strategy_dir(strategy_id), "execution_context.json")
+    context_path = os.path.join(evidence_dir, EXECUTION_CONTEXT_FILE)
     context_digest = _write_private_json(context_path, context)
     m6_extra = {"baseline_digest": projection_digest, "pinned_inputs": pinned_path,
                 "pinned_digest": pinned_digest, "execution_context": context_path,
                 "execution_context_digest": context_digest}
-    _write_exit_spec(spec_path, strategy_id, registry, args, datasets, family["size"],
-                     [(row, stack) for row, stack, _ in chosen], resolution, run,
-                     baseline=projection_path, pinned=m6_extra)
-    result["stage2_spec"] = os.path.relpath(spec_path, _REPO)
+    chosen_stacks = [(row, stack) for row, stack, _ in chosen]
+    private_spec = os.path.join(run.strategy_dir(strategy_id), "suggest.json")
+    _write_exit_spec(private_spec, strategy_id, registry, args, datasets, family["size"],
+                     chosen_stacks, resolution, run, baseline=projection_path, pinned=m6_extra)
     private_json = os.path.join(run.strategy_dir(strategy_id), "stage2.json")
     try:
-        report = run_exit_stage2(spec_path, private_json, run.strategy_dir(strategy_id), args.jobs)
+        report = run_exit_stage2(private_spec, private_json, run.strategy_dir(strategy_id), args.jobs)
     except Exception as exc:
         result["status"] = "stage2_failed"
         result["error"] = snapshot.redact(f"{type(exc).__name__}: {exc}")
         return result
+    published = run.publish_evidence(strategy_id, evidence_dir)
+    published_rel = os.path.relpath(published, os.path.dirname(spec_path))
+    baseline_input = {"published": False, "kind": "credential_redacted_projection",
+                      "sha256": projection_digest, "source_config": snapshot.path,
+                      "supply": "baseline_config named the run-private credential-redacted projection of "
+                                "source_config, removed after the run; supply a file with this sha256 "
+                                "as baseline_config to re-run"}
+    public_extra = dict(m6_extra, pinned_inputs=os.path.join(published_rel, "pinned.json"),
+                        execution_context=os.path.join(published_rel, EXECUTION_CONTEXT_FILE),
+                        baseline_input=baseline_input)
+    _write_exit_spec(spec_path, strategy_id, registry, args, datasets, family["size"],
+                     chosen_stacks, resolution, run, baseline=projection_path, pinned=public_extra)
+    result["stage2_spec"] = os.path.relpath(spec_path, _REPO)
+    spec_arg = os.path.relpath(spec_path, _REPO)
+    if spec_arg.startswith(os.pardir + os.sep):
+        spec_arg = os.path.abspath(spec_path)
+    for entry in report.get("ranked") or []:
+        if entry.get("key"):
+            entry["reproduce"] = [" ".join(shlex.quote(a) for a in (
+                "uv", "run", "--no-sync", "python", "backtest/auto_suggest.py", "--spec", spec_arg,
+                "--only", str(entry["key"]), "--funding", "charge"))]
+    report["baseline_input"] = baseline_input
     stage2_json = os.path.join(out_dir, f"stage2.{strategy_id}.json")
     write_json_atomic(stage2_json, report)
-    result["evidence_dir"] = os.path.relpath(run.publish_evidence(strategy_id, evidence_dir), _REPO)
+    result["evidence_dir"] = os.path.relpath(published, _REPO)
     result["status"] = "ranked"
     result["correction"] = report.get("correction")
     result["stage2_exit_code"] = report.get("_exit_code")
