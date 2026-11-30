@@ -1914,10 +1914,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "exit (close ladder and scalar ATR stop) or gate (allowed_regimes one-label "
                         "toggles against the incumbent gate)")
     p.add_argument("--scheduler-bin", default=None, dest="scheduler_bin",
-                   help=f"go-trader binary whose tuning-validate command checks exit patches "
+                   help=f"go-trader binary whose tuning-validate command checks exit and gate patches "
                         f"(default: ${tx.VALIDATOR_ENV}, else <repo>/go-trader)")
     p.add_argument("--cutoff", default=None,
-                   help="Closed-candle cutoff (ISO UTC) that bounds open-ended exit evidence "
+                   help="Closed-candle cutoff (ISO UTC) that bounds open-ended exit and gate evidence "
                         "windows (default: the last closed grid boundary at least one hour old)")
     return p
 
