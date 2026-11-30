@@ -151,15 +151,17 @@ def _resolve_config_regime_spans(cfg: dict, sc: dict, label: str) -> Optional[st
     """Resolve span windows in cfg["regime"] in place for this strategy.
 
     Returns the regime candle timeframe the spans resolved on, or None when
-    the config has no span windows. Period-only configs are left unchanged.
+    the config has no span windows or the spans were left unresolved.
+    Period-only configs are left unchanged.
     """
-    from regime import effective_regime_timeframe, regime_config_has_spans, strategy_args_timeframe
+    from regime import regime_config_has_spans, strategy_regime_candle_timeframe
     regime_cfg = cfg.get("regime")
     if not isinstance(regime_cfg, dict) or not regime_config_has_spans(regime_cfg):
         return None
-    timeframe = effective_regime_timeframe(regime_cfg, strategy_args_timeframe(sc))
     cfg["regime"] = regime_cfg_for_strategy(regime_cfg, sc, label)
-    return timeframe
+    if regime_config_has_spans(cfg["regime"]):
+        return None
+    return strategy_regime_candle_timeframe(regime_cfg, sc) or None
 
 
 def regime_cfg_for_strategy(regime_cfg: dict, sc: dict, label: str = "") -> dict:
@@ -174,14 +176,16 @@ def require_regime_span_candles(config_path: str, strategy_id: str, candle_timef
                                 label: str = "") -> None:
     """Refuse a run whose classified candles differ from the frame its spans resolve on."""
     import json as _json
-    from regime import effective_regime_timeframe, regime_config_has_spans, strategy_args_timeframe
+    from regime import regime_config_has_spans, resolve_regime_for_strategy, strategy_regime_candle_timeframe
     with open(config_path) as fh:
         cfg = _json.load(fh)
     regime_cfg = cfg.get("regime") if isinstance(cfg.get("regime"), dict) else {}
     if not regime_config_has_spans(regime_cfg):
         return
     sc = next((s for s in cfg.get("strategies", []) or [] if isinstance(s, dict) and s.get("id") == strategy_id), {})
-    span_tf = effective_regime_timeframe(regime_cfg, strategy_args_timeframe(sc))
+    if regime_config_has_spans(resolve_regime_for_strategy(regime_cfg, sc)):
+        return
+    span_tf = strategy_regime_candle_timeframe(regime_cfg, sc)
     regime_tf = str(regime_cfg.get("timeframe") or "").strip().lower()
     classified = regime_tf or str(candle_timeframe or "").strip()
     if classified.lower() != span_tf.lower():

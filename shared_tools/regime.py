@@ -823,11 +823,43 @@ def strategy_args_timeframe(strategy: dict | None) -> str:
     return "" if tf.startswith("-") else tf
 
 
+def strategy_regime_candle_timeframe(regime: dict | None, strategy: dict | None) -> str:
+    """Regime candle timeframe, matching regimeEffectiveTimeframe after manualRegimeStrategy.
+
+    A manual strategy with fewer than three args uses strategy["timeframe"], or
+    "1h" when that field is empty (resolveManualATRTimeframe). regime.timeframe
+    overrides either source.
+    """
+    strategy = strategy or {}
+    raw = ""
+    if str(strategy.get("type") or "") == "manual":
+        args = strategy.get("args")
+        if not isinstance(args, list) or len(args) < 3:
+            raw = str(strategy.get("timeframe") or "").strip() or "1h"
+        else:
+            raw = strategy_args_timeframe(strategy)
+    else:
+        raw = strategy_args_timeframe(strategy)
+    return effective_regime_timeframe(regime, raw)
+
+
 def resolve_regime_for_strategy(regime: dict | None, strategy: dict | None, *, label: str = "") -> dict:
-    """Mirror scheduler regimeConfigForStrategy: resolve spans on the strategy's regime timeframe."""
+    """Mirror scheduler regimeConfigForStrategy.
+
+    Options strategies are not span consumers: the regime block is returned
+    unchanged. A manual strategy with fewer than three args resolves on
+    strategy["timeframe"], or "1h" when that field is empty.
+
+    A disabled regime is not a special case. Go refuses regime.windows unless
+    regime.enabled is true (validateRegimeWindowsConfig), so a disabled span
+    never reaches a loaded scheduler. An unresolvable span still raises here,
+    enabled or not, and a span that does convert is still resolved.
+    """
     if not isinstance(regime, dict) or not regime_config_has_spans(regime):
         return regime if isinstance(regime, dict) else {}
-    timeframe = effective_regime_timeframe(regime, strategy_args_timeframe(strategy))
+    if str((strategy or {}).get("type") or "") == "options":
+        return regime
+    timeframe = strategy_regime_candle_timeframe(regime, strategy)
     try:
         return resolve_regime_window_spans(regime, timeframe)
     except ValueError as exc:
