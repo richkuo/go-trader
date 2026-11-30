@@ -46,6 +46,7 @@ const (
 	attributionFlagModeledRecon     = "modeled_reconciliation"
 	attributionFlagFundingOutside   = "funding_outside_holding_window"
 	attributionFlagFundingUnproven  = "funding_coverage_unproven"
+	attributionFlagCloseResidue     = "final_close_quantity_differs"
 	attributionNetBasisLedger       = "position_ledger"
 	attributionNetBasisDiagFallback = "diagnostics_row_fallback"
 
@@ -437,14 +438,16 @@ func (acc *attributionAccumulator) addCandidate(c *attributionCandidate) {
 		return
 	}
 	fv := analyzeAttributionFills(c.fills)
-	if len(c.book) > 0 || (len(c.fills) > 0 && (fv.closes == 0 || fv.remaining > fv.tol)) {
+	residueClose := len(c.book) == 0 && len(c.diags) == 1 && fv.problem == "" && fv.finalIsClose && (fv.remaining > fv.tol || fv.finalOverClose)
+	if len(c.book) > 0 || (len(c.fills) > 0 && (fv.closes == 0 || fv.remaining > fv.tol) && !residueClose) {
 		acc.exclude(c, attributionExcludeOpen)
 		return
 	}
-	if len(c.fills) == 0 || fv.problem != "" {
+	if len(c.fills) == 0 || fv.problem != "" || (fv.finalOverClose && !residueClose) {
 		acc.exclude(c, attributionExcludeInvalidFills)
 		return
 	}
+	fv.residueClose = residueClose
 	if len(c.diags) == 1 {
 		d := c.diags[0]
 		if d.Symbol != fv.symbol || d.Side != fv.side {
@@ -469,16 +472,19 @@ func (acc *attributionAccumulator) addCandidate(c *attributionCandidate) {
 }
 
 type attributionFillView struct {
-	symbol    string
-	side      string
-	opens     []Trade
-	closes    int
-	closeRows []Trade
-	remaining float64
-	tol       float64
-	firstOpen time.Time
-	lastClose time.Time
-	problem   string
+	symbol         string
+	side           string
+	opens          []Trade
+	closes         int
+	closeRows      []Trade
+	remaining      float64
+	tol            float64
+	firstOpen      time.Time
+	lastClose      time.Time
+	problem        string
+	finalIsClose   bool
+	finalOverClose bool
+	residueClose   bool
 }
 
 func analyzeAttributionFills(fills []Trade) attributionFillView {
@@ -523,7 +529,7 @@ func analyzeAttributionFills(fills []Trade) attributionFillView {
 	v.tol = math.Max(1e-12, 1e-9*openQty)
 	running := 0.0
 	closedOut := false
-	for _, t := range fills {
+	for i, t := range fills {
 		if t.IsClose {
 			if running <= v.tol && v.problem == "" {
 				v.problem = "closing fill before an opening fill"
@@ -533,7 +539,11 @@ func analyzeAttributionFills(fills []Trade) attributionFillView {
 			}
 			running -= t.Quantity
 			if running < -v.tol {
-				v.problem = "closing fills exceed the opened quantity"
+				if i == len(fills)-1 {
+					v.finalOverClose = true
+				} else {
+					v.problem = "closing fills exceed the opened quantity"
+				}
 			}
 			if math.Abs(running) <= v.tol {
 				closedOut = true
@@ -550,6 +560,7 @@ func analyzeAttributionFills(fills []Trade) attributionFillView {
 	if len(v.opens) == 0 && v.problem == "" {
 		v.problem = "no opening fill"
 	}
+	v.finalIsClose = len(fills) > 0 && fills[len(fills)-1].IsClose
 	if len(v.opens) > 0 {
 		v.firstOpen = v.opens[0].Timestamp
 	}
@@ -747,6 +758,9 @@ func (acc *attributionAccumulator) computePosition(c *attributionCandidate, fv a
 	}
 	if outRows > 0 {
 		flag(attributionFlagFundingOutside)
+	}
+	if fv.residueClose {
+		flag(attributionFlagCloseResidue)
 	}
 
 	econ, unitsOK := attributionEconomicQuantities(p.Instrument, c.fills)

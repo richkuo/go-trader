@@ -911,6 +911,117 @@ func TestTradeAttributionIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("RobinhoodFullSellOfADifferentSizeIsAClosedPosition", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		useTradeRecorderForTest(t, store)
+		reg, _ := useEntryStylesForTest(t, nil)
+		_, done := reg.begin(attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot"],"style":"trend"}`))
+		<-done
+		seeder := attrSeeder{t: t, store: store}
+		mk := func(id string) (StrategyConfig, *StrategyState) {
+			sc := StrategyConfig{ID: id, Type: "spot", Platform: "robinhood", Symbol: "BTC", Capital: 100000,
+				Args: []string{"momentum", "BTC", "1h", "--mode=live"}}
+			return sc, NewStrategyState(sc)
+		}
+		book := func(sc StrategyConfig, s *StrategyState, signal int, px, fillQty, closeFraction, soldQty float64, oid string) {
+			t.Helper()
+			exec, err := ExecuteSpotSignalWithFillFeeSoldDeferredOpen(s, signal, "BTC", px, fillQty, 0, oid, closeFraction, 1, soldQty, attrLogger(sc.ID))
+			if err != nil || exec.TradesExecuted != 1 {
+				t.Fatalf("%s %s booked %d (%v)", sc.ID, oid, exec.TradesExecuted, err)
+			}
+			if pos, ok := s.Positions["BTC"]; ok {
+				recordPositionOpen(s, sc, exec.OpenTrade, pos)
+			}
+		}
+		rows := func(id string) (Trade, Trade) {
+			t.Helper()
+			got, _ := store.RecentTradesForStrategy(id, 10)
+			var open, cls Trade
+			for _, tr := range got {
+				if tr.IsClose {
+					cls = tr
+				} else {
+					open = tr
+				}
+			}
+			if len(got) != 2 {
+				t.Fatalf("%s rows = %d", id, len(got))
+			}
+			return open, cls
+		}
+
+		under, us := mk("rh-under")
+		book(under, us, 1, 50000, 0.123456789, 0, 0, "u1")
+		book(under, us, -1, 51000, 0.12345678, 0, 0.12345678, "u2")
+		if _, open := us.Positions["BTC"]; open {
+			t.Fatalf("a full sell left a book row")
+		}
+		uOpen, uClose := rows(under.ID)
+		if uOpen.Quantity != 0.123456789 || uClose.Quantity != 0.12345678 {
+			t.Fatalf("producer quantities open %.10g close %.10g", uOpen.Quantity, uClose.Quantity)
+		}
+		seeder.diag(attrDiag(under.ID, uOpen.PositionID, "BTC", "long", uOpen.Timestamp, uClose.Timestamp, "signal", "", 52000))
+
+		over, ovs := mk("rh-over")
+		book(over, ovs, 1, 50000, 0.1, 0, 0, "o1")
+		book(over, ovs, -1, 51000, 0.10000002, 0, 0.10000002, "o2")
+		oOpen, oClose := rows(over.ID)
+		seeder.diag(attrDiag(over.ID, oOpen.PositionID, "BTC", "long", oOpen.Timestamp, oClose.Timestamp, "signal", "", 52000))
+
+		part, ps := mk("rh-part")
+		book(part, ps, 1, 50000, 0.123456789, 0, 0, "p1")
+		book(part, ps, -1, 51000, 0.05, 0.4, 0, "p2")
+		if pos := ps.Positions["BTC"]; pos == nil || math.Abs(pos.Quantity-(0.123456789-0.05)) > 1e-12 {
+			t.Fatalf("partial sell book %+v", ps.Positions["BTC"])
+		}
+		if err := store.SaveStrategyBook(ps); err != nil {
+			t.Fatal(err)
+		}
+		pOpen, pClose := rows(part.ID)
+		seeder.diag(attrDiag(part.ID, pOpen.PositionID, "BTC", "long", pOpen.Timestamp, pClose.Timestamp, "signal", "", 52000))
+
+		resp := attrFetch(t, newAttrServer(t, store, []StrategyConfig{under, over, part}), "/api/attribution?partition=live")
+		if len(resp.Blocks) != 1 {
+			t.Fatalf("blocks %+v", resp.Blocks)
+		}
+		b := resp.Blocks[0]
+		pos := attrPositions(b)
+		for _, p := range b.Positions {
+			assertPositionIdentity(t, p)
+		}
+		for _, g := range append(b.Groups, b.Total) {
+			assertGroupIdentity(t, g)
+		}
+		if b.Exclusions[attributionExcludeOpen] != 1 || b.Exclusions[attributionExcludeInvalidFills] != 0 || len(b.Positions) != 2 {
+			t.Fatalf("exclusions %v positions %d", b.Exclusions, len(b.Positions))
+		}
+		if _, ok := pos[part.ID+"/"+pOpen.PositionID]; ok {
+			t.Fatalf("a partial sell with a book row was attributed")
+		}
+		for _, k := range []struct {
+			id          string
+			open, close Trade
+		}{{under.ID, uOpen, uClose}, {over.ID, oOpen, oClose}} {
+			p, ok := pos[k.id+"/"+k.open.PositionID]
+			if !ok {
+				t.Fatalf("%s full sell of a different size was not attributed", k.id)
+			}
+			if math.Abs(p.Net-(tradeLedgerDelta(k.open)+tradeLedgerDelta(k.close))) > 1e-9 {
+				t.Fatalf("%s net %.12f does not equal the booked ledger", k.id, p.Net)
+			}
+			if p.Entry.Reason != attributionReasonExposure || p.Exit.Reason != attributionReasonExposure {
+				t.Fatalf("%s entry/exit %+v %+v", k.id, p.Entry, p.Exit)
+			}
+			found := false
+			for _, f := range p.Flags {
+				found = found || f == attributionFlagCloseResidue
+			}
+			if !found {
+				t.Fatalf("%s flags %v", k.id, p.Flags)
+			}
+		}
+	})
+
 	t.Run("ExcludesUnprovenPositionsWithOneReasonEach", func(t *testing.T) {
 		store := singleFileStore(openTestDB(t))
 		s := attrSeeder{t: t, store: store}
@@ -930,7 +1041,8 @@ func TestTradeAttributionIntegration(t *testing.T) {
 		s.trade(id, attrClose("ETH", "part", attrAt(1), "sell", 1, 101, 0, 1))
 		s.trade(id, attrOpen("ETH", "bad", attrAt(0), "buy", 1, 100, 0))
 		s.trade(id, attrClose("ETH", "bad", attrAt(1), "sell", 2, 101, 0, 2))
-		s.diag(attrDiag(id, "bad", "ETH", "long", attrAt(0), attrAt(1), "signal", "", 101))
+		s.trade(id, attrClose("ETH", "bad", attrAt(1.5), "sell", 0.5, 101, 0, 0.5))
+		s.diag(attrDiag(id, "bad", "ETH", "long", attrAt(0), attrAt(1.5), "signal", "", 101))
 		s.trade(id, attrOpen("ETH", "nodiag", attrAt(0), "buy", 1, 100, 0))
 		s.trade(id, attrClose("ETH", "nodiag", attrAt(1), "sell", 1, 101, 0, 1))
 		s.trade(id, attrOpen("ETH", "dup", attrAt(0), "buy", 1, 100, 0))
