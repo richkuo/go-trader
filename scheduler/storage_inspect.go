@@ -53,6 +53,8 @@ type storageFileInspection struct {
 	QuotePending    []string                   `json:"pending_quote_recovery"`
 	EngineHeld      []string                   `json:"engine_held_strategies,omitempty"`
 	SettingsJournal *settingsJournalInspection `json:"settings_journal,omitempty"`
+
+	ImprovementEvents *improvementInspection `json:"strategy_improvement_events,omitempty"`
 }
 
 type storageInspection struct {
@@ -462,6 +464,9 @@ func formatStorageInspection(si storageInspection) string {
 		}
 		for _, line := range formatSettingsJournalInspection(fi.SettingsJournal) {
 			b.WriteString(line + "\n")
+		}
+		if ie := fi.ImprovementEvents; ie != nil {
+			fmt.Fprintf(&b, "  strategy improvement events: %d rows, %d in a partition this file does not own%s\n", ie.Rows, len(ie.WrongFile), ie.errorSuffix())
 		}
 	}
 	if len(si.Rejections) == 0 {

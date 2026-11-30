@@ -816,6 +816,9 @@ func (sdb *StateDB) migrateSchema() error {
 	if err := sdb.migrateRegimeAssetClassSchema(); err != nil {
 		return err
 	}
+	if err := sdb.migrateStrategyImprovementSchema(); err != nil {
+		return err
+	}
 	return sdb.backfillTradeCloseFlags()
 }
 

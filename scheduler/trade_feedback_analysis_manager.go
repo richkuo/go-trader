@@ -34,6 +34,10 @@ type tradeFeedbackAnalysisJob struct {
 	Deadline     time.Time
 	Settings     tradeFeedbackAnalysisSettings
 	db           *StateDB
+
+	validator      tradeFeedbackValidator
+	terminalWriter func(*tradeFeedbackAnalysisJob, tradeFeedbackAnalysisTerminal) error
+	logPrefix      string
 }
 
 type tradeFeedbackValidator func(ctx context.Context, bundle []byte, result json.RawMessage, timeout time.Duration) ([]byte, string, error)
@@ -237,7 +241,11 @@ func (m *tradeFeedbackAnalysisManager) process(job *tradeFeedbackAnalysisJob) {
 		m.finish(job, term)
 		return
 	}
-	validation, outcome, err := m.validate(ctx, job.Bundle, wrapped, time.Until(job.Deadline))
+	validate := m.validate
+	if job.validator != nil {
+		validate = job.validator
+	}
+	validation, outcome, err := validate(ctx, job.Bundle, wrapped, time.Until(job.Deadline))
 	if err != nil {
 		term.Status = tradeFeedbackAnalysisFailed
 		term.Error = truncateUTF8(tradeFeedbackRedact("validator: "+cause(err), m.statusToken), tradeFeedbackAnalysisErrorLimit)
@@ -254,7 +262,16 @@ func (m *tradeFeedbackAnalysisManager) finish(job *tradeFeedbackAnalysisJob, ter
 	if term.CreatedAt.IsZero() {
 		term.CreatedAt = time.Now().UTC()
 	}
-	_, err := job.db.AppendTradeFeedbackAnalysisTerminal(job.RequestID, term)
+	var err error
+	if job.terminalWriter != nil {
+		err = job.terminalWriter(job, term)
+	} else {
+		_, err = job.db.AppendTradeFeedbackAnalysisTerminal(job.RequestID, term)
+	}
+	prefix := job.logPrefix
+	if prefix == "" {
+		prefix = "[trade-feedback-analysis]"
+	}
 	m.mu.Lock()
 	delete(m.progress, job.RequestID)
 	if err != nil {
@@ -262,10 +279,10 @@ func (m *tradeFeedbackAnalysisManager) finish(job *tradeFeedbackAnalysisJob, ter
 	}
 	m.mu.Unlock()
 	if err != nil {
-		log.Printf("[trade-feedback-analysis] %s %s: outcome write failed; the accepted request stays unresolved for restart recovery: %v", job.StrategyID, job.RequestID, err)
+		log.Printf("%s %s %s: outcome write failed; the accepted request stays unresolved for restart recovery: %v", prefix, job.StrategyID, job.RequestID, err)
 		return
 	}
-	log.Printf("[trade-feedback-analysis] %s %s: %s", job.StrategyID, job.RequestID, term.Status)
+	log.Printf("%s %s %s: %s", prefix, job.StrategyID, job.RequestID, term.Status)
 }
 
 func runTradeFeedbackValidator(ctx context.Context, bundle []byte, result json.RawMessage, timeout time.Duration) ([]byte, string, error) {

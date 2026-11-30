@@ -65,19 +65,39 @@ type tuningStartRequest struct {
 }
 
 type tuningRunSpec struct {
-	SchemaVersion int                                `json:"schema_version"`
-	StrategyIDs   []string                           `json:"strategy_ids"`
-	Overrides     map[string]tuningStrategyOverrides `json:"overrides,omitempty"`
+	SchemaVersion        int                                `json:"schema_version"`
+	StrategyIDs          []string                           `json:"strategy_ids"`
+	Overrides            map[string]tuningStrategyOverrides `json:"overrides,omitempty"`
+	Origin               *tuningRunOrigin                   `json:"origin,omitempty"`
+	ExpectedConfigSHA256 string                             `json:"expected_config_sha256,omitempty"`
+	EvidenceBefore       string                             `json:"evidence_before,omitempty"`
+}
+
+type tuningRunOrigin struct {
+	Kind       string `json:"kind"`
+	Partition  string `json:"partition"`
+	RequestID  string `json:"request_id"`
+	Attempt    int    `json:"attempt"`
+	SpecSHA256 string `json:"spec_sha256"`
+}
+
+func (o *tuningRunOrigin) clone() *tuningRunOrigin {
+	if o == nil {
+		return nil
+	}
+	c := *o
+	return &c
 }
 
 type tuningRunRecord struct {
-	ID          string          `json:"id"`
-	Status      tuningRunStatus `json:"status"`
-	StrategyIDs []string        `json:"strategy_ids"`
-	CreatedAt   time.Time       `json:"created_at"`
-	StartedAt   *time.Time      `json:"started_at,omitempty"`
-	CompletedAt *time.Time      `json:"completed_at,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	ID          string           `json:"id"`
+	Status      tuningRunStatus  `json:"status"`
+	StrategyIDs []string         `json:"strategy_ids"`
+	CreatedAt   time.Time        `json:"created_at"`
+	StartedAt   *time.Time       `json:"started_at,omitempty"`
+	CompletedAt *time.Time       `json:"completed_at,omitempty"`
+	Error       string           `json:"error,omitempty"`
+	Origin      *tuningRunOrigin `json:"origin,omitempty"`
 }
 
 type tuningRunDetail struct {
@@ -112,6 +132,12 @@ type tuningRunManager struct {
 
 	journalMu     sync.Mutex
 	applyInflight map[string]chan struct{}
+
+	slotMu      sync.Mutex
+	reserved    int
+	released    map[string]bool
+	unpersisted map[string]tuningRunRecord
+	onTerminal  func(tuningRunRecord)
 }
 
 func resolveTuningPaths(configPath string) (string, string, error) {
@@ -170,6 +196,8 @@ func newTuningRunManager(configPath string, runner tuningRunRunner, maxRetainedR
 		runs:            make(map[string]tuningRunRecord),
 		maxRetainedRuns: maxRetainedRuns,
 		applyInflight:   make(map[string]chan struct{}),
+		released:        make(map[string]bool),
+		unpersisted:     make(map[string]tuningRunRecord),
 	}
 	if err := m.loadPersistedRuns(); err != nil {
 		return nil, err
@@ -247,25 +275,26 @@ func (m *tuningRunManager) loadPersistedRuns() error {
 	return nil
 }
 
-func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) {
+func (m *tuningRunManager) admit(spec tuningRunSpec) (tuningRunRecord, tuningRunJob, error) {
 	if spec.SchemaVersion == 0 {
 		spec.SchemaVersion = tuningRunSchemaVersion
 	}
 	id, err := newTuningRunID(m.now())
 	if err != nil {
-		return tuningRunRecord{}, err
+		return tuningRunRecord{}, tuningRunJob{}, err
 	}
 	runDir := filepath.Join(m.rootDir, id)
 	if err := os.Mkdir(runDir, 0o700); err != nil {
-		return tuningRunRecord{}, fmt.Errorf("create tuning run %s: %w", id, err)
+		return tuningRunRecord{}, tuningRunJob{}, fmt.Errorf("create tuning run %s: %w", id, err)
 	}
 	spec.Overrides = cloneTuningOverridesMap(spec.Overrides)
+	spec.Origin = spec.Origin.clone()
 	if err := writeTuningJSON(filepath.Join(runDir, tuningRunSpecFile), spec); err != nil {
-		return tuningRunRecord{}, fmt.Errorf("persist tuning run spec: %w", err)
+		return tuningRunRecord{}, tuningRunJob{}, fmt.Errorf("persist tuning run spec: %w", err)
 	}
 	if len(spec.Overrides) > 0 {
 		if err := writeTuningJSON(filepath.Join(runDir, tuningRunOverridesFile), spec.Overrides); err != nil {
-			return tuningRunRecord{}, fmt.Errorf("persist tuning overrides: %w", err)
+			return tuningRunRecord{}, tuningRunJob{}, fmt.Errorf("persist tuning overrides: %w", err)
 		}
 	}
 	rec := tuningRunRecord{
@@ -273,9 +302,10 @@ func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) 
 		Status:      tuningRunQueued,
 		StrategyIDs: append([]string(nil), spec.StrategyIDs...),
 		CreatedAt:   m.now(),
+		Origin:      spec.Origin.clone(),
 	}
 	if err := writeTuningJSON(filepath.Join(runDir, tuningRunRecordFile), rec); err != nil {
-		return tuningRunRecord{}, fmt.Errorf("persist tuning run: %w", err)
+		return tuningRunRecord{}, tuningRunJob{}, fmt.Errorf("persist tuning run: %w", err)
 	}
 	m.mu.Lock()
 	m.runs[id] = rec
@@ -283,21 +313,67 @@ func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) 
 	jobSpec := spec
 	jobSpec.StrategyIDs = append([]string(nil), spec.StrategyIDs...)
 	jobSpec.Overrides = cloneTuningOverridesMap(spec.Overrides)
+	jobSpec.Origin = spec.Origin.clone()
 	job := tuningRunJob{ID: id, RunDir: runDir, ConfigPath: m.configPath,
 		CacheDBPath: m.cacheDBPath, Spec: jobSpec}
-	select {
-	case m.jobs <- job:
-		return rec, nil
-	default:
-		now := m.now()
-		rec.Status = tuningRunRejected
-		rec.CompletedAt = &now
-		rec.Error = errTuningQueueFull.Error()
-		if updateErr := m.storeRecord(rec); updateErr != nil {
-			return rec, fmt.Errorf("%w; persist rejection: %v", errTuningQueueFull, updateErr)
-		}
-		return rec, errTuningQueueFull
+	return rec, job, nil
+}
+
+func (m *tuningRunManager) reserveSlot() error {
+	m.slotMu.Lock()
+	defer m.slotMu.Unlock()
+	if len(m.jobs)+m.reserved >= cap(m.jobs) {
+		return errTuningQueueFull
 	}
+	m.reserved++
+	return nil
+}
+
+func (m *tuningRunManager) releaseSlot() {
+	m.slotMu.Lock()
+	if m.reserved > 0 {
+		m.reserved--
+	}
+	m.slotMu.Unlock()
+}
+
+func (m *tuningRunManager) publishReserved(job tuningRunJob) {
+	m.slotMu.Lock()
+	if m.reserved > 0 {
+		m.reserved--
+	}
+	m.jobs <- job
+	m.slotMu.Unlock()
+}
+
+func (m *tuningRunManager) abandon(rec tuningRunRecord, reason string) error {
+	now := m.now()
+	rec.Status = tuningRunRejected
+	rec.CompletedAt = &now
+	rec.Error = reason
+	return m.storeRecord(rec)
+}
+
+func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) {
+	rec, job, err := m.admit(spec)
+	if err != nil {
+		return tuningRunRecord{}, err
+	}
+	m.slotMu.Lock()
+	if len(m.jobs)+m.reserved < cap(m.jobs) {
+		m.jobs <- job
+		m.slotMu.Unlock()
+		return rec, nil
+	}
+	m.slotMu.Unlock()
+	now := m.now()
+	rec.Status = tuningRunRejected
+	rec.CompletedAt = &now
+	rec.Error = errTuningQueueFull.Error()
+	if updateErr := m.storeRecord(rec); updateErr != nil {
+		return rec, fmt.Errorf("%w; persist rejection: %v", errTuningQueueFull, updateErr)
+	}
+	return rec, errTuningQueueFull
 }
 
 func (m *tuningRunManager) run(ctx context.Context) {
@@ -339,7 +415,76 @@ func (m *tuningRunManager) process(ctx context.Context, job tuningRunJob) {
 	}
 	if storeErr := m.storeRecord(rec); storeErr != nil {
 		log.Printf("[tuning] %s: persist terminal status: %v", job.ID, storeErr)
+		m.mu.Lock()
+		m.unpersisted[rec.ID] = rec
+		m.mu.Unlock()
+		return
 	}
+	m.notifyTerminal(rec)
+}
+
+func (m *tuningRunManager) notifyTerminal(rec tuningRunRecord) {
+	m.mu.RLock()
+	hook := m.onTerminal
+	m.mu.RUnlock()
+	if hook != nil && rec.Origin != nil {
+		hook(rec)
+	}
+}
+
+func (m *tuningRunManager) setTerminalHook(hook func(tuningRunRecord)) {
+	m.mu.Lock()
+	m.onTerminal = hook
+	m.mu.Unlock()
+}
+
+func (m *tuningRunManager) retryUnpersisted() {
+	m.mu.Lock()
+	pending := make([]tuningRunRecord, 0, len(m.unpersisted))
+	for _, rec := range m.unpersisted {
+		pending = append(pending, rec)
+	}
+	m.mu.Unlock()
+	for _, rec := range pending {
+		if err := m.storeRecord(rec); err != nil {
+			log.Printf("[tuning] %s: retry persist terminal status: %v", rec.ID, err)
+			continue
+		}
+		m.mu.Lock()
+		delete(m.unpersisted, rec.ID)
+		m.mu.Unlock()
+		m.notifyTerminal(rec)
+	}
+}
+
+func (m *tuningRunManager) unpersistedTerminal(id string) (tuningRunRecord, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.unpersisted[id]
+	return rec, ok
+}
+
+func (m *tuningRunManager) releaseHold(id string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.released[id] = true
+	m.mu.Unlock()
+	m.pruneRetainedRuns()
+}
+
+func (m *tuningRunManager) heldRuns() []tuningRunRecord {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []tuningRunRecord
+	for _, rec := range m.runs {
+		if rec.Origin != nil && !m.released[rec.ID] {
+			out = append(out, rec)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (m *tuningRunManager) storeRecord(rec tuningRunRecord) error {
@@ -390,6 +535,9 @@ func (m *tuningRunManager) pruneRetainedRuns() {
 	}
 	terminal := make([]tuningRunRecord, 0, len(m.runs))
 	for _, rec := range m.runs {
+		if rec.Origin != nil && !m.released[rec.ID] {
+			continue
+		}
 		if tuningRunStatusIsTerminal(rec.Status) {
 			terminal = append(terminal, rec)
 		}
@@ -603,6 +751,10 @@ func runTuningProcess(ctx context.Context, job tuningRunJob) error {
 		"--json", filepath.Join(job.RunDir, tuningRunResultsFile))
 	if len(job.Spec.Overrides) > 0 {
 		args = append(args, "--overrides", filepath.Join(job.RunDir, tuningRunOverridesFile))
+	}
+	if job.Spec.Origin != nil {
+		args = append(args, "--expected-config-sha256", job.Spec.ExpectedConfigSHA256,
+			"--evidence-before", job.Spec.EvidenceBefore, "--improvement-rank")
 	}
 	env, envErr := tuningWorkerEnv(job)
 	if envErr != nil {

@@ -2298,3 +2298,15 @@ html.dark {
 .chart-study-status {
   color: var(--muted);
 }
+
+.improvement-analysis {
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  padding: 8px 0;
+}
+
+.improvement-suggestion {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding-left: 12px;
+}
