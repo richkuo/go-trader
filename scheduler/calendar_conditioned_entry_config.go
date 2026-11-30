@@ -44,7 +44,7 @@ func calendarConditionedEntryCheckFrameLimit(sc StrategyConfig, rc *RegimeConfig
 	limit := int64(hlBatchPythonDefaultOhlcvLimit)
 	source := "the default check frame"
 	if rc != nil && rc.Enabled {
-		if regimeLimit := int64(regimeRequiredOhlcvLimit(rc)); regimeLimit > limit {
+		if regimeLimit := int64(regimeRequiredOhlcvLimit(regimeConfigForStrategy(sc, rc))); regimeLimit > limit {
 			limit = regimeLimit
 			source = "the regime-enabled check frame"
 		}

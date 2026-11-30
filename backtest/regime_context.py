@@ -60,6 +60,23 @@ def _windows(regime: dict) -> dict:
     return windows if isinstance(windows, dict) else {}
 
 
+def _period_windows(windows: dict) -> dict:
+    """Windows that already name a bar period.
+
+    A span string, or a span object that was left unresolved, is not a bar
+    count. Options strategies keep that text; lookback and the period report
+    ignore it.
+    """
+    kept = {}
+    for name, value in windows.items():
+        if isinstance(value, str):
+            continue
+        if isinstance(value, dict) and "span" in value and "period" not in value:
+            continue
+        kept[name] = value
+    return kept
+
+
 def _multi(regime: dict) -> bool:
     return bool(regime.get("enabled")) and bool(_windows(regime))
 
@@ -380,13 +397,15 @@ def _selector_refusal(strategy, regime, field) -> Optional[dict]:
 def resolve_regime_context(segment: dict, evidence: dict, binding: dict, market: dict,
                            stop_needs_labels: bool, mode: str, base_dir: str) -> dict:
     strategy = segment.get("strategy") or {}
-    regime = segment.get("regime") or {}
+    from regime import resolve_regime_for_strategy
+    regime = resolve_regime_for_strategy(segment.get("regime") or {}, strategy,
+                                         label=f"historical strategy {strategy.get('id')!r}")
     evidence = evidence or {}
     windows = _windows(regime)
     enabled = bool(regime.get("enabled"))
     period = int(regime.get("period") or 14)
     adx = float(regime.get("adx_threshold") or 20.0)
-    limit = required_ohlcv_limit(period, windows or None)
+    limit = required_ohlcv_limit(period, _period_windows(windows) or None)
     warmup = market.get("warmup_bars")
     interval = str(market.get("interval") or "")
     timeframe = str(regime.get("timeframe") or "").strip().lower()
@@ -786,7 +805,7 @@ def resolve_regime_context(segment: dict, evidence: dict, binding: dict, market:
 
     protection_row = row_name if stop_reads_payload else None
     window_report = []
-    for name in sorted(windows):
+    for name in sorted(_period_windows(windows)):
         spec = windows[name] if isinstance(windows[name], dict) else {"period": windows[name]}
         window_report.append({
             "window": name,

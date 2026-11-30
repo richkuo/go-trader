@@ -577,6 +577,7 @@ func strategyRegimeStopDependent(sc StrategyConfig) bool {
 }
 
 func regimeDependencyHold(sc StrategyConfig, current, decision RegimePayload, rc *RegimeConfig, stopOnly bool) string {
+	rc = regimeConfigForStrategy(sc, rc)
 	type dependency struct {
 		name, key string
 		payload   RegimePayload
@@ -664,6 +665,7 @@ func backfillPositionStopRegimeEvidence(s *StrategyState, sc StrategyConfig, pay
 	if pos == nil || pos.Quantity <= 0 || positionATRRegimeLabel(pos, sc) != "" {
 		return false
 	}
+	rc = regimeConfigForStrategy(sc, rc)
 	_, snap := regimeDependencySnapshot(resolveStrategyRegimeWindow(sc, "atr", rc), payload, rc)
 	if !snap.Available || !snap.Ready || snap.Regime == "" {
 		return false
@@ -768,9 +770,13 @@ func tradeAlertRegimeWindowSpan(sc StrategyConfig, trade Trade, rc *RegimeConfig
 	if rc == nil {
 		return "", ""
 	}
+	rc = regimeConfigForStrategy(sc, rc)
 	key := tradeAlertRegimeWindowKey(sc, trade, rc)
 	period := rc.Period
 	spec, exists := regimeWindowSpec(rc, key)
+	if exists && spec.hasSpan() {
+		return "", ""
+	}
 	if exists && spec.Period > 0 {
 		period = spec.Period
 	}

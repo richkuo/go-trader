@@ -112,21 +112,21 @@ func regimeSideNeedsEvidence(sc StrategyConfig) bool {
 }
 
 func regimeSideCellEvidence(sc StrategyConfig, rc *RegimeConfig, ev *regimeSideEvidence, now time.Time) (states map[string]string, cell string, reason string) {
-	asset, tf, classifier, ok := directionalCertIdentity(sc, rc)
+	certCell, ok := directionalCertCellFor(sc, rc)
 	if !ok {
 		return nil, "(no symbol/timeframe)", "the directional certification cell is unresolvable (no symbol/timeframe)"
 	}
-	cell = fmt.Sprintf("(%s,%s,%s)", asset, tf, classifier)
+	cell = certCell.String()
 	if ev == nil || ev.State != regimeSideEvidenceLoaded {
 		return nil, cell, ev.describe()
 	}
-	switch ev.Set.Status(asset, tf, classifier, now) {
+	switch ev.Set.CellStatus(certCell, now) {
 	case CertExpired:
 		return nil, cell, fmt.Sprintf("%s has an expired cell %s", ev.describe(), cell)
 	case CertNever:
 		return nil, cell, fmt.Sprintf("%s has no cell %s", ev.describe(), cell)
 	}
-	states, _ = ev.Set.Certified(asset, tf, classifier, now)
+	states, _ = ev.Set.CellCertified(certCell, now)
 	return states, cell, ""
 }
 
@@ -180,8 +180,12 @@ func regimeSideAdmissionCell(sc StrategyConfig, rc *RegimeConfig) (string, bool)
 	if !regimeSideNeedsEvidence(sc) {
 		return "", false
 	}
-	asset, tf, classifier, _ := directionalCertIdentity(sc, rc)
-	return asset + "|" + tf + "|" + classifier, true
+	cell, _ := directionalCertCellFor(sc, rc)
+	key := cell.Asset + "|" + cell.Timeframe + "|" + cell.Classifier
+	if cell.RequireWindow {
+		key += "|" + cell.Window
+	}
+	return key, true
 }
 
 func regimeSideReloadAdmissionErrors(cfg, next *Config, ev *regimeSideEvidence, now time.Time) []string {
@@ -299,6 +303,7 @@ func resolveRegimeSide(sc StrategyConfig, posQty float64, payload RegimePayload,
 		return regimeSideResolution{}
 	}
 	out := regimeSideResolution{Enabled: true, Side: regimeSideNone}
+	rc = regimeConfigForStrategy(sc, rc)
 	key, snap := regimeDependencySnapshot(resolveStrategyRegimeWindow(sc, "directional", rc), payload, rc)
 	out.Window = key
 	out.Available, out.Ready, out.Bars, out.Need = snap.Available, snap.Ready, snap.Bars, snap.Need
@@ -563,18 +568,24 @@ func regimeSidePreviewCertification(sc StrategyConfig, rc *RegimeConfig, ev *reg
 		return map[string]interface{}{"context": "paper"}
 	}
 	out := map[string]interface{}{"context": "live", "states": map[string]string{}, "active_from": nil, "expires_at": nil}
-	asset, tf, classifier, ok := directionalCertIdentity(sc, rc)
+	certCell, ok := directionalCertCellFor(sc, rc)
 	if !ok {
 		return out
 	}
-	out["cell"] = asset + "|" + tf + "|" + classifier
+	out["cell"] = certCell.Asset + "|" + certCell.Timeframe + "|" + certCell.Classifier
+	if certCell.RequireWindow {
+		out["window"] = certCell.Window
+	}
 	if ev == nil || ev.State != regimeSideEvidenceLoaded || ev.Set == nil {
 		return out
 	}
 	out["source"] = ev.Path
-	entry, found := ev.Set.byKey[certKey(asset, tf, classifier)]
-	if !found || ev.Set.Status(asset, tf, classifier, now) != CertActive {
+	entry, match := ev.Set.entryMatch(certCell)
+	if match == certMatchNone || ev.Set.CellStatus(certCell, now) != CertActive {
 		return out
+	}
+	if note := directionalCertOtherWindowNote(certCell, entry, match); note != "" {
+		out["window_note"] = note
 	}
 	out["states"] = cloneStringMap(entry.States)
 	switch {

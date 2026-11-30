@@ -383,6 +383,7 @@ func strategyRegimeBundleRequest(sc StrategyConfig, rc *RegimeConfig) (regimeBun
 	if rc == nil || !rc.Enabled {
 		return regimeBundleRequest{}, false
 	}
+	rc = regimeConfigForStrategy(sc, rc)
 	specJSON := regimeWindowsSpecJSON(rc)
 	if specJSON == "" {
 		return regimeBundleRequest{}, false

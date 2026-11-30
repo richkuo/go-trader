@@ -322,7 +322,7 @@ func deriveFeedRequirements(cfg *Config) (feedRequirements, error) {
 		entry := feedStrategyRequirement{
 			ID:             sc.ID,
 			Signal:         feedKeyFor(symbol, timeframe),
-			SignalLookback: feedSignalLookback(rc) + timedExtra,
+			SignalLookback: feedSignalLookback(regimeConfigForStrategy(sc, rc)) + timedExtra,
 			Coin:           symbol,
 			ClosedBar:      sc.ClosedBarDecisions,
 			Timed:          needsTimedSignalFrame(sc),

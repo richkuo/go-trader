@@ -188,6 +188,9 @@ def normalize_composite_thresholds(
 
 
 def _normalize_spec(spec: dict[str, Any], *, default_adx_threshold: float = 20.0) -> dict[str, Any]:
+    if "span" in spec:
+        raise ValueError("span windows must be resolved to a bar period before this point "
+                         "(use resolve_regime_window_spans with the regime candle timeframe)")
     out = dict(spec)
     out["classifier"] = str(out.get("classifier") or CLASSIFIER_ADX).strip().lower()
     if out["classifier"] not in (CLASSIFIER_ADX, CLASSIFIER_COMPOSITE):
@@ -605,6 +608,8 @@ def required_ohlcv_limit(
 ) -> int:
     max_period = period
     if windows:
+        if regime_config_has_spans({"windows": windows}):
+            raise ValueError("span windows must be resolved to a bar period before the candle limit is sized")
         for spec in windows.values():
             if isinstance(spec, int) and not isinstance(spec, bool):
                 p = spec
@@ -698,6 +703,190 @@ def prepare_check_regime(
     )
     label = str(legacy.get("regime") or "")
     return legacy, label, legacy
+
+
+_SPAN_UNIT_MINUTES = {"m": 1, "h": 60, "d": 24 * 60, "w": 7 * 24 * 60}
+_SPAN_WINDOW_KEYS = frozenset({"classifier", "period", "span", "adx_threshold", "thresholds"})
+_INT64_MAX = (1 << 63) - 1
+REGIME_SPAN_MAX_BARS = 1 << 20
+
+
+def _duration_looks_calendar(text: str) -> bool:
+    lowered = text.lower()
+    return "M" in text or "mo" in lowered or lowered.endswith("y")
+
+
+def parse_regime_duration_minutes(raw: Any) -> int:
+    """Mirror scheduler parseRegimeDurationMinutes: N followed by m, h, d or w."""
+    if not isinstance(raw, str):
+        raise ValueError(f"span must be a string such as '7d', got {raw!r}")
+    text = raw.strip()
+    if _duration_looks_calendar(text):
+        raise ValueError(f"{raw!r} is a calendar duration; months and years have no fixed length, so use m, h, d or w")
+    if len(text) < 2 or text[-1] not in _SPAN_UNIT_MINUTES or not text[:-1].isascii() or not text[:-1].isdigit():
+        raise ValueError(f"span must be a positive whole number followed by m, h, d or w (for example '7d'), got {raw!r}")
+    n = int(text[:-1])
+    if n <= 0:
+        raise ValueError(f"span must be greater than zero, got {raw!r}")
+    unit = _SPAN_UNIT_MINUTES[text[-1]]
+    if n > _INT64_MAX // unit:
+        raise ValueError(f"span {raw!r} is too large")
+    return n * unit
+
+
+def regime_timeframe_fixed_minutes(timeframe: Any) -> int:
+    text = str(timeframe or "").strip()
+    if not text:
+        raise ValueError("the candle timeframe is unknown")
+    if _duration_looks_calendar(text):
+        raise ValueError(f"candle timeframe {timeframe!r} is a calendar interval with no fixed length")
+    try:
+        return parse_regime_duration_minutes(text)
+    except ValueError:
+        raise ValueError(f"candle timeframe {timeframe!r} has no fixed length") from None
+
+
+def _window_span(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and "span" in value:
+        return value["span"]
+    return None
+
+
+def regime_config_has_spans(regime: dict | None) -> bool:
+    windows = (regime or {}).get("windows") or {}
+    if not isinstance(windows, dict):
+        return False
+    return any(_window_span(v) is not None for v in windows.values())
+
+
+def resolve_regime_window_span(name: str, value: Any, timeframe: str) -> Any:
+    """Resolve one configured window to the period-only form the scheduler emits.
+
+    Bars are the ceiling of span / timeframe. Fewer than 2 bars is refused.
+    """
+    span = _window_span(value)
+    if span is None:
+        return value
+    if isinstance(value, dict):
+        extra = sorted(set(value) - _SPAN_WINDOW_KEYS)
+        if extra:
+            raise ValueError(f"regime.windows[{name!r}]: unknown field {extra[0]!r}")
+        if "period" in value:
+            raise ValueError(f"regime.windows[{name!r}]: set exactly one of period or span")
+    minutes = parse_regime_duration_minutes(span)
+    tf_minutes = regime_timeframe_fixed_minutes(timeframe)
+    bars = -(-minutes // tf_minutes)
+    if bars < 2:
+        raise ValueError(
+            f"regime.windows[{name!r}]: span {span.strip()!r} is {bars} bar(s) on {timeframe} candles; "
+            "a window needs at least 2 bars")
+    if bars > REGIME_SPAN_MAX_BARS:
+        raise ValueError(
+            f"regime.windows[{name!r}]: span {span.strip()!r} is {bars} bars on {timeframe} candles, "
+            f"above the {REGIME_SPAN_MAX_BARS}-bar limit")
+    if isinstance(value, str):
+        return {"classifier": CLASSIFIER_ADX, "period": bars}
+    out = {k: v for k, v in value.items() if k != "span"}
+    out["period"] = bars
+    return out
+
+
+def resolve_regime_window_spans(regime: dict | None, timeframe: str | None) -> dict:
+    """Return a copy of a config regime block with every span window resolved.
+
+    The timeframe is the regime candle timeframe: regime.timeframe when set,
+    else the strategy timeframe. Configs with no span windows return a copy
+    with the windows unchanged.
+    """
+    out = dict(regime or {})
+    windows = out.get("windows") or {}
+    if not isinstance(windows, dict) or not regime_config_has_spans(out):
+        return out
+    tf = str(timeframe or "").strip()
+    out["windows"] = {name: resolve_regime_window_span(str(name), value, tf)
+                      for name, value in windows.items()}
+    return out
+
+
+def effective_regime_timeframe(regime: dict | None, strategy_timeframe: str | None) -> str:
+    override = str((regime or {}).get("timeframe") or "").strip().lower()
+    return override or str(strategy_timeframe or "").strip()
+
+
+def strategy_args_timeframe(strategy: dict | None) -> str:
+    args = (strategy or {}).get("args")
+    if not isinstance(args, list) or len(args) < 3 or args[2] is None:
+        return ""
+    tf = str(args[2]).strip()
+    return "" if tf.startswith("-") else tf
+
+
+def strategy_regime_candle_timeframe(regime: dict | None, strategy: dict | None) -> str:
+    """Regime candle timeframe, matching regimeEffectiveTimeframe after manualRegimeStrategy.
+
+    A manual strategy with fewer than three args uses strategy["timeframe"], or
+    "1h" when that field is empty (resolveManualATRTimeframe). regime.timeframe
+    overrides either source.
+    """
+    strategy = strategy or {}
+    raw = ""
+    if str(strategy.get("type") or "") == "manual":
+        args = strategy.get("args")
+        if not isinstance(args, list) or len(args) < 3:
+            raw = str(strategy.get("timeframe") or "").strip() or "1h"
+        else:
+            raw = strategy_args_timeframe(strategy)
+    else:
+        raw = strategy_args_timeframe(strategy)
+    return effective_regime_timeframe(regime, raw)
+
+
+def resolve_regime_for_strategy(regime: dict | None, strategy: dict | None, *, label: str = "") -> dict:
+    """Mirror scheduler regimeConfigForStrategy.
+
+    Options strategies are not span consumers: the regime block is returned
+    unchanged. A manual strategy with fewer than three args resolves on
+    strategy["timeframe"], or "1h" when that field is empty.
+
+    A disabled regime is not a special case. Go refuses regime.windows unless
+    regime.enabled is true (validateRegimeWindowsConfig), so a disabled span
+    never reaches a loaded scheduler. An unresolvable span still raises here,
+    enabled or not, and a span that does convert is still resolved.
+    """
+    if not isinstance(regime, dict) or not regime_config_has_spans(regime):
+        return regime if isinstance(regime, dict) else {}
+    if str((strategy or {}).get("type") or "") == "options":
+        return regime
+    timeframe = strategy_regime_candle_timeframe(regime, strategy)
+    try:
+        return resolve_regime_window_spans(regime, timeframe)
+    except ValueError as exc:
+        raise ValueError(f"{label + ': ' if label else ''}{exc}") from None
+
+
+def resolve_regime_spans_for_candles(regime: dict | None, candle_timeframe: str | None, *,
+                                     label: str = "") -> dict:
+    """Resolve spans for an offline evaluation that classifies one candle series.
+
+    When regime.timeframe names a frame other than the candles being
+    classified, span windows are refused: periods for one interval are never
+    applied to bars of another.
+    """
+    if not regime_config_has_spans(regime):
+        return dict(regime or {})
+    candle_tf = str(candle_timeframe or "").strip()
+    override = str((regime or {}).get("timeframe") or "").strip().lower()
+    prefix = f"{label}: " if label else ""
+    if override and override != candle_tf.lower():
+        raise ValueError(
+            f"{prefix}span windows resolve on regime.timeframe {override!r}, but this evaluation "
+            f"classifies {candle_tf or 'unknown'!r} candles; supply {override!r} candles or use period windows")
+    try:
+        return resolve_regime_window_spans(regime, override or candle_tf)
+    except ValueError as exc:
+        raise ValueError(f"{prefix}{exc}") from None
 
 
 def parse_regime_windows_spec_json(raw: str | None) -> dict[str, dict[str, Any]] | None:
@@ -810,7 +999,7 @@ def classifier_for_window(regime: dict | None, window_key: str) -> str:
     for name, spec in windows.items():
         if str(name).strip().lower() == key:
             # An integer window is an ADX period, matching RegimeWindowsMap.
-            if isinstance(spec, int) and not isinstance(spec, bool):
+            if isinstance(spec, (int, str)) and not isinstance(spec, bool):
                 return CLASSIFIER_ADX
             classifier = str((spec or {}).get("classifier") or "").strip().lower()
             return classifier or CLASSIFIER_ADX

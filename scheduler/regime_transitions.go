@@ -465,9 +465,14 @@ func processRegimeTransitionAlerts(sdb *StateDB, store *RegimeStore, rc *RegimeC
 }
 
 func processRegimeReversal(sdb *StateDB, b *RegimeBundle, rc *RegimeConfig, notifier *MultiNotifier, debounce int, ts string) {
-	if !b.Payload.MultiMode || b.Key.SpecJSON != regimeWindowsSpecJSON(rc) {
+	if !b.Payload.MultiMode {
 		return
 	}
+	resolved, err := regimeConfigForTimeframe(rc, b.Key.Timeframe)
+	if err != nil || b.Key.SpecJSON != regimeWindowsSpecJSON(resolved) {
+		return
+	}
+	rc = resolved
 	periods := make(map[string]int, len(rc.Windows))
 	for name, spec := range rc.Windows {
 		if spec.Period > 0 {

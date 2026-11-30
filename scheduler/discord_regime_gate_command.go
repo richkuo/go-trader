@@ -221,6 +221,11 @@ func ensureRegimeGateWindow(root map[string]json.RawMessage, preset regimeGatePr
 		if err != nil {
 			return fmt.Errorf("parse regime.windows[%q]: %w", preset.WindowKey, err)
 		}
+		if spec.hasSpan() {
+			return fmt.Errorf("regime.windows[%q] already exists as classifier=%q span=%q but gate %q needs classifier=%q period=%d — refusing to overwrite; rename or fix the existing window first",
+				preset.WindowKey, spec.effectiveClassifier(), spec.Span, preset.Name,
+				preset.WindowSpec.effectiveClassifier(), preset.WindowSpec.Period)
+		}
 		if spec.effectiveClassifier() != preset.WindowSpec.effectiveClassifier() || spec.Period != preset.WindowSpec.Period {
 			return fmt.Errorf("regime.windows[%q] already exists as classifier=%q period=%d but gate %q needs classifier=%q period=%d — refusing to overwrite; rename or fix the existing window first",
 				preset.WindowKey, spec.effectiveClassifier(), spec.Period, preset.Name,
@@ -248,15 +253,7 @@ func ensureRegimeGateWindow(root map[string]json.RawMessage, preset regimeGatePr
 }
 
 func parseRegimeWindowSpecRaw(raw json.RawMessage) (RegimeWindowSpec, error) {
-	var asInt int
-	if err := json.Unmarshal(raw, &asInt); err == nil {
-		return RegimeWindowSpec{Classifier: regimeClassifierADX, Period: asInt}, nil
-	}
-	var spec RegimeWindowSpec
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return RegimeWindowSpec{}, err
-	}
-	return spec, nil
+	return parseRegimeWindowSpecBlob(raw)
 }
 
 func applyRegimeGateToRoot(root map[string]json.RawMessage, strategyID string, preset regimeGatePreset) error {

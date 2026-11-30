@@ -27,6 +27,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	addChange := func(format string, args ...interface{}) {
 		changes = append(changes, fmt.Sprintf(format, args...))
 	}
+	windowsConversion, _ := regimeWindowsRepresentationChange(cfg, next)
 
 	if cfg.IntervalSeconds != next.IntervalSeconds {
 		addChange("interval_seconds: %d -> %d", cfg.IntervalSeconds, next.IntervalSeconds)
@@ -108,6 +109,11 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		normalizeRegimeGateOnFailure(cfg.Regime.HurstGateOnFailure) != normalizeRegimeGateOnFailure(next.Regime.HurstGateOnFailure) {
 		addChange("regime.hurst_gate_on_failure: %q -> %q", cfg.Regime.HurstGateOnFailure, next.Regime.HurstGateOnFailure)
 		cfg.Regime.HurstGateOnFailure = next.Regime.HurstGateOnFailure
+	}
+	if windowsConversion {
+		addChange("regime.windows: %s -> %s (same resolved periods on every consuming timeframe)",
+			formatRegimeWindowsInspectMap(cfg.Regime.Windows, cfg.Regime), formatRegimeWindowsInspectMap(next.Regime.Windows, next.Regime))
+		cfg.Regime.Windows = next.Regime.Windows
 	}
 
 	nextByID := strategyConfigByID(next.Strategies)
@@ -523,7 +529,18 @@ func validateHotReloadCompatible(cfg, next *Config) error {
 		errs = append(errs, "correlation changed (restart required)")
 	}
 	if !regimeConfigEqualIgnoringReloadableFields(cfg.Regime, next.Regime) {
-		errs = append(errs, "regime changed (restart required)")
+		if ok, why := regimeWindowsRepresentationChange(cfg, next); !ok {
+			if why != "" {
+				errs = append(errs, fmt.Sprintf("regime changed (restart required: %s)", why))
+			} else {
+				errs = append(errs, "regime changed (restart required)")
+			}
+		}
+	}
+	if cfg.Regime != nil && next.Regime != nil && (regimeConfigHasSpans(cfg.Regime) || regimeConfigHasSpans(next.Regime)) &&
+		normalizeRegimeTimeframe(cfg.Regime.Timeframe) != normalizeRegimeTimeframe(next.Regime.Timeframe) {
+		errs = append(errs, fmt.Sprintf("regime.timeframe changed while span windows are configured (%q -> %q; the resolved periods change, restart required)",
+			normalizeRegimeTimeframe(cfg.Regime.Timeframe), normalizeRegimeTimeframe(next.Regime.Timeframe)))
 	}
 	if !reflect.DeepEqual(cfg.LeaderboardSummaries, next.LeaderboardSummaries) {
 		errs = append(errs, "leaderboard_summaries changed (restart required)")

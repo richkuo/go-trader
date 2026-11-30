@@ -155,8 +155,12 @@ func appendPositionFloatArg(args []string, flag string, value float64) []string 
 	return append(args, flag+"="+strconv.FormatFloat(value, 'f', -1, 64))
 }
 
-func appendRegimeArgs(args []string, regime *RegimeConfig) []string {
+func appendRegimeArgs(args []string, sc StrategyConfig, regime *RegimeConfig) []string {
 	if regime == nil || !regime.Enabled {
+		return args
+	}
+	regime = regimeConfigForStrategy(sc, regime)
+	if regimeConfigHasSpans(regime) {
 		return args
 	}
 	out := append(args, "--regime-enabled")

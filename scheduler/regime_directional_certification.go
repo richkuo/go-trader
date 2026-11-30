@@ -19,6 +19,42 @@ type DirectionalCertEntry struct {
 	GeneratedAt time.Time         `json:"generated_at,omitempty"`
 	ExpiresAt   *time.Time        `json:"expires_at,omitempty"`
 	States      map[string]string `json:"states"`
+	Window      *RegimeWindowSpec `json:"window,omitempty"`
+}
+
+type directionalCertCell struct {
+	Asset         string
+	Timeframe     string
+	Classifier    string
+	Window        string
+	RequireWindow bool
+}
+
+func (c directionalCertCell) key() string {
+	return certKey(c.Asset, c.Timeframe, c.Classifier)
+}
+
+func (c directionalCertCell) String() string {
+	cell := fmt.Sprintf("(%s,%s,%s)", c.Asset, c.Timeframe, c.Classifier)
+	if c.RequireWindow {
+		cell += " window=" + c.Window
+	}
+	return cell
+}
+
+func directionalCertWindowJSON(spec RegimeWindowSpec, rc *RegimeConfig) string {
+	if spec.hasSpan() {
+		return ""
+	}
+	resolved := spec.resolvedForEmit(rc)
+	if resolved.effectiveClassifier() == regimeClassifierComposite {
+		resolved.ADXThreshold = 0
+	}
+	blob, err := json.Marshal(resolved)
+	if err != nil {
+		return ""
+	}
+	return string(blob)
 }
 
 type DirectionalCertSet struct {
@@ -30,7 +66,7 @@ type DirectionalCertSet struct {
 	DefaultTTLDays int                    `json:"default_ttl_days,omitempty"`
 	Entries        []DirectionalCertEntry `json:"certified"`
 
-	byKey map[string]DirectionalCertEntry
+	byKey map[string][]DirectionalCertEntry
 }
 
 type DirectionalCertStatus int
@@ -53,7 +89,7 @@ func (s DirectionalCertStatus) String() string {
 }
 
 func emptyDirectionalCertSet() *DirectionalCertSet {
-	return &DirectionalCertSet{SchemaVersion: 1, byKey: map[string]DirectionalCertEntry{}}
+	return &DirectionalCertSet{SchemaVersion: 1, byKey: map[string][]DirectionalCertEntry{}}
 }
 
 func normalizeCertAsset(symbol string) string {
@@ -75,10 +111,68 @@ func certKey(asset, timeframe, classifier string) string {
 }
 
 func (s *DirectionalCertSet) buildIndex() {
-	s.byKey = make(map[string]DirectionalCertEntry, len(s.Entries))
+	s.byKey = make(map[string][]DirectionalCertEntry, len(s.Entries))
 	for _, e := range s.Entries {
-		s.byKey[certKey(e.Asset, e.Timeframe, e.Classifier)] = e
+		key := certKey(e.Asset, e.Timeframe, e.Classifier)
+		s.byKey[key] = append(s.byKey[key], e)
 	}
+}
+
+type certEntryMatch int
+
+const (
+	certMatchNone certEntryMatch = iota
+	certMatchExact
+	certMatchLegacy
+	certMatchOther
+)
+
+func (s *DirectionalCertSet) entryMatch(cell directionalCertCell) (DirectionalCertEntry, certEntryMatch) {
+	if s == nil {
+		return DirectionalCertEntry{}, certMatchNone
+	}
+	var match, legacy, other *DirectionalCertEntry
+	entries := s.byKey[cell.key()]
+	for i := range entries {
+		e := entries[i]
+		if e.Window != nil {
+			if cell.Window != "" && directionalCertWindowJSON(*e.Window, nil) == cell.Window {
+				match = &e
+			} else {
+				other = &e
+			}
+			continue
+		}
+		legacy = &e
+	}
+	switch {
+	case match != nil:
+		return *match, certMatchExact
+	case cell.RequireWindow:
+		return DirectionalCertEntry{}, certMatchNone
+	case legacy != nil:
+		return *legacy, certMatchLegacy
+	case other != nil:
+		return *other, certMatchOther
+	}
+	return DirectionalCertEntry{}, certMatchNone
+}
+
+func (s *DirectionalCertSet) entryFor(cell directionalCertCell) (DirectionalCertEntry, bool) {
+	entry, match := s.entryMatch(cell)
+	return entry, match != certMatchNone
+}
+
+func directionalCertOtherWindowNote(cell directionalCertCell, entry DirectionalCertEntry, match certEntryMatch) string {
+	if match != certMatchOther || entry.Window == nil {
+		return ""
+	}
+	recorded := directionalCertWindowJSON(*entry.Window, nil)
+	configured := cell.Window
+	if recorded == "" || configured == "" || recorded == configured {
+		return ""
+	}
+	return fmt.Sprintf("certified on window %s, configured window %s", recorded, configured)
 }
 
 func parseDirectionalCertSet(data []byte) (*DirectionalCertSet, error) {
@@ -94,6 +188,14 @@ func parseDirectionalCertSet(data []byte) (*DirectionalCertSet, error) {
 	for i, e := range s.Entries {
 		if normalizeCertAsset(e.Asset) == "" || strings.TrimSpace(e.Timeframe) == "" || strings.TrimSpace(e.Classifier) == "" {
 			return nil, fmt.Errorf("regime_directional_certifications: certified[%d] missing asset/timeframe/classifier", i)
+		}
+		if e.Window != nil {
+			if e.Window.hasSpan() || e.Window.Period < 2 {
+				return nil, fmt.Errorf("regime_directional_certifications: certified[%d].window must name a resolved period >= 2", i)
+			}
+			if e.Window.effectiveClassifier() != strings.TrimSpace(strings.ToLower(e.Classifier)) {
+				return nil, fmt.Errorf("regime_directional_certifications: certified[%d].window classifier %q does not match classifier %q", i, e.Window.effectiveClassifier(), e.Classifier)
+			}
 		}
 		for label, dir := range e.States {
 			switch dir {
@@ -137,11 +239,19 @@ func directionalCertPath() string {
 	return defaultDirectionalCertPath
 }
 
+func legacyDirectionalCertCell(asset, timeframe, classifier string) directionalCertCell {
+	return directionalCertCell{Asset: asset, Timeframe: timeframe, Classifier: classifier}
+}
+
 func (s *DirectionalCertSet) Status(asset, timeframe, classifier string, now time.Time) DirectionalCertStatus {
+	return s.CellStatus(legacyDirectionalCertCell(asset, timeframe, classifier), now)
+}
+
+func (s *DirectionalCertSet) CellStatus(cell directionalCertCell, now time.Time) DirectionalCertStatus {
 	if s == nil {
 		return CertNever
 	}
-	entry, ok := s.byKey[certKey(asset, timeframe, classifier)]
+	entry, ok := s.entryFor(cell)
 	if !ok {
 		return CertNever
 	}
@@ -152,10 +262,14 @@ func (s *DirectionalCertSet) Status(asset, timeframe, classifier string, now tim
 }
 
 func (s *DirectionalCertSet) Certified(asset, timeframe, classifier string, now time.Time) (states map[string]string, ok bool) {
+	return s.CellCertified(legacyDirectionalCertCell(asset, timeframe, classifier), now)
+}
+
+func (s *DirectionalCertSet) CellCertified(cell directionalCertCell, now time.Time) (states map[string]string, ok bool) {
 	if s == nil {
 		return nil, false
 	}
-	entry, found := s.byKey[certKey(asset, timeframe, classifier)]
+	entry, found := s.entryFor(cell)
 	if !found {
 		return nil, false
 	}
@@ -195,12 +309,31 @@ func directionalCertIdentity(sc StrategyConfig, rc *RegimeConfig) (asset, timefr
 	return normalizeCertAsset(symbol), tf, classifier, true
 }
 
+func directionalCertCellFor(sc StrategyConfig, rc *RegimeConfig) (directionalCertCell, bool) {
+	asset, tf, classifier, ok := directionalCertIdentity(sc, rc)
+	if !ok {
+		return directionalCertCell{}, false
+	}
+	cell := directionalCertCell{Asset: asset, Timeframe: tf, Classifier: classifier}
+	window := resolveStrategyRegimeWindow(sc, "directional", rc)
+	spec, exists := regimeWindowSpec(rc, window)
+	if !exists {
+		return cell, true
+	}
+	cell.RequireWindow = spec.hasSpan()
+	resolved := regimeConfigForStrategy(sc, rc)
+	if rspec, ok := regimeWindowSpec(resolved, window); ok {
+		cell.Window = directionalCertWindowJSON(rspec, resolved)
+	}
+	return cell, true
+}
+
 func strategyDirectionalCertified(sc StrategyConfig, rc *RegimeConfig, now time.Time) (states map[string]string, ok bool) {
-	asset, tf, classifier, idOK := directionalCertIdentity(sc, rc)
+	cell, idOK := directionalCertCellFor(sc, rc)
 	if !idOK {
 		return nil, false
 	}
-	return getDirectionalCertStore().Certified(asset, tf, classifier, now)
+	return getDirectionalCertStore().CellCertified(cell, now)
 }
 
 func stampDirectionCertifiedAtOpenIfOpened(s *StrategyState, symbol string, opened bool, sc StrategyConfig, rc *RegimeConfig) {
@@ -222,11 +355,11 @@ func stampDirectionCertifiedAtOpenIfOpened(s *StrategyState, symbol string, open
 }
 
 func strategyDirectionalCertStatus(sc StrategyConfig, rc *RegimeConfig, now time.Time) DirectionalCertStatus {
-	asset, tf, classifier, idOK := directionalCertIdentity(sc, rc)
+	cell, idOK := directionalCertCellFor(sc, rc)
 	if !idOK {
 		return CertNever
 	}
-	return getDirectionalCertStore().Status(asset, tf, classifier, now)
+	return getDirectionalCertStore().CellStatus(cell, now)
 }
 
 func directionalCertStartupSummary(cfg *Config) []string {
@@ -240,17 +373,20 @@ func directionalCertStartupSummary(cfg *Config) []string {
 		if !sc.RegimeDirectionalPolicy.IsConfigured() {
 			continue
 		}
-		asset, tf, classifier, idOK := directionalCertIdentity(sc, cfg.Regime)
+		certCell, idOK := directionalCertCellFor(sc, cfg.Regime)
 		if !idOK {
 			out = append(out, fmt.Sprintf("[#1085] %s: regime_directional_policy configured but symbol/timeframe unresolvable — policy inert (base direction)", sc.ID))
 			continue
 		}
-		cell := fmt.Sprintf("(%s,%s,%s)", asset, tf, classifier)
-		switch store.Status(asset, tf, classifier, now) {
+		cell := certCell.String()
+		switch store.CellStatus(certCell, now) {
 		case CertActive:
-			states, _ := store.Certified(asset, tf, classifier, now)
+			entry, match := store.entryMatch(certCell)
 			line := fmt.Sprintf("[#1085] %s: regime_directional_policy CERTIFIED for %s — directional selection ACTIVE", sc.ID, cell)
-			if mm := directionalCertSignMismatches(sc, states); len(mm) > 0 {
+			if note := directionalCertOtherWindowNote(certCell, entry, match); note != "" {
+				line += "; " + note
+			}
+			if mm := directionalCertSignMismatches(sc, entry.States); len(mm) > 0 {
 				line += fmt.Sprintf("; [WARN] config contradicts certified evidence — these states resolve to BASE direction (the configured side is NOT traded): %s", strings.Join(mm, ", "))
 			}
 			out = append(out, line)
@@ -268,15 +404,21 @@ func directionalCertInspectStatus(sc StrategyConfig, cfg *Config) (status, cell 
 	if cfg != nil {
 		rc = cfg.Regime
 	}
-	asset, tf, classifier, ok := directionalCertIdentity(sc, rc)
+	certCell, ok := directionalCertCellFor(sc, rc)
 	if !ok {
 		return "unresolvable (policy inert → base direction)", "(no symbol/timeframe)"
 	}
-	st := getDirectionalCertStore().Status(asset, tf, classifier, time.Now().UTC())
-	cell = fmt.Sprintf("(%s,%s,%s)", asset, tf, classifier)
+	store := getDirectionalCertStore()
+	st := store.CellStatus(certCell, time.Now().UTC())
+	cell = certCell.String()
 	switch st {
 	case CertActive:
-		return "certified — directional selection ACTIVE", cell
+		status := "certified — directional selection ACTIVE"
+		entry, match := store.entryMatch(certCell)
+		if note := directionalCertOtherWindowNote(certCell, entry, match); note != "" {
+			status += "; " + note
+		}
+		return status, cell
 	case CertExpired:
 		return "expired — DEFAULT-OFF for new entries (base direction); open positions ride their open stamp", cell
 	default:

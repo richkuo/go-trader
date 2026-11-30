@@ -1062,8 +1062,15 @@ def _stop_refusal(reason: str, field: str, detail: str, approximable: bool, **ex
     return out
 
 
+def _segment_regime(seg: dict) -> dict:
+    from regime import resolve_regime_for_strategy
+    strategy = seg.get("strategy") or {}
+    return resolve_regime_for_strategy(seg.get("regime") or {}, strategy,
+                                       label=f"historical strategy {strategy.get('id')!r}")
+
+
 def _raw_config_document(seg: dict, with_defaults: bool) -> dict:
-    cfg = {"regime": copy.deepcopy(seg.get("regime") or {}),
+    cfg = {"regime": copy.deepcopy(_segment_regime(seg)),
            "strategies": [copy.deepcopy(seg.get("strategy") or {})]}
     if not with_defaults:
         return cfg
@@ -1215,7 +1222,7 @@ def resolve_historical_stops(seg: dict, input_version: int, comparison_mode: str
                               live_stop_engine_inputs, live_stop_preflight, resolve_raw_config_stops,
                               strategy_close_refs)
     strategy = seg.get("strategy") or {}
-    regime = seg.get("regime") or {}
+    regime = _segment_regime(seg)
     basis = seg.get("basis") if input_version >= 2 else None
     verdict = {"applicable": True, "input_version": input_version, "basis": basis, "status": "refused",
                "owner": None, "refusals": [], "kwargs": None, "close_refs": None, "needs_labels": False,

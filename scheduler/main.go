@@ -3274,7 +3274,7 @@ func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionC
 	if sc.HTFFilter {
 		args = append(args, "--htf-filter")
 	}
-	args = appendRegimeArgs(args, regime)
+	args = appendRegimeArgs(args, sc, regime)
 	args = appendStrategyRegimeWindowArgs(args, sc, regime)
 	args = appendRegimePayloadArg(args, sc, regime)
 	args = appendATRMethodArg(args, atrMethod)
@@ -3695,7 +3695,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	if sc.HTFFilter {
 		args = append(args, "--htf-filter")
 	}
-	args = appendRegimeArgs(args, regime)
+	args = appendRegimeArgs(args, *sc, regime)
 	args = appendStrategyRegimeWindowArgs(args, *sc, regime)
 	args = appendRegimePayloadArg(args, *sc, regime)
 	args = appendATRMethodArg(args, atrMethod)
@@ -4303,7 +4303,7 @@ func runTopStepCheck(sc StrategyConfig, prices map[string]float64, posCtx Positi
 	if sc.HTFFilter {
 		args = append(args, "--htf-filter")
 	}
-	args = appendRegimeArgs(args, regime)
+	args = appendRegimeArgs(args, sc, regime)
 	args = appendStrategyRegimeWindowArgs(args, sc, regime)
 	args = appendRegimePayloadArg(args, sc, regime)
 	args = appendATRMethodArg(args, atrMethod)
@@ -4512,7 +4512,7 @@ func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx Posi
 	if sc.HTFFilter {
 		args = append(args, "--htf-filter")
 	}
-	args = appendRegimeArgs(args, regime)
+	args = appendRegimeArgs(args, sc, regime)
 	args = appendStrategyRegimeWindowArgs(args, sc, regime)
 	args = appendRegimePayloadArg(args, sc, regime)
 	args = appendATRMethodArg(args, atrMethod)
@@ -4942,7 +4942,7 @@ func runOKXCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionCt
 	if sc.HTFFilter {
 		args = append(args, "--htf-filter")
 	}
-	args = appendRegimeArgs(args, regime)
+	args = appendRegimeArgs(args, sc, regime)
 	args = appendStrategyRegimeWindowArgs(args, sc, regime)
 	args = appendRegimePayloadArg(args, sc, regime)
 	args = appendATRMethodArg(args, atrMethod)

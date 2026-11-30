@@ -194,9 +194,13 @@ def config_from_live_config(config_path: str, strategy_id: str,
             load_certifications, certified_states,
             config_directional_classifier,
         )
+        from directional_certification import directional_cert_identity
         certs = load_certifications()
         clf = config_directional_classifier(regime, entry)
-        rdp_cert_states = certified_states(certs, symbol, cert_timeframe, clf)
+        identity = directional_cert_identity(entry, regime) or {}
+        rdp_cert_states = certified_states(certs, symbol, cert_timeframe, clf,
+                                           window=identity.get("window") or "",
+                                           require_window=bool(identity.get("require_window")))
     return ParityConfig(
         strategy_name=open_ref["name"],
         params=dict(open_ref.get("params") or {}),

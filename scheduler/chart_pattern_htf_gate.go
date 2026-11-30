@@ -144,7 +144,7 @@ func chartPatternCheckFrame(sc StrategyConfig, cfg *Config) (int64, string, erro
 	frame := int64(hlBatchPythonDefaultOhlcvLimit)
 	source := "the default check frame"
 	if regimeOn {
-		frame = int64(regimeRequiredOhlcvLimit(rc))
+		frame = int64(regimeRequiredOhlcvLimit(regimeConfigForStrategy(sc, rc)))
 		source = "the regime-enabled check frame (the scheduler appends its " + hyperliquidCheckOhlcvLimitFlag + " after args)"
 	}
 	firstWins := checkScriptTakesFirstOhlcvLimit(sc)
@@ -164,7 +164,7 @@ func chartPatternCheckFrame(sc StrategyConfig, cfg *Config) (int64, string, erro
 		source = "the args " + hyperliquidCheckOhlcvLimitFlag + " check frame"
 	}
 	if feedConsumerCoversStrategy(cfg, sc) {
-		if lookback := int64(feedSignalLookback(rc)); lookback < frame {
+		if lookback := int64(feedSignalLookback(regimeConfigForStrategy(sc, rc))); lookback < frame {
 			frame = lookback
 			source = fmt.Sprintf("the %s market feed signal frame (the sealed snapshot holds %d candles for this slot)", cfg.marketFeedMode(), lookback)
 		}
