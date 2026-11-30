@@ -466,6 +466,14 @@ type Trade struct {
 	StopLossATRMult *float64 `json:"stop_loss_atr_mult,omitempty"`
 	TPTiersJSON     string   `json:"tp_tiers_json,omitempty"`
 
+	ReferencePrice        *float64 `json:"reference_price,omitempty"`
+	ReferenceSource       string   `json:"reference_source,omitempty"`
+	ReferenceOrderBinding string   `json:"reference_order_binding,omitempty"`
+	OpenStrategy          string   `json:"open_strategy,omitempty"`
+	EntryStyle            string   `json:"entry_style,omitempty"`
+
+	openClassificationUnproven bool
+
 	// SourceScope and sourceRowID carry the provenance a combined read needs to
 	// order rows from two files deterministically. sourceRowID is the row
 	// identifier inside its own file, so it is only a tie-break within a scope.
@@ -928,6 +936,7 @@ func executePerpsSignalWithLotPolicyDeferredOpen(s *StrategyState, signal int, s
 	var result SignalExecutionResult
 	trades, hold, err := executePerpsSignalWithLeverage(s, signal, symbol, price, sizing, fillQty, fillOID, fillFee, direction, closeFraction, logger, func(trade Trade) {
 		t := trade
+		applyTradeExecReference(s, &t)
 		result.OpenTrade = &t
 	}, lot)
 	result.TradesExecuted = trades
@@ -1397,6 +1406,7 @@ func ExecuteSpotSignalWithFillFeeSoldDeferredOpen(s *StrategyState, signal int, 
 	var result SignalExecutionResult
 	out, err := executeSpotSignalWithFillFee(s, signal, symbol, price, fillQty, fillFee, fillOID, closeFraction, openSizeMult, soldQty, logger, func(trade Trade) {
 		t := trade
+		applyTradeExecReference(s, &t)
 		result.OpenTrade = &t
 	})
 	result.TradesExecuted = out.TradesExecuted
@@ -1681,6 +1691,7 @@ func ExecuteFuturesSignalWithFillFeeSizedDeferredOpen(s *StrategyState, signal i
 	var result SignalExecutionResult
 	trades, err := executeFuturesSignalWithFillFee(s, signal, symbol, price, spec, feePerContract, maxContracts, fillContracts, fillFee, fillOID, closeFraction, openSizeMult, logger, func(trade Trade) {
 		t := trade
+		applyTradeExecReference(s, &t)
 		result.OpenTrade = &t
 	})
 	result.TradesExecuted = trades

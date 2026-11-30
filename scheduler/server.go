@@ -289,6 +289,7 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/regime/transitions", ss.handleAPIRegimeTransitions)
 	mux.HandleFunc("/api/leaderboard", ss.handleAPILeaderboard)
 	mux.HandleFunc("/api/diagnostics", ss.handleAPIDiagnostics)
+	mux.HandleFunc("/api/attribution", ss.handleAPIAttribution)
 	mux.HandleFunc("/api/cashflow", ss.handleAPICashflow)
 	mux.HandleFunc("/api/strategies/dead", ss.handleAPIDeadStrategies)
 	mux.HandleFunc("/api/closing-strategies", ss.handleAPIClosingStrategies)

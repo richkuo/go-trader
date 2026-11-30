@@ -551,23 +551,27 @@ func (a *quoteAdmission) bookQuoteFill(s *StrategyState, l *quoteLedger, ev *quo
 			tradeType = scaleInTradeType
 			label = "Quote add"
 		}
+		openRow := Trade{
+			Timestamp:       t,
+			StrategyID:      s.ID,
+			Symbol:          coin,
+			PositionID:      l.posID,
+			Side:            f.Side,
+			Quantity:        quoteRatFloat(qty),
+			Price:           quoteRatFloat(px),
+			Value:           quoteRatFloat(quoteRatMul(qty, px)),
+			TradeType:       tradeType,
+			Details:         fmt.Sprintf("%s %s %s @ %s (%s, fee %s)", label, f.Side, quoteDecimalText(qty), f.Px, ev.Role, quoteDecimalText(openFee)),
+			ExchangeOrderID: oid,
+			ExchangeFee:     quoteRatFloat(openFee),
+			FeeSource:       FeeSourceUserFills,
+			PnLGross:        true,
+		}
+		if !add {
+			stampTradeOpenClassification(s, a.sc, &openRow)
+		}
 		withStrategyBookClock(s, t, func() {
-			RecordTrade(s, Trade{
-				Timestamp:       t,
-				StrategyID:      s.ID,
-				Symbol:          coin,
-				PositionID:      l.posID,
-				Side:            f.Side,
-				Quantity:        quoteRatFloat(qty),
-				Price:           quoteRatFloat(px),
-				Value:           quoteRatFloat(quoteRatMul(qty, px)),
-				TradeType:       tradeType,
-				Details:         fmt.Sprintf("%s %s %s @ %s (%s, fee %s)", label, f.Side, quoteDecimalText(qty), f.Px, ev.Role, quoteDecimalText(openFee)),
-				ExchangeOrderID: oid,
-				ExchangeFee:     quoteRatFloat(openFee),
-				FeeSource:       FeeSourceUserFills,
-				PnLGross:        true,
-			})
+			RecordTrade(s, openRow)
 		})
 		return nil
 	}

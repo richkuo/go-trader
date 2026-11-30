@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 )
 
 func (sdb *StateDB) InsertTradeDiagnostics(row *TradeDiagnosticsRow) error {
@@ -87,72 +86,6 @@ func (sdb *StateDB) UpdateTradeDiagnosticsMetrics(rowID int64, timeframe string,
 	return nil
 }
 
-func (sdb *StateDB) TradeDiagnosticsRows(strategyID string) ([]TradeDiagnosticsRow, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, fmt.Errorf("state db unavailable")
-	}
-	query := `SELECT rowid, strategy_id, position_id, symbol, side, timeframe, regime_at_open, close_reason,
-			entry_price, exit_price, quantity, realized_pnl, entry_atr, stop_loss_atr_mult,
-			opened_at, closed_at, mfe_price, mae_price, favorable_pct, adverse_pct, capture_ratio,
-			metrics_status, llm_verdict
-		FROM trade_diagnostics`
-	var args []interface{}
-	if strategyID != "" {
-		sid, err := sdb.toStorageID(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		query += ` WHERE strategy_id = ?`
-		args = append(args, sid)
-	}
-	query += ` ORDER BY closed_at ASC, rowid ASC`
-	rows, err := sdb.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query trade diagnostics: %w", err)
-	}
-	defer rows.Close()
-	return sdb.scanTradeDiagnosticsRows(rows)
-}
-
-func (sdb *StateDB) TradeDiagnosticsRowsPage(strategyID string, limit, offset int) ([]TradeDiagnosticsRow, int, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, 0, fmt.Errorf("state db unavailable")
-	}
-	countQuery := `SELECT COUNT(*) FROM trade_diagnostics`
-	query := `SELECT rowid, strategy_id, position_id, symbol, side, timeframe, regime_at_open, close_reason,
-			entry_price, exit_price, quantity, realized_pnl, entry_atr, stop_loss_atr_mult,
-			opened_at, closed_at, mfe_price, mae_price, favorable_pct, adverse_pct, capture_ratio,
-			metrics_status, llm_verdict
-		FROM trade_diagnostics`
-	var countArgs, args []interface{}
-	if strategyID != "" {
-		sid, err := sdb.toStorageID(strategyID)
-		if err != nil {
-			return nil, 0, err
-		}
-		countQuery += ` WHERE strategy_id = ?`
-		countArgs = append(countArgs, sid)
-		query += ` WHERE strategy_id = ?`
-		args = append(args, sid)
-	}
-	var total int
-	if err := sdb.db.QueryRow(countQuery, countArgs...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count trade diagnostics: %w", err)
-	}
-	query += ` ORDER BY closed_at DESC, rowid DESC LIMIT ? OFFSET ?`
-	args = append(args, limit, offset)
-	rows, err := sdb.db.Query(query, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("query trade diagnostics page: %w", err)
-	}
-	defer rows.Close()
-	out, err := sdb.scanTradeDiagnosticsRows(rows)
-	if err != nil {
-		return nil, 0, err
-	}
-	return out, total, nil
-}
-
 func (sdb *StateDB) scanTradeDiagnosticsRows(rows *sql.Rows) ([]TradeDiagnosticsRow, error) {
 	var out []TradeDiagnosticsRow
 	for rows.Next() {
@@ -185,135 +118,10 @@ func (sdb *StateDB) scanTradeDiagnosticsRows(rows *sql.Rows) ([]TradeDiagnostics
 	return out, rows.Err()
 }
 
-func (sdb *StateDB) NetPnLForPositions(strategyID string, positionIDs []string) (map[string]map[string]float64, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, fmt.Errorf("state db unavailable")
-	}
-	out := make(map[string]map[string]float64)
-	if len(positionIDs) == 0 {
-		return out, nil
-	}
-	placeholders := strings.Repeat("?,", len(positionIDs))
-	placeholders = placeholders[:len(placeholders)-1]
-	query := `SELECT strategy_id, position_id, SUM(` + tradeNetPnLSQL + `)
-		FROM trades WHERE is_close = 1 AND position_id IN (` + placeholders + `)`
-	args := make([]interface{}, 0, len(positionIDs)+1)
-	for _, pid := range positionIDs {
-		args = append(args, pid)
-	}
-	if strategyID != "" {
-		sid, err := sdb.toStorageID(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		query += ` AND strategy_id = ?`
-		args = append(args, sid)
-	}
-	query += ` GROUP BY strategy_id, position_id`
-	rows, err := sdb.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query net pnl for positions: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var sid, pid string
-		var net float64
-		if err := rows.Scan(&sid, &pid, &net); err != nil {
-			return nil, fmt.Errorf("scan net pnl for positions: %w", err)
-		}
-		sid = sdb.fromStorageID(sid)
-		if out[sid] == nil {
-			out[sid] = make(map[string]float64)
-		}
-		out[sid][pid] = net
-	}
-	return out, rows.Err()
-}
-
-func (sdb *StateDB) NetPnLByPosition(strategyID string) (map[string]map[string]float64, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, fmt.Errorf("state db unavailable")
-	}
-	query := `SELECT strategy_id, position_id, SUM(` + tradeNetPnLSQL + `)
-		FROM trades WHERE is_close = 1 AND position_id != ''`
-	var args []interface{}
-	if strategyID != "" {
-		sid, err := sdb.toStorageID(strategyID)
-		if err != nil {
-			return nil, err
-		}
-		query += ` AND strategy_id = ?`
-		args = append(args, sid)
-	}
-	query += ` GROUP BY strategy_id, position_id`
-	rows, err := sdb.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query net pnl by position: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[string]map[string]float64)
-	for rows.Next() {
-		var sid, pid string
-		var net float64
-		if err := rows.Scan(&sid, &pid, &net); err != nil {
-			return nil, fmt.Errorf("scan net pnl by position: %w", err)
-		}
-		sid = sdb.fromStorageID(sid)
-		if out[sid] == nil {
-			out[sid] = make(map[string]float64)
-		}
-		out[sid][pid] = net
-	}
-	return out, rows.Err()
-}
-
 func nullFloatPtr(v sql.NullFloat64) *float64 {
 	if !v.Valid {
 		return nil
 	}
 	f := v.Float64
 	return &f
-}
-
-// TradeDiagnosticsRowsPageForStrategies restricts the page and its total to one
-// id set. Ids translate to stored identities here, inside the owning file, so a
-// caller never has to know how this file spells a strategy.
-func (sdb *StateDB) TradeDiagnosticsRowsPageForStrategies(ids []string, limit, offset int) ([]TradeDiagnosticsRow, int, error) {
-	if sdb == nil || sdb.db == nil {
-		return nil, 0, fmt.Errorf("state db unavailable")
-	}
-	if len(ids) == 0 {
-		return []TradeDiagnosticsRow{}, 0, nil
-	}
-	storageIDs := make([]interface{}, 0, len(ids))
-	placeholders := make([]string, 0, len(ids))
-	for _, id := range ids {
-		sid, err := sdb.toStorageID(id)
-		if err != nil {
-			return nil, 0, err
-		}
-		storageIDs = append(storageIDs, sid)
-		placeholders = append(placeholders, "?")
-	}
-	where := ` WHERE strategy_id IN (` + strings.Join(placeholders, ",") + `)`
-	var total int
-	if err := sdb.db.QueryRow(`SELECT COUNT(*) FROM trade_diagnostics`+where, storageIDs...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count trade diagnostics: %w", err)
-	}
-	query := `SELECT rowid, strategy_id, position_id, symbol, side, timeframe, regime_at_open, close_reason,
-			entry_price, exit_price, quantity, realized_pnl, entry_atr, stop_loss_atr_mult,
-			opened_at, closed_at, mfe_price, mae_price, favorable_pct, adverse_pct, capture_ratio,
-			metrics_status, llm_verdict
-		FROM trade_diagnostics` + where + ` ORDER BY closed_at DESC, rowid DESC LIMIT ? OFFSET ?`
-	args := append(append([]interface{}(nil), storageIDs...), limit, offset)
-	rows, err := sdb.db.Query(query, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("query trade diagnostics page: %w", err)
-	}
-	defer rows.Close()
-	out, err := sdb.scanTradeDiagnosticsRows(rows)
-	if err != nil {
-		return nil, 0, err
-	}
-	return out, total, nil
 }

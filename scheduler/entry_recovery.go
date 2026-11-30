@@ -515,6 +515,7 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 	}
 	fromIdx := len(s.TradeHistory)
 	endCapture := beginLiveEntrySettlement(s)
+	s.recoveringEntry = true
 	signalStr := "BUY"
 	if req.Signal == -1 {
 		signalStr = "SELL"
@@ -555,6 +556,7 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 	case entryProviderOKX:
 		db, err := store.dbForStrategy(sc.ID)
 		if err != nil {
+			s.recoveringEntry = false
 			endCapture()
 			restoreAbsorbed()
 			mu.Unlock()
@@ -565,6 +567,7 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 		er := &OKXExecuteResult{OrderOutcome: "filled", Execution: &OKXExecution{Action: strings.ToLower(signalStr), Symbol: in.Symbol, Size: req.Size, Fill: &OKXFill{AvgPx: ev.AvgPx, TotalSz: ev.FilledQty, Fee: ev.Fee, OID: ev.VenueOrderID}}}
 		trades, _, _ = executeOKXResult(sc, s, db, result, er, signalStr, ev.AvgPx, cfg.Regime, cfg, HurstGateDecision{}, logger)
 	}
+	s.recoveringEntry = false
 	captured := endCapture()
 	if trades == 0 {
 		restoreAbsorbed()

@@ -277,6 +277,15 @@ func tradeReviewRole(t Trade) string {
 	}
 }
 
+func tradeReviewEvidenceTrade(t Trade) Trade {
+	t.ReferencePrice = nil
+	t.ReferenceSource = ""
+	t.ReferenceOrderBinding = ""
+	t.OpenStrategy = ""
+	t.EntryStyle = ""
+	return t
+}
+
 func tradeReviewFillView(t Trade, role string) tradeReviewFill {
 	return tradeReviewFill{
 		RowID:            t.sourceRowID,
@@ -324,7 +333,7 @@ func analyzeTradeReview(sc StrategyConfig, ev *positionEvidence, memOpen bool) t
 	for _, t := range ev.Trades {
 		role := tradeReviewRole(t)
 		a.Fills = append(a.Fills, tradeReviewFillView(t, role))
-		a.Evidence = append(a.Evidence, tradeEvidenceRow{RowID: t.sourceRowID, Role: role, Trade: t})
+		a.Evidence = append(a.Evidence, tradeEvidenceRow{RowID: t.sourceRowID, Role: role, Trade: tradeReviewEvidenceTrade(t)})
 		switch role {
 		case "funding":
 			a.Actual.Funding += tradeNetPnL(t)
@@ -664,7 +673,7 @@ func tradeReviewMetricsFor(d *TradeDiagnosticsRow) *tradeReviewMetrics {
 func tradeReviewSourceFingerprint(ev *positionEvidence) (string, error) {
 	rows := make([]tradeEvidenceRow, 0, len(ev.Trades))
 	for _, t := range ev.Trades {
-		rows = append(rows, tradeEvidenceRow{RowID: t.sourceRowID, Role: tradeReviewRole(t), Trade: t})
+		rows = append(rows, tradeEvidenceRow{RowID: t.sourceRowID, Role: tradeReviewRole(t), Trade: tradeReviewEvidenceTrade(t)})
 	}
 	book := ev.OpenBookRows
 	if book == nil {

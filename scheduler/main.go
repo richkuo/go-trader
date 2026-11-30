@@ -642,6 +642,9 @@ func main() {
 	tradeDiagnosticsRecorder = store.InsertTradeDiagnostics
 	tradeDiagnosticsEnqueue = diagWorker.Enqueue
 	go diagWorker.run(shutdownReadOnlyCtx)
+	if !readOnlyReport {
+		globalEntryStyles.begin(cfg.openCatalog)
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -968,6 +971,7 @@ func main() {
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		mu.Unlock()
+		globalEntryStyles.begin(nextCfg.openCatalog)
 		for _, line := range paperFundingSyncLines {
 			fmt.Println("[reload] " + line)
 		}
@@ -3345,7 +3349,11 @@ func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionC
 }
 
 func executeSpotResult(sc StrategyConfig, s *StrategyState, db *StateDB, result *SpotResult, signalStr string, price float64, regime *RegimeConfig, cfg *Config, hurst HurstGateDecision, logger *StrategyLogger) (int, string) {
-	exec, err := ExecuteSpotSignalWithFillFeeSizedDeferredOpen(s, result.Signal, result.Symbol, price, 0, 0, "", result.CloseFraction, hurst.OpenSizeMult(), logger)
+	var exec SignalExecutionResult
+	var err error
+	withTradeExecReference(s, signalTradeReference(result.Symbol, price, isLiveArgs(sc.Args), false), func() {
+		exec, err = ExecuteSpotSignalWithFillFeeSizedDeferredOpen(s, result.Signal, result.Symbol, price, 0, 0, "", result.CloseFraction, hurst.OpenSizeMult(), logger)
+	})
 	if err != nil {
 		logger.Error("Trade execution failed: %v", err)
 		return 0, ""
@@ -4161,16 +4169,22 @@ func executeHyperliquidResultDeferredOpen(sc StrategyConfig, s *StrategyState, r
 		preCloseInit = prePos.InitialQuantity
 	}
 	bookPrice := fillPrice
+	execRef := signalTradeReference(result.Symbol, price, hyperliquidIsLive(sc.Args), execResult != nil && fillQty > 0)
 	if tierPx := paperTierFillPrice(sc, result, execResult); tierPx > 0 {
 		if qty := paperTierFillQty(s.Positions[result.Symbol], result.CloseFraction); qty > 0 {
 			bookPrice = tierPx
 			fillQty = qty
+			execRef = &tradeExecReference{Symbol: result.Symbol, Price: tierPx, Source: tradeReferencePaperTier}
 			logger.Info("Paper take-profit tier fill at tier price $%.4f qty=%.6f (mid was $%.4f)%s", tierPx, qty, price, restingTPFillLogSuffix(result))
 		}
 	}
 
 	lotPolicy := newHLPaperLotPolicy(sc, result.Symbol, price, execResult != nil)
-	exec, err := executePerpsSignalWithLotPolicyDeferredOpen(s, result.Signal, result.Symbol, bookPrice, sizing, fillQty, fillOID, fillFee, EffectiveDirection(sc), bookCloseFraction, logger, lotPolicy)
+	var exec SignalExecutionResult
+	var err error
+	withTradeExecReference(s, execRef, func() {
+		exec, err = executePerpsSignalWithLotPolicyDeferredOpen(s, result.Signal, result.Symbol, bookPrice, sizing, fillQty, fillOID, fillFee, EffectiveDirection(sc), bookCloseFraction, logger, lotPolicy)
+	})
 	if err != nil {
 		logger.Error("Trade execution failed: %v", err)
 		return 0, "", nil, nil
@@ -4466,7 +4480,11 @@ func executeTopStepResult(sc StrategyConfig, s *StrategyState, db *StateDB, resu
 		maxContracts = sc.FuturesConfig.MaxContracts
 	}
 
-	exec, err := ExecuteFuturesSignalWithFillFeeSizedDeferredOpen(s, result.Signal, result.Symbol, fillPrice, result.ContractSpec, feePerContract, maxContracts, fillContracts, fillFee, fillOID, result.CloseFraction, hurst.OpenSizeMult(), logger)
+	var exec SignalExecutionResult
+	var err error
+	withTradeExecReference(s, signalTradeReference(result.Symbol, price, topstepIsLive(sc.Args), fillContracts > 0), func() {
+		exec, err = ExecuteFuturesSignalWithFillFeeSizedDeferredOpen(s, result.Signal, result.Symbol, fillPrice, result.ContractSpec, feePerContract, maxContracts, fillContracts, fillFee, fillOID, result.CloseFraction, hurst.OpenSizeMult(), logger)
+	})
 	if err != nil {
 		logger.Error("Trade execution failed: %v", err)
 		return 0, ""
@@ -4883,7 +4901,15 @@ func executeRobinhoodResult(sc StrategyConfig, s *StrategyState, db *StateDB, re
 	if robinhoodIsLive(sc.Args) && result.Signal == -1 && !(result.CloseFraction > 0 && result.CloseFraction < 1) {
 		soldQty = fillQty
 	}
-	exec, err := ExecuteSpotSignalWithFillFeeSoldDeferredOpen(s, result.Signal, result.Symbol, fillPrice, fillQty, fillFee, fillOID, result.CloseFraction, hurst.OpenSizeMult(), soldQty, logger)
+	var execRef *tradeExecReference
+	if !robinhoodIsLive(sc.Args) {
+		execRef = signalTradeReference(result.Symbol, price, false, fillQty > 0)
+	}
+	var exec SignalExecutionResult
+	var err error
+	withTradeExecReference(s, execRef, func() {
+		exec, err = ExecuteSpotSignalWithFillFeeSoldDeferredOpen(s, result.Signal, result.Symbol, fillPrice, fillQty, fillFee, fillOID, result.CloseFraction, hurst.OpenSizeMult(), soldQty, logger)
+	})
 	if err != nil {
 		logger.Error("Trade execution failed: %v", err)
 		return 0, "", ""
@@ -5177,11 +5203,14 @@ func executeOKXResult(sc StrategyConfig, s *StrategyState, db *StateDB, result *
 
 	var exec SignalExecutionResult
 	var err error
-	if sc.Type == "perps" {
-		exec, err = ExecutePerpsSignalWithLeverageDeferredOpen(s, result.Signal, result.Symbol, fillPrice, withEntrySizeMult(PerpsSizingFor(sc, fillPrice, indicatorsATRValue(result.Indicators)), hurst.OpenSizeMult()), fillQty, fillOID, fillFee, EffectiveDirection(sc), result.CloseFraction, logger)
-	} else {
-		exec, err = ExecuteSpotSignalWithFillFeeSizedDeferredOpen(s, result.Signal, result.Symbol, fillPrice, fillQty, fillFee, fillOID, result.CloseFraction, hurst.OpenSizeMult(), logger)
-	}
+	liveOKXFill := execResult != nil && execResult.Execution != nil && execResult.Execution.Fill != nil && execResult.Execution.Fill.AvgPx > 0
+	withTradeExecReference(s, signalTradeReference(result.Symbol, price, isLiveArgs(sc.Args), liveOKXFill), func() {
+		if sc.Type == "perps" {
+			exec, err = ExecutePerpsSignalWithLeverageDeferredOpen(s, result.Signal, result.Symbol, fillPrice, withEntrySizeMult(PerpsSizingFor(sc, fillPrice, indicatorsATRValue(result.Indicators)), hurst.OpenSizeMult()), fillQty, fillOID, fillFee, EffectiveDirection(sc), result.CloseFraction, logger)
+		} else {
+			exec, err = ExecuteSpotSignalWithFillFeeSizedDeferredOpen(s, result.Signal, result.Symbol, fillPrice, fillQty, fillFee, fillOID, result.CloseFraction, hurst.OpenSizeMult(), logger)
+		}
+	})
 	if err != nil {
 		logger.Error("Trade execution failed: %v", err)
 		return 0, "", ""

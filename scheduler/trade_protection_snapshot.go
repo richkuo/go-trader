@@ -94,6 +94,7 @@ func recordPositionOpen(s *StrategyState, sc StrategyConfig, trade *Trade, pos *
 	}
 	stampPositionProtectionSnapshot(pos, sc)
 	copyPositionOpenSnapshotToTrade(trade, pos)
+	stampTradeOpenClassification(s, sc, trade)
 	RecordTrade(s, *trade)
 	if pos != nil && !pos.isHedgeLeg() {
 		decisionType := ReplayDecisionOpen

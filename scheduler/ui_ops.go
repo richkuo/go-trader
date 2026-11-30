@@ -59,6 +59,7 @@ type uiDiagnosticsRow struct {
 	ExitPrice     float64   `json:"exit_price"`
 	Quantity      float64   `json:"quantity"`
 	NetPnL        float64   `json:"net_pnl"`
+	NetBasis      string    `json:"net_basis"`
 	EntryATR      float64   `json:"entry_atr,omitempty"`
 	OpenedAt      time.Time `json:"opened_at"`
 	ClosedAt      time.Time `json:"closed_at"`
@@ -106,8 +107,7 @@ func (ss *StatusServer) handleAPIDiagnostics(w http.ResponseWriter, r *http.Requ
 		offset = v
 	}
 
-	var rows []TradeDiagnosticsRow
-	var total int
+	var page *diagnosticsLedgerPage
 	var err error
 	switch {
 	case strategyID != "":
@@ -115,33 +115,21 @@ func (ss *StatusServer) handleAPIDiagnostics(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, map[string]any{"rows": []uiDiagnosticsRow{}, "total": 0, "limit": limit, "offset": offset})
 			return
 		}
-		rows, total, err = ss.stateDB.TradeDiagnosticsRowsPage(strategyID, limit, offset)
+		page, err = ss.stateDB.TradeDiagnosticsPageWithLedger(strategyID, limit, offset)
 	case filter.All:
-		rows, total, err = ss.stateDB.TradeDiagnosticsRowsPage("", limit, offset)
+		page, err = ss.stateDB.TradeDiagnosticsPageWithLedger("", limit, offset)
 	default:
-		// The partition, not the roster, decides the page: the owning file is
-		// read and counted alone, so the total matches the rows the operator
-		// can page through.
-		rows, total, err = ss.stateDB.TradeDiagnosticsRowsPageForPartition(filter.Partition, ss.partitionStrategyIDs(filter.Partition), limit, offset)
+		page, err = ss.stateDB.TradeDiagnosticsPageWithLedgerForPartition(filter.Partition, ss.partitionStrategyIDs(filter.Partition), limit, offset)
 	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	positionIDs := make([]string, 0, len(rows))
-	for _, rrow := range rows {
-		if rrow.PositionID != "" {
-			positionIDs = append(positionIDs, rrow.PositionID)
-		}
-	}
-	netByPos, err := ss.stateDB.NetPnLForPositions(strategyID, positionIDs)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	rows, total := page.Rows, page.Total
 
 	out := make([]uiDiagnosticsRow, 0, len(rows))
 	for _, rrow := range rows {
+		net, basis := diagnosticsNetFor(rrow, page.Ledger)
 		out = append(out, uiDiagnosticsRow{
 			StrategyID:    rrow.StrategyID,
 			PositionID:    rrow.PositionID,
@@ -153,7 +141,8 @@ func (ss *StatusServer) handleAPIDiagnostics(w http.ResponseWriter, r *http.Requ
 			EntryPrice:    rrow.EntryPrice,
 			ExitPrice:     rrow.ExitPrice,
 			Quantity:      rrow.Quantity,
-			NetPnL:        diagRowNetPnL(rrow, netByPos),
+			NetPnL:        net,
+			NetBasis:      basis,
 			EntryATR:      rrow.EntryATR,
 			OpenedAt:      rrow.OpenedAt,
 			ClosedAt:      rrow.ClosedAt,

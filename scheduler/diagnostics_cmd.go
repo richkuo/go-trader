@@ -66,22 +66,14 @@ func runDiagnostics(args []string) int {
 		reader = store
 	}
 
-	rows, err := reader.TradeDiagnosticsRows(*strategyID)
-	if err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			fmt.Println("No diagnostics recorded yet (the trade_diagnostics table is created on the daemon's next start; rows appear as positions close).")
-			return 0
-		}
-		fmt.Fprintf(os.Stderr, "diagnostics: %v\n", err)
-		return 1
-	}
-	netByPos, err := reader.NetPnLByPosition(*strategyID)
+	reads, keep, err := reader.ReadAttributionFiles(*strategyID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "diagnostics: %v\n", err)
 		return 1
 	}
+	rows, ledger := diagnosticsEvidence(reads, keep)
 
-	fmt.Print(buildTradeDiagnosticsReport(rows, netByPos, *configPath, diagReportOptions{
+	fmt.Print(buildTradeDiagnosticsReport(rows, ledger, *configPath, diagReportOptions{
 		MinTrades: *minTrades,
 		MinBucket: *minBucket,
 	}))
@@ -91,8 +83,33 @@ func runDiagnostics(args []string) int {
 // diagnosticsReader is satisfied by one file and by the combined store, so the
 // report reads the same way from either.
 type diagnosticsReader interface {
-	TradeDiagnosticsRows(strategyID string) ([]TradeDiagnosticsRow, error)
-	NetPnLByPosition(strategyID string) (map[string]map[string]float64, error)
+	ReadAttributionFiles(strategyID string) ([]*attributionFileRead, func(storageRole, string) bool, error)
+}
+
+func diagnosticsEvidence(reads []*attributionFileRead, keep func(storageRole, string) bool) ([]TradeDiagnosticsRow, map[attributionKey]attributionLedgerNet) {
+	var rows []TradeDiagnosticsRow
+	ledger := make(map[attributionKey]attributionLedgerNet)
+	for _, r := range reads {
+		if r == nil {
+			continue
+		}
+		var trades []Trade
+		for _, t := range r.Trades {
+			if keep(r.Role, t.StrategyID) {
+				trades = append(trades, t)
+			}
+		}
+		for k, v := range attributionLedgerNets(r.Role, trades) {
+			ledger[k] = v
+		}
+		for _, d := range r.Diagnostics {
+			if keep(r.Role, d.StrategyID) {
+				rows = append(rows, d)
+			}
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return diagnosticsLessAsc(rows[i], rows[j]) })
+	return rows, ledger
 }
 
 func diagnosticsDBPathFromConfig(path string) (string, error) {
@@ -129,6 +146,11 @@ type diagStrategyStats struct {
 	Losses   int
 	NetPnL   float64
 
+	LedgerN        int
+	FallbackN      int
+	FallbackNetPnL float64
+	DuplicateKeys  int
+
 	MetricsOK     int
 	StatusCounts  map[string]int
 	CaptureVals   []float64
@@ -156,19 +178,9 @@ func (b *diagBucket) expectancy() float64 {
 	return b.NetPnL / float64(b.N)
 }
 
-func diagRowNetPnL(r TradeDiagnosticsRow, netByPos map[string]map[string]float64) float64 {
-	if r.PositionID != "" {
-		if byPos, ok := netByPos[r.StrategyID]; ok {
-			if net, ok := byPos[r.PositionID]; ok {
-				return net
-			}
-		}
-	}
-	return r.RealizedPnL
-}
-
-func aggregateTradeDiagnostics(rows []TradeDiagnosticsRow, netByPos map[string]map[string]float64) map[string]*diagStrategyStats {
+func aggregateTradeDiagnostics(rows []TradeDiagnosticsRow, ledger map[attributionKey]attributionLedgerNet) map[string]*diagStrategyStats {
 	stats := make(map[string]*diagStrategyStats)
+	counted := make(map[attributionKey]bool)
 	for _, r := range rows {
 		st := stats[r.StrategyID]
 		if st == nil {
@@ -191,9 +203,22 @@ func aggregateTradeDiagnostics(rows []TradeDiagnosticsRow, netByPos map[string]m
 			st.Excluded++
 			continue
 		}
+		net, basis := diagnosticsNetFor(r, ledger)
+		if basis == attributionNetBasisLedger {
+			k := attributionKey{Role: r.SourceRole, StrategyID: r.StrategyID, PositionID: r.PositionID}
+			if counted[k] {
+				st.DuplicateKeys++
+				continue
+			}
+			counted[k] = true
+			st.LedgerN++
+		}
 		st.N++
 		st.StatusCounts[r.MetricsStatus]++
-		net := diagRowNetPnL(r, netByPos)
+		if basis != attributionNetBasisLedger {
+			st.FallbackN++
+			st.FallbackNetPnL += net
+		}
 		st.NetPnL += net
 		win := net > 0
 		if win {
@@ -361,7 +386,7 @@ func diagHypotheses(st *diagStrategyStats, cfgPath string, minBucket int) []diag
 	return out
 }
 
-func buildTradeDiagnosticsReport(rows []TradeDiagnosticsRow, netByPos map[string]map[string]float64, cfgPath string, opts diagReportOptions) string {
+func buildTradeDiagnosticsReport(rows []TradeDiagnosticsRow, ledger map[attributionKey]attributionLedgerNet, cfgPath string, opts diagReportOptions) string {
 	if opts.MinTrades <= 0 {
 		opts.MinTrades = diagDefaultMinTrades
 	}
@@ -373,7 +398,7 @@ func buildTradeDiagnosticsReport(rows []TradeDiagnosticsRow, netByPos map[string
 		b.WriteString("No diagnostics rows recorded yet (rows appear as positions close).\n")
 		return b.String()
 	}
-	stats := aggregateTradeDiagnostics(rows, netByPos)
+	stats := aggregateTradeDiagnostics(rows, ledger)
 	ids := make([]string, 0, len(stats))
 	for id := range stats {
 		ids = append(ids, id)
@@ -403,6 +428,16 @@ func buildTradeDiagnosticsReport(rows []TradeDiagnosticsRow, netByPos map[string
 				st.Wins, st.Losses, float64(st.Wins)/float64(st.N)*100, st.NetPnL)
 		}
 		b.WriteString("\n")
+		if st.N > 0 {
+			fmt.Fprintf(&b, "net basis: %d positions on the position ledger (opening and closing fees and booked funding)", st.LedgerN)
+			if st.FallbackN > 0 {
+				fmt.Fprintf(&b, "; %d rows on the diagnostics-row fallback (no position ledger), $%.2f of the net", st.FallbackN, st.FallbackNetPnL)
+			}
+			if st.DuplicateKeys > 0 {
+				fmt.Fprintf(&b, "; %d duplicate diagnostics rows of a counted position skipped", st.DuplicateKeys)
+			}
+			b.WriteString("\n")
+		}
 		fmt.Fprintf(&b, "quality metrics: %d/%d rows computed", st.MetricsOK, st.N)
 		if st.MetricsOK < st.N {
 			statusKeys := make([]string, 0, len(st.StatusCounts))
