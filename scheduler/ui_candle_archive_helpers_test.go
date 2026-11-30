@@ -49,7 +49,17 @@ func testArchiveRecord(c UICandle) []byte {
 func writeTestCandleArchive(t *testing.T, dir string, spec testArchiveSpec) string {
 	t.Helper()
 	if spec.PublishedAt.IsZero() {
-		spec.PublishedAt = time.Now().UTC().Add(-time.Second)
+		now := time.Now().UTC()
+		spec.PublishedAt = now.Add(-time.Second)
+		for _, s := range spec.Series {
+			if len(s.Bars) == 0 {
+				continue
+			}
+			closed := time.Unix(s.Bars[len(s.Bars)-1].Time+candleGridSeconds[s.ID.Timeframe], 0).Add(spec.MinCloseAge).UTC()
+			if closed.After(spec.PublishedAt) && !closed.After(now) {
+				spec.PublishedAt = closed
+			}
+		}
 	}
 	if spec.ExpiresAt.IsZero() {
 		spec.ExpiresAt = spec.PublishedAt.Add(24 * time.Hour)

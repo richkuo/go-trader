@@ -493,6 +493,10 @@
     edgeOtherBody: document.getElementById("edge-other-body"),
     edgeSummary: document.getElementById("edge-summary"),
     edgeEmpty: document.getElementById("edge-empty"),
+    improvementAnalyze: document.getElementById("improvement-analyze"),
+    improvementStatus: document.getElementById("improvement-status"),
+    improvementEligibility: document.getElementById("improvement-eligibility"),
+    improvementHistory: document.getElementById("improvement-history"),
     cashflowContent: document.getElementById("cashflow-content"),
     correlationContent: document.getElementById("correlation-content"),
     deadStrategiesContent: document.getElementById("dead-strategies-content"),
@@ -4238,6 +4242,249 @@
     }
   }
 
+  let improvementRequestSeq = 0;
+  const IMPROVEMENT_FULL_MIN_MS = 300000;
+  const improvementView = { partition: null, fullAt: 0, data: null };
+
+  function improvementTargetPartition() {
+    if (state.partitionFilter !== "all") return state.partitionFilter;
+    const list = state.partitions || [];
+    return list.length === 1 ? list[0].partition : null;
+  }
+
+  function improvementURL(path, partition, extra) {
+    return path + "?partition=" + encodeURIComponent(partition) + (extra || "");
+  }
+
+  function improvementEl(tag, text, className) {
+    const el = document.createElement(tag);
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    if (className) el.className = className;
+    return el;
+  }
+
+  function improvementButton(text, kind, onClick) {
+    const b = improvementEl("button", text, "tuner-button " + (kind || "secondary"));
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function improvementErrorText(err) {
+    if (!err || !err.message) return "request failed";
+    try {
+      const body = JSON.parse(err.message);
+      if (body && body.error) return body.error;
+    } catch (_parseErr) {
+      return err.message;
+    }
+    return err.message;
+  }
+
+  function improvementNumber(v, digits) {
+    return typeof v === "number" && isFinite(v) ? v.toFixed(digits) : "-";
+  }
+
+  function improvementCutoffDate(text) {
+    return text ? String(text).slice(0, 10) : "unknown";
+  }
+
+  function renderImprovementEligibility(data) {
+    const box = els.improvementEligibility;
+    box.replaceChildren();
+    if (data.eligibility_error) {
+      box.appendChild(improvementEl("p", "Eligibility unavailable: " + data.eligibility_error, "panel-muted"));
+      return;
+    }
+    const e = data.eligibility;
+    if (!e) return;
+    box.appendChild(improvementEl("p", "Evidence cutoff " + improvementCutoffDate(e.evidence_cutoff) +
+      ": only positions closed with complete evidence before this date count, so the held-out scoring window stays unseen. Eligible strategies: " +
+      e.eligible_total + ".", "panel-muted"));
+    const exclusions = e.exclusions || [];
+    if (!exclusions.length) return;
+    const table = improvementEl("table", null, "ops-table");
+    const head = table.createTHead().insertRow();
+    ["Excluded strategy", "Reason", "Detail"].forEach(function (h) { head.appendChild(improvementEl("th", h)); });
+    const body = table.createTBody();
+    exclusions.forEach(function (x) {
+      const row = body.insertRow();
+      row.appendChild(improvementEl("td", x.strategy_id));
+      row.appendChild(improvementEl("td", String(x.reason || "").replace(/_/g, " ")));
+      row.appendChild(improvementEl("td", x.detail || "", "panel-muted"));
+    });
+    const scroll = improvementEl("div", null, "ops-table-scroll");
+    scroll.appendChild(table);
+    box.appendChild(scroll);
+  }
+
+  function improvementSuggestionBlock(partition, analysis, attempt, s, latest) {
+    const d = s.detail || {};
+    const block = improvementEl("div", null, "panel-row improvement-suggestion");
+    const m = d.measure || {};
+    block.appendChild(improvementEl("div", "#" + d.rank + " " + s.strategy_id + " (" + s.suggestion_key + "): " +
+      String(d.loss_source || "").replace(/_/g, " ") + " " + improvementNumber(d.loss_value, 2) + "; change " +
+      d.surface + "." + d.param + " to " + JSON.stringify(d.values) + "; held-out improvement " +
+      improvementNumber(m.value, 3) + " pp"));
+    block.appendChild(improvementEl("div", d.rationale || "", "panel-muted"));
+    if ((d.limitations || []).length) {
+      block.appendChild(improvementEl("div", "Limitations: " + d.limitations.join("; "), "panel-muted"));
+    }
+    const apply = s.apply || {};
+    const status = [];
+    if (s.rejected) status.push("rejected");
+    if (apply.applied_at) status.push("applied " + apply.applied_at);
+    if (apply.activation_state) status.push("activation " + apply.activation_state);
+    if (!apply.available && apply.reason) status.push(apply.reason);
+    if (status.length) block.appendChild(improvementEl("div", status.join("; "), "panel-muted"));
+    const actions = improvementEl("div", null, "panel-row");
+    const approve = improvementButton("Approve", "primary", function () {
+      const question = "Apply suggestion " + s.suggestion_key + " to " + s.strategy_id + " from run " + s.run_id +
+        " through the existing apply path? Exit and gate changes need the strategy paused and flat.";
+      if (!window.confirm(question)) return;
+      approve.disabled = true;
+      postJSON("/api/tuning/apply", { run_id: s.run_id, strategy_id: s.strategy_id, suggestion_key: s.suggestion_key })
+        .then(function () { refreshImprovementPanel({ history: true }); })
+        .catch(function (err) {
+          els.improvementStatus.textContent = "Apply refused: " + improvementErrorText(err);
+          refreshImprovementPanel({ history: true });
+        });
+    });
+    approve.disabled = !apply.available || s.rejected;
+    actions.appendChild(approve);
+    const reject = improvementButton("Reject", "secondary", function () {
+      reject.disabled = true;
+      approve.disabled = true;
+      postJSON(improvementURL("/api/improvement-analyses/" + encodeURIComponent(analysis.request_id) + "/decisions", partition),
+        { attempt: attempt.attempt, strategy_id: s.strategy_id, suggestion_key: s.suggestion_key, decision: "rejected" })
+        .then(function () { refreshImprovementPanel({ history: true }); })
+        .catch(function (err) {
+          els.improvementStatus.textContent = "Reject refused: " + improvementErrorText(err);
+          refreshImprovementPanel({ history: true });
+        });
+    });
+    reject.disabled = s.rejected || !latest;
+    actions.appendChild(reject);
+    block.appendChild(actions);
+    return block;
+  }
+
+  function improvementAnalysisBlock(partition, a) {
+    const box = improvementEl("div", null, "improvement-analysis");
+    box.appendChild(improvementEl("div", a.request_id + ": " + String(a.status || "").replace(/_/g, " ") +
+      (a.progress ? " (" + a.progress + ")" : "") + "; " + a.provider + " " + a.model + " " + a.effort +
+      "; evidence cutoff " + improvementCutoffDate(a.evidence_cutoff) + "; eligible " + (a.eligible || []).length));
+    if (a.unresolved) box.appendChild(improvementEl("div", "Audit write pending: " + a.unresolved, "risk-alert"));
+    if (a.error) box.appendChild(improvementEl("div", a.error, "panel-muted"));
+    if (a.summary) box.appendChild(improvementEl("div", a.summary));
+    (a.validation_reasons || []).forEach(function (r) { box.appendChild(improvementEl("div", r, "panel-muted")); });
+    (a.proposals || []).forEach(function (p) {
+      box.appendChild(improvementEl("div", "Proposal " + p.strategy_id + ": " + p.surface + "." + p.param + " " +
+        JSON.stringify(p.values) + " for " + String(p.loss_source || "").replace(/_/g, " "), "panel-muted"));
+    });
+    const attempts = a.attempts || [];
+    attempts.forEach(function (t, i) {
+      const latest = i === attempts.length - 1;
+      box.appendChild(improvementEl("div", "Attempt " + t.attempt + ": " + String(t.state || "").replace(/_/g, " ") +
+        (t.run_id ? " run " + t.run_id : "") + (t.run_status ? " (" + t.run_status + ")" : "") +
+        (t.class ? " [" + t.class + "]" : "") + (t.error ? ": " + t.error : "")));
+      if (t.ranked) {
+        (t.ranked.strategies || []).filter(function (r) { return r.status !== "suggested"; }).forEach(function (r) {
+          box.appendChild(improvementEl("div", r.strategy_id + ": not ranked (" + String(r.reason || "").replace(/_/g, " ") + ")", "panel-muted"));
+        });
+      }
+      (t.suggestions || []).forEach(function (s) {
+        box.appendChild(improvementSuggestionBlock(partition, a, t, s, latest));
+      });
+    });
+    if (a.retry_allowed) {
+      const retry = improvementButton("Retry tuning", "secondary", function () {
+        retry.disabled = true;
+        postJSON(improvementURL("/api/improvement-analyses/" + encodeURIComponent(a.request_id) + "/tuning", partition), {})
+          .then(function () { refreshImprovementPanel({ history: true }); })
+          .catch(function (err) {
+            els.improvementStatus.textContent = "Retry refused: " + improvementErrorText(err);
+            refreshImprovementPanel({ history: true });
+          });
+      });
+      box.appendChild(retry);
+    }
+    return box;
+  }
+
+  function renderImprovementPanel(partition, data) {
+    const prov = data.provider || {};
+    const elig = data.eligibility || improvementView.data && improvementView.data.eligibility;
+    const eligible = elig ? elig.eligible_total : 0;
+    const ready = data.available && prov.available && eligible > 0;
+    els.improvementAnalyze.disabled = !ready;
+    const parts = ["Partition " + partition, "provider " + prov.id + " " + (prov.model || "(no model)") + " " + (prov.effort || "")];
+    if (!data.available) parts.push("unavailable: " + data.unavailable_reason);
+    else if (!prov.available) parts.push("provider unavailable: " + (prov.reason || ""));
+    if (data.held_runs) parts.push(data.held_runs + " linked tuning run(s) held from pruning");
+    els.improvementStatus.textContent = parts.join("; ");
+    if (data.eligibility || data.eligibility_error) renderImprovementEligibility(data);
+    const hist = els.improvementHistory;
+    hist.replaceChildren();
+    (data.analyses || []).forEach(function (a) { hist.appendChild(improvementAnalysisBlock(partition, a)); });
+  }
+
+  async function refreshImprovementPanel(options) {
+    if (!els.improvementAnalyze) return;
+    const partition = improvementTargetPartition();
+    const seq = ++improvementRequestSeq;
+    if (!partition) {
+      els.improvementAnalyze.disabled = true;
+      els.improvementStatus.textContent = "Select one partition to analyze; the analysis never spans partitions.";
+      els.improvementEligibility.replaceChildren();
+      els.improvementHistory.replaceChildren();
+      improvementView.partition = null;
+      return;
+    }
+    const now = Date.now();
+    const full = improvementView.partition !== partition || now - improvementView.fullAt > IMPROVEMENT_FULL_MIN_MS ||
+      !(options && (options.tick || options.history));
+    try {
+      const data = await getJSON(improvementURL("/api/improvement-analyses", partition, full ? "" : "&view=history"));
+      if (seq !== improvementRequestSeq || improvementTargetPartition() !== partition) return;
+      if (full) {
+        improvementView.partition = partition;
+        improvementView.fullAt = now;
+        improvementView.data = data;
+      }
+      renderImprovementPanel(partition, data);
+    } catch (err) {
+      if (seq !== improvementRequestSeq) return;
+      els.improvementAnalyze.disabled = true;
+      els.improvementStatus.textContent = "Strategy improvement analysis unavailable: " + improvementErrorText(err);
+    }
+  }
+
+  function startImprovementAnalysis() {
+    const partition = improvementTargetPartition();
+    const data = improvementView.data;
+    if (!partition || !data || improvementView.partition !== partition) return;
+    const prov = data.provider || {};
+    const elig = data.eligibility || {};
+    const question = "Start a strategy improvement analysis for partition " + partition + "?\n\n" +
+      "Provider: " + prov.id + "\nModel: " + prov.model + "\nEffort: " + prov.effort +
+      "\nEligible strategies: " + (elig.eligible_total || 0) +
+      "\nEvidence cutoff: " + improvementCutoffDate(elig.evidence_cutoff) +
+      "\n\nThis makes one paid model call and then starts one tuning research run. It changes no setting. " +
+      "If the config file changes before the tuning run starts, the run is refused and a new paid analysis is needed.";
+    if (!window.confirm(question)) return;
+    els.improvementAnalyze.disabled = true;
+    postJSON(improvementURL("/api/improvement-analyses", partition), { provider: prov.id })
+      .then(function (resp) {
+        els.improvementStatus.textContent = "Analysis " + resp.request_id + " accepted";
+        refreshImprovementPanel({ history: true });
+      })
+      .catch(function (err) {
+        els.improvementStatus.textContent = "Analysis refused: " + improvementErrorText(err);
+        refreshImprovementPanel();
+      });
+  }
+
   async function refreshCashflowPanel() {
     if (!els.cashflowContent) return;
     try {
@@ -4405,6 +4652,7 @@
       refreshDiagnosticsPanel(),
       refreshAttributionPanel(options),
       refreshEdgePanel(options),
+      refreshImprovementPanel(options),
       refreshCashflowPanel(),
       refreshCorrelationPanel(),
       refreshDeadStrategiesPanel(),
@@ -4932,6 +5180,9 @@
   }
   if (els.tunerReset) {
     els.tunerReset.addEventListener("click", resetTunerToLive);
+  }
+  if (els.improvementAnalyze) {
+    els.improvementAnalyze.addEventListener("click", startImprovementAnalysis);
   }
   [els.edgeThreshold, els.edgePeriod].forEach(function (el) {
     if (el) {

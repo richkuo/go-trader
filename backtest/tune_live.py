@@ -26,6 +26,7 @@ import auto_suggest
 import tune_evidence as te
 import tune_live_exit as tx
 import tune_live_gate as tg
+import tune_improvement as ti
 from data_fetcher import load_cached_data
 from eval_windows import WINDOWS as M1_WINDOWS, PLATFORM as DATA_PLATFORM, FEE_PLATFORM, dataset_key
 from backtester import CloseCapabilityError
@@ -638,10 +639,10 @@ def write_stage2_spec(spec_path: str, study: str, registry: str,
 
 
 def run_stage2(spec_path: str, out_json: str, out_dir: str, jobs: int,
-               funding_mode: str = "charge") -> dict:
+               funding_mode: str = "charge", *, harness_dir: Optional[str] = None) -> dict:
     rc = auto_suggest.main([
         "--spec", spec_path, "--json", out_json,
-        "--out-dir", os.path.join(out_dir, "harness_runs"),
+        "--out-dir", harness_dir or os.path.join(out_dir, "harness_runs"),
         "--jobs", str(jobs),
         "--funding", funding_mode,
     ])
@@ -788,8 +789,15 @@ def tune_strategy(config_path, strategy_id: str, symbol: str,
             run = RunContext(snapshot, out_dir, args)
         tune = tune_exit if dimension == "exit" else tune_gate
         try:
-            return tune(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
-                        file_entry, out_dir, resolution, result, run)
+            res = tune(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
+                       file_entry, out_dir, resolution, result, run)
+            if getattr(args, "improvement_rank", False) and res.get("status") == "ranked":
+                keys = [k for _, _, k, _ in _parse_dataset_keys(datasets)]
+                if dimension == "exit":
+                    ti.attach_exit_rank(res, run.strategy_dir(strategy_id), list(args.windows), keys)
+                else:
+                    ti.attach_gate_rank(res, list(args.windows), keys)
+            return res
         finally:
             if owned:
                 run.close()
@@ -908,9 +916,20 @@ def tune_strategy(config_path, strategy_id: str, symbol: str,
     if args.dry_run:
         result["status"] = "dry_run"
         return result
+    rank_improvement = getattr(args, "improvement_rank", False)
+    harness_dir = None
     try:
-        report = run_stage2(spec_path, stage2_json, out_dir, args.jobs,
-                            getattr(args, "funding", "charge"))
+        if rank_improvement:
+            harness_root = os.path.join(out_dir, "harness_runs")
+            os.makedirs(harness_root, exist_ok=True)
+            harness_dir = tempfile.mkdtemp(prefix="open-", dir=harness_root)
+            private_report = os.path.join(harness_dir, "stage2.json")
+            report = run_stage2(spec_path, private_report, out_dir, args.jobs,
+                                getattr(args, "funding", "charge"), harness_dir=harness_dir)
+            write_json_atomic(stage2_json, {k: v for k, v in report.items() if k != "_exit_code"})
+        else:
+            report = run_stage2(spec_path, stage2_json, out_dir, args.jobs,
+                                getattr(args, "funding", "charge"))
     except Exception as exc:
         result["status"] = "stage2_failed"
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -935,6 +954,8 @@ def tune_strategy(config_path, strategy_id: str, symbol: str,
     result["ranked"] = ranked
     result["survivors"] = [r for r in ranked if r.get("verdict") == "survivor"
                            and r["key"] != "baseline"]
+    if harness_dir is not None:
+        ti.attach_open_rank(result, harness_dir, list(args.windows), list(stage2_datasets))
     return result
 
 
@@ -1919,6 +1940,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cutoff", default=None,
                    help="Closed-candle cutoff (ISO UTC) that bounds open-ended exit and gate evidence "
                         "windows (default: the last closed grid boundary at least one hour old)")
+    p.add_argument("--expected-config-sha256", default=None, dest="expected_config_sha256",
+                   help="Refuse to research unless the config file bytes hash to this sha256")
+    p.add_argument("--evidence-before", default=None, dest="evidence_before",
+                   help="Refuse to research when the earliest scoring window starts before this "
+                        "evidence cutoff (ISO UTC)")
+    p.add_argument("--improvement-rank", action="store_true", dest="improvement_rank",
+                   help="Add the comparable improvement_rank measure to each ranked candidate")
     return p
 
 
@@ -1935,13 +1963,23 @@ def main(argv=None) -> int:
         entries = config_strategy_entries(snapshot, args.strategy)
     except (OSError, ValueError) as exc:
         raise SystemExit(str(exc))
+    if args.expected_config_sha256 is not None and snapshot.digest != args.expected_config_sha256:
+        raise SystemExit("config changed since the run was admitted: its sha256 is "
+                         f"{snapshot.digest}, the admitted config was {args.expected_config_sha256}; "
+                         "no research ran")
     if args.param and len(entries) > 1:
         raise SystemExit("--param applies to a single strategy; use --strategy "
                          "<id>, or --overrides <file> for a fleet run")
     if args.dimension is not None and len(entries) > 1:
         raise SystemExit("--dimension applies to a single strategy; use --strategy <id>, or "
                          "the overrides file's per-strategy dimension for a fleet run")
-    earliest_stage2_start(args.windows, M1_WINDOWS)
+    stage2_start = earliest_stage2_start(args.windows, M1_WINDOWS)
+    if args.evidence_before is not None:
+        bound = ti.evidence_cutoff(args.windows)
+        if te.to_ms(bound) < te.to_ms(args.evidence_before):
+            raise SystemExit(f"the earliest scoring window starts {stage2_start}, before the evidence "
+                             f"cutoff {args.evidence_before}; the held-out window would overlap the "
+                             "evidence; no research ran")
     if args.datasets:
         try:
             _parse_dataset_keys(args.datasets)

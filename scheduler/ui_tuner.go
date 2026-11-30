@@ -89,6 +89,7 @@ func (ss *StatusServer) SetConfigContext(configPath string, cfg *Config) {
 	ss.globalNotifyRatchet = cfg.NotifyRatchetTriggers
 	ss.feedbackAnalysisSettings = cfg.tradeFeedbackAnalysisSettings()
 	ss.feedbackAnalysisAPI = cfg.tradeFeedbackAPISettings()
+	ss.improvementSettings = cfg.strategyImprovementSettings()
 	ss.strategiesMu.Unlock()
 }
 

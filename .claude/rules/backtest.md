@@ -9,9 +9,9 @@ paths:
 
 ## Backtest
 
-- `funding_fetcher.py`:`merge_asof` backward,DISJOINT `funding_coverage`;in-coverage gaps refill by strict download only,`funding_venue_gaps`=venue-absent(charge 0),failed refill writes nothing;`regime.py` ATR `simple`
+- `funding_fetcher.py`:`merge_asof` backward,DISJOINT `funding_coverage`;gaps in coverage:strict download ONLY;`funding_venue_gaps`=venue absent(charge 0);failed refill=NO write;`regime.py` ATR `simple`
 - `ledger_compare.py`:sim tier close needs winning `resting_fill`;same costs
-- Ledger in-process read ONLY `StateStore.ReadLedgerView`(own ro handle,1 tx,bounded,fail whole);v5 sections derived+re-derived,controls never verified
-- Harness map `docs/backtesting-registry.md`:add/deprecate PR updates row.
-- SL-vs-TP races default `ohlc_walk`
-- HTF series keyed by candle OPEN time MUST `.shift(1)` BEFORE `reindex` ffill.
+- In-process ledger read:`StateStore.ReadLedgerView` ONLY(own ro handle,1 bounded tx,fail whole);v5 derive+rederive sections,never verify controls
+- Add/deprecate harness:update row in `docs/backtesting-registry.md`
+- SL/TP race default=`ohlc_walk`
+- HTF keyed by candle OPEN time:`.shift(1)` MUST precede `reindex` ffill

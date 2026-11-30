@@ -341,6 +341,8 @@ type Config struct {
 	NotifyPaperCircuitBreakers *bool `json:"notify_paper_circuit_breakers,omitempty"`
 	PaperCircuitBreakers       *bool `json:"paper_circuit_breakers,omitempty"`
 
+	StrategyImprovementAnalysis *StrategyImprovementAnalysisConfig `json:"strategy_improvement_analysis,omitempty"`
+
 	migrationBaseVersion    int
 	migrationBaseVersionSet bool
 	noEdgeMigration         *noEdgeMigrationReport
@@ -1117,6 +1119,9 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateTradeFeedbackAnalysisJSON(data); len(rawErrs) > 0 {
+		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
+	}
+	if rawErrs := validateStrategyImprovementAnalysisJSON(data); len(rawErrs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateDashboardCandlesJSON(data); len(rawErrs) > 0 {

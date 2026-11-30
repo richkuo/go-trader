@@ -860,7 +860,7 @@ func (ss *StatusServer) handleAPIStrategyTradeReview(w http.ResponseWriter, r *h
 		writeJSONError(w, http.StatusServiceUnavailable, "database not available")
 		return
 	}
-	b, rerr := ss.buildTradeReview(r.Context(), sc, positionID, time.Now().UTC())
+	b, rerr := ss.buildTradeReview(r.Context(), sc, positionID, ss.currentTime().UTC())
 	if rerr != nil {
 		writeJSONError(w, rerr.Status, rerr.Msg)
 		return
@@ -1008,7 +1008,7 @@ func (ss *StatusServer) handleAPIStrategyTradeFeedback(w http.ResponseWriter, r 
 		return
 	}
 	ctx := tradeFeedbackContextFor(sc)
-	now := time.Now().UTC()
+	now := ss.currentTime().UTC()
 	b, rerr := ss.buildTradeReview(r.Context(), sc, req.PositionID, now)
 	if rerr != nil {
 		writeJSONError(w, rerr.Status, rerr.Msg)
@@ -1121,7 +1121,7 @@ func (ss *StatusServer) handleAPIStrategyTradeFeedback(w http.ResponseWriter, r 
 		EvidenceVersion:     tradeFeedbackEvidenceVersion,
 		EvidenceJSON:        string(evidenceJSON),
 		EvidenceSHA256:      hex.EncodeToString(sum[:]),
-		CreatedAt:           time.Now().UTC(),
+		CreatedAt:           ss.currentTime().UTC(),
 	}
 
 	if hook := ss.tradeFeedbackPreWriteHook; hook != nil {

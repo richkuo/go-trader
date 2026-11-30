@@ -654,6 +654,10 @@ func main() {
 	}
 	feedbackAnalysisManager := startTradeFeedbackAnalysis(server, store, cfg.StatusToken, runTradeFeedbackValidator)
 	defer feedbackAnalysisManager.shutdown()
+	if !*once && !readOnlyReport {
+		improvementService := startStrategyImprovement(server, store, tuningManager, feedbackAnalysisManager)
+		defer improvementService.stop()
+	}
 	markSchedulerStarted()
 	if tuningManager != nil {
 		go tuningManager.run(shutdownReadOnlyCtx)

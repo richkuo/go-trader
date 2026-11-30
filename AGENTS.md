@@ -151,12 +151,12 @@ Claude Code loads each area below as a path-scoped rule when it reads or edits a
 Source .claude/rules/backtest.md. Scope: backtest/**, shared_strategies/**, shared_tools/**, docs/backtesting-registry.md, scheduler/ledger_*.go
 
 
-- `funding_fetcher.py`:`merge_asof` backward,DISJOINT `funding_coverage`;in-coverage gaps refill by strict download only,`funding_venue_gaps`=venue-absent(charge 0),failed refill writes nothing;`regime.py` ATR `simple`
+- `funding_fetcher.py`:`merge_asof` backward,DISJOINT `funding_coverage`;gaps in coverage:strict download ONLY;`funding_venue_gaps`=venue absent(charge 0);failed refill=NO write;`regime.py` ATR `simple`
 - `ledger_compare.py`:sim tier close needs winning `resting_fill`;same costs
-- Ledger in-process read ONLY `StateStore.ReadLedgerView`(own ro handle,1 tx,bounded,fail whole);v5 sections derived+re-derived,controls never verified
-- Harness map `docs/backtesting-registry.md`:add/deprecate PR updates row.
-- SL-vs-TP races default `ohlc_walk`
-- HTF series keyed by candle OPEN time MUST `.shift(1)` BEFORE `reindex` ffill.
+- In-process ledger read:`StateStore.ReadLedgerView` ONLY(own ro handle,1 bounded tx,fail whole);v5 derive+rederive sections,never verify controls
+- Add/deprecate harness:update row in `docs/backtesting-registry.md`
+- SL/TP race default=`ohlc_walk`
+- HTF keyed by candle OPEN time:`.shift(1)` MUST precede `reindex` ffill
 
 ## Deploy scripts
 
@@ -223,9 +223,10 @@ Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, sched
 - `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion.
 - Exit/gate apply(`tuning_activation*.go`):typed v4 payload ONLY;daemon boundary commits ONLY paused+flat(roster+disk+owning store,live=strict venue read);record before marked rename,ack before marker clear;startup/reload never activate an unacked candidate;marker alone restores incumbent;held=paused,writes+unpause refused
 - `uiPartitionParam`=sole `?partition=` resolver:unparseable=400,unowned=404;diagnostics filter `SourceRole` pre paging+total;cash flow `live_owned`;selected correlation/portfolio-risk NEVER untagged legacy
-- Dashboard candles(`ui_candle_*`):published feed copies|read-only archive|trades(display only),NEVER venue/Python/`mu`/feed requirement on a read or miss;review=archive only,generation rechecked under `configWriteMu`(SKILL.md Dashboard Candle Sources)
-- Attribution(`/api/attribution`,`ui_attribution.go`):read-only,`uiPartitionParam`+drain+auth,1 read tx/owning file via `ReadAttributionPartition`(partition ids only),NEVER `mu`;fail whole on file error;nulls carry reasons,`unsplit` balances;diagnostics net=`diagnosticsNetFor`(ledger else labelled fallback)
-- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):read-only,no pause control,`uiPartitionParam`+drain+auth,1 bounded read tx/owning file via `ReadEdgePartition` on own ro handle,NEVER writer's(deadline+budget per row read=503),ALL reads before compute,fail whole;funding binds ONLY by producer evidence,unresolved rows tested per row;verdict order+BY family per partition(SKILL.md Edge check)
+- Dashboard candles(`ui_candle_*`):published feed copies|ro archive|display-only trades;read/miss NEVER venue/Python/`mu`/requires feed;review:archive ONLY,recheck generation under `configWriteMu`(SKILL.md Dashboard Candle Sources)
+- Attribution(`/api/attribution`,`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/owning file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file error=fail whole;nulls carry reasons,`unsplit` balances;net diagnostics=`diagnosticsNetFor`(ledger else labelled fallback)
+- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause control,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads before compute,fail whole;funding binds ONLY by producer evidence;test unresolved rows individually;verdict order+BY family/partition(SKILL.md Edge check)
+- Improvement(`ui_improvement_*`):suggest-only,1 paid call/request,append-only events:`StateStore`;apply ONLY `POST /api/tuning/apply`
 
 ## Workflows
 
