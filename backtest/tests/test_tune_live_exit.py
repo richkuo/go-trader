@@ -335,7 +335,7 @@ def test_admission_refusals_match_between_support_query_and_runner(tmp_path, mon
         assert research["supported"] is False
         assert research["status"] == "unsupported" and research["reason"] == "unsupported_htf_filter"
         assert research["dimensions"]["exit"]["reason"] == "unsupported_htf_filter"
-        assert research["dimensions"]["gate"]["reason"] == "reserved_dimension:gate"
+        assert research["dimensions"]["gate"]["reason"] == "unsupported_htf_filter"
 
 
 def _args(dimension="exit", **over):
@@ -356,8 +356,9 @@ def test_overrides_dimension_rules(tmp_path, subtests):
         ("exit_with_cli_param", _args("exit", param=["fast_period=3,4"]), {}, "entry search fields"),
         ("open_with_exit_grid", _args(None), {"hl-sma-btc": {"exit_grid": [{}]}}, "needs dimension exit"),
         ("empty_exit_grid", _args(None), {"hl-sma-btc": {"dimension": "exit", "exit_grid": []}}, "non-empty"),
-        ("gate_reserved", _args(None), {"hl-sma-btc": {"gate_grid": []}}, "reserved_dimension:gate"),
-        ("gate_dimension", _args("gate"), {}, "reserved_dimension:gate"),
+        ("gate_grid_without_gate", _args(None), {"hl-sma-btc": {"gate_grid": [["ranging"]]}},
+         "gate_grid needs dimension gate"),
+        ("standalone_gate_key", _args(None), {"hl-sma-btc": {"gate": {}}}, "standalone 'gate' override key"),
         ("unknown_key", _args(None), {"hl-sma-btc": {"dimensions": "exit"}}, "unknown keys"),
     ]
     for case_id, args, overrides, needle in cases:

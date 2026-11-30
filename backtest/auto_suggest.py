@@ -8,6 +8,7 @@ import os
 import shlex
 import subprocess
 import sys
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +40,7 @@ HARNESS_REL = {
     "m5": "backtest/fee_audit.py",
     "m6": "backtest/exit_policy_ab.py",
     "mc": "backtest/monte_carlo.py",
+    "gate_ab": "backtest/gate_policy_ab.py",
 }
 HARNESS_ABS = {k: os.path.join(_REPO, v) for k, v in HARNESS_REL.items()}
 
@@ -65,6 +67,15 @@ VERDICT_ORDER = [
 ]
 
 CLOSE_CAPABILITY_ERROR_PREFIX = "close_capability_refused:"
+
+GATE_AB_KEYS = ("baseline_config", "strategy_id", "baseline_defaults", "baseline_digest", "pinned_inputs",
+                "pinned_digest", "execution_context", "execution_context_digest", "run_id", "capital",
+                "incumbent_allowed_regimes", "inference", "candidates", "dry_run", "comparison_mode",
+                "baseline_input")
+GATE_AB_REQUIRED = ("baseline_digest", "pinned_inputs", "pinned_digest", "execution_context",
+                    "execution_context_digest", "run_id", "capital")
+GATE_AB_PATH_KEYS = ("baseline_config", "pinned_inputs", "execution_context")
+GATE_WORKER_TIMEOUT_S = 6 * 3600
 
 FOOTER = ("Suggest-only. No config was modified and no live default was written. "
           "Promotion is a human decision.")
@@ -219,6 +230,11 @@ def load_spec(raw: dict, spec_dir: str) -> dict:
                         "strategy id when using 'baseline_config').")
         _validate_m6_variants(m6)
 
+    gate_ab = None
+    if raw.get("gate_ab") is not None:
+        gate_ab = _load_gate_ab(raw["gate_ab"], spec_dir, windows, raw.get("datasets"),
+                                alpha, family_size)
+
     return {
         "study": str(raw.get("study") or "unnamed_study"),
         "registry": registry,
@@ -232,9 +248,61 @@ def load_spec(raw: dict, spec_dir: str) -> dict:
         "sweep": raw.get("sweep"),
         "gate_variants": raw.get("gate_variants"),
         "m6": m6,
+        "gate_ab": gate_ab,
         "mc": mc,
         "spec_dir": spec_dir,
     }
+
+
+def _load_gate_ab(raw, spec_dir: str, windows: list, datasets, alpha: float, family_size) -> dict:
+    from gate_policy_ab import validate_inference
+    if not isinstance(raw, dict):
+        raise ValueError("gate_ab block must be an object")
+    unknown = sorted(set(raw) - set(GATE_AB_KEYS))
+    if unknown:
+        raise ValueError(f"unknown gate_ab keys {unknown}; known: {list(GATE_AB_KEYS)}")
+    block = copy.deepcopy(raw)
+    for key in GATE_AB_PATH_KEYS:
+        value = block.get(key)
+        if value and isinstance(value, str) and not os.path.isabs(value):
+            block[key] = os.path.join(spec_dir, value)
+    if not block.get("baseline_config") or not block.get("strategy_id"):
+        raise ValueError("gate_ab needs baseline_config and strategy_id")
+    if (block.get("baseline_defaults") or "user") != "user":
+        raise ValueError("gate_ab resolves the incumbent with baseline_defaults user")
+    block["baseline_defaults"] = "user"
+    if not block.get("dry_run"):
+        missing = [k for k in GATE_AB_REQUIRED if block.get(k) in (None, "")]
+        if missing:
+            raise ValueError(f"gate_ab needs {missing} for a scored run")
+    incumbent = block.get("incumbent_allowed_regimes")
+    if not isinstance(incumbent, list) or not incumbent or not all(isinstance(v, str) and v for v in incumbent):
+        raise ValueError("gate_ab incumbent_allowed_regimes must be a non-empty list of labels")
+    candidates = block.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("gate_ab candidates must be a non-empty list")
+    for c in candidates:
+        labels = c.get("allowed_regimes") if isinstance(c, dict) else None
+        if not isinstance(c, dict) or not c.get("key"):
+            raise ValueError("each gate_ab candidate needs a key")
+        if (not isinstance(labels, list) or not labels or labels != sorted(set(labels))
+                or not all(isinstance(v, str) and v for v in labels)):
+            raise ValueError(f"gate_ab candidate {c.get('key')!r} allowed_regimes must be a sorted unique "
+                             f"non-empty label list")
+    if family_size is None:
+        raise ValueError("gate_ab needs correction.family_size (distinct valid alternatives x windows x datasets)")
+    n_datasets = len(datasets or [])
+    if n_datasets == 0:
+        raise ValueError("gate_ab needs explicit datasets")
+    if family_size < len(candidates) * len(windows) * n_datasets:
+        raise ValueError("correction.family_size is smaller than the gate_ab candidate matrix")
+    try:
+        block["inference"] = validate_inference(block.get("inference"))
+    except ValueError as exc:
+        raise ValueError(f"gate_ab inference: {exc}") from None
+    if block["inference"]["family_size"] != family_size or block["inference"]["alpha"] != alpha:
+        raise ValueError("gate_ab inference family_size and alpha must equal the spec correction")
+    return block
 
 
 def _sanitize_label(label: str) -> str:
@@ -406,12 +474,137 @@ def expand_candidates(spec: dict) -> list:
                 raise ValueError("each m6 candidate_close_variants[] entry needs 'key'")
             entries.append(_exit_ab_entry(f"m6.{v['key']}", v, m6))
 
+    gate_ab = spec.get("gate_ab")
+    if gate_ab:
+        for c in gate_ab["candidates"]:
+            entries.append(_gate_ab_entry(c, gate_ab, spec))
+
     seen = set()
     for e in entries:
         if e["key"] in seen:
             raise ValueError(f"duplicate candidate key: {e['key']}")
         seen.add(e["key"])
     return entries
+
+
+def _gate_ab_entry(c: dict, gate_ab: dict, spec: dict) -> dict:
+    from eval_windows import parse_dataset_arg, dataset_key
+    candidate = {k: copy.deepcopy(gate_ab[k]) for k in GATE_AB_KEYS
+                 if k not in ("candidates", "dry_run", "baseline_input") and gate_ab.get(k) is not None}
+    candidate["candidate_key"] = c["key"]
+    candidate["candidate_allowed_regimes"] = list(c["allowed_regimes"])
+    for extra in ("added", "removed", "toggle"):
+        if c.get(extra) is not None:
+            candidate[extra] = copy.deepcopy(c[extra])
+    return {
+        "key": f"gate.{c['key']}",
+        "kind": "gate_ab",
+        "candidate": candidate,
+        "harnesses": ["gate_ab"],
+        "hypothesis": c.get("hypothesis"),
+        "precondition_errors": [],
+        "limitations": [],
+        "expected_matrix": {"windows": list(spec["windows"]),
+                            "datasets": [dataset_key(*parse_dataset_arg(d)) for d in spec["datasets"] or []]},
+    }
+
+
+def gate_argv_tail(candidate: dict, registry: str, windows, datasets, out_json, funding="charge") -> list:
+    tail = ["--strategy", candidate["strategy_id"], "--registry", registry,
+            "--baseline-config", candidate["baseline_config"],
+            "--baseline-defaults", candidate.get("baseline_defaults") or "user",
+            "--windows", _csv(windows), "--datasets", _csv(datasets),
+            "--incumbent-allowed-regimes", json.dumps(candidate["incumbent_allowed_regimes"]),
+            "--candidate-allowed-regimes", json.dumps(candidate["candidate_allowed_regimes"]),
+            "--candidate-key", candidate["candidate_key"],
+            "--inference", json.dumps(candidate["inference"], sort_keys=True),
+            "--funding", funding, "--json", out_json]
+    for key, flag in (("baseline_digest", "--baseline-digest"), ("pinned_inputs", "--pinned-inputs"),
+                      ("pinned_digest", "--pinned-digest"), ("execution_context", "--execution-context"),
+                      ("execution_context_digest", "--execution-context-digest"), ("run_id", "--run-id")):
+        if candidate.get(key):
+            tail += [flag, str(candidate[key])]
+    if candidate.get("capital") is not None:
+        tail += ["--capital", repr(float(candidate["capital"]))]
+    return tail
+
+
+def gate_rollup(payload: dict) -> dict:
+    out = {}
+    for wname, block in (payload.get("results") or {}).items():
+        cells = list((block or {}).get("cells") or [])
+        ok = [c for c in cells if c.get("status") == "ok" and c.get("effect") is not None]
+        datasets = [c.get("dataset") for c in cells]
+        pooled = None
+        if cells and len(ok) == len(cells) and len(set(datasets)) == len(datasets):
+            pooled = sum(float(c["effect"]) for c in ok) / len(ok)
+        out[wname] = {
+            "cells": cells,
+            "pooled_effect": pooled,
+            "pooling": (payload.get("inference") or {}).get("pooling"),
+            "funding_incomplete": any(c.get("funding_incomplete") or c.get("status") in (
+                "funding_incomplete", "funding_mixed") for c in cells),
+            "funding_mode": payload.get("funding_mode"),
+        }
+    return out
+
+
+def gate_identity(payload: dict) -> dict:
+    return dict(payload.get("identity") or {})
+
+
+def _gate_matrix_wellformed(entry: dict, data: dict) -> bool:
+    want = entry.get("expected_matrix") or {}
+    windows, datasets = set(want.get("windows") or []), set(want.get("datasets") or [])
+    if not set(data) <= windows:
+        return False
+    for block in data.values():
+        got = [c.get("dataset") for c in (block or {}).get("cells") or []]
+        if len(set(got)) != len(got) or not set(got) <= datasets:
+            return False
+    return True
+
+
+def _gate_matrix_complete(entry: dict, data: dict) -> bool:
+    want = entry.get("expected_matrix") or {}
+    windows, datasets = want.get("windows") or [], want.get("datasets") or []
+    if not windows or not datasets or set(data) != set(windows):
+        return False
+    for w in windows:
+        cells = (data.get(w) or {}).get("cells") or []
+        got = [c.get("dataset") for c in cells]
+        if sorted(got) != sorted(datasets) or len(set(got)) != len(got):
+            return False
+        for c in cells:
+            p = c.get("p")
+            if c.get("status") != "ok" or not isinstance(p, (int, float)) or isinstance(p, bool) \
+                    or c.get("effect") is None or c.get("funding_incomplete"):
+                return False
+    return True
+
+
+def gate_verdict(entry: dict, tests: list) -> str:
+    run = (entry.get("results") or {}).get("gate_ab") or {}
+    if run.get("status") != "ok":
+        return "inconclusive"
+    data = run.get("data")
+    if not data or not _gate_matrix_complete(entry, data):
+        return "inconclusive"
+    pooled_is = (data.get("is") or {}).get("pooled_effect")
+    pooled_oos = (data.get("oos") or {}).get("pooled_effect")
+    if pooled_is is None or pooled_oos is None:
+        return "inconclusive"
+    if not (pooled_is > 0 and pooled_oos > 0):
+        return "incumbent_stands"
+    mine = [t for t in tests if t["candidate_key"] == entry["key"] and t["harness"] == "gate_ab"]
+    if any((not t["effect_positive"]) and t["p"] < 0.05 for t in mine):
+        return "incumbent_stands"
+    pos = [t for t in mine if t["effect_positive"]]
+    if any(t.get("bh_pass") for t in pos):
+        return "survivor"
+    if any(t["p"] < 0.05 for t in pos):
+        return "positive_uncorrected_only"
+    return "positive_but_not_significant"
 
 
 def _csv(items) -> str:
@@ -740,6 +933,17 @@ def collect_family_pvalues(entries: list) -> list:
                                   "window": wname, "dataset": d.get("dataset"),
                                   "p": float(d["p"]),
                                   "effect_positive": (d.get("mean") or 0) > 0})
+        gate = (r.get("gate_ab") or {}).get("data")
+        if (gate is not None and (r.get("gate_ab") or {}).get("status") == "ok"
+                and _gate_matrix_wellformed(e, gate)):
+            for wname, roll in sorted(gate.items()):
+                for c in roll.get("cells") or []:
+                    p = c.get("p")
+                    if c.get("status") != "ok" or p is None or c.get("effect") is None:
+                        continue
+                    tests.append({"candidate_key": e["key"], "harness": "gate_ab",
+                                  "window": wname, "dataset": c.get("dataset"), "p": float(p),
+                                  "effect_positive": float(c["effect"]) > 0})
     return tests
 
 
@@ -804,6 +1008,11 @@ def _funding_modes(entry: dict) -> set:
         for row in m6.values():
             if isinstance(row, dict) and row.get("funding_mode"):
                 modes.add(row["funding_mode"])
+    gate = (r.get("gate_ab") or {}).get("data") or {}
+    if isinstance(gate, dict):
+        for row in gate.values():
+            if isinstance(row, dict) and row.get("funding_mode"):
+                modes.add(row["funding_mode"])
     noise = (r.get("m1_noise") or {}).get("data") or {}
     if isinstance(noise, dict) and noise.get("funding_mode"):
         modes.add(noise["funding_mode"])
@@ -832,6 +1041,11 @@ def funding_blocks_promotion(entry: dict) -> bool:
             isinstance(row, dict) and row.get("funding_incomplete")
             for row in m6.values()):
         return True
+    gate = (r.get("gate_ab") or {}).get("data") or {}
+    if isinstance(gate, dict) and any(
+            isinstance(row, dict) and row.get("funding_incomplete")
+            for row in gate.values()):
+        return True
     noise = (r.get("m1_noise") or {}).get("data") or {}
     if isinstance(noise, dict) and noise.get("funding_incomplete"):
         return True
@@ -846,6 +1060,10 @@ def funding_blocks_promotion(entry: dict) -> bool:
 
 
 def candidate_verdict(entry: dict, tests: list) -> str:
+    if entry.get("kind") == "gate_ab":
+        if funding_blocks_promotion(entry):
+            return "inconclusive"
+        return gate_verdict(entry, tests)
     errors = entry.get("precondition_errors") or []
     if any(str(e).startswith(CLOSE_CAPABILITY_ERROR_PREFIX) for e in errors):
         return "excluded_close_capability"
@@ -908,6 +1126,10 @@ def candidate_verdict(entry: dict, tests: list) -> str:
 
 def _rank_score(entry: dict) -> float:
     r = entry.get("results") or {}
+    gate = (r.get("gate_ab") or {}).get("data")
+    if gate:
+        oos = (gate.get("oos") or {}).get("pooled_effect")
+        return oos if oos is not None else float("-inf")
     m6 = (r.get("m6") or {}).get("data")
     if m6:
         oos = (m6.get("oos") or {}).get("pooled_delta_net_pct_per_entry")
@@ -1005,6 +1227,12 @@ def format_shortlist(report: dict) -> str:
             extra = f"  pooledΔ/e is={pis} oos={poos}"
         if e.get("kind") == "exit_ab":
             extra += f"  stops={describe_candidate_stops(e['candidate'])}"
+        gate = (r.get("gate_ab") or {}).get("data")
+        if e.get("kind") == "gate_ab":
+            pis = (gate or {}).get("is", {}).get("pooled_effect")
+            poos = (gate or {}).get("oos", {}).get("pooled_effect")
+            extra += (f"  gate={e['candidate'].get('candidate_allowed_regimes')} "
+                      f"pooledΔret is={pis} oos={poos}")
         m1 = (r.get("m1") or {}).get("data")
         if m1:
             v = {w: s.get("verdict") for w, s in m1.items()}
@@ -1050,9 +1278,13 @@ def _m5_family_key(candidate: dict) -> str:
 HARNESS_ENV = None
 
 
-def _run_harness(harness: str, tail: list, out_json: str) -> dict:
+def _run_harness(harness: str, tail: list, out_json: str, timeout=None) -> dict:
     argv = [sys.executable, HARNESS_ABS[harness]] + tail
-    proc = subprocess.run(argv, capture_output=True, text=True, env=HARNESS_ENV)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, env=HARNESS_ENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(f"[{harness}] TIMEOUT after {timeout}s; the worker was killed and reaped\n")
+        return {"harness": harness, "argv_tail": tail, "status": "failed", "failure": "timeout"}
     ok = proc.returncode == 0 and os.path.exists(out_json)
     run = {"harness": harness, "argv_tail": tail, "status": "ok" if ok else "failed"}
     if ok:
@@ -1186,6 +1418,29 @@ def run_exit_ab_entry(entry: dict, spec: dict, out_dir: str) -> dict:
     return entry
 
 
+def _gate_out_path(out_dir: str, key: str) -> str:
+    path = os.path.join(out_dir, f"{key}.{uuid.uuid4().hex}.gate.json")
+    if os.path.exists(path):
+        raise RuntimeError(f"gate result path {path} already exists")
+    return path
+
+
+def run_gate_ab_entry(entry: dict, spec: dict, out_dir: str) -> dict:
+    out = _gate_out_path(out_dir, entry["key"])
+    tail = gate_argv_tail(entry["candidate"], spec["registry"], spec["windows"], spec["datasets"], out,
+                          spec.get("funding", "charge"))
+    run = _run_harness("gate_ab", tail, out, timeout=GATE_WORKER_TIMEOUT_S)
+    if run["status"] == "ok":
+        payload = run.pop("payload")
+        if payload.get("close_validation") is not None:
+            run["close_validation"] = payload["close_validation"]
+        run["identity"] = gate_identity(payload)
+        run["inference"] = payload.get("inference")
+        run["data"] = gate_rollup(payload)
+    entry["results"] = {"gate_ab": run}
+    return entry
+
+
 def _cmd(harness: str, tail: list) -> str:
     return ("uv run --no-sync python " + HARNESS_REL[harness] + " "
             + " ".join(shlex.quote(str(a)) for a in tail))
@@ -1235,6 +1490,11 @@ def _dry_run_commands(entries: list, spec: dict, out_dir: str) -> list:
                     mc.get("n_paths") or MC_DEFAULT_N_PATHS, spec["seed"], mc,
                     os.path.join(out_dir, f"{key}.mc.json"),
                     spec.get("funding", "charge"))))
+        elif e["kind"] == "gate_ab":
+            cmds.append(_cmd("gate_ab", gate_argv_tail(
+                e["candidate"], reg, windows, datasets,
+                os.path.join(out_dir, f"{e['key']}.<fresh>.gate.json"),
+                spec.get("funding", "charge"))))
         else:
             cmds.append(_cmd("m6", m6_argv_tail(
                 e["candidate"], reg, windows, datasets,
@@ -1256,6 +1516,10 @@ def _serializable(entry: dict) -> dict:
             out["evidence"][h]["stop_policy"] = r["stop_policy"]
         if "identity" in r:
             out["evidence"][h]["identity"] = r["identity"]
+        if "inference" in r:
+            out["evidence"][h]["inference"] = r["inference"]
+        if r.get("failure"):
+            out["evidence"][h]["failure"] = r["failure"]
     if entry.get("close_capability_refusal") is not None:
         out["close_capability_refusal"] = entry["close_capability_refusal"]
     out["reproduce"] = reproduction_command(entry)
@@ -1345,6 +1609,7 @@ def main(argv=None) -> int:
     noise_cache, m5_cache = {}, {}
     open_entries = [e for e in entries if e["kind"] == "open"]
     ab_entries = [e for e in entries if e["kind"] == "exit_ab"]
+    gate_entries = [e for e in entries if e["kind"] == "gate_ab"]
 
     for e in open_entries:
         ensure_noise(e, spec, out_dir, noise_cache)
@@ -1354,6 +1619,7 @@ def main(argv=None) -> int:
         list(ex.map(lambda e: run_open_entry(e, spec, out_dir, noise_cache, m5_cache),
                     open_entries))
         list(ex.map(lambda e: run_exit_ab_entry(e, spec, out_dir), ab_entries))
+        list(ex.map(lambda e: run_gate_ab_entry(e, spec, out_dir), gate_entries))
 
     tests = collect_family_pvalues(entries)
     correction = apply_family_correction(

@@ -25,6 +25,7 @@ for _p in (_THIS_DIR, os.path.join(_REPO, "shared_tools")):
 import auto_suggest
 import tune_evidence as te
 import tune_live_exit as tx
+import tune_live_gate as tg
 from data_fetcher import load_cached_data
 from eval_windows import WINDOWS as M1_WINDOWS, PLATFORM as DATA_PLATFORM, FEE_PLATFORM, dataset_key
 from backtester import CloseCapabilityError
@@ -41,9 +42,10 @@ from run_backtest import (
 SCHEMA_VERSION = 4
 ISSUE = 1338
 EXIT_ISSUE = 2188
+GATE_ISSUE = tg.GATE_ISSUE
 
-DIMENSIONS = ("open", "exit")
-RESERVED_DIMENSIONS = ("gate",)
+DIMENSIONS = ("open", "exit", "gate")
+RESERVED_DIMENSIONS = ()
 OVERRIDE_KEYS = ("params", "freeze", "dimension", "exit_grid", "gate", "gate_grid")
 SAFE_ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
@@ -406,7 +408,7 @@ def admit(snapshot: ConfigSnapshot, strategy_id: str, dimension: str, *, reg_mod
         return out
     sc = snapshot.strategy(sid)
     reason = tx.authored_refusal(sc)
-    if reason is None and dimension == "exit":
+    if reason is None and dimension in ("exit", "gate"):
         reason = tx.authored_exit_refusal(sc)
     if reason:
         out.update(status="unsupported", reason=reason)
@@ -426,7 +428,7 @@ def admit(snapshot: ConfigSnapshot, strategy_id: str, dimension: str, *, reg_mod
                    error=f"strategy {sid!r} has no resolvable symbol/timeframe (args[1]/args[2])")
         return out
     reason = None
-    if dimension == "exit":
+    if dimension in ("exit", "gate"):
         reason = tx.exit_refusal(sc, resolution, timeframe,
                                  datasets or [f"{symbol}:{timeframe}"], funding_mode)
     if reason is None:
@@ -440,6 +442,11 @@ def admit(snapshot: ConfigSnapshot, strategy_id: str, dimension: str, *, reg_mod
         out.update(status="unknown_open_strategy",
                    error=f"open strategy {open_name!r} not in {registry} registry")
         return out
+    if dimension == "gate":
+        reason = tg.gate_refusal(resolution)
+        if reason:
+            out.update(status="unsupported", reason=reason)
+            return out
     out.update(ok=True, status="supported", reason="")
     return out
 
@@ -682,33 +689,38 @@ def resolve_dimension(strategy_id: str, args, overrides_map: dict) -> tuple:
     if unknown:
         raise ValueError(f"{strategy_id}: overrides entry has unknown keys {unknown}; "
                          f"known: {list(OVERRIDE_KEYS)}")
-    for key in ("gate", "gate_grid"):
-        if key in entry:
-            raise ValueError(f"reserved_dimension:gate ({strategy_id}: {key!r} is reserved for gate "
-                             f"research, which this release does not run)")
+    if "gate" in entry:
+        raise ValueError(f"{strategy_id}: the standalone 'gate' override key is not accepted; gate research "
+                         f"takes dimension gate and an optional gate_grid")
     cli = getattr(args, "dimension", None)
     file_dim = entry.get("dimension")
     if file_dim is not None and not isinstance(file_dim, str):
         raise ValueError(f"{strategy_id}: overrides dimension must be a string")
     for dim in (cli, file_dim):
-        if dim in RESERVED_DIMENSIONS:
-            raise ValueError(f"reserved_dimension:{dim} ({strategy_id}: gate research is reserved)")
         if dim is not None and dim not in DIMENSIONS:
             raise ValueError(f"{strategy_id}: unknown dimension {dim!r}; known: {list(DIMENSIONS)}")
     if cli is not None and file_dim is not None and cli != file_dim:
         raise ValueError(f"{strategy_id}: --dimension {cli} conflicts with the overrides file "
                          f"dimension {file_dim}")
     dimension = cli or file_dim or "open"
-    if dimension == "exit":
+    if dimension in ("exit", "gate"):
         mixed = [k for k in ("params", "freeze") if k in entry]
         if getattr(args, "param", None):
             mixed.append("--param")
         if mixed:
-            raise ValueError(f"{strategy_id}: exit research cannot take entry search fields {mixed}")
+            raise ValueError(f"{strategy_id}: {dimension} research cannot take entry search fields {mixed}")
+    if dimension == "exit":
         if "exit_grid" in entry and (not isinstance(entry["exit_grid"], list) or not entry["exit_grid"]):
             raise ValueError(f"{strategy_id}: exit_grid must be a non-empty list")
     elif "exit_grid" in entry:
         raise ValueError(f"{strategy_id}: exit_grid needs dimension exit")
+    if dimension == "gate":
+        grid = entry.get("gate_grid")
+        if "gate_grid" in entry and (not isinstance(grid, list) or not grid or not all(
+                isinstance(g, list) and g and all(isinstance(v, str) and v.strip() for v in g) for g in grid)):
+            raise ValueError(f"{strategy_id}: gate_grid must be a non-empty list of non-empty label lists")
+    elif "gate_grid" in entry:
+        raise ValueError(f"{strategy_id}: gate_grid needs dimension gate")
     return dimension, entry
 
 
@@ -769,14 +781,15 @@ def tune_strategy(config_path, strategy_id: str, symbol: str,
         return result
     resolution = adm["resolution"]
     resolution.pop("promotion_baseline", None)
-    if dimension == "exit":
+    if dimension in ("exit", "gate"):
         run = getattr(args, "run_context", None)
         owned = run is None
         if owned:
             run = RunContext(snapshot, out_dir, args)
+        tune = tune_exit if dimension == "exit" else tune_gate
         try:
-            return tune_exit(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
-                             file_entry, out_dir, resolution, result, run)
+            return tune(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
+                        file_entry, out_dir, resolution, result, run)
         finally:
             if owned:
                 run.close()
@@ -936,6 +949,7 @@ class RunContext:
         self._validator = None
         self._validator_error = None
         self._validator_resolved = False
+        self._gate_validator = None
         self._published = []
 
     @property
@@ -963,6 +977,12 @@ class RunContext:
                 getattr(self.args, "scheduler_bin", None))
             self._validator_resolved = True
         return self._validator, self._validator_error
+
+    def gate_validator(self) -> tuple:
+        if self._gate_validator is None:
+            self._gate_validator = tx.resolve_validator(getattr(self.args, "scheduler_bin", None),
+                                                        capability=tg.GATE_VALIDATOR_CAPABILITY)
+        return self._gate_validator
 
     def strategy_dir(self, strategy_id: str) -> str:
         path = os.path.join(self.private_dir, strategy_id)
@@ -1118,7 +1138,8 @@ def preflight_exit_stacks(snapshot, strategy_id, resolution, incumbent, stacks, 
     return candidates, valid, inc_ctx, global_reasons
 
 
-def pin_exit_evidence(run, strategy_id, symbol, timeframe, datasets, args, warmup) -> tuple:
+def pin_exit_evidence(run, strategy_id, symbol, timeframe, datasets, args, warmup,
+                      selection: bool = True) -> tuple:
     evidence_dir = os.path.join(run.strategy_dir(strategy_id), "evidence")
     os.makedirs(evidence_dir, mode=0o700, exist_ok=True)
     tfs = sorted({tf for _, tf, _, _ in datasets} | {timeframe})
@@ -1130,15 +1151,20 @@ def pin_exit_evidence(run, strategy_id, symbol, timeframe, datasets, args, warmu
     selection_end = min(w["start_ms"] for w in windows.values())
     targets = list(datasets)
     own_key = dataset_key(symbol, timeframe)
-    if own_key not in [k for _, _, k, _ in targets]:
+    if selection and own_key not in [k for _, _, k, _ in targets]:
         targets.append((symbol, timeframe, own_key, f"{symbol}:{timeframe}"))
     pinned = {}
+    since_by_key = {}
     for sym, tf, key, _ in targets:
         step = te.timeframe_ms(tf)
         spans = [(w["start_ms"] - (warmup + 1) * step, w["end_ms"] + step) for w in windows.values()]
-        if key == own_key:
+        since = DEFAULT_SINCE
+        if selection and key == own_key:
             spans.append((te.to_ms(DEFAULT_SINCE), selection_end + step))
-        pinned[key] = te.pin_dataset(sym, tf, DEFAULT_SINCE, cutoff, evidence_dir, key,
+        elif not selection:
+            since = te.iso_ms(min(lo for lo, _ in spans))
+        since_by_key[key] = since
+        pinned[key] = te.pin_dataset(sym, tf, since, cutoff, evidence_dir, key,
                                      DATA_PLATFORM, price_funding=True, funding_spans=spans)
     manifest = {
         "schema": te.PINNED_SCHEMA,
@@ -1146,15 +1172,15 @@ def pin_exit_evidence(run, strategy_id, symbol, timeframe, datasets, args, warmu
         "strategy_id": strategy_id,
         "cutoff": te.iso_ms(cutoff),
         "cutoff_ms": cutoff,
-        "since": DEFAULT_SINCE,
+        "since": DEFAULT_SINCE if selection else since_by_key,
         "candle_source": {"kind": "proxy", "exchange": DATA_PLATFORM,
                           "note": "the research candle cache the open stages read; pinned and hashed here"},
         "funding_source": {"kind": "venue", "venue": "hyperliquid", "settlement": "right-closed hourly"},
         "fee_platform": FEE_PLATFORM,
         "warmup_bars": int(warmup),
         "windows": windows,
-        "selection": {"end": te.iso_ms(selection_end), "end_ms": selection_end,
-                      "dataset": own_key, "half_open": True},
+        "selection": ({"end": te.iso_ms(selection_end), "end_ms": selection_end,
+                       "dataset": own_key, "half_open": True} if selection else None),
         "datasets": pinned,
     }
     path = os.path.join(evidence_dir, "pinned.json")
@@ -1454,6 +1480,277 @@ def tune_exit(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
     return result
 
 
+def preflight_gate_candidates(snapshot, strategy_id, resolution, rows, vocabulary, run) -> tuple:
+    raw, _, _ = run.projection()
+    global_reasons = []
+    inc_report = None
+    validator, validator_error = run.gate_validator()
+    if validator_error:
+        global_reasons.append(validator_error)
+    else:
+        rep = tx.go_validate(validator, raw, strategy_id, run.private_dir, "incumbent")
+        if not rep["ok"]:
+            global_reasons.append(("validator_inconclusive:" if rep.get("inconclusive") else "validator_incumbent_refused:")
+                                  + snapshot.redact(rep.get("error")))
+        else:
+            inc_report = rep["report"]
+            mismatch = tg.go_matches_incumbent(inc_report, resolution, vocabulary)
+            if mismatch:
+                global_reasons.append(mismatch)
+    valid = []
+    for row in rows:
+        if row["status"] != "pending":
+            continue
+        reasons = list(global_reasons)
+        if not reasons:
+            err = tg.python_gate_patch_check(raw, snapshot.path, strategy_id, row["allowed_regimes"],
+                                             resolution, _resolution_fingerprint)
+            if err:
+                reasons.append(snapshot.redact(err))
+        if not reasons:
+            rep = tx.go_validate(validator, tg.apply_gate_patch(raw, strategy_id, row["allowed_regimes"]),
+                                 strategy_id, run.private_dir, row["key"])
+            if not rep["ok"]:
+                reasons.append(("validator_inconclusive:" if rep.get("inconclusive") else "config_rule:")
+                               + snapshot.redact(rep.get("error")))
+            else:
+                mismatch = tg.go_matches_candidate(rep["report"], inc_report, row["allowed_regimes"])
+                if mismatch:
+                    reasons.append(mismatch)
+        row["reasons"] = reasons
+        row["status"] = "invalid" if reasons else "valid"
+        row["promotion_eligible"] = not reasons
+        if not reasons:
+            valid.append(row)
+    return rows, valid, global_reasons
+
+
+def _gate_label(row: dict) -> str:
+    parts = [f"+{v}" for v in row.get("added") or []] + [f"-{v}" for v in row.get("removed") or []]
+    return "allowed_regimes=" + ",".join(row["allowed_regimes"]) + (" (" + " ".join(parts) + ")" if parts else "")
+
+
+def _write_gate_spec(spec_path, strategy_id, registry, args, datasets, family_size, chosen, resolution, run,
+                     inference, *, baseline, pinned) -> None:
+    block = {"baseline_config": baseline, "strategy_id": strategy_id, "baseline_defaults": "user",
+             "run_id": run.run_id, "capital": float(args.capital),
+             "incumbent_allowed_regimes": list(resolution.get("allowed_regimes") or []),
+             "inference": inference,
+             "candidates": [{"key": row["key"], "allowed_regimes": list(row["allowed_regimes"]),
+                             "added": list(row["added"]), "removed": list(row["removed"]),
+                             "toggle": row.get("toggle"), "hypothesis": _gate_label(row)}
+                            for row in chosen]}
+    if resolution.get("comparison_mode") is not None:
+        block["comparison_mode"] = resolution["comparison_mode"]
+    if pinned:
+        block.update(pinned)
+    else:
+        block["dry_run"] = True
+    spec = {
+        "study": f"tune_live_{strategy_id}_gate",
+        "registry": registry,
+        "harnesses": [tg.GATE_HARNESS],
+        "windows": list(args.windows),
+        "datasets": [cli for _, _, _, cli in datasets],
+        "correction": {"method": "benjamini_hochberg", "alpha": args.alpha,
+                       "family_size": int(family_size)},
+        "candidates": [],
+        "gate_ab": block,
+    }
+    write_json_atomic(spec_path, spec)
+
+
+def _gate_baseline_row(incumbent: dict) -> dict:
+    return {"key": "baseline", "verdict": "incumbent", "allowed_regimes": incumbent["allowed_regimes"],
+            "effective": incumbent["effective"], "spec": {"allowed_regimes": incumbent["allowed_regimes"]}}
+
+
+def tune_gate(snapshot, strategy_id, symbol, timeframe, registry, reg_mod, args,
+              file_entry, out_dir, resolution, result, run) -> dict:
+    import gate_policy_ab as gp
+    result["schema"] = {"dimension": "gate", "issue": GATE_ISSUE}
+    missing = [w for w in te.PROTOCOL_WINDOWS if w not in (args.windows or [])]
+    if missing:
+        result["status"] = "override_error"
+        result["error"] = f"gate evidence needs the {list(te.PROTOCOL_WINDOWS)} windows (missing {missing})"
+        return result
+    try:
+        vocabulary = tg.gate_vocabulary(resolution)
+        on_failure = resolution.get("regime_gate_on_failure") or "open"
+        authored = list(resolution.get("allowed_regimes") or [])
+        canonical = tg.canonical_set(authored)
+        plan = resolution.get("regime_label_windows") or {}
+        incumbent = {"allowed_regimes": authored, "canonical": canonical,
+                     "effective": tg.effective_set(canonical, vocabulary, on_failure),
+                     "vocabulary": vocabulary, "gate_on_failure": on_failure,
+                     "gate_window": (plan.get("windows") or {}).get("gate"),
+                     "gate_classifier": (plan.get("classifiers") or {}).get("gate")}
+        datasets = _parse_dataset_keys(getattr(args, "datasets", None) or [f"{symbol}:{timeframe}"])
+        if "gate_grid" in file_entry:
+            grid = tg.parse_gate_grid(file_entry["gate_grid"], vocabulary)
+            rows = tg.grid_candidates(grid, authored, vocabulary, on_failure)
+            result["grid"] = "gate_grid"
+        else:
+            rows = tg.default_candidates(authored, vocabulary, on_failure)
+            result["grid"] = "default"
+        fingerprint = _resolution_fingerprint(resolution)
+        raw, _, projection_digest = run.projection()
+        if _resolution_fingerprint(resolve_strategy(snapshot, strategy_id, raw)) != fingerprint:
+            raise ValueError("the credential-free worker projection changes this strategy's resolution")
+    except (ValueError, CloseCapabilityError) as exc:
+        result["status"] = "override_error"
+        result["error"] = snapshot.redact(exc)
+        return result
+    result["incumbent"] = incumbent
+    result["evidence_baseline"] = tx.capture_evidence_baseline(snapshot.raw, strategy_id, args.capital,
+                                                               schema=tg.GATE_BASELINE_SCHEMA)
+    rows, valid, global_reasons = preflight_gate_candidates(snapshot, strategy_id, resolution, rows,
+                                                            vocabulary, run)
+    result["candidates"] = rows
+    result["rejections"] = [c for c in rows if c["status"] != "valid"]
+    if global_reasons:
+        result["notes"].append("every alternative failed preflight: " + "; ".join(global_reasons))
+    n_valid = len(valid)
+    family = {"distinct_valid_alternatives": n_valid, "windows": len(args.windows),
+              "datasets": len(datasets), "size": n_valid * len(args.windows) * len(datasets)}
+    result["family"] = family
+    result["searched_family_size"] = family["size"]
+    result["n_alternatives"] = n_valid
+    result["limitations"] = ["venue_lot_rounding_not_modeled"]
+    result["stage1"] = {"ran": False, "skipped_reason": "gate_paired_full_policy"}
+    if n_valid == 0:
+        if global_reasons:
+            result["status"] = "preflight_failed"
+            result["error"] = snapshot.redact("every alternative failed preflight: " + "; ".join(global_reasons))
+        else:
+            result["status"] = "no_viable_alternatives"
+        return result
+    if n_valid > args.max_candidates:
+        result["status"] = "too_many_candidates"
+        result["error"] = (f"{n_valid} gate alternatives exceeds --max-candidates={args.max_candidates}; "
+                           f"narrow the gate_grid or raise the cap")
+        return result
+    try:
+        inference = gp.inference_settings(family["size"], args.alpha)
+    except ValueError as exc:
+        result["status"] = "override_error"
+        result["error"] = str(exc)
+        return result
+    result["inference"] = inference
+    result["n_candidates"] = n_valid
+    default_params = dict(reg_mod.STRATEGY_REGISTRY[resolution["open_strategy"]["name"]]["default_params"])
+    eff = effective_params(dict(resolution["open_strategy"]["params"]), default_params)
+    warmup = te.warmup_bars_for(_exit_lookback(resolution, eff))
+    spec_path = os.path.join(out_dir, f"suggest.{strategy_id}.json")
+    if args.dry_run:
+        _write_gate_spec(spec_path, strategy_id, registry, args, datasets, family["size"], valid, resolution,
+                         run, inference, baseline=snapshot.path, pinned=None)
+        result["stage2_spec"] = os.path.relpath(spec_path, _REPO)
+        result["status"] = "dry_run"
+        return result
+
+    try:
+        pinned, pinned_path, pinned_digest, evidence_dir, checks = pin_exit_evidence(
+            run, strategy_id, symbol, timeframe, datasets, args, warmup, selection=False)
+    except (te.EvidenceError, ValueError, OSError) as exc:
+        result["status"] = "evidence_incomplete"
+        result["error"] = snapshot.redact(exc)
+        return result
+    result["evidence"] = {"pinned_digest": pinned_digest, "cutoff": pinned["cutoff"],
+                          "windows": {w: {k: v for k, v in b.items() if k in ("start", "end", "open_ended")}
+                                      for w, b in pinned["windows"].items()},
+                          "since": pinned["since"], "warmup_bars": warmup, "checks": checks,
+                          "candle_source": pinned["candle_source"], "funding_source": pinned["funding_source"]}
+
+    _, projection_path, projection_digest = run.projection()
+    context = _execution_context(strategy_id, resolution, args.capital, warmup, pinned_digest, run.run_id)
+    context_path = os.path.join(evidence_dir, EXECUTION_CONTEXT_FILE)
+    context_digest = _write_private_json(context_path, context)
+    extra = {"baseline_digest": projection_digest, "pinned_inputs": pinned_path,
+             "pinned_digest": pinned_digest, "execution_context": context_path,
+             "execution_context_digest": context_digest}
+    private_spec = os.path.join(run.strategy_dir(strategy_id), "suggest.json")
+    _write_gate_spec(private_spec, strategy_id, registry, args, datasets, family["size"], valid, resolution,
+                     run, inference, baseline=projection_path, pinned=extra)
+    private_json = os.path.join(run.strategy_dir(strategy_id), "stage2.json")
+    try:
+        report = run_gate_stage2(private_spec, private_json, run.strategy_dir(strategy_id), args.jobs)
+    except Exception as exc:
+        result["status"] = "stage2_failed"
+        result["error"] = snapshot.redact(f"{type(exc).__name__}: {exc}")
+        return result
+    published = run.publish_evidence(strategy_id, evidence_dir)
+    published_rel = os.path.relpath(published, os.path.dirname(spec_path))
+    baseline_input = {"published": False, "kind": "credential_redacted_projection",
+                      "sha256": projection_digest, "source_config": snapshot.path,
+                      "supply": "baseline_config named the run-private credential-redacted projection of "
+                                "source_config, removed after the run; supply a file with this sha256 "
+                                "as baseline_config to re-run"}
+    public_extra = dict(extra, pinned_inputs=os.path.join(published_rel, "pinned.json"),
+                        execution_context=os.path.join(published_rel, EXECUTION_CONTEXT_FILE),
+                        baseline_input=baseline_input)
+    _write_gate_spec(spec_path, strategy_id, registry, args, datasets, family["size"], valid, resolution,
+                     run, inference, baseline=projection_path, pinned=public_extra)
+    result["stage2_spec"] = os.path.relpath(spec_path, _REPO)
+    spec_arg = os.path.relpath(spec_path, _REPO)
+    if spec_arg.startswith(os.pardir + os.sep):
+        spec_arg = os.path.abspath(spec_path)
+    for entry in report.get("ranked") or []:
+        if entry.get("key"):
+            entry["reproduce"] = [" ".join(shlex.quote(a) for a in (
+                "uv", "run", "--no-sync", "python", "backtest/auto_suggest.py", "--spec", spec_arg,
+                "--only", str(entry["key"]), "--funding", "charge"))]
+    report["baseline_input"] = baseline_input
+    write_json_atomic(os.path.join(out_dir, f"stage2.{strategy_id}.json"), report)
+    result["evidence_dir"] = os.path.relpath(published, _REPO)
+    result["status"] = "ranked"
+    result["correction"] = report.get("correction")
+    result["stage2_exit_code"] = report.get("_exit_code")
+    window_keys = list(args.windows)
+    dataset_keys = [k for _, _, k, _ in datasets]
+    by_key = {f"gate.{row['key']}": row for row in valid}
+    ranked = [_gate_baseline_row(incumbent)]
+    seen = set()
+    for entry in report.get("ranked") or []:
+        row = by_key.get(entry.get("key"))
+        if row is None or entry["key"] in seen:
+            continue
+        seen.add(entry["key"])
+        identity = {
+            "run_id": run.run_id, "strategy_id": strategy_id, "baseline_digest": projection_digest,
+            "baseline_defaults": "user", "pinned_digest": pinned_digest,
+            "execution_context_digest": context_digest, "capital": float(args.capital),
+            "windows": {w: [pinned["windows"][w]["start"], pinned["windows"][w]["end"]] for w in window_keys},
+            "datasets": dataset_keys, "funding_mode": "charge",
+            "incumbent_allowed_regimes": authored, "candidate_allowed_regimes": row["allowed_regimes"],
+            "candidate_key": row["key"], "inference_digest": gp.inference_digest(inference),
+        }
+        reasons = tg.completeness(entry, window_keys, dataset_keys, identity)
+        out = {"key": row["key"], "verdict": entry.get("verdict"), "label": _gate_label(row),
+               "allowed_regimes": row["allowed_regimes"], "effective": row["effective"],
+               "added": row["added"], "removed": row["removed"], "toggle": row.get("toggle"),
+               "spec": {"allowed_regimes": row["allowed_regimes"]}, "evidence": entry.get("evidence"),
+               "limitations": list(entry.get("limitations") or []) + result["limitations"],
+               "completeness": {"complete": not reasons, "reasons": reasons}}
+        if reasons:
+            out["stage2_verdict"] = out["verdict"]
+            out["verdict"] = "inconclusive"
+        elif out["verdict"] == "survivor" and row["promotion_eligible"]:
+            out["patch"] = tg.build_gate_patch(strategy_id, snapshot.raw, row)
+        ranked.append(out)
+    for key_, row in by_key.items():
+        if key_ not in seen:
+            ranked.append({"key": row["key"], "verdict": "inconclusive", "label": _gate_label(row),
+                           "allowed_regimes": row["allowed_regimes"], "effective": row["effective"],
+                           "added": row["added"], "removed": row["removed"],
+                           "spec": {"allowed_regimes": row["allowed_regimes"]}, "evidence": None,
+                           "limitations": list(result["limitations"]),
+                           "completeness": {"complete": False, "reasons": ["missing_stage2_entry"]}})
+    result["ranked"] = ranked
+    result["survivors"] = [r for r in ranked if r.get("verdict") == "survivor" and r.get("patch")]
+    return result
+
+
 def _exit_baseline_row(incumbent: dict) -> dict:
     return {"key": "baseline", "verdict": "incumbent", "label": tx.stack_label(incumbent),
             "identity": tx.stack_identity(incumbent), "spec": tx.stack_spec(incumbent)}
@@ -1489,6 +1786,14 @@ def _write_exit_spec(spec_path, strategy_id, registry, args, datasets, family_si
 
 
 def run_exit_stage2(spec_path: str, out_json: str, private_dir: str, jobs: int) -> dict:
+    return _run_private_stage2(spec_path, out_json, private_dir, jobs)
+
+
+def run_gate_stage2(spec_path: str, out_json: str, private_dir: str, jobs: int) -> dict:
+    return _run_private_stage2(spec_path, out_json, private_dir, jobs)
+
+
+def _run_private_stage2(spec_path: str, out_json: str, private_dir: str, jobs: int) -> dict:
     previous = auto_suggest.HARNESS_ENV
     auto_suggest.HARNESS_ENV = tx.worker_env()
     try:
@@ -1604,9 +1909,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", dest="dry_run",
                    help="Resolve baselines + emit specs, run no harnesses")
     p.add_argument("--verbose", action="store_true", help="Verbose walk-forward output")
-    p.add_argument("--dimension", choices=list(DIMENSIONS) + list(RESERVED_DIMENSIONS), default=None,
-                   help="Single-strategy research dimension: open (entry params, the default) or "
-                        "exit (close ladder and scalar ATR stop). gate is reserved.")
+    p.add_argument("--dimension", choices=list(DIMENSIONS), default=None,
+                   help="Single-strategy research dimension: open (entry params, the default), "
+                        "exit (close ladder and scalar ATR stop) or gate (allowed_regimes one-label "
+                        "toggles against the incumbent gate)")
     p.add_argument("--scheduler-bin", default=None, dest="scheduler_bin",
                    help=f"go-trader binary whose tuning-validate command checks exit patches "
                         f"(default: ${tx.VALIDATOR_ENV}, else <repo>/go-trader)")
@@ -1703,6 +2009,7 @@ def _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
         "issue": ISSUE,
         "config": config_path,
         "exit_issue": EXIT_ISSUE,
+        "gate_issue": GATE_ISSUE,
         "config_digest": snapshot.digest,
         "run_id": run.run_id,
         "dimensions": sorted({r.get("dimension") or "open" for r in results}),
@@ -1749,8 +2056,13 @@ def format_summary(artifact: dict) -> str:
         lines.append(head)
         for s in r.get("survivors") or []:
             patch = s.get("patch") or {}
-            lines.append(f"      SURVIVOR {s['key']}: "
-                         f"{patch.get('param_changes') if 'open_strategy' in patch else patch.get('field_changes')}")
+            if "open_strategy" in patch:
+                change = patch.get("param_changes")
+            elif "gate" in patch:
+                change = patch.get("gate")
+            else:
+                change = patch.get("field_changes")
+            lines.append(f"      SURVIVOR {s['key']}: {change}")
     if artifact.get("close_capability_refusals"):
         lines.append("")
         lines.append("*** INCOMPLETE — close capability refused: "

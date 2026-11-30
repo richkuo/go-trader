@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 )
 
 const (
-	tuningValidateSchema     = "tuning_validate/v1"
-	tuningValidateCapability = "go-trader-capability:tuning-validate-v1"
+	tuningValidateSchema         = "tuning_validate/v1"
+	tuningValidateCapability     = "go-trader-capability:tuning-validate-v1"
+	tuningValidateGateCapability = "go-trader-capability:tuning-validate-gate-v1"
 )
 
 type tuningValidateStop struct {
@@ -24,6 +26,15 @@ type tuningValidateStop struct {
 	UnifiedRegimeClose        bool     `json:"unified_regime_close"`
 }
 
+type tuningValidateGate struct {
+	RegimeEnabled  bool     `json:"regime_enabled"`
+	AllowedRegimes []string `json:"allowed_regimes"`
+	GateWindow     string   `json:"gate_window"`
+	GateClassifier string   `json:"gate_classifier"`
+	GateVocabulary []string `json:"gate_vocabulary"`
+	GateOnFailure  string   `json:"gate_on_failure"`
+}
+
 type tuningValidateReport struct {
 	Schema        string              `json:"schema"`
 	OK            bool                `json:"ok"`
@@ -34,6 +45,7 @@ type tuningValidateReport struct {
 	CloseStrategy *StrategyRef        `json:"close_strategy"`
 	CloseProfile  *string             `json:"close_profile"`
 	Stop          *tuningValidateStop `json:"stop,omitempty"`
+	Gate          *tuningValidateGate `json:"gate,omitempty"`
 }
 
 func runTuningValidate(args []string) int {
@@ -112,7 +124,26 @@ func tuningValidateConfig(path, strategyID string) tuningValidateReport {
 		TrailingStopATRMultRegime: found.TrailingStopATRMultRegime.IsConfigured(),
 		UnifiedRegimeClose:        strategyUsesUnifiedRegimeClose(*found),
 	}
+	report.Gate = tuningValidateGateReport(*found, cfg.Regime)
 	return report
+}
+
+func tuningValidateGateReport(sc StrategyConfig, rc *RegimeConfig) *tuningValidateGate {
+	window := resolveStrategyRegimeWindow(sc, "gate", rc)
+	vocabulary := append([]string{}, canonicalTrendRegimeLabels...)
+	if rc != nil && rc.Enabled {
+		vocabulary = append([]string{}, regimeLabelsForStrategyWindow(sc, rc, "gate")...)
+	}
+	sort.Strings(vocabulary)
+	allowed := append([]string{}, sc.AllowedRegimes...)
+	return &tuningValidateGate{
+		RegimeEnabled:  rc != nil && rc.Enabled,
+		AllowedRegimes: allowed,
+		GateWindow:     window,
+		GateClassifier: regimeClassifierForWindow(rc, window),
+		GateVocabulary: vocabulary,
+		GateOnFailure:  resolveRegimeGateOnFailure(sc, rc),
+	}
 }
 
 func loadTuningValidateConfig(path string) (*Config, error) {
