@@ -278,7 +278,7 @@ func seedAttributionLedger(t *testing.T, store *StateStore) {
 	pending.MetricsStatus = "pending"
 	s.diag(pending)
 
-	futOpen := withRef(Trade{Timestamp: attrAt(0), Symbol: "ES", PositionID: "f1", Side: "buy", Quantity: 2, Price: 5000, Value: 2 * 50 * 5000, TradeType: "futures", ExchangeFee: 4, PnLGross: true}, 4999, tradeReferenceSignalMark)
+	futOpen := withRef(Trade{Timestamp: attrAt(0), Symbol: "ES", PositionID: "f1", Side: "buy", Quantity: 2, Price: 5000, Value: 2 * 12000, TradeType: "futures", ExchangeFee: 4, PnLGross: true}, 4999, tradeReferenceSignalMark)
 	futClose := withRef(Trade{Timestamp: attrAt(1), Symbol: "ES", PositionID: "f1", Side: "sell", Quantity: 2, Price: 5010, Value: 2 * 50 * 5010, TradeType: "futures", ExchangeFee: 4, PnLGross: true, IsClose: true, RealizedPnL: 1000}, 5011, tradeReferenceSignalMark)
 	s.trade("ts-fut", futOpen)
 	s.trade("ts-fut", futClose)
@@ -286,8 +286,10 @@ func seedAttributionLedger(t *testing.T, store *StateStore) {
 
 	spotOpen := attrOpen("BTC/USDT", "s1", attrAt(0), "buy", 0.5, 1000, 0.5)
 	spotOpen.TradeType = "spot"
+	spotOpen.Value = 0.5*1000 + 0.5
 	spotClose := attrClose("BTC/USDT", "s1", attrAt(1), "sell", 0.5, 1100, 0.5, 50)
 	spotClose.TradeType = "spot"
+	spotClose.Value = 0.5*1100 - 0.5
 	s.trade("spot-a", spotOpen)
 	s.trade("spot-a", spotClose)
 	s.diag(attrDiag("spot-a", "s1", "BTC/USDT", "long", attrAt(0), attrAt(1), "signal", "", 1200))
@@ -697,6 +699,7 @@ func TestTradeAttributionIntegration(t *testing.T) {
 		if pos["spot-a/s1"].Funding.Basis != attributionReasonNotApplicable {
 			t.Fatalf("spot funding is not structurally zero: %+v", pos["spot-a/s1"].Funding)
 		}
+		attrNear(t, "spot entry on fee-inclusive values", pos["spot-a/s1"].Entry.Value, 0.5*(1200-1000))
 		if pos["okx-a/o1"].Funding.Reason != attributionReasonNotBooked || pos["okx-a/o1"].Funding.Value != nil {
 			t.Fatalf("okx funding %+v", pos["okx-a/o1"].Funding)
 		}
@@ -737,6 +740,174 @@ func TestTradeAttributionIntegration(t *testing.T) {
 			if !sort.StringsAreSorted(keys) || n != len(b.Positions) {
 				t.Fatalf("group_by=%s keys %v cover %d of %d", choice, keys, n, len(b.Positions))
 			}
+		}
+	})
+
+	t.Run("SpotAndFuturesDispatchSplitWithProducerValues", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		useTradeRecorderForTest(t, store)
+		reg, _ := useEntryStylesForTest(t, nil)
+		_, done := reg.begin(attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot","futures"],"style":"trend"}`))
+		<-done
+		seeder := attrSeeder{t: t, store: store}
+
+		spot := StrategyConfig{ID: "spot-p", Type: "spot", Platform: "binanceus", Symbol: "BTC/USDT", Capital: 1000,
+			Args: []string{"momentum", "BTC/USDT", "1h", "--mode=paper"}}
+		fut := StrategyConfig{ID: "ts-p", Type: "futures", Platform: "topstep", Symbol: "ES", Capital: 30000, FuturesConfig: &FuturesConfig{FeePerContract: 2},
+			Args: []string{"momentum", "ES", "1h", "--mode=paper"}}
+		cfg := &Config{Strategies: []StrategyConfig{spot, fut}}
+
+		ss := NewStrategyState(spot)
+		if n, _ := executeSpotResult(spot, ss, nil, &SpotResult{Symbol: "BTC/USDT", Signal: 1, Price: 1000}, "BUY", 1000, nil, cfg, HurstGateDecision{}, attrLogger(spot.ID)); n != 1 {
+			t.Fatalf("spot paper open booked %d", n)
+		}
+		if n, _ := executeSpotResult(spot, ss, nil, &SpotResult{Symbol: "BTC/USDT", Signal: -1, Price: 1100}, "SELL", 1100, nil, cfg, HurstGateDecision{}, attrLogger(spot.ID)); n != 1 {
+			t.Fatalf("spot paper close booked %d", n)
+		}
+		spotRows, _ := store.RecentTradesForStrategy(spot.ID, 10)
+		if len(spotRows) != 2 {
+			t.Fatalf("spot rows = %d", len(spotRows))
+		}
+		var spotOpen, spotClose Trade
+		for _, tr := range spotRows {
+			if tr.IsClose {
+				spotClose = tr
+			} else {
+				spotOpen = tr
+			}
+		}
+		if spotOpen.ExchangeFee <= 0 || spotClose.ExchangeFee <= 0 || attributionClose(spotOpen.Value, spotOpen.Quantity*spotOpen.Price) || attributionClose(spotClose.Value, spotClose.Quantity*spotClose.Price) {
+			t.Fatalf("spot producer rows lost their fee-inclusive values: open %+v close %+v", spotOpen, spotClose)
+		}
+		seeder.diag(attrDiag(spot.ID, spotOpen.PositionID, "BTC/USDT", "long", spotOpen.Timestamp, spotClose.Timestamp, "signal", "trending_up", 1200))
+
+		fs := NewStrategyState(fut)
+		spec := ContractSpec{Multiplier: 50, Margin: 12000}
+		if n, _ := executeTopStepResult(fut, fs, nil, &TopStepResult{Symbol: "ES", Signal: 1, Price: 5000, ContractSpec: spec}, nil, "BUY", 5000, nil, cfg, HurstGateDecision{}, attrLogger(fut.ID)); n != 1 {
+			t.Fatalf("topstep paper open booked %d", n)
+		}
+		if n, _ := executeTopStepResult(fut, fs, nil, &TopStepResult{StrategyDecisionFields: StrategyDecisionFields{CloseFraction: 1}, Symbol: "ES", Signal: -1, Price: 5010, ContractSpec: spec}, nil, "SELL", 5010, nil, cfg, HurstGateDecision{}, attrLogger(fut.ID)); n != 1 {
+			t.Fatalf("topstep paper close booked %d", n)
+		}
+		futRows, _ := store.RecentTradesForStrategy(fut.ID, 10)
+		if len(futRows) != 2 {
+			t.Fatalf("futures rows = %d", len(futRows))
+		}
+		var futOpen, futClose Trade
+		for _, tr := range futRows {
+			if tr.IsClose {
+				futClose = tr
+			} else {
+				futOpen = tr
+			}
+		}
+		if futOpen.Quantity != 2 || attributionClose(futOpen.Value, futOpen.Quantity*50*futOpen.Price) || !attributionClose(futClose.Value, futClose.Quantity*50*futClose.Price) {
+			t.Fatalf("futures producer rows changed shape: open %+v close %+v", futOpen, futClose)
+		}
+		seeder.diag(attrDiag(fut.ID, futOpen.PositionID, "ES", "long", futOpen.Timestamp, futClose.Timestamp, "signal", "trending_up", 5030))
+
+		mixOpen := withRef(Trade{Timestamp: attrAt(0), Symbol: "ES", PositionID: "f-mix", Side: "buy", Quantity: 2, Price: 5000, Value: 2 * 12000, TradeType: "futures", ExchangeFee: 4, PnLGross: true}, 5000, tradeReferencePaperSignal)
+		mixClose1 := withRef(Trade{Timestamp: attrAt(1), Symbol: "ES", PositionID: "f-mix", Side: "sell", Quantity: 1, Price: 5010, Value: 1 * 50 * 5010, TradeType: "futures", ExchangeFee: 2, PnLGross: true, IsClose: true, RealizedPnL: 500}, 5010, tradeReferencePaperSignal)
+		mixClose2 := withRef(Trade{Timestamp: attrAt(2), Symbol: "ES", PositionID: "f-mix", Side: "sell", Quantity: 1, Price: 5020, Value: 1 * 20 * 5020, TradeType: "futures", ExchangeFee: 2, PnLGross: true, IsClose: true, RealizedPnL: 1000}, 5020, tradeReferencePaperSignal)
+		seeder.trade(fut.ID, mixOpen)
+		seeder.trade(fut.ID, mixClose1)
+		seeder.trade(fut.ID, mixClose2)
+		seeder.diag(attrDiag(fut.ID, "f-mix", "ES", "long", attrAt(0), attrAt(2), "signal", "trending_up", 5030))
+
+		resp := attrFetch(t, newAttrServer(t, store, []StrategyConfig{spot, fut}), "/api/attribution?partition=paper")
+		if len(resp.Blocks) != 1 {
+			t.Fatalf("blocks %+v", resp.Blocks)
+		}
+		pos := attrPositions(resp.Blocks[0])
+		for _, p := range resp.Blocks[0].Positions {
+			assertPositionIdentity(t, p)
+		}
+		for _, g := range append(resp.Blocks[0].Groups, resp.Blocks[0].Total) {
+			assertGroupIdentity(t, g)
+		}
+
+		sp := pos[spot.ID+"/"+spotOpen.PositionID]
+		if sp.Slippage.Basis != "modeled" || sp.Entry.Value == nil || sp.Exit.Value == nil || sp.EntryBenchmark != "open_reference" {
+			t.Fatalf("spot position was not split: %+v", sp)
+		}
+		q := spotOpen.Quantity
+		attrNear(t, "spot slippage", sp.Slippage.Value, (spotOpen.Price-1000)*q+(1100-spotClose.Price)*q)
+		attrNear(t, "spot entry", sp.Entry.Value, q*(1200-1000))
+		if math.Abs(sp.Net-(tradeLedgerDelta(spotOpen)+tradeLedgerDelta(spotClose))) > 1e-9 {
+			t.Fatalf("spot net %.10f does not equal the booked ledger", sp.Net)
+		}
+
+		fp := pos[fut.ID+"/"+futOpen.PositionID]
+		if fp.Slippage.Basis != "modeled" || fp.Entry.Value == nil || fp.Exit.Value == nil {
+			t.Fatalf("futures position was not split: %+v", fp)
+		}
+		econ := futOpen.Quantity * 50
+		attrNear(t, "futures slippage", fp.Slippage.Value, (futOpen.Price-5000)*econ+(5010-futClose.Price)*econ)
+		attrNear(t, "futures entry", fp.Entry.Value, econ*(5030-5000))
+		if math.Abs(fp.Net-(tradeLedgerDelta(futOpen)+tradeLedgerDelta(futClose))) > 1e-9 {
+			t.Fatalf("futures net %.10f does not equal the booked ledger", fp.Net)
+		}
+
+		mix := pos[fut.ID+"/f-mix"]
+		if mix.Slippage.Reason != attributionReasonUnits || mix.Entry.Reason != attributionReasonUnits || mix.Slippage.Value != nil {
+			t.Fatalf("closes with two multipliers were split: %+v", mix)
+		}
+	})
+
+	t.Run("SinceBoundReadsOnlyWindowPositionsAndMatchesFullRead", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		seedAttributionLedger(t, store)
+		s := attrSeeder{t: t, store: store}
+		s.trade("hl-a", attrOpen("ETH", "", attrAt(9.7), "buy", 1, 100, 0))
+		s.diag(TradeDiagnosticsRow{StrategyID: "hl-a", Symbol: "ETH", Side: "long", OpenedAt: attrAt(9.6), ClosedAt: attrAt(9.8), CloseReason: "signal"})
+		cfgs := attrConfigs()
+		part := RiskPartition{Scope: ScopePaper}
+		ids := []string{}
+		for _, sc := range strategiesInPartition(cfgs, part) {
+			ids = append(ids, sc.ID)
+		}
+		full, err := store.ReadAttributionPartition(part, ids, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writers := attributionFundingWriters(cfgs)
+		for _, since := range []time.Time{attrAt(0.5), attrAt(1), attrAt(2).Add(500 * time.Millisecond), attrAt(5.5), attrAt(9.5), attrAt(12), attrAt(100)} {
+			bounded, err := store.ReadAttributionPartition(part, ids, since)
+			if err != nil {
+				t.Fatalf("since %s: %v", since, err)
+			}
+			opts := attributionOptions{GroupBy: attributionGroupStrategy, Since: since, FundingWriters: writers}
+			want, _ := json.Marshal(computeTradeAttribution("paper", []*attributionFileRead{full}, nil, opts))
+			got, _ := json.Marshal(computeTradeAttribution("paper", []*attributionFileRead{bounded}, nil, opts))
+			if !bytes.Equal(want, got) {
+				t.Fatalf("since %s: bounded read changed the result:\nfull    %s\nbounded %s", since, want, got)
+			}
+			if since.After(attrAt(1)) && len(bounded.Trades) >= len(full.Trades) {
+				t.Fatalf("since %s: bounded read loaded %d of %d trade rows", since, len(bounded.Trades), len(full.Trades))
+			}
+		}
+		late, err := store.ReadAttributionPartition(part, ids, attrAt(9.5))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded := map[string]int{}
+		for _, tr := range late.Trades {
+			loaded[tr.StrategyID+"/"+tr.PositionID]++
+		}
+		if loaded["hl-a/g1"] != 4 || loaded["hl-a/g2"] != 0 || loaded["hl-a/g6"] != 2 || loaded["hl-a/g7"] != 2 || loaded["ts-fut/f1"] != 0 || loaded["hl-a/"] != 1 {
+			t.Fatalf("since-bounded read loaded %v", loaded)
+		}
+		emptyDiag := 0
+		for _, d := range late.Diagnostics {
+			if d.PositionID == "" {
+				emptyDiag++
+			}
+			if d.PositionID == "g2" {
+				t.Fatalf("since-bounded read loaded an out-of-window diagnostics row: %+v", d)
+			}
+		}
+		if emptyDiag != 1 {
+			t.Fatalf("since-bounded read loaded %d diagnostics rows without a position id, want 1", emptyDiag)
 		}
 	})
 

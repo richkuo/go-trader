@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -111,7 +112,7 @@ const attributionDiagnosticsColumns = `rowid, strategy_id, position_id, symbol, 
 			opened_at, closed_at, mfe_price, mae_price, favorable_pct, adverse_pct, capture_ratio,
 			metrics_status, llm_verdict`
 
-func attributionStorageFilter(storageIDs []string) (string, []interface{}) {
+func attributionStorageCondition(storageIDs []string) (string, []interface{}) {
 	if storageIDs == nil {
 		return "", nil
 	}
@@ -121,7 +122,69 @@ func attributionStorageFilter(storageIDs []string) (string, []interface{}) {
 		placeholders[i] = "?"
 		args[i] = id
 	}
-	return " WHERE strategy_id IN (" + strings.Join(placeholders, ",") + ")", args
+	return "strategy_id IN (" + strings.Join(placeholders, ",") + ")", args
+}
+
+func attributionWhere(conds ...string) string {
+	var parts []string
+	for _, c := range conds {
+		if c != "" {
+			parts = append(parts, c)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(parts, " AND ")
+}
+
+func attributionStorageFilter(storageIDs []string) (string, []interface{}) {
+	cond, args := attributionStorageCondition(storageIDs)
+	return attributionWhere(cond), args
+}
+
+func attributionSinceBound(since time.Time) string {
+	return since.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05")
+}
+
+type attributionReadQueries struct {
+	trades    string
+	tradeArgs []interface{}
+	diags     string
+	diagArgs  []interface{}
+}
+
+func attributionQueries(projection, stratCond string, stratArgs []interface{}, hasDiag bool, since time.Time) attributionReadQueries {
+	var q attributionReadQueries
+	tradeCols := "SELECT " + tradeAttributionLedgerColumns + ", " + projection
+	if since.IsZero() {
+		q.trades = tradeCols + " FROM trades" + attributionWhere(stratCond) + " ORDER BY strategy_id ASC, position_id ASC, timestamp ASC, rowid ASC"
+		q.tradeArgs = stratArgs
+		q.diags = "SELECT " + attributionDiagnosticsColumns + " FROM trade_diagnostics" + attributionWhere(stratCond) + " ORDER BY rowid ASC"
+		q.diagArgs = stratArgs
+		return q
+	}
+	bound := attributionSinceBound(since)
+	withArgs := func(extra ...interface{}) []interface{} {
+		out := append([]interface{}(nil), stratArgs...)
+		return append(out, extra...)
+	}
+	keys := "SELECT strategy_id, position_id FROM trades" + attributionWhere(stratCond, "position_id IS NOT NULL", "position_id <> ''", "timestamp >= ?")
+	keyArgs := withArgs(bound)
+	if hasDiag {
+		keys += " UNION SELECT strategy_id, position_id FROM trade_diagnostics" + attributionWhere(stratCond, "position_id IS NOT NULL", "position_id <> ''", "closed_at >= ?")
+		keyArgs = append(keyArgs, withArgs(bound)...)
+	}
+	with := "WITH attribution_keys(k_sid, k_pid) AS (" + keys + ") "
+	q.trades = with + tradeCols + " FROM trades JOIN attribution_keys ON trades.strategy_id = attribution_keys.k_sid AND trades.position_id = attribution_keys.k_pid" +
+		" UNION ALL " + tradeCols + " FROM trades" + attributionWhere(stratCond, "(position_id IS NULL OR position_id = '')", "timestamp >= ?") +
+		" ORDER BY strategy_id ASC, position_id ASC, timestamp ASC, rowid ASC"
+	q.tradeArgs = append(append([]interface{}(nil), keyArgs...), withArgs(bound)...)
+	q.diags = with + "SELECT " + attributionDiagnosticsColumns + " FROM trade_diagnostics JOIN attribution_keys ON trade_diagnostics.strategy_id = attribution_keys.k_sid AND trade_diagnostics.position_id = attribution_keys.k_pid" +
+		" UNION ALL SELECT " + attributionDiagnosticsColumns + " FROM trade_diagnostics" + attributionWhere(stratCond, "(position_id IS NULL OR position_id = '')", "closed_at >= ?") +
+		" ORDER BY rowid ASC"
+	q.diagArgs = append(append([]interface{}(nil), keyArgs...), withArgs(bound)...)
+	return q
 }
 
 func (sdb *StateDB) attributionStorageIDs(ids []string) ([]string, error) {
@@ -139,7 +202,7 @@ func (sdb *StateDB) attributionStorageIDs(ids []string) ([]string, error) {
 	return out, nil
 }
 
-func (sdb *StateDB) readAttributionFile(ids []string) (*attributionFileRead, error) {
+func (sdb *StateDB) readAttributionFile(ids []string, since time.Time) (*attributionFileRead, error) {
 	if sdb == nil || sdb.db == nil {
 		return nil, fmt.Errorf("state db unavailable")
 	}
@@ -151,7 +214,8 @@ func (sdb *StateDB) readAttributionFile(ids []string) (*attributionFileRead, err
 	if err != nil {
 		return nil, err
 	}
-	where, args := attributionStorageFilter(storageIDs)
+	stratCond, args := attributionStorageCondition(storageIDs)
+	where := attributionWhere(stratCond)
 	tx, err := sdb.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("begin attribution read: %w", err)
@@ -162,7 +226,12 @@ func (sdb *StateDB) readAttributionFile(ids []string) (*attributionFileRead, err
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query("SELECT "+tradeAttributionLedgerColumns+", "+projection+" FROM trades"+where+" ORDER BY strategy_id ASC, position_id ASC, timestamp ASC, rowid ASC", args...)
+	hasDiag, err := sdb.tableExistsTx(tx, "trade_diagnostics")
+	if err != nil {
+		return nil, err
+	}
+	queries := attributionQueries(projection, stratCond, args, hasDiag, since)
+	rows, err := tx.Query(queries.trades, queries.tradeArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query attribution trades: %w", err)
 	}
@@ -180,12 +249,8 @@ func (sdb *StateDB) readAttributionFile(ids []string) (*attributionFileRead, err
 	}
 	rows.Close()
 
-	hasDiag, err := sdb.tableExistsTx(tx, "trade_diagnostics")
-	if err != nil {
-		return nil, err
-	}
 	if hasDiag {
-		diagRows, err := tx.Query("SELECT "+attributionDiagnosticsColumns+" FROM trade_diagnostics"+where+" ORDER BY rowid ASC", args...)
+		diagRows, err := tx.Query(queries.diags, queries.diagArgs...)
 		if err != nil {
 			return nil, fmt.Errorf("query attribution diagnostics: %w", err)
 		}

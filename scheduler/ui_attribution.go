@@ -52,7 +52,7 @@ func tradeAttributionForPartitions(store *StateStore, cfgs []StrategyConfig, par
 				ids = append(ids, sc.ID)
 			}
 		}
-		read, err := store.ReadAttributionPartition(p, ids)
+		read, err := store.ReadAttributionPartition(p, ids, q.Since)
 		if err != nil {
 			return nil, err
 		}

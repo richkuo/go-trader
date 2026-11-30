@@ -3740,6 +3740,8 @@
   }
 
   let attributionRequestSeq = 0;
+  const ATTRIBUTION_TICK_MIN_MS = 60000;
+  const attributionTick = { key: "", at: 0 };
 
   function attributionCell(total, cost) {
     if (!total || total.value === null || total.value === undefined) {
@@ -3802,10 +3804,16 @@
     return parts.join(" | ");
   }
 
-  async function refreshAttributionPanel() {
+  async function refreshAttributionPanel(options) {
     if (!els.attributionBody) return;
-    const seq = ++attributionRequestSeq;
     const group = els.attributionGroup ? els.attributionGroup.value : "strategy";
+    const period = els.attributionPeriod ? els.attributionPeriod.value : "all";
+    const key = state.partitionFilter + "|" + group + "|" + period;
+    const now = Date.now();
+    if (options && options.tick && attributionTick.key === key && now - attributionTick.at < ATTRIBUTION_TICK_MIN_MS) return;
+    attributionTick.key = key;
+    attributionTick.at = now;
+    const seq = ++attributionRequestSeq;
     try {
       const read = await getJSONForPartition("/api/attribution?group_by=" + encodeURIComponent(group) + attributionSinceParam());
       if (seq !== attributionRequestSeq || !partitionStillSelected(read.partition)) return;
@@ -3989,12 +3997,12 @@
     }
   }
 
-  function refreshOpsPanels() {
+  function refreshOpsPanels(options) {
     return Promise.all([
       refreshPartitionRoster(),
       refreshLeaderboardPanel(),
       refreshDiagnosticsPanel(),
-      refreshAttributionPanel(),
+      refreshAttributionPanel(options),
       refreshCashflowPanel(),
       refreshCorrelationPanel(),
       refreshDeadStrategiesPanel(),
@@ -4023,7 +4031,7 @@
     const tick = !!(options && options.tick);
     try {
       if (state.viewMode === "table") {
-        await Promise.all([refreshOverview(), refreshOpsPanels()]);
+        await Promise.all([refreshOverview(), refreshOpsPanels({ tick: tick })]);
         return;
       }
       await Promise.all([

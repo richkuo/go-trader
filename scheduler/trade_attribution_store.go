@@ -3,9 +3,10 @@ package main
 import (
 	"fmt"
 	"sort"
+	"time"
 )
 
-func (st *StateStore) ReadAttributionPartition(p RiskPartition, ids []string) (*attributionFileRead, error) {
+func (st *StateStore) ReadAttributionPartition(p RiskPartition, ids []string, since time.Time) (*attributionFileRead, error) {
 	if st == nil {
 		return nil, fmt.Errorf("state store unavailable")
 	}
@@ -17,7 +18,7 @@ func (st *StateStore) ReadAttributionPartition(p RiskPartition, ids []string) (*
 	if ids == nil {
 		ids = []string{}
 	}
-	read, err := db.readAttributionFile(ids)
+	read, err := db.readAttributionFile(ids, since)
 	if err != nil {
 		return nil, fmt.Errorf("trade attribution (%s): %w", role, err)
 	}
@@ -34,7 +35,7 @@ func (st *StateStore) ReadAttributionFiles(strategyID string) ([]*attributionFil
 		if err != nil {
 			return nil, nil, err
 		}
-		read, err := db.readAttributionFile([]string{strategyID})
+		read, err := db.readAttributionFile([]string{strategyID}, time.Time{})
 		if err != nil {
 			return nil, nil, fmt.Errorf("trade attribution (%s): %w", db.storageRoleOf(), err)
 		}
@@ -42,7 +43,7 @@ func (st *StateStore) ReadAttributionFiles(strategyID string) ([]*attributionFil
 	}
 	var out []*attributionFileRead
 	for _, role := range st.order {
-		read, err := st.file(role).readAttributionFile(nil)
+		read, err := st.file(role).readAttributionFile(nil, time.Time{})
 		if err != nil {
 			return nil, nil, fmt.Errorf("trade attribution (%s): %w", role, err)
 		}
@@ -56,7 +57,7 @@ func (sdb *StateDB) ReadAttributionFiles(strategyID string) ([]*attributionFileR
 	if strategyID != "" {
 		ids = []string{strategyID}
 	}
-	read, err := sdb.readAttributionFile(ids)
+	read, err := sdb.readAttributionFile(ids, time.Time{})
 	if err != nil {
 		return nil, nil, err
 	}

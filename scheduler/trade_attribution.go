@@ -583,31 +583,75 @@ func attributionInstrument(opens []Trade) string {
 	return class
 }
 
+func attributionSpotValueMatches(t Trade) bool {
+	notional := t.Quantity * t.Price
+	if attributionClose(t.Value, notional) {
+		return true
+	}
+	if !attributionFinite(t.ExchangeFee) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(t.Side)) {
+	case "buy":
+		return attributionClose(t.Value, notional+t.ExchangeFee)
+	case "sell":
+		return attributionClose(t.Value, notional-t.ExchangeFee)
+	}
+	return false
+}
+
+func attributionFuturesMultiplier(fills []Trade) (float64, bool) {
+	var mult float64
+	closes := 0
+	for _, t := range fills {
+		if !t.IsClose {
+			continue
+		}
+		notional := t.Quantity * t.Price
+		if !(notional > 0) || !attributionFinite(t.Value) || t.Value <= 0 {
+			return 0, false
+		}
+		m := t.Value / notional
+		if closes == 0 {
+			mult = m
+		} else if !attributionClose(m, mult) {
+			return 0, false
+		}
+		closes++
+	}
+	if closes == 0 || !attributionFinite(mult) || mult <= 0 {
+		return 0, false
+	}
+	return mult, true
+}
+
 func attributionEconomicQuantities(instrument string, fills []Trade) ([]float64, bool) {
 	out := make([]float64, len(fills))
-	var mult float64
-	for i, t := range fills {
-		notional := t.Quantity * t.Price
-		switch instrument {
-		case "spot", "perps":
-			if !attributionClose(t.Value, notional) {
+	switch instrument {
+	case "perps":
+		for i, t := range fills {
+			if !attributionClose(t.Value, t.Quantity*t.Price) {
 				return nil, false
 			}
 			out[i] = t.Quantity
-		case "futures":
-			if !(notional > 0) || !attributionFinite(t.Value) || t.Value <= 0 {
+		}
+	case "spot":
+		for i, t := range fills {
+			if !attributionSpotValueMatches(t) {
 				return nil, false
 			}
-			m := t.Value / notional
-			if i == 0 {
-				mult = m
-			} else if !attributionClose(m, mult) {
-				return nil, false
-			}
-			out[i] = t.Quantity * m
-		default:
+			out[i] = t.Quantity
+		}
+	case "futures":
+		mult, ok := attributionFuturesMultiplier(fills)
+		if !ok {
 			return nil, false
 		}
+		for i, t := range fills {
+			out[i] = t.Quantity * mult
+		}
+	default:
+		return nil, false
 	}
 	return out, true
 }
