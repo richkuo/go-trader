@@ -1899,7 +1899,7 @@ def test_resting_pair_verifies_each_tier_close_with_the_winning_evidence(tmp_pat
     fx = _copy(tmp_path)
     rc, rep = _run(fx, tmp_path, export=RESTING_EXPORT)
     assert rc == 0 and rep["outcome"] == "strict_success" and all(rep["strict_checks"].values())
-    assert rep["schema_version"] == lc.REPORT_SCHEMA_VERSION == 2
+    assert rep["schema_version"] == lc.REPORT_SCHEMA_VERSION == 3
     assert rep["provenance"]["comparison_input_schema"][1] == 4
     assert rep["provenance"]["simulator_events_schema"][1] == lc.LEDGER_EVENTS_SCHEMA_VERSION == 3
     row = _resting_row(rep)

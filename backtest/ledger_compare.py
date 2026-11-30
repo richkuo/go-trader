@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 import offline_manifest as om
+from ledger_drift import build_drift_summary
 from regime_context import SIZING_REASON_CODES, configuration_sha256, resolve_regime_context
 from backtester import (
     COMPARISON_MODE_APPROXIMATE,
@@ -57,7 +58,7 @@ from backtester import (
 )
 
 REPORT_SCHEMA = "go-trader.ledger-reconciliation-report"
-REPORT_SCHEMA_VERSION = 2
+REPORT_SCHEMA_VERSION = 3
 INPUT_SCHEMA = "go-trader.ledger-comparison-input"
 SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4)
 EXPORT_SCHEMA = "go-trader.booked-ledger"
@@ -3297,6 +3298,13 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
     else:
         outcome = "mismatch"
 
+    drift_summary = build_drift_summary(
+        doc=doc, booked=booked, simulated=simulated, sim_env=sim["envelope"] if sim else None, matched=matched,
+        ambiguous=ambiguous, unmatched_b=unmatched_b, unmatched_s=unmatched_s, strategy_totals=strategy_totals,
+        conservation=cons, tol=tol, outcome=outcome, strict_success=strict_success, mode=mode,
+        interval={"start": _iso(start), "end": _iso(end), "start_inclusive": True, "end_inclusive": False},
+        close_names=tuple(_close_ref_names(plan_close_refs)), approximations=approximations)
+
     regime_report = dict((regime_context or {}).get("report") or {})
     if regime_report and strategy_checks is not None and "dataset" in market:
         prepared = (regime_context or {}).get("prepare") or {}
@@ -3440,6 +3448,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
             "included_in_strategy_totals": False,
         },
         "conservation": cons,
+        "drift_summary": drift_summary,
     }
     return report
 
