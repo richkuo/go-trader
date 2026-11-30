@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -861,7 +862,9 @@ func TestEdgeCheckIntegration(t *testing.T) {
 			}
 		}
 
-		store.file(store.layout.roleForPartition(partitionFor(cfg.Strategies[2]))).db.Close()
+		if err := os.Remove(store.file(store.layout.roleForPartition(partitionFor(cfg.Strategies[2]))).path); err != nil {
+			t.Fatal(err)
+		}
 		w = edgeRequest(t, ss, http.MethodGet, "/api/strategies/edge", attrToken)
 		if w.Code != http.StatusInternalServerError || bytes.Contains(w.Body.Bytes(), []byte(`"partitions"`)) {
 			t.Fatalf("failed file returned %d with %s", w.Code, w.Body.String())
@@ -898,6 +901,129 @@ func TestEdgeCheckIntegration(t *testing.T) {
 		if strings.Join(ids, ",") != "live/hl-live,paper/hl-paper" {
 			t.Fatalf("shared layout all-partition ids %v", ids)
 		}
+	})
+}
+
+func TestEdgeCheckReadIsolationAndBounds(t *testing.T) {
+	t.Run("ReadUsesItsOwnConnectionAndOneSnapshot", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		s := newEdgeSeeder(t, store)
+		s.trip("conn", "c1", edgeAt(0, 1), edgeAt(0, 2), 100, 1, 0, 0)
+		writer, err := store.primary().db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback()
+		if _, err := writer.Exec("INSERT INTO trades (strategy_id, timestamp, symbol, position_id, side, quantity, price, value, trade_type) VALUES ('conn', ?, 'ETH', 'c2', 'buy', 1, 100, 100, 'perps')", edgeAt(0, 3).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		started := time.Now()
+		read, err := store.ReadEdgePartition(ctx, defaultPaperPartition, []string{"conn"}, time.Time{}, 0)
+		if err != nil {
+			t.Fatalf("edge read waited on the writer connection: %v", err)
+		}
+		if len(read.Trades) != 2 {
+			t.Fatalf("edge read saw %d trades, want the 2 committed rows", len(read.Trades))
+		}
+		if err := writer.Commit(); err != nil {
+			t.Fatalf("writer commit after the edge read: %v", err)
+		}
+		t.Logf("edge read finished in %v while a write transaction was open", time.Since(started))
+		again, err := store.ReadEdgePartition(t.Context(), defaultPaperPartition, []string{"conn"}, time.Time{}, 0)
+		if err != nil || len(again.Trades) != 3 {
+			t.Fatalf("edge read after commit: %v, %d trades", err, len(again.Trades))
+		}
+	})
+
+	t.Run("RowBudgetCountsEveryRowRead", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		s := newEdgeSeeder(t, store)
+		live := StrategyConfig{ID: "bl", Type: "perps", Platform: "hyperliquid", Symbol: "ETH", Args: []string{"momentum", "ETH", "1h", "--mode=live"}}
+		s.trip("bl", "l1", edgeAt(0, 1), edgeAt(0, 5), 100, 1, 0, 0)
+		for i := 0; i < 5; i++ {
+			s.trade("bl", paperFundingRow("l1", edgeAt(0, 2+0.5*float64(i)), -0.01))
+		}
+		s.trip("bp", "p1", edgeAt(0, 1), edgeAt(0, 2), 100, 1, 0, 0)
+		since := edgeAt(0, 0)
+		readL, err := store.ReadEdgePartition(t.Context(), livePartition, []string{"bl"}, since, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readP, err := store.ReadEdgePartition(t.Context(), defaultPaperPartition, []string{"bp"}, since, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uniqueL := len(readL.Trades) + len(readL.Diagnostics) + len(readL.Book)
+		if readL.RowsRead <= uniqueL {
+			t.Fatalf("fixture has no duplicate supplement rows: read %d, kept %d", readL.RowsRead, uniqueL)
+		}
+		ss := newAttrServer(t, store, []StrategyConfig{live, edgeHL("bp")})
+		path := "/api/strategies/edge?since=" + edgeQueryTime(since)
+		for budget, code := range map[int]int{
+			readL.RowsRead + readP.RowsRead:     http.StatusOK,
+			readL.RowsRead + readP.RowsRead - 1: http.StatusServiceUnavailable,
+			uniqueL + readP.RowsRead:            http.StatusServiceUnavailable,
+		} {
+			ss.edgeCheckMaxRows = budget
+			if w := edgeRequest(t, ss, http.MethodGet, path, attrToken); w.Code != code {
+				t.Fatalf("budget %d (live read %d, kept %d, paper read %d) = %d, want %d", budget, readL.RowsRead, uniqueL, readP.RowsRead, w.Code, code)
+			}
+		}
+	})
+
+	sameAudit := func(t *testing.T, full, since edgeStrategyResult) {
+		t.Helper()
+		a, b := *full.Audit, *since.Audit
+		a.CloseWindowStart, b.CloseWindowStart = nil, nil
+		ja, _ := json.Marshal(a)
+		jb, _ := json.Marshal(b)
+		if !bytes.Equal(ja, jb) || full.Verdict != since.Verdict {
+			t.Fatalf("full read %s %s\nsince read %s %s", full.Verdict, ja, since.Verdict, jb)
+		}
+	}
+	trend := func(d, i int) float64 { return -20 + float64(d%3) }
+
+	t.Run("HedgeLegOpenBoundsTheFundingWindowInBothModes", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		s := newEdgeSeeder(t, store)
+		s.bpsTrips("hedged", 10, 3, trend)
+		t0 := edgeAt(0, -0.5)
+		hOpen := attrOpen("ETH", "hedge-1", t0, "sell", 1, 100, 0)
+		hOpen.TradeType = hedgeTradeType
+		hClose := attrClose("ETH", "hedge-1", edgeAt(1, 6), "buy", 1, 99, 0, 1)
+		hClose.TradeType = hedgeTradeType
+		s.trade("hedged", hOpen)
+		s.trade("hedged", hClose)
+		s.diagRow("hedged", "hedge-1", "short", t0, edgeAt(1, 6), "signal")
+		s.trade("hedged", attrFunding("ETH", "", edgeAt(-1, 0), -0.5))
+		ss := newAttrServer(t, store, []StrategyConfig{edgeHL("hedged")})
+		full := edgeOnly(t, ss, "/api/strategies/edge?partition=paper").Strategies[0]
+		since := edgeOnly(t, ss, "/api/strategies/edge?partition=paper&since="+edgeQueryTime(edgeAt(0, -0.25))).Strategies[0]
+		if full.Sample.Exclusions[edgeExcludeUnsupported] != 1 || full.Audit.FundingLowerBoundOpen || full.Audit.FundingLowerBound == nil || !full.Audit.FundingLowerBound.Equal(t0) {
+			t.Fatalf("hedge leg open did not bound the funding window: %+v %+v", full.Sample, full.Audit)
+		}
+		if full.Audit.UnboundFundingRows != 0 || full.Verdict == edgeVerdictIncomplete {
+			t.Fatalf("a keyless row before every open entered the audit: %s %+v", full.Verdict, full.Audit)
+		}
+		sameAudit(t, full, since)
+	})
+
+	t.Run("CloseOnlyCandidateOpensTheFundingWindowInBothModes", func(t *testing.T) {
+		store := singleFileStore(openTestDB(t))
+		s := newEdgeSeeder(t, store)
+		s.bpsTrips("closeonly", 10, 3, trend)
+		s.trade("closeonly", attrClose("ETH", "co-1", edgeAt(2, 7), "sell", 1, 101, 0, 1))
+		s.diagRow("closeonly", "co-1", "long", edgeAt(2, 6), edgeAt(2, 7), "signal")
+		s.trade("closeonly", attrFunding("ETH", "", edgeAt(-1, 0), -0.5))
+		ss := newAttrServer(t, store, []StrategyConfig{edgeHL("closeonly")})
+		full := edgeOnly(t, ss, "/api/strategies/edge?partition=paper").Strategies[0]
+		since := edgeOnly(t, ss, "/api/strategies/edge?partition=paper&since="+edgeQueryTime(edgeAt(0, -0.25))).Strategies[0]
+		if !full.Audit.FundingLowerBoundOpen || full.Audit.UnboundFundingRows != 1 {
+			t.Fatalf("close-only candidate did not open the funding window: %+v", full.Audit)
+		}
+		sameAudit(t, full, since)
 	})
 }
 

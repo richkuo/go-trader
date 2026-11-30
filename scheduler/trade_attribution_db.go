@@ -101,6 +101,7 @@ type attributionFileRead struct {
 	Diagnostics      []TradeDiagnosticsRow
 	Book             []attributionBookRow
 	DiagnosticsTable bool
+	RowsRead         int
 }
 
 type attributionBookRow struct {
@@ -226,11 +227,11 @@ func (b *attributionRowBudget) limitClause() (string, []interface{}) {
 }
 
 func (b *attributionRowBudget) take() error {
-	if b == nil || b.max <= 0 {
+	if b == nil {
 		return nil
 	}
 	b.used++
-	if b.used > b.max {
+	if b.max > 0 && b.used > b.max {
 		return fmt.Errorf("%w: more than %d rows are needed to verify coverage", errAttributionReadBudget, b.max)
 	}
 	return nil
@@ -341,10 +342,7 @@ func (sdb *StateDB) readAttributionFileWith(ctx context.Context, ids []string, s
 	if err != nil {
 		return nil, err
 	}
-	var budget *attributionRowBudget
-	if limits.MaxRows > 0 {
-		budget = &attributionRowBudget{max: limits.MaxRows}
-	}
+	budget := &attributionRowBudget{max: limits.MaxRows}
 	stratCond, args := attributionStorageCondition(storageIDs)
 	where := attributionWhere(stratCond)
 	tx, err := sdb.db.BeginTx(ctx, nil)
@@ -446,6 +444,7 @@ func (sdb *StateDB) readAttributionFileWith(ctx context.Context, ids []string, s
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("finish attribution read: %w", err)
 	}
+	out.RowsRead = budget.used
 	return out, nil
 }
 

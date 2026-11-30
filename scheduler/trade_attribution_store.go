@@ -38,11 +38,32 @@ func (st *StateStore) ReadEdgePartition(ctx context.Context, p RiskPartition, id
 	if ids == nil {
 		ids = []string{}
 	}
-	read, err := db.readAttributionFileWith(ctx, ids, since, attributionReadLimits{Edge: true, MaxRows: maxRows})
+	reader, release, err := db.edgeReadHandle()
+	if err != nil {
+		return nil, fmt.Errorf("edge check (%s): %w", role, err)
+	}
+	defer release()
+	read, err := reader.readAttributionFileWith(ctx, ids, since, attributionReadLimits{Edge: true, MaxRows: maxRows})
 	if err != nil {
 		return nil, fmt.Errorf("edge check (%s): %w", role, err)
 	}
 	return read, nil
+}
+
+func (sdb *StateDB) edgeReadHandle() (*StateDB, func(), error) {
+	if sdb == nil || sdb.db == nil {
+		return nil, nil, fmt.Errorf("state db unavailable")
+	}
+	if sdb.readOnly || isInMemoryDBPath(sdb.path) {
+		return sdb, func() {}, nil
+	}
+	ro, err := openStateDBReadOnly(sdb.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	ro.role = sdb.role
+	ro.ident = sdb.ident
+	return ro, func() { ro.Close() }, nil
 }
 
 func (st *StateStore) ReadAttributionFiles(strategyID string) ([]*attributionFileRead, func(storageRole, string) bool, error) {

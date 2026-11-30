@@ -721,7 +721,7 @@ func computeEdgeStrategy(partition string, sc StrategyConfig, rows *edgeStrategy
 	for _, c := range retained {
 		retainedSet[c.ev.pid] = true
 		var firstOpen time.Time
-		for _, t := range c.ev.fills {
+		for _, t := range edgeAllRows(c.ev) {
 			if !t.IsClose && !t.Timestamp.IsZero() && (firstOpen.IsZero() || t.Timestamp.Before(firstOpen)) {
 				firstOpen = t.Timestamp
 			}

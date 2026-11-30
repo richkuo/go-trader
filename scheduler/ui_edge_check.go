@@ -55,7 +55,7 @@ func edgeCheckForPartitions(ctx context.Context, store *StateStore, cfgs []Strat
 			}
 			return nil, err
 		}
-		remaining -= len(read.Trades) + len(read.Diagnostics) + len(read.Book)
+		remaining -= read.RowsRead
 		reads[i] = read
 	}
 	out := make([]edgePartitionResult, 0, len(parts))
