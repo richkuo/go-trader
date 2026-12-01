@@ -1149,6 +1149,10 @@ func main() {
 		}
 		armMainLoopDeadline(mainLoopWorkBudget)
 
+		mu.RLock()
+		settingsJournalRun.beginControlPass(cfg, state)
+		mu.RUnlock()
+
 		processConfigReloads()
 
 		cycleStart := time.Now()
@@ -1184,6 +1188,7 @@ func main() {
 		manualAlerts, manualCriticals := drainPendingManualActions(state, cfg, store)
 		mu.Unlock()
 		for _, ma := range manualAlerts {
+			settingsJournalRun.noteControlLane(ma.sc.ID, controlBreakManual)
 			sendTradeAlertRows(ma.sc, ma.rows, notifier, cfg.Regime)
 			pendingDrainReports = append(pendingDrainReports, manualDrainReport{sc: ma.sc, rows: ma.rows})
 		}
@@ -1193,6 +1198,7 @@ func main() {
 
 		limitAlerts := reconcilePendingLimitOrders(state, cfg, store, &mu, notifier, logMgr)
 		for _, ma := range limitAlerts {
+			settingsJournalRun.noteControlLane(ma.sc.ID, controlBreakLimitReconcile)
 			sendTradeAlerts(ma.sc, ma.ss, ma.trades, &mu, notifier, cfg.Regime)
 		}
 
@@ -1250,6 +1256,7 @@ func main() {
 		}
 
 		dueStrategies = orderReplaySourcesBeforeMirrors(dueStrategies)
+		settingsJournalRun.noteControlDue(cycle, dueStrategies, engineHeldDue)
 
 		if len(dueStrategies) == 0 && len(engineHeldDue) == 0 {
 			if audSec := liquidationAuditIntervalSeconds(cfg.Strategies, intervals); audSec > 0 && os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS") != "" {
@@ -1714,6 +1721,7 @@ func main() {
 				sr := scopeRisk[part]
 				prs := state.partitionRisk(part)
 				applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
+				settingsJournalRun.noteControlPartition(sr)
 				switch {
 				case sr.Rebaselined:
 					fmt.Printf("[WARN] [%s] kill-switch reset peak rebaseline committed: peak $%.2f -> $%.2f (first eligible equity reading after the reset)\n",
@@ -2517,6 +2525,7 @@ func main() {
 				}
 				mu.Lock()
 				allowed, reason := CheckRisk(&sc, stratState, pv, prices, logger, riskAssist)
+				settingsJournalRun.noteControlRisk(sc.ID, allowed, reason)
 				cbSnapshot := perStrategyCircuitBreakerSnapshot{}
 				if !allowed && isFreshPerStrategyCircuitBreaker(reason) {
 					cbSnapshot = snapshotPerStrategyCircuitBreaker(stratState, prices)
@@ -2728,6 +2737,7 @@ func main() {
 						trades, detail = okxOut.Trades, okxOut.Detail
 					} else {
 						hlOut := runHyperliquidPerpsStep(&hlPerpsStep{
+							journal:                  settingsJournalRun,
 							sc:                       sc,
 							mu:                       &mu,
 							logger:                   logger,

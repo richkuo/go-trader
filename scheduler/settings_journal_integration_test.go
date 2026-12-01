@@ -18,14 +18,17 @@ import (
 const sjTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
 type sjHarness struct {
-	t       *testing.T
-	dir     string
-	cfgPath string
-	cfg     *Config
-	store   *StateStore
-	state   *AppState
-	j       *settingsJournal
-	cycle   int64
+	t        *testing.T
+	dir      string
+	cfgPath  string
+	cfg      *Config
+	store    *StateStore
+	state    *AppState
+	j        *settingsJournal
+	cycle    int64
+	observe  bool
+	prices   map[string]float64
+	skipRisk map[string]bool
 }
 
 func sjStrategy(id string, capital float64, extra map[string]interface{}) map[string]interface{} {
@@ -152,15 +155,54 @@ func (h *sjHarness) settle() {
 	h.t.Fatal("journal worker did not settle")
 }
 
+func (h *sjHarness) observePartitions() {
+	if !h.observe {
+		return
+	}
+	for _, part := range activePartitions(h.cfg.Strategies) {
+		now := tradingNow().UTC()
+		sr := measureScopeCycleRisk(part, partitionRiskConfig(h.cfg, part), h.cfg.Strategies, h.state, h.prices, nil, nil, true, false, now)
+		measureScopeRebaselineValuation(sr, h.state.partitionRiskIfPresent(part), h.cfg.Strategies, h.state, h.prices, cyclePriceSources{}, nil, nil, h.cfg.IntervalSeconds, now, now)
+		applyScopeCycleRiskCommitted(sr, h.state.partitionRisk(part), func(p RiskPartition) error { return h.store.SavePartition(h.state, p) })
+		h.j.noteControlPartition(sr)
+	}
+}
+
+func (h *sjHarness) observeDue(due []StrategyConfig) {
+	if !h.observe {
+		return
+	}
+	for i := range due {
+		sc := due[i]
+		s := h.state.Strategies[sc.ID]
+		if s == nil || h.skipRisk[sc.ID] {
+			continue
+		}
+		allowed, reason := CheckRisk(&sc, s, PortfolioValue(s, h.prices), h.prices, nil, nil)
+		h.j.noteControlRisk(sc.ID, allowed, reason)
+		if allowed || circuitBreakerPermitsManagement(reason, sc.Platform, sc.Type, 0) {
+			h.j.noteControlEvaluated(sc.ID)
+		}
+	}
+}
+
 func (h *sjHarness) runCycle(due ...string) map[RiskPartition]error {
 	h.t.Helper()
 	h.cycle++
+	if h.observe {
+		h.j.beginControlPass(h.cfg, h.state)
+	}
 	h.j.captureRuntime(h.cfg, "runtime_capital_resolution")
 	var dueCfgs []StrategyConfig
 	for _, sc := range h.cfg.Strategies {
 		if len(due) == 0 || sjContains(due, sc.ID) {
 			dueCfgs = append(dueCfgs, sc)
 		}
+	}
+	if h.observe {
+		h.j.noteControlDue(int(h.cycle), dueCfgs)
+		h.observePartitions()
+		h.observeDue(dueCfgs)
 	}
 	plan := h.j.prepareCycle(h.cfg, dueCfgs, h.state, h.cycle)
 	out := h.store.SaveAllCycle(h.state, plan.probe)

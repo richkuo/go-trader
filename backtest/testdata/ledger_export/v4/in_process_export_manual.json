@@ -1,0 +1,1135 @@
+{
+  "schema": "go-trader.booked-ledger",
+  "schema_version": 4,
+  "source_kind": "in_process_read",
+  "source": {
+    "partition": "live",
+    "source_role": "primary",
+    "read_started_at": "2026-10-05T05:00:00Z",
+    "read_completed_at": "2026-10-05T05:00:00Z",
+    "consistency": "one_read_transaction",
+    "owner_binding": null,
+    "seal_binding": null,
+    "diagnostics": {
+      "sqlite_data_version": 1,
+      "note": "diagnostic only; PRAGMA data_version is connection-local and proves nothing across processes"
+    }
+  },
+  "inspected_revision": null,
+  "time_basis": "UTC",
+  "timestamp_meanings": {
+    "trades": "stored ledger timestamp; exchange fill time is not established",
+    "wallet_transfers": "stored exchange ledger event time in Unix milliseconds"
+  },
+  "selection": {
+    "partition": "live",
+    "process_strategy_id": "hl-manual-eth",
+    "storage_strategy_id": "hl-manual-eth",
+    "source_role": "primary",
+    "platform": "hyperliquid"
+  },
+  "current_effective_configuration": {
+    "basis": "current_projection_at_read",
+    "projection": {
+      "projection_version": 1,
+      "strategy": {
+        "strategy_id": "hl-manual-eth",
+        "storage_strategy_id": "hl-manual-eth",
+        "partition": "live",
+        "scope": "live",
+        "platform": "hyperliquid",
+        "type": "manual",
+        "symbol": "ETH",
+        "timeframe": "1h",
+        "script": "shared_scripts/check_hyperliquid.py"
+      },
+      "engine": {
+        "root_interval_seconds": 3600,
+        "paper_only": false
+      },
+      "sizing": {
+        "capital": 500,
+        "leverage": 1,
+        "sizing_leverage": 1,
+        "effective_sizing_leverage": 1,
+        "effective_exchange_leverage": 1,
+        "effective_margin_per_trade_usd": 0,
+        "margin_mode": "isolated",
+        "shared_wallet_pool_budget": false,
+        "shared_wallet_mode_deferred": false,
+        "allow_scale_in": false
+      },
+      "risk": {
+        "max_drawdown_pct": 60,
+        "circuit_breaker_enabled": false,
+        "cb_drawdown_cooldown_minutes": 1440,
+        "cb_loss_streak_threshold": 5,
+        "cb_loss_streak_cooldown_minutes": 60,
+        "paused": false,
+        "partition_risk": {
+          "max_drawdown_pct": 25,
+          "max_notional_usd": 0,
+          "warn_threshold_pct": 60
+        }
+      },
+      "stops": {
+        "effective_stop_loss_pct": 0,
+        "risk_stop_owner": 2,
+        "explicit_stop_owner": true,
+        "stop_loss_atr_mult": 2,
+        "atr_method": "simple"
+      },
+      "close": {
+        "close_strategy": {
+          "name": "tiered_tp_atr_live",
+          "params": [
+            {
+              "name": "tp_tiers",
+              "kind": "digest",
+              "digest": "83275b6a504153a6cde0872919eaa951c6f3831099a9978f9fef113f425127fe"
+            }
+          ]
+        },
+        "resting_tp_trade_through": false
+      },
+      "regime": {
+        "resolved": {
+          "enabled": false,
+          "period": 0,
+          "adx_threshold": 0
+        },
+        "regime_side": false,
+        "allow_uncertified_regime_side": false
+      },
+      "open": {
+        "open_strategy": {
+          "name": ""
+        },
+        "arguments": [
+          {
+            "position": 0,
+            "value": "hold",
+            "kind": "positional"
+          },
+          {
+            "position": 1,
+            "value": "ETH",
+            "kind": "positional"
+          },
+          {
+            "position": 2,
+            "value": "1h",
+            "kind": "positional"
+          },
+          {
+            "position": 3,
+            "name": "mode",
+            "value": "live",
+            "kind": "option"
+          }
+        ],
+        "arguments_digest": "37d58863f76aecdcfb0e92b2d149a40e72263f3b015f6cf97ed050cfb61be375",
+        "effective_direction": "long",
+        "invert_signal": false,
+        "htf_filter": false,
+        "closed_bar_decisions": false,
+        "interval_seconds": 0,
+        "allow_no_edge": false,
+        "replay_sharing": "none"
+      },
+      "provenance": {
+        "close.profile": "absent",
+        "open.interval_seconds": "root_default",
+        "regime.resolved": "runtime_resolved",
+        "risk.circuit_breaker": "root_default",
+        "risk.paused": "configured",
+        "sizing.capital": "configured",
+        "sizing.leverage": "configured",
+        "sizing.shared_wallet_pool_budget": "runtime_resolved",
+        "stops.atr_method": "system_default",
+        "stops.stop_loss_atr_mult": "configured"
+      },
+      "unsupported": [
+        "close_strategy.tp_tiers: structured value held only by digest"
+      ]
+    },
+    "projection_digest": "3b2541279dc6e38aad08a37fed7312cf435318c3676d5829b152085120f432b3",
+    "strategy": null,
+    "regime": null,
+    "portfolio_risk": null,
+    "note": "current display at read time; never historical proof"
+  },
+  "events": [
+    {
+      "event_key": "primary/trades/352",
+      "source_role": "primary",
+      "source_table": "trades",
+      "source_row_id": "352",
+      "partition": "live",
+      "process_strategy_id": "hl-manual-eth",
+      "storage_strategy_id": "hl-manual-eth",
+      "timestamp_raw": "2026-01-05T01:30:41Z",
+      "timestamp": "2026-01-05T01:30:41Z",
+      "timestamp_meaning": "ledger_record_time",
+      "symbol": {
+        "value": "ETH",
+        "raw_value": "ETH",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "symbol"
+          }
+        ]
+      },
+      "side": {
+        "value": "buy",
+        "raw_value": "buy",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "side"
+          }
+        ]
+      },
+      "trade_type": {
+        "value": "manual",
+        "raw_value": "manual",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "trade_type"
+          }
+        ]
+      },
+      "details": {
+        "value": "Manual open",
+        "raw_value": "Manual open",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "details"
+          }
+        ]
+      },
+      "position_id": {
+        "value": "pos-m-1",
+        "raw_value": "pos-m-1",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "position_id"
+          }
+        ]
+      },
+      "exchange_order_id": {
+        "value": "oid-m-1",
+        "raw_value": "oid-m-1",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "exchange_order_id"
+          }
+        ]
+      },
+      "fee_source": {
+        "value": "userfills",
+        "raw_value": "userfills",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "fee_source"
+          }
+        ]
+      },
+      "regime": {
+        "value": null,
+        "raw_value": "",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "regime"
+          }
+        ]
+      },
+      "quantity": {
+        "value": 1,
+        "raw_value": 1,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "quantity"
+          }
+        ]
+      },
+      "price": {
+        "value": 3000,
+        "raw_value": 3000,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "price"
+          }
+        ]
+      },
+      "value": {
+        "value": 3000,
+        "raw_value": 3000,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "value"
+          }
+        ]
+      },
+      "exchange_fee": {
+        "value": 1.35,
+        "raw_value": 1.35,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "exchange_fee"
+          }
+        ]
+      },
+      "realized_pnl": {
+        "value": 0,
+        "raw_value": 0,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "realized_pnl"
+          }
+        ]
+      },
+      "is_close": {
+        "value": false,
+        "raw_value": false,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "is_close"
+          }
+        ]
+      },
+      "pnl_gross": {
+        "value": true,
+        "raw_value": true,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "pnl_gross"
+          }
+        ]
+      },
+      "manual": {
+        "value": true,
+        "raw_value": true,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "manual"
+          }
+        ]
+      },
+      "row_net_pnl": {
+        "value": -1.35,
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "tradeNetPnL(pnl_gross, realized_pnl, exchange_fee)"
+          }
+        ]
+      },
+      "ledger_delta": {
+        "value": -1.35,
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "tradeLedgerDelta(pnl_gross, is_close, realized_pnl, exchange_fee)"
+          }
+        ]
+      },
+      "event_kind": {
+        "value": "non_close",
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "event_kind(trade_type, is_close, side)"
+          }
+        ]
+      },
+      "close_reason": {
+        "value": null,
+        "raw_value": null,
+        "status": "not_applicable",
+        "reason": "not_applicable",
+        "provenance": []
+      },
+      "close_extent": {
+        "value": null,
+        "raw_value": null,
+        "status": "not_applicable",
+        "reason": "not_applicable",
+        "provenance": []
+      },
+      "position_allocation": {
+        "value": "recorded",
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "position_allocation(position_id)"
+          }
+        ]
+      },
+      "entry_atr": {
+        "value": null,
+        "raw_value": 0,
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "entry_atr"
+          }
+        ]
+      },
+      "stop_loss_atr_mult": {
+        "value": null,
+        "raw_value": null,
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "stop_loss_atr_mult"
+          }
+        ]
+      },
+      "stop_loss_trigger_px": {
+        "value": null,
+        "raw_value": 0,
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "stop_loss_trigger_px"
+          }
+        ]
+      },
+      "stop_loss_oid": {
+        "value": null,
+        "raw_value": "0",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "stop_loss_oid"
+          }
+        ]
+      },
+      "tp_oids_json": {
+        "value": null,
+        "raw_value": "",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "tp_oids_json"
+          }
+        ]
+      },
+      "tp_tiers_json": {
+        "value": null,
+        "raw_value": "",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "352",
+            "source_field": "tp_tiers_json"
+          }
+        ]
+      },
+      "cost_model_version": {
+        "value": null,
+        "raw_value": null,
+        "status": "unavailable",
+        "reason": "column_absent",
+        "provenance": []
+      }
+    },
+    {
+      "event_key": "primary/trades/359",
+      "source_role": "primary",
+      "source_table": "trades",
+      "source_row_id": "359",
+      "partition": "live",
+      "process_strategy_id": "hl-manual-eth",
+      "storage_strategy_id": "hl-manual-eth",
+      "timestamp_raw": "2026-01-05T09:10:41Z",
+      "timestamp": "2026-01-05T09:10:41Z",
+      "timestamp_meaning": "ledger_record_time",
+      "symbol": {
+        "value": "ETH",
+        "raw_value": "ETH",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "symbol"
+          }
+        ]
+      },
+      "side": {
+        "value": "sell",
+        "raw_value": "sell",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "side"
+          }
+        ]
+      },
+      "trade_type": {
+        "value": "manual",
+        "raw_value": "manual",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "trade_type"
+          }
+        ]
+      },
+      "details": {
+        "value": "Manual close",
+        "raw_value": "Manual close",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "details"
+          }
+        ]
+      },
+      "position_id": {
+        "value": "pos-m-1",
+        "raw_value": "pos-m-1",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "position_id"
+          }
+        ]
+      },
+      "exchange_order_id": {
+        "value": "oid-m-2",
+        "raw_value": "oid-m-2",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "exchange_order_id"
+          }
+        ]
+      },
+      "fee_source": {
+        "value": "userfills",
+        "raw_value": "userfills",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "fee_source"
+          }
+        ]
+      },
+      "regime": {
+        "value": null,
+        "raw_value": "",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "regime"
+          }
+        ]
+      },
+      "quantity": {
+        "value": 1,
+        "raw_value": 1,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "quantity"
+          }
+        ]
+      },
+      "price": {
+        "value": 3090,
+        "raw_value": 3090,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "price"
+          }
+        ]
+      },
+      "value": {
+        "value": 3090,
+        "raw_value": 3090,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "value"
+          }
+        ]
+      },
+      "exchange_fee": {
+        "value": 1.3905,
+        "raw_value": 1.3905,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "exchange_fee"
+          }
+        ]
+      },
+      "realized_pnl": {
+        "value": 90,
+        "raw_value": 90,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "realized_pnl"
+          }
+        ]
+      },
+      "is_close": {
+        "value": true,
+        "raw_value": true,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "is_close"
+          }
+        ]
+      },
+      "pnl_gross": {
+        "value": true,
+        "raw_value": true,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "pnl_gross"
+          }
+        ]
+      },
+      "manual": {
+        "value": true,
+        "raw_value": true,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "manual"
+          }
+        ]
+      },
+      "row_net_pnl": {
+        "value": 88.6095,
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "tradeNetPnL(pnl_gross, realized_pnl, exchange_fee)"
+          }
+        ]
+      },
+      "ledger_delta": {
+        "value": 88.6095,
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "tradeLedgerDelta(pnl_gross, is_close, realized_pnl, exchange_fee)"
+          }
+        ]
+      },
+      "event_kind": {
+        "value": "close",
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "event_kind(trade_type, is_close, side)"
+          }
+        ]
+      },
+      "close_reason": {
+        "value": "manual",
+        "raw_value": "manual",
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "matched",
+            "source_role": "primary",
+            "source_table": "trade_diagnostics",
+            "source_row_id": "31",
+            "source_field": "close_reason; unique match on strategy_id, position_id, symbol, closed_at, quantity, exit_price"
+          }
+        ]
+      },
+      "close_extent": {
+        "value": "full",
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "matched",
+            "source_role": "primary",
+            "source_table": "trade_diagnostics",
+            "source_row_id": "31",
+            "source_field": "full: the position summary's closed quantity equals this close row's quantity"
+          }
+        ]
+      },
+      "position_allocation": {
+        "value": "recorded",
+        "raw_value": null,
+        "status": "available",
+        "reason": null,
+        "provenance": [
+          {
+            "kind": "derived",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "position_allocation(position_id)"
+          }
+        ]
+      },
+      "entry_atr": {
+        "value": null,
+        "raw_value": 0,
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "entry_atr"
+          }
+        ]
+      },
+      "stop_loss_atr_mult": {
+        "value": null,
+        "raw_value": null,
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "stop_loss_atr_mult"
+          }
+        ]
+      },
+      "stop_loss_trigger_px": {
+        "value": null,
+        "raw_value": 0,
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "stop_loss_trigger_px"
+          }
+        ]
+      },
+      "stop_loss_oid": {
+        "value": null,
+        "raw_value": "0",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "stop_loss_oid"
+          }
+        ]
+      },
+      "tp_oids_json": {
+        "value": null,
+        "raw_value": "",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "tp_oids_json"
+          }
+        ]
+      },
+      "tp_tiers_json": {
+        "value": null,
+        "raw_value": "",
+        "status": "unavailable",
+        "reason": "unstamped",
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "trades",
+            "source_row_id": "359",
+            "source_field": "tp_tiers_json"
+          }
+        ]
+      },
+      "cost_model_version": {
+        "value": null,
+        "raw_value": null,
+        "status": "unavailable",
+        "reason": "column_absent",
+        "provenance": []
+      }
+    }
+  ],
+  "wallet_orphan_context": {
+    "status": "available",
+    "reason": null,
+    "ownership": "live_wallet",
+    "allocation": "unallocated",
+    "records": [
+      {
+        "event_key": "primary/wallet_transfers/3",
+        "source_role": "primary",
+        "source_table": "wallet_transfers",
+        "source_row_id": "3",
+        "platform": "hyperliquid",
+        "account": "0xfixture",
+        "kind": "funding_orphan",
+        "dedup_id": "funding_orphan:f1",
+        "timestamp": "2026-01-05T04:00:00Z",
+        "time_ms": "1767585600000",
+        "amount_usd": -0.0042,
+        "process_strategy_id": null,
+        "storage_strategy_id": null,
+        "position_id": null,
+        "provenance": [
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "wallet_transfers",
+            "source_row_id": "3",
+            "source_field": "platform"
+          },
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "wallet_transfers",
+            "source_row_id": "3",
+            "source_field": "account"
+          },
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "wallet_transfers",
+            "source_row_id": "3",
+            "source_field": "time_ms"
+          },
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "wallet_transfers",
+            "source_row_id": "3",
+            "source_field": "kind"
+          },
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "wallet_transfers",
+            "source_row_id": "3",
+            "source_field": "amount_usd"
+          },
+          {
+            "kind": "stored",
+            "source_role": "primary",
+            "source_table": "wallet_transfers",
+            "source_row_id": "3",
+            "source_field": "dedup_id"
+          }
+        ]
+      }
+    ]
+  },
+  "adopted_evidence": {
+    "status": "unavailable",
+    "reason": "journal_not_running",
+    "detail": "no settings journal runs in this process",
+    "binding": "none",
+    "row_digests": "not_applicable",
+    "file_id": null,
+    "owner_binding": null,
+    "seal_binding": null,
+    "owner": null,
+    "revisions": [],
+    "segments": [],
+    "gaps": [],
+    "cash_events": [],
+    "cut_checks": [],
+    "segment_rule": "a segment is valid when its boundaries are consecutive from segment_start_seq, the first has extends_previous=0 and the rest 1, and every boundary names one revision, projection digest and non-empty source commit",
+    "projection_rule": "revisions[].projection_json is the stored allowlisted settings projection; projection_digest = sha256(\"go-trader/settings-projection/v<projection_version>\\n\" + projection_json)"
+  },
+  "control_evidence": {
+    "status": "unavailable",
+    "reason": "control_table_absent",
+    "detail": "the state file holds no control span table; this capture predates control proof",
+    "row_digests": "not_applicable",
+    "owner_key": null,
+    "truncated": false,
+    "max_records": 5000,
+    "controls": [
+      "cb_cooldown",
+      "cb_drawdown",
+      "cb_loss_streak",
+      "cb_pending_close",
+      "daily_loss",
+      "exposure",
+      "kill_switch",
+      "kill_switch_reset",
+      "notional",
+      "pause"
+    ],
+    "records": [],
+    "rule": "each record covers the scheduler passes from covered_from to covered_to (its boundary time) for one owner; it is bound when its boundary row exists in the same file and the boundary record digest equals boundary_digest; records chain inside one run when span_seq is consecutive, previous_span_seq and previous_boundary_seq name the prior record and covered_from equals the prior covered_to"
+  }
+}

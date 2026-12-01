@@ -171,13 +171,22 @@ print(json.dumps({
 	})
 }
 
-func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
+func driftRealChildFixture(t *testing.T, scenario string, check func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail)) {
+	t.Helper()
 	egressPythonRepoRoot(t)
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
 	}
-	sc := lvScenarios()[0]
+	var sc lvScenario
+	for _, c := range lvScenarios() {
+		if c.name == scenario {
+			sc = c
+		}
+	}
+	if sc.run == nil {
+		t.Fatalf("no adopted scenario %q", scenario)
+	}
 	sjSetSource(t, sjTestCommit)
 	clk := lvUseClock(t, "2026-01-04T00:00:00Z")
 	dir := t.TempDir()
@@ -185,6 +194,7 @@ func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 	sjWriteConfig(t, cfgPath, dir, nil, sjStrategy("hl-ev", 1000, nil))
 	h := sjStart(t, dir, cfgPath)
 	defer h.stop()
+	h.observe = true
 	sc.run(t, h, clk, filepath.Join(dir, "state.db"))
 
 	// Provision frozen manifest directory with the real BTC 1h fixture.
@@ -259,44 +269,69 @@ func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 		}
 		return det
 	}
+	check(t, mgr, part, runAndWait)
+}
 
-	t.Run("StrictRefusesWithConcreteReasons", func(t *testing.T) {
-		det := runAndWait(t, "strict")
-		if det.Summary == nil || len(det.Summary.Strategies) != 1 {
-			t.Fatalf("unexpected summary: %+v", det.Summary)
-		}
-		sr := det.Summary.Strategies[0]
-		if sr.Verdict != "refused" || sr.Approximate {
-			t.Fatalf("strict strategy result = verdict:%q approx:%v reasons:%+v err:%q", sr.Verdict, sr.Approximate, sr.Reasons, sr.Error)
-		}
-		if sr.Summary == nil || sr.Summary.NetDriftBpsOfNotional != nil {
-			t.Fatalf("strict summary = %+v, want nil net_drift_bps_of_notional", sr.Summary)
-		}
-		if !containsString(sr.ReasonCodes, "capability_portfolio_controls") {
-			t.Fatalf("reason_codes = %v, want capability_portfolio_controls", sr.ReasonCodes)
-		}
-		repBytes, repSHA, err := mgr.readReport(det.Run.ID, 0)
-		if err != nil || len(repBytes) == 0 || repSHA == "" {
-			t.Fatalf("readReport = (%d bytes, %q, %v)", len(repBytes), repSHA, err)
-		}
+func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
+	driftRealChildFixture(t, "clean", func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+		t.Run("StrictRefusesWithConcreteReasons", func(t *testing.T) {
+			det := runAndWait(t, "strict")
+			if det.Summary == nil || len(det.Summary.Strategies) != 1 {
+				t.Fatalf("unexpected summary: %+v", det.Summary)
+			}
+			sr := det.Summary.Strategies[0]
+			if sr.Verdict != "refused" || sr.Approximate {
+				t.Fatalf("strict strategy result = verdict:%q approx:%v reasons:%+v err:%q", sr.Verdict, sr.Approximate, sr.Reasons, sr.Error)
+			}
+			if sr.Summary == nil || sr.Summary.NetDriftBpsOfNotional != nil {
+				t.Fatalf("strict summary = %+v, want nil net_drift_bps_of_notional", sr.Summary)
+			}
+			if containsString(sr.ReasonCodes, "capability_portfolio_controls") || !containsString(sr.ReasonCodes, "stop_inputs_unverified") {
+				t.Fatalf("reason_codes = %v: version 6 control proof clears the portfolio-control refusal and the stop-input refusal stays", sr.ReasonCodes)
+			}
+			for _, code := range sr.ReasonCodes {
+				if strings.HasPrefix(code, "control_") {
+					t.Fatalf("a clean span must report no control reason, got %v", sr.ReasonCodes)
+				}
+			}
+			repBytes, repSHA, err := mgr.readReport(det.Run.ID, 0)
+			if err != nil || len(repBytes) == 0 || repSHA == "" {
+				t.Fatalf("readReport = (%d bytes, %q, %v)", len(repBytes), repSHA, err)
+			}
+		})
+
+		t.Run("ApproximateSimulatesAndComputesNetDriftBps", func(t *testing.T) {
+			det := runAndWait(t, "approximate")
+			sr := det.Summary.Strategies[0]
+			if !sr.Approximate || sr.Verdict == "refused" || sr.Verdict == "failed" {
+				t.Fatalf("approx strategy result = verdict:%q approx:%v reasons:%+v err:%q", sr.Verdict, sr.Approximate, sr.Reasons, sr.Error)
+			}
+			if sr.Summary == nil || sr.Summary.NetDriftBpsOfNotional == nil {
+				t.Fatalf("approx summary = %+v, want non-nil net_drift_bps_of_notional", sr.Summary)
+			}
+			if sr.Market == nil || sr.Market.Source != "frozen" || sr.Market.Requests != 0 {
+				t.Fatalf("approx market = %+v, want frozen with 0 requests", sr.Market)
+			}
+			// Verify latestForStrategy finds this newest completed run.
+			latest, err := mgr.latestForStrategy("hl-ev", part.String())
+			if err != nil || latest == nil || latest.RunID != det.Run.ID || latest.Result == nil {
+				t.Fatalf("latestForStrategy = (%+v, %v), want run %s", latest, err, det.Run.ID)
+			}
+		})
 	})
+}
 
-	t.Run("ApproximateSimulatesAndComputesNetDriftBps", func(t *testing.T) {
-		det := runAndWait(t, "approximate")
+func TestBacktestDriftRealChildReportsControlProofReasons(t *testing.T) {
+	driftRealChildFixture(t, "control_acted", func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+		det := runAndWait(t, "strict")
 		sr := det.Summary.Strategies[0]
-		if !sr.Approximate || sr.Verdict == "refused" || sr.Verdict == "failed" {
-			t.Fatalf("approx strategy result = verdict:%q approx:%v reasons:%+v err:%q", sr.Verdict, sr.Approximate, sr.Reasons, sr.Error)
+		if sr.Verdict != "refused" || !containsString(sr.ReasonCodes, "control_acted") {
+			t.Fatalf("a latched kill switch inside the interval must refuse with control_acted, got verdict %q codes %v", sr.Verdict, sr.ReasonCodes)
 		}
-		if sr.Summary == nil || sr.Summary.NetDriftBpsOfNotional == nil {
-			t.Fatalf("approx summary = %+v, want non-nil net_drift_bps_of_notional", sr.Summary)
-		}
-		if sr.Market == nil || sr.Market.Source != "frozen" || sr.Market.Requests != 0 {
-			t.Fatalf("approx market = %+v, want frozen with 0 requests", sr.Market)
-		}
-		// Verify latestForStrategy finds this newest completed run.
-		latest, err := mgr.latestForStrategy("hl-ev", part.String())
-		if err != nil || latest == nil || latest.RunID != det.Run.ID || latest.Result == nil {
-			t.Fatalf("latestForStrategy = (%+v, %v), want run %s", latest, err, det.Run.ID)
+		approx := runAndWait(t, "approximate")
+		ar := approx.Summary.Strategies[0]
+		if !ar.Approximate || !containsString(ar.ReasonCodes, "control_acted") {
+			t.Fatalf("an approximate run keeps its label and reports control_acted, got approx=%v codes %v", ar.Approximate, ar.ReasonCodes)
 		}
 	})
 }

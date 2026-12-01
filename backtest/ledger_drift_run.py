@@ -6,7 +6,7 @@ Two subcommands operate strictly inside ``--strategy-dir``:
     existing ``ledger_evidence`` derivations, and discovers a covering frozen
     manifest under an optional ``--frozen-dir``.
   - ``compare``: packages staged market inputs via ``offline_manifest.package_staged``,
-    builds version 5 inputs via ``ledger_evidence.build_input``, and runs
+    builds version 6 inputs (version 5 from a version 3 export) via ``ledger_evidence.build_input``, and runs
     ``ledger_compare.compare`` + ``write_report`` for each candidate attempt.
 
 Never performs network I/O, never reads credentials, never modifies trading state
@@ -596,6 +596,10 @@ def _collect_reasons(report: dict) -> tuple[list[str], list[dict]]:
         code = u.get("reason") or u.get("input") or "unverified"
         detail = ", ".join(u.get("journal_reasons") or []) or str(u.get("input") or "")
         add(code, detail)
+    for a in elig.get("approximations") or []:
+        code = str(a.get("reason_code") or "")
+        if code.startswith("control_"):
+            add(code, a.get("assumption") or "")
     ds = report.get("drift_summary") or {}
     for ir in ds.get("incomplete_reasons") or []:
         add(str(ir), "drift summary incomplete")

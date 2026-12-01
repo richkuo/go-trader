@@ -12,39 +12,39 @@
   ],
   "exports": [
     {
-      "file": "v3/export.json",
+      "file": "v4/export.json",
       "partition": "live",
       "strategy": "hl-strict-btc"
     },
     {
-      "file": "v3/export_scale_in.json",
+      "file": "v4/export_scale_in.json",
       "partition": "live",
       "strategy": "hl-scalein-btc"
     },
     {
-      "file": "v3/export_manual.json",
+      "file": "v4/export_manual.json",
       "partition": "live",
       "strategy": "hl-manual-eth"
     }
   ],
   "in_process_exports": [
     {
-      "file": "v3/in_process_export.json",
+      "file": "v4/in_process_export.json",
       "partition": "live",
       "strategy": "hl-strict-btc",
-      "capture_pair": "v3/export.json"
+      "capture_pair": "v4/export.json"
     },
     {
-      "file": "v3/in_process_export_scale_in.json",
+      "file": "v4/in_process_export_scale_in.json",
       "partition": "live",
       "strategy": "hl-scalein-btc",
-      "capture_pair": "v3/export_scale_in.json"
+      "capture_pair": "v4/export_scale_in.json"
     },
     {
-      "file": "v3/in_process_export_manual.json",
+      "file": "v4/in_process_export_manual.json",
       "partition": "live",
       "strategy": "hl-manual-eth",
-      "capture_pair": "v3/export_manual.json"
+      "capture_pair": "v4/export_manual.json"
     }
   ],
   "legacy_exports": [
@@ -62,6 +62,36 @@
       "file": "export_manual.json",
       "schema_version": 2,
       "sha256": "3699d7fca52c9096521394412394c898f1c36cf28b4bf9d5e640e9780621dbd7"
+    },
+    {
+      "file": "v3/export.json",
+      "schema_version": 3,
+      "sha256": "e39ed606048f3a6e9d3c5b73e75034f5b5c7b95a471dc5c20640491fa76f89eb"
+    },
+    {
+      "file": "v3/export_scale_in.json",
+      "schema_version": 3,
+      "sha256": "8a3880fa36e5b47f19e05de836625d82d4a7d39db39c28d170565d1fa42b2a13"
+    },
+    {
+      "file": "v3/export_manual.json",
+      "schema_version": 3,
+      "sha256": "4cde5caa3b7d92ab8845250cf39d7c2ff877bd25a072a4703482a45b5935c579"
+    },
+    {
+      "file": "v3/in_process_export.json",
+      "schema_version": 3,
+      "sha256": "39c3a2918568ccf032020090f2a054b6cffdfb52cd505aa9df6c9d2dbcb1b418"
+    },
+    {
+      "file": "v3/in_process_export_scale_in.json",
+      "schema_version": 3,
+      "sha256": "c5875a6881a2a19c7ca61046edd82e1acabf125be0a28ace32fcadc5af25f518"
+    },
+    {
+      "file": "v3/in_process_export_manual.json",
+      "schema_version": 3,
+      "sha256": "5161e60eedf3a9feb8669e2a768840e867056e995c30e52ba1f56dd66c322ef0"
     }
   ],
   "in_process_clock": "2026-10-05T05:00:00Z"

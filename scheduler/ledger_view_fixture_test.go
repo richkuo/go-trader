@@ -13,7 +13,7 @@ import (
 
 const lvAdoptedFixtureCommand = "GO_TRADER_REGENERATE_LEDGER_EXPORT_FIXTURE=1 go -C scheduler test -run '^TestLedgerInProcessAdoptedFixtures$' -count=1 ."
 
-var lvAdoptedDir = filepath.Join(ledgerFixtureDir, "v3", "adopted")
+var lvAdoptedDir = filepath.Join(ledgerFixtureDir, "v4", "adopted")
 
 type lvClock struct{ ns atomic.Int64 }
 
@@ -206,6 +206,13 @@ func lvScenarios() []lvScenario {
 				t.Fatalf("an unknown anchor carries no cut check, got %+v", ev.CutChecks)
 			}
 		}},
+		{name: "control_acted", run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			lvBaseline(h, clk, nil, false)
+			prs := h.state.partitionRisk(partitionFor(h.cfg.Strategies[0]))
+			prs.KillSwitchActive = true
+			prs.KillSwitchAt = lvAt("2026-01-05T09:30:00Z")
+			lvFinish(h, clk, false)
+		}, check: lvCheckCut(true)},
 		{name: "non_flat_start", run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
 			lvBaseline(h, clk, nil, true)
 			lvFinish(h, clk, true)
@@ -232,6 +239,7 @@ func TestLedgerInProcessAdoptedFixtures(t *testing.T) {
 			sjWriteConfig(t, cfgPath, dir, nil, sjStrategy("hl-ev", 1000, nil))
 			h := sjStart(t, dir, cfgPath)
 			defer h.stop()
+			h.observe = true
 			db := filepath.Join(dir, "state.db")
 			sc.run(t, h, clk, db)
 			out := filepath.Join(t.TempDir(), sc.name+".json")

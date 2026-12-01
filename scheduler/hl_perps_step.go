@@ -6,6 +6,7 @@ import (
 )
 
 type hlPerpsStep struct {
+	journal                  *settingsJournal
 	sc                       StrategyConfig
 	mu                       *sync.RWMutex
 	logger                   *StrategyLogger
@@ -231,14 +232,17 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		}
 		if sc.Paused && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Info("Paused: %s signal suppressed — position-increasing actions held while paused (#1150)", signalStr)
+			x.journal.noteControlHold(sc.ID, controlPause, "paused: "+signalStr+" signal suppressed")
 			result.Signal = 0
 		}
 		if sr.DailyLossEntriesHeld && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
+			x.journal.noteControlHold(sc.ID, controlDailyLoss, "daily loss limit: "+signalStr+" signal suppressed")
 			result.Signal = 0
 		}
 		if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
+			x.journal.noteControlHold(sc.ID, controlNotional, "notional cap: "+signalStr+" signal suppressed")
 			result.Signal = 0
 		}
 		if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
@@ -247,8 +251,10 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		}
 		if capBlocked, capWhy := exposureCapBlocksSignal(sr.ExposureCapStatus, extractAsset(sc), result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); capBlocked {
 			logger.Warn("Exposure cap: %s signal suppressed — %s (#1270)", signalStr, capWhy)
+			x.journal.noteControlHold(sc.ID, controlExposure, "exposure cap: "+signalStr+" signal suppressed: "+capWhy)
 			result.Signal = 0
 		}
+		x.journal.noteControlEvaluated(sc.ID)
 		if replayMirrorPaperActive(sc) && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Info("Replay mirror: %s signal suppressed — entries mirror the live decision log (#1431)", signalStr)
 			result.Signal = 0

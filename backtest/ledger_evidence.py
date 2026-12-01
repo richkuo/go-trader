@@ -16,7 +16,9 @@ if _HERE not in sys.path:
 import ledger_export_contract as contract
 
 INPUT_SCHEMA = "go-trader.ledger-comparison-input"
-INPUT_VERSION = 5
+INPUT_VERSION = 6
+LEGACY_INPUT_VERSION = 5
+CONTROL_INPUT_VERSION = 6
 BUILDER = "backtest/ledger_evidence.py"
 JOURNAL_ANCHOR_RULE = "journal_anchor_replay"
 JOURNAL_SEED_RULE = "journal_seed_replay"
@@ -37,6 +39,21 @@ STOP_DEFAULT_KEYS = ("default_stop_loss_atr_mult", "user_close_defaults", "user_
 PREFIX_BREAKING_GAPS = ("dropped_input", "append_failed")
 CLEAN_SHUTDOWN_GAP = "shutdown"
 CONTROL_REASON = "control_non_intervention_unproven"
+CONTROL_RULE = "control_span_proof"
+CONTROL_ACTED = "control_acted"
+CONTROL_MISSING = "control_observation_missing"
+CONTROL_UNCOVERED = "control_evaluation_uncovered"
+CONTROL_INCOMPLETE = "control_span_incomplete"
+CONTROL_CODE_PRIORITY = (CONTROL_ACTED, CONTROL_INCOMPLETE, CONTROL_UNCOVERED, CONTROL_MISSING)
+CONTROLS = ("cb_cooldown", "cb_drawdown", "cb_loss_streak", "cb_pending_close", "daily_loss", "exposure",
+            "kill_switch", "kill_switch_reset", "notional", "pause")
+CONTROL_ADMISSIBLE = ("clear", "no_opportunity", "disabled")
+CONTROL_STATUS_CODES = {"missing": CONTROL_MISSING, "unverified": CONTROL_UNCOVERED}
+CONTROL_LANE_PREFIX = "unobserved_lane:"
+CONTROL_ROW_INTS = ("boundary_seq", "span_seq", "generation", "revision_seq", "from_cycle", "to_cycle", "run_start",
+                    "passes", "previous_span_seq", "previous_boundary_seq")
+CONTROL_ROW_TEXT = ("owner_key", "run_id", "partition", "projection_digest", "covered_from", "covered_to", "status",
+                    "breaks", "controls", "boundary_digest", "previous_boundary_digest", "record_digest")
 
 
 class EvidenceError(ValueError):
@@ -623,20 +640,202 @@ def derive_starting_state(doc: dict, coverage: dict, start: int, tolerances: dic
     }
 
 
-def derive_capability_evidence() -> dict:
-    return {"portfolio_controls": {
-        "status": "unverified", "rule": CONTROL_REASON, "reason": CONTROL_REASON,
-        "evidence": "a cleared latch or an empty event table cannot prove that no portfolio control acted across the "
-                    "interval; version 5 inputs never verify control non-intervention"}}
+def input_version_for(doc: dict) -> int:
+    return CONTROL_INPUT_VERSION if doc["schema_version"] >= contract.CONTROL_EVIDENCE_VERSION else LEGACY_INPUT_VERSION
 
 
-def derive_sections(doc: dict, start, end, bar_seconds: Optional[float], tolerances: dict) -> dict:
+def _control_int(row: dict, key: str):
+    v = row.get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _control_record(raw: dict, owner_key, partition: str) -> dict:
+    row = raw.get("row") or {}
+    boundary = raw.get("boundary")
+    rec = {"row": row, "problems": []}
+    bad = rec["problems"]
+    for key in CONTROL_ROW_INTS:
+        if _control_int(row, key) is None:
+            bad.append(f"field_malformed:{key}")
+    for key in CONTROL_ROW_TEXT:
+        if not isinstance(row.get(key), str):
+            bad.append(f"field_malformed:{key}")
+    if bad:
+        return rec
+    rec.update(run_id=row["run_id"], span_seq=row["span_seq"], boundary_seq=row["boundary_seq"])
+    try:
+        rec["from"] = parse_instant(row["covered_from"], "covered_from")
+        rec["to"] = parse_instant(row["covered_to"], "covered_to")
+    except EvidenceError:
+        bad.append("coverage_time_unreadable")
+        return rec
+    try:
+        rec["breaks"] = json.loads(row["breaks"])
+        rec["controls"] = json.loads(row["controls"])
+    except ValueError:
+        bad.append("record_json_unreadable")
+        return rec
+    if not isinstance(rec["breaks"], list) or not isinstance(rec["controls"], dict):
+        bad.append("record_json_unreadable")
+        return rec
+    if raw.get("binding") != "bound" or not isinstance(boundary, dict):
+        bad.append(f"boundary_{raw.get('binding') or 'unbound'}")
+        return rec
+    if owner_key is None or row["owner_key"] != owner_key:
+        bad.append("foreign_owner")
+    if row["partition"] != partition:
+        bad.append("foreign_partition")
+    checks = (("record_digest", "boundary_digest"), ("run_id", "run_id"), ("boundary_seq", "boundary_seq"),
+              ("generation", "generation"), ("revision_seq", "revision_seq"),
+              ("projection_digest", "projection_digest"), ("cycle", "to_cycle"), ("boundary_at", "covered_to"))
+    for bkey, rkey in checks:
+        if boundary.get(bkey) != row.get(rkey):
+            bad.append(f"boundary_mismatch:{bkey}")
+    if row["passes"] <= 0 and row["status"] == "complete":
+        bad.append("complete_without_passes")
+    if rec["to"] < rec["from"]:
+        bad.append("coverage_reversed")
+    return rec
+
+
+def _control_unverified(window_start: int, end: int, code: str, reasons: list, records: list) -> dict:
+    reasons = sorted(set(r for r in reasons if r))
+    return {
+        "status": "unverified", "rule": CONTROL_RULE, "reason": code,
+        "evidence": "portfolio-control non-intervention is not proven: " + ", ".join(reasons),
+        "window_start": iso(window_start), "window_end": iso(end),
+        "span": {"status": "incomplete", "reasons": reasons, "records": records},
+        "controls": {c: {"status": "unverified", "reason_code": code, "details": reasons} for c in CONTROLS},
+    }
+
+
+def derive_control_evidence(doc: dict, coverage: dict, end: int) -> dict:
+    window_start = parse_instant(coverage["window_start"], "window_start")
+    ev = contract.control_evidence(doc)
+    if ev is None:
+        return _control_unverified(window_start, end, CONTROL_INCOMPLETE, ["export_has_no_control_evidence"], [])
+    if ev["status"] != "available":
+        return _control_unverified(window_start, end, CONTROL_INCOMPLETE, [f"control_evidence_{ev['reason']}"], [])
+    if ev.get("row_digests") != "verified":
+        return _control_unverified(window_start, end, CONTROL_INCOMPLETE, ["control_row_digests_unverified"], [])
+    adopted = contract.adopted_evidence(doc) or {}
+    owner_row = (adopted.get("owner") or {}).get("row") or {}
+    owner_key = owner_row.get("owner_key")
+    if owner_key is None or ev.get("owner_key") != owner_key:
+        return _control_unverified(window_start, end, CONTROL_INCOMPLETE, ["foreign_control_evidence"], [])
+    partition = doc["selection"]["partition"]
+    records = [_control_record(raw, owner_key, partition) for raw in ev["records"]]
+    reasons = []
+    for rec in records:
+        if rec["problems"] and ("from" not in rec or (rec["from"] <= end and rec["to"] >= window_start)):
+            reasons.extend(rec["problems"])
+    if reasons:
+        return _control_unverified(window_start, end, CONTROL_INCOMPLETE, reasons, [])
+    span = [r for r in records if r["from"] <= end and r["to"] >= window_start]
+    summary = [{"run_id": r["run_id"], "span_seq": r["span_seq"], "boundary_seq": r["boundary_seq"],
+                "covered_from": r["row"]["covered_from"], "covered_to": r["row"]["covered_to"],
+                "status": r["row"]["status"], "breaks": r["breaks"]} for r in span]
+    if not span:
+        return _control_unverified(window_start, end, CONTROL_INCOMPLETE, ["no_control_span_in_window"], summary)
+    if ev.get("truncated") and min(r["from"] for r in records) > window_start:
+        reasons.append("control_records_truncated")
+    if len({r["run_id"] for r in span}) > 1:
+        reasons.append("restart")
+    span.sort(key=lambda r: (r["run_id"], r["span_seq"]))
+    for prev, cur in zip(span, span[1:]):
+        row = cur["row"]
+        if (cur["span_seq"] != prev["span_seq"] + 1 or row["previous_span_seq"] != prev["span_seq"]
+                or row["previous_boundary_seq"] != prev["boundary_seq"]
+                or row["previous_boundary_digest"] != prev["row"]["boundary_digest"] or cur["from"] != prev["to"]):
+            reasons.append("span_chain_gap")
+    if span[0]["from"] > window_start or span[-1]["to"] < end:
+        reasons.append("window_edge_uncovered")
+    covering = coverage.get("covering")
+    if covering is None:
+        reasons.append("settings_coverage_missing")
+    else:
+        for r in span:
+            if (r["run_id"] != covering["run_id"] or r["row"]["revision_seq"] != covering["revision_seq"]
+                    or r["row"]["projection_digest"] != covering["digest"]):
+                reasons.append("revision_unbound")
+    lanes = []
+    for r in span:
+        for b in r["breaks"]:
+            (lanes if str(b).startswith(CONTROL_LANE_PREFIX) else reasons).append(str(b))
+        if r["row"]["status"] != "complete" and not r["breaks"]:
+            reasons.append("span_incomplete")
+    controls = {}
+    for name in CONTROLS:
+        codes, details = set(), []
+        for r in span:
+            agg = r["controls"].get(name)
+            if not isinstance(agg, dict):
+                codes.add(CONTROL_MISSING)
+                details.append(f"{r['run_id']}/{r['boundary_seq']}: no {name} observation")
+                continue
+            for act in agg.get("actions") or []:
+                try:
+                    a_from = parse_instant(act.get("from"), "action from")
+                    a_to = parse_instant(act.get("to"), "action to")
+                except EvidenceError:
+                    codes.add(CONTROL_MISSING)
+                    details.append(f"{r['run_id']}/{r['boundary_seq']}: unreadable {name} action")
+                    continue
+                if a_from <= end and a_to >= window_start:
+                    codes.add(CONTROL_ACTED)
+                    details.append(f"{act.get('from')}..{act.get('to')}: {act.get('detail')}")
+            status = agg.get("status")
+            if status in CONTROL_STATUS_CODES:
+                codes.add(CONTROL_STATUS_CODES[status])
+                details.extend(f"{r['run_id']}/{r['boundary_seq']}: {status}: {why}" for why in agg.get("reasons") or [status])
+            elif status not in CONTROL_ADMISSIBLE and status != "acted":
+                codes.add(CONTROL_MISSING)
+                details.append(f"{r['run_id']}/{r['boundary_seq']}: {name} status {status!r} is unknown")
+        if reasons:
+            codes.add(CONTROL_INCOMPLETE)
+            details.extend(reasons)
+        if lanes:
+            codes.add(CONTROL_UNCOVERED)
+            details.extend(lanes)
+        code = next((c for c in CONTROL_CODE_PRIORITY if c in codes), None)
+        controls[name] = {"status": "verified" if code is None else "unverified", "reason_code": code,
+                          "details": sorted(set(details))}
+    codes = [c["reason_code"] for c in controls.values() if c["reason_code"]]
+    code = next((c for c in CONTROL_CODE_PRIORITY if c in codes), None)
+    span_reasons = sorted(set(reasons + lanes))
+    return {
+        "status": "verified" if code is None else "unverified", "rule": CONTROL_RULE, "reason": code,
+        "evidence": (f"{len(span)} bound, contiguous control span(s) of run {span[0]['run_id']} cover the scheduler "
+                     f"passes from {iso(span[0]['from'])} through {iso(span[-1]['to'])}; every required control has an "
+                     "admissible outcome" if code is None else
+                     "portfolio-control non-intervention is not proven: " + ", ".join(sorted(set(codes)))),
+        "window_start": iso(window_start), "window_end": iso(end),
+        "span": {"status": "complete" if not span_reasons else "incomplete", "reasons": span_reasons,
+                 "records": summary},
+        "controls": controls,
+    }
+
+
+def derive_capability_evidence(doc: Optional[dict] = None, coverage: Optional[dict] = None, end: Optional[int] = None,
+                               input_version: int = LEGACY_INPUT_VERSION) -> dict:
+    if input_version < CONTROL_INPUT_VERSION:
+        return {"portfolio_controls": {
+            "status": "unverified", "rule": CONTROL_REASON, "reason": CONTROL_REASON,
+            "evidence": "a cleared latch or an empty event table cannot prove that no portfolio control acted across "
+                        "the interval; version 5 inputs never verify control non-intervention"}}
+    return {"portfolio_controls": derive_control_evidence(doc, coverage, end)}
+
+
+def derive_sections(doc: dict, start, end, bar_seconds: Optional[float], tolerances: dict,
+                    input_version: Optional[int] = None) -> dict:
     start, end = to_ns(start), to_ns(end)
+    if input_version is None:
+        input_version = input_version_for(doc)
     coverage = derive_coverage(doc, start, end, bar_seconds)
     return {
         "historical_configuration": derive_historical_configuration(doc, coverage),
         "starting_state": derive_starting_state(doc, coverage, start, tolerances),
-        "capability_evidence": derive_capability_evidence(),
+        "capability_evidence": derive_capability_evidence(doc, coverage, end, input_version),
     }
 
 
@@ -644,12 +843,12 @@ def json_roundtrip(obj):
     return json.loads(json.dumps(obj, allow_nan=False))
 
 
-def export_binding(doc: dict, export_bytes: bytes) -> dict:
+def export_binding(doc: dict, export_bytes: bytes, input_version: int = LEGACY_INPUT_VERSION) -> dict:
     ev = contract.adopted_evidence(doc) or {}
     owner_row = (ev.get("owner") or {}).get("row")
     sel = doc["selection"]
     import ledger_compare as lc
-    return {
+    out = {
         "schema": doc["schema"],
         "schema_version": doc["schema_version"],
         "source_kind": contract.source_kind(doc),
@@ -661,6 +860,9 @@ def export_binding(doc: dict, export_bytes: bytes) -> dict:
         "owner": None if not owner_row else {"owner_key": owner_row["owner_key"], "file_id": owner_row["file_id"],
                                              "incarnation": owner_row["incarnation"]},
     }
+    if input_version >= CONTROL_INPUT_VERSION:
+        out["control_evidence_sha256"] = contract.control_evidence_sha256(doc)
+    return out
 
 
 def build_input(export_path: str, manifest_path: str, dataset: str, window: str, output_path: str,
@@ -668,7 +870,8 @@ def build_input(export_path: str, manifest_path: str, dataset: str, window: str,
     import ledger_compare as lc
     export_bytes, doc = lc.load_export(export_path)
     if doc["schema_version"] < contract.SOURCE_KIND_VERSION:
-        raise EvidenceError("a version 5 comparison input needs a version 3 export")
+        raise EvidenceError("a version 5 comparison input needs a version 3 or later export")
+    version = input_version_for(doc)
     with open(manifest_path, "rb") as fh:
         manifest_bytes = fh.read()
     manifest = json.loads(manifest_bytes)
@@ -681,12 +884,12 @@ def build_input(export_path: str, manifest_path: str, dataset: str, window: str,
     rel = os.path.relpath(os.path.abspath(manifest_path), out_dir)
     if rel.startswith(".."):
         raise EvidenceError("the market manifest must sit inside the output directory so the input can name it relatively")
-    sections = derive_sections(doc, start, end, manifest_bar_seconds(manifest), tolerances)
+    sections = derive_sections(doc, start, end, manifest_bar_seconds(manifest), tolerances, version)
     return json_roundtrip({
         "schema": INPUT_SCHEMA,
-        "schema_version": INPUT_VERSION,
+        "schema_version": version,
         "description": f"Written by {BUILDER} from adopted export evidence; every section is re-derived by the comparator.",
-        "export": export_binding(doc, export_bytes),
+        "export": export_binding(doc, export_bytes, version),
         "market": {"manifest": {"path": rel, "sha256": contract.sha256_hex(manifest_bytes)},
                    "dataset": dataset, "window": window},
         "interval": {"start": iso(start), "end": iso(end), "start_inclusive": True, "end_inclusive": False,
@@ -698,7 +901,8 @@ def build_input(export_path: str, manifest_path: str, dataset: str, window: str,
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build a version 5 ledger comparison input from a version 3 booked-ledger export's adopted evidence.")
+        description="Build a ledger comparison input from a booked-ledger export's adopted evidence: version 6 from a "
+                    "version 4 export (with control proof), version 5 from a version 3 export.")
     parser.add_argument("--export", required=True)
     parser.add_argument("--market-manifest", required=True)
     parser.add_argument("--dataset", required=True)
@@ -723,7 +927,9 @@ def main(argv=None) -> int:
         return 2
     hist = doc["historical_configuration"]["coverage"]
     cash = doc["starting_state"]["cash_usd"]
-    print(f"historical_configuration={hist['status']} cash={cash['status']} inventory={doc['starting_state']['inventory']['status']}")
+    controls = doc["capability_evidence"]["portfolio_controls"]
+    print(f"input_version={doc['schema_version']} historical_configuration={hist['status']} cash={cash['status']} "
+          f"inventory={doc['starting_state']['inventory']['status']} portfolio_controls={controls['status']}")
     return 0
 
 

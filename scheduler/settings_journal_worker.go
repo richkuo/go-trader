@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,6 +51,13 @@ type settingsJournalOwnerState struct {
 	resync       bool
 	gen          int64
 	gapOpen      bool
+	ctlSeen      int64
+	ctlPrevSpan  int64
+	ctlPrevSeq   int64
+	ctlPrevHash  string
+	ctlLast      *settingsJournalControlView
+	ctlLost      int64
+	ctlLastLoss  string
 }
 
 type settingsJournalPendingCash struct {
@@ -451,6 +459,49 @@ func (w *settingsJournalWorker) cashRows(o *settingsJournalOwnerState, boundaryS
 	return rows
 }
 
+func (w *settingsJournalWorker) noteControlSpan(o *settingsJournalOwnerState, c *settingsJournalControlSpan) {
+	if c == nil {
+		return
+	}
+	if o.ctlSeen > 0 && c.SpanSeq > o.ctlSeen+1 {
+		o.ctlLost += c.SpanSeq - o.ctlSeen - 1
+		o.ctlLastLoss = settingsGapDroppedInput
+	}
+	if c.SpanSeq > o.ctlSeen {
+		o.ctlSeen = c.SpanSeq
+	}
+}
+
+func (w *settingsJournalWorker) loseControlSpan(o *settingsJournalOwnerState, c *settingsJournalControlSpan, reason string) {
+	if c == nil {
+		return
+	}
+	o.ctlLost++
+	o.ctlLastLoss = reason
+}
+
+func (w *settingsJournalWorker) controlRow(o *settingsJournalOwnerState, c *settingsJournalControlSpan, in *settingsJournalBoundaryInput, seq int64, at, boundaryDigest string) settingsJournalRow {
+	breaks := append([]string(nil), c.Breaks...)
+	if c.Partition != o.ref.Partition && !sjContainsString(breaks, controlBreakPartition) {
+		breaks = append(breaks, controlBreakPartition)
+	}
+	if c.Generation != in.Generation && !sjContainsString(breaks, controlBreakGeneration) {
+		breaks = append(breaks, controlBreakGeneration)
+	}
+	sort.Strings(breaks)
+	span := *c
+	span.Breaks = breaks
+	return newSettingsJournalRow("settings_journal_control_spans", map[string]interface{}{
+		"owner_key": o.ownerKey, "run_id": w.j.runID, "boundary_seq": seq, "span_seq": c.SpanSeq,
+		"partition": o.ref.Partition, "generation": in.Generation, "revision_seq": o.revSeq,
+		"projection_digest": o.revDigest, "from_cycle": c.FromCycle, "to_cycle": in.Cycle,
+		"covered_from": formatTime(c.CoveredFrom), "covered_to": at, "run_start": boolToInt(c.RunStart),
+		"passes": c.Passes, "status": span.status(), "breaks": span.breaksJSON(), "controls": span.controlsJSON(),
+		"boundary_digest": boundaryDigest, "previous_span_seq": o.ctlPrevSpan, "previous_boundary_seq": o.ctlPrevSeq,
+		"previous_boundary_digest": o.ctlPrevHash,
+	})
+}
+
 func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput) {
 	type pendingWrite struct {
 		o    *settingsJournalOwnerState
@@ -471,7 +522,9 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 		if o.retryRev != nil {
 			w.applyRevision(o, o.retryRev)
 		}
+		w.noteControlSpan(o, bo.Control)
 		if !o.bound {
+			w.loseControlSpan(o, bo.Control, settingsGapOwnerUnavailable)
 			continue
 		}
 		saveErr := in.SaveErr[bo.Ref.Role]
@@ -487,6 +540,7 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			reason = bo.Unstable
 		}
 		if reason != "" {
+			w.loseControlSpan(o, bo.Control, reason)
 			w.breakSegment(o, reason, saveErr)
 			var rows []settingsJournalRow
 			if o.pendingGap != nil {
@@ -558,6 +612,15 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			"book_cash": bo.BookCash, "save_receipt": settingsJournalJSON(receipt), "cash_anchor": anchorJSON,
 		}))
 		digest := rows[len(rows)-1].values["record_digest"].(string)
+		ctl := bo.Control
+		var ctlView *settingsJournalControlView
+		if ctl != nil {
+			crow := w.controlRow(o, ctl, in, seq, at, digest)
+			rows = append(rows, crow)
+			ctlView = &settingsJournalControlView{SpanSeq: ctl.SpanSeq, BoundarySeq: seq, CoveredFrom: crow.values["covered_from"].(string),
+				CoveredTo: at, Passes: ctl.Passes, Status: crow.values["status"].(string), Acted: ctl.acted()}
+			json.Unmarshal([]byte(crow.values["breaks"].(string)), &ctlView.Breaks)
+		}
 		if !extends && len(o.pendingCash) > 0 {
 			rows = append(rows, w.cashRows(o, seq, anchor.Status == settingsJournalAnchorProven, "cash anchor unknown: "+anchor.Reason)...)
 		}
@@ -577,11 +640,18 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			oo.segOpen = true
 			oo.gapOpen = false
 			oo.lastSeal = &settingsJournalSealView{RunID: w.j.runID, BoundarySeq: seq, BoundaryAt: at, SegmentStartSeq: startSeq, Generation: in.Generation, RecordDigest: digest}
+			if ctl != nil {
+				oo.ctlPrevSpan = ctl.SpanSeq
+				oo.ctlPrevSeq = seq
+				oo.ctlPrevHash = digest
+				oo.ctlLast = ctlView
+			}
 		}, fail: func(err error) {
 			if errors.Is(err, errSettingsJournalConflict) {
 				oo.pendingGap = nil
 				oo.pendingCash = nil
 			}
+			w.loseControlSpan(oo, ctl, settingsGapAppendFailed)
 			w.breakSegment(oo, settingsGapAppendFailed, err.Error())
 		}})
 	}
@@ -664,6 +734,17 @@ func (w *settingsJournalWorker) publish(o *settingsJournalOwnerState) {
 		}
 	}
 	v.PendingCashEvents = len(o.pendingCash)
+	if o.ctlLast != nil || o.ctlLost > 0 {
+		cv := settingsJournalControlView{LostSpans: o.ctlLost, LastLoss: o.ctlLastLoss}
+		if o.ctlLast != nil {
+			cv = *o.ctlLast
+			cv.Breaks = append([]string(nil), o.ctlLast.Breaks...)
+			cv.Acted = append([]string(nil), o.ctlLast.Acted...)
+			cv.LostSpans = o.ctlLost
+			cv.LastLoss = o.ctlLastLoss
+		}
+		v.ControlProof = &cv
+	}
 	w.j.publish(o.ref.StrategyID, v)
 	w.noteProgress(o.ref.StrategyID, o.lastSeq, !o.segOpen)
 }
