@@ -409,6 +409,10 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prices := ss.fetchLiveMarkPrices()
+	var backtestDrift map[string]any
+	if ss.drift != nil {
+		backtestDrift = ss.drift.statusSnapshot()
+	}
 
 	ss.mu.RLock()
 	defer ss.mu.RUnlock()
@@ -571,9 +575,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.PortfolioRisk = *prs
 	}
 	resp.Correlation = ss.state.partitionCorrelation(legacyScope)
-	if ss.drift != nil {
-		resp.BacktestDrift = ss.drift.statusSnapshot()
-	}
+	resp.BacktestDrift = backtestDrift
 
 	for id, s := range ss.state.Strategies {
 		pv := displayStrategyValue(s, prices)

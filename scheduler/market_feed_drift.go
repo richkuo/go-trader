@@ -106,25 +106,32 @@ func driftProtectiveDemandFromRoster(strategies []StrategyConfig) driftProtectiv
 }
 
 type driftVenueBudget struct {
-	mu             sync.RWMutex
-	ledgerCtx      context.Context
-	owner          *marketFeedOwner
-	feedMode       string
-	lockoutDir     string
-	clock          func() time.Time
-	waitTimeout    time.Duration
-	pollInterval   time.Duration
-	protectiveKeep func() driftProtectiveDemand
+	mu                  sync.RWMutex
+	ledgerCtx           context.Context
+	owner               *marketFeedOwner
+	feedMode            string
+	lockoutDir          string
+	clock               func() time.Time
+	waitTimeout         time.Duration
+	pollInterval        time.Duration
+	protectiveKeep      func() driftProtectiveDemand
+	cachedLockoutUntil  time.Time
+	cachedLockoutReason string
 }
 
 func newDriftVenueBudget(lockoutDir, feedMode string) *driftVenueBudget {
-	return &driftVenueBudget{
+	b := &driftVenueBudget{
 		feedMode:     feedMode,
 		lockoutDir:   lockoutDir,
 		clock:        func() time.Time { return time.Now().UTC() },
 		waitTimeout:  driftVenueDefaultWait,
 		pollInterval: driftVenueDefaultPoll,
 	}
+	// Seed the in-memory lockout snapshot once at startup so /status never blocks
+	// on venue_lockout.json reads; acquireMarket and venueStatus still read disk
+	// fail-closed.
+	_, _, _ = b.readLockout(b.now())
+	return b
 }
 
 func (b *driftVenueBudget) setBudget(ledgerCtx context.Context, owner *marketFeedOwner) {
@@ -164,15 +171,29 @@ func (b *driftVenueBudget) enforcesVenueBudget() bool {
 	return feedMode == "websocket" && ledger != nil && ledger.enforcesSharedWeight()
 }
 
+func (b *driftVenueBudget) setCachedLockout(until time.Time, reason string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.cachedLockoutUntil = until.UTC()
+	b.cachedLockoutReason = reason
+	b.mu.Unlock()
+}
+
 func (b *driftVenueBudget) activeLockout() (time.Time, string, bool) {
 	if b == nil {
 		return time.Time{}, "", false
 	}
-	lo, until, err := b.readLockout(b.now())
-	if err != nil || lo == nil {
+	now := b.now()
+	b.mu.RLock()
+	until := b.cachedLockoutUntil
+	reason := b.cachedLockoutReason
+	b.mu.RUnlock()
+	if until.IsZero() || !now.Before(until) {
 		return time.Time{}, "", false
 	}
-	return until, lo.Reason, true
+	return until, reason, true
 }
 
 func (b *driftVenueBudget) now() time.Time {
@@ -214,6 +235,7 @@ func (b *driftVenueBudget) readLockout(now time.Time) (*driftVenueLockout, time.
 	root, err := os.OpenRoot(lockoutDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			b.setCachedLockout(time.Time{}, "")
 			return nil, time.Time{}, nil
 		}
 		return nil, time.Time{}, err
@@ -222,6 +244,7 @@ func (b *driftVenueBudget) readLockout(now time.Time) (*driftVenueLockout, time.
 	raw, err := root.ReadFile(driftVenueLockoutFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			b.setCachedLockout(time.Time{}, "")
 			return nil, time.Time{}, nil
 		}
 		return nil, time.Time{}, err
@@ -235,8 +258,10 @@ func (b *driftVenueBudget) readLockout(now time.Time) (*driftVenueLockout, time.
 		return nil, time.Time{}, fmt.Errorf("parse lockout until %q: %w", lo.Until, err)
 	}
 	if !now.Before(until) {
+		b.setCachedLockout(time.Time{}, "")
 		return nil, time.Time{}, nil
 	}
+	b.setCachedLockout(until, lo.Reason)
 	return &lo, until.UTC(), nil
 }
 
@@ -259,6 +284,9 @@ func (b *driftVenueBudget) writeLockout(host, reason string, pauseUntil, now tim
 		RecordedAt: now.UTC().Format(time.RFC3339Nano),
 		Until:      until.Format(time.RFC3339Nano),
 	}
+	// Update the in-memory lockout cache even before disk persistence so /status
+	// reflects the lockout immediately without blocking on filesystem I/O.
+	b.setCachedLockout(until, reason)
 	data, err := json.MarshalIndent(lo, "", "  ")
 	if err != nil {
 		return

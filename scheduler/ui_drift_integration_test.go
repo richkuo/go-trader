@@ -855,3 +855,323 @@ func TestBacktestDriftAPI(t *testing.T) {
 	}
 	close(holdRun)
 }
+
+func TestBacktestDriftStatusDoesNotBlockOnDiskOrHoldStateLock(t *testing.T) {
+	makeServer := func(t *testing.T, mgr *driftRunManager) (*StatusServer, *atomic.Bool) {
+		t.Helper()
+		strategies := []StrategyConfig{
+			{ID: "hl-btc-paper", Platform: "hyperliquid", Type: "perps", Args: []string{"sma", "BTC", "1h", "--mode=paper"}},
+		}
+		state := NewAppState()
+		state.Strategies["hl-btc-paper"] = NewStrategyState(strategies[0])
+		ss := NewStatusServer(state, &sync.RWMutex{}, "", strategies, nil)
+		ss.drift = mgr
+		muUnlocked := &atomic.Bool{}
+		mgr.onStatusSnapshot = func() {
+			if ss.mu.TryLock() {
+				muUnlocked.Store(true)
+				ss.mu.Unlock()
+			}
+		}
+		return ss, muUnlocked
+	}
+
+	noopRunner := func(ctx context.Context, job driftRunJob) (*driftRunSummary, error) {
+		return &driftRunSummary{SchemaVersion: driftRunSchemaVersion, RunID: job.ID, Status: driftRunCompleted}, nil
+	}
+
+	makeSpec := func() driftRunSpec {
+		return driftRunSpec{
+			Partition:   "paper",
+			Mode:        "strict",
+			StrategyIDs: []string{"hl-btc-paper"},
+			Targets:     []driftStrategyTarget{{Index: 0, StrategyID: "hl-btc-paper", Partition: "paper"}},
+		}
+	}
+
+	t.Run("StatusDoesNotWaitOnEnqueueAtomicWrite", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := filepath.Join(tmp, "config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mgr, err := newDriftRunManager(cfgPath, backtestDriftSettings{MaxRetainedRuns: 10}, noopRunner)
+		if err != nil {
+			t.Fatalf("newDriftRunManager: %v", err)
+		}
+		t.Cleanup(mgr.closeRoot)
+		ss, muUnlocked := makeServer(t, mgr)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		hook := func(relPath string) {
+			if strings.HasSuffix(relPath, driftRunSpecFile) {
+				once.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+		}
+		driftAtomicWriteHook.Store(&hook)
+		t.Cleanup(func() { driftAtomicWriteHook.Store(nil) })
+
+		enqDone := make(chan error, 1)
+		go func() {
+			_, err := mgr.enqueue(makeSpec())
+			enqDone <- err
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("enqueue never entered writeDriftBytesAtomic")
+		}
+
+		// GET /status while enqueue is paused inside writeDriftBytesAtomic must
+		// return backtest_drift immediately without waiting for release and without holding ss.mu.
+		statusDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			req := httptest.NewRequest(http.MethodGet, "/status", nil)
+			rec := httptest.NewRecorder()
+			ss.handleStatus(rec, req)
+			statusDone <- rec
+		}()
+
+		select {
+		case rec := <-statusDone:
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /status = %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				BacktestDrift map[string]any `json:"backtest_drift"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode /status: %v", err)
+			}
+			if body.BacktestDrift == nil || body.BacktestDrift["queued"] != float64(1) {
+				t.Fatalf("backtest_drift = %+v, want queued=1 while enqueuing", body.BacktestDrift)
+			}
+			if !muUnlocked.Load() {
+				t.Fatal("ss.mu was held while ss.drift.statusSnapshot ran")
+			}
+		case <-time.After(500 * time.Millisecond):
+			close(release)
+			t.Fatal("GET /status blocked on enqueue writeDriftBytesAtomic")
+		}
+
+		close(release)
+		if err := <-enqDone; err != nil {
+			t.Fatalf("enqueue after release: %v", err)
+		}
+	})
+
+	t.Run("ConcurrentEnqueueCapAndCancelMidWrite", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := filepath.Join(tmp, "config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mgr, err := newDriftRunManager(cfgPath, backtestDriftSettings{MaxRetainedRuns: 50}, noopRunner)
+		if err != nil {
+			t.Fatalf("newDriftRunManager: %v", err)
+		}
+		t.Cleanup(mgr.closeRoot)
+		// Do not start worker so all admitted runs remain queued for exact slot counting.
+
+		enteredCh := make(chan string, 32)
+		releaseCh := make(chan struct{})
+		hook := func(relPath string) {
+			if strings.HasSuffix(relPath, driftRunSpecFile) {
+				enteredCh <- filepath.Dir(relPath)
+				<-releaseCh
+			}
+		}
+		driftAtomicWriteHook.Store(&hook)
+		t.Cleanup(func() { driftAtomicWriteHook.Store(nil) })
+
+		const totalAttempts = driftRunQueueCap + 4
+		type enqRes struct {
+			rec driftRunRecord
+			err error
+		}
+		results := make(chan enqRes, totalAttempts)
+		for i := 0; i < totalAttempts; i++ {
+			go func() {
+				rec, err := mgr.enqueue(makeSpec())
+				results <- enqRes{rec: rec, err: err}
+			}()
+		}
+
+		// Wait for all 4 excess calls to reject immediately with errDriftQueueFull
+		// and all driftRunQueueCap admitted calls to pause inside writeDriftBytesAtomic.
+		admittedIDs := make([]string, 0, driftRunQueueCap)
+		rejected := 0
+		deadline := time.After(3 * time.Second)
+		for len(admittedIDs) < driftRunQueueCap || rejected < totalAttempts-driftRunQueueCap {
+			select {
+			case id := <-enteredCh:
+				admittedIDs = append(admittedIDs, id)
+			case res := <-results:
+				if !errors.Is(res.err, errDriftQueueFull) {
+					close(releaseCh)
+					t.Fatalf("unexpected early enqueue result: %+v", res)
+				}
+				rejected++
+			case <-deadline:
+				close(releaseCh)
+				t.Fatalf("timed out waiting for cap enforcement: admitted=%d rejected=%d", len(admittedIDs), rejected)
+			}
+		}
+		if len(admittedIDs) != driftRunQueueCap || rejected != 4 {
+			close(releaseCh)
+			t.Fatalf("admitted=%d rejected=%d, want %d and 4", len(admittedIDs), rejected, driftRunQueueCap)
+		}
+
+		// Cancel 2 runs while they are still paused mid-write; a second cancel on the
+		// same run must fail with errDriftNotCancellable and must not double-free a slot.
+		for _, id := range admittedIDs[:2] {
+			crec, cerr := mgr.cancel(id)
+			if cerr != nil || crec.Status != driftRunCancelled {
+				close(releaseCh)
+				t.Fatalf("cancel mid-write %s = (%+v, %v), want cancelled", id, crec, cerr)
+			}
+		}
+		if _, cerr := mgr.cancel(admittedIDs[0]); !errors.Is(cerr, errDriftNotCancellable) {
+			close(releaseCh)
+			t.Fatalf("duplicate cancel mid-write = %v, want errDriftNotCancellable", cerr)
+		}
+		if got := mgr.statusSnapshot()["queued"]; got != driftRunQueueCap-2 {
+			close(releaseCh)
+			t.Fatalf("queued after cancelling 2 mid-write = %v, want %d", got, driftRunQueueCap-2)
+		}
+
+		// Exactly 2 replacement enqueues must be admitted; a 3rd must hit errDriftQueueFull.
+		for i := 0; i < 2; i++ {
+			go func() {
+				rec, err := mgr.enqueue(makeSpec())
+				results <- enqRes{rec: rec, err: err}
+			}()
+		}
+		for i := 0; i < 2; i++ {
+			select {
+			case <-enteredCh:
+			case <-time.After(2 * time.Second):
+				close(releaseCh)
+				t.Fatalf("replacement enqueue %d did not enter write hook", i)
+			}
+		}
+		if _, err := mgr.enqueue(makeSpec()); !errors.Is(err, errDriftQueueFull) {
+			close(releaseCh)
+			t.Fatalf("enqueue over cap after mid-write cancel = %v, want errDriftQueueFull", err)
+		}
+
+		// Release all paused writes and collect the 10 remaining enqueue results
+		// (8 initial + 2 replacements).
+		close(releaseCh)
+		for i := 0; i < driftRunQueueCap+2; i++ {
+			res := <-results
+			if res.err != nil {
+				t.Fatalf("enqueue result %d failed: %v", i, res.err)
+			}
+		}
+
+		// Both mid-write cancelled runs must remain cancelled on disk and off pending;
+		// the 8 surviving runs must occupy exactly driftRunQueueCap slots.
+		for _, id := range admittedIDs[:2] {
+			rec, ok := mgr.record(id)
+			if !ok || rec.Status != driftRunCancelled {
+				t.Fatalf("cancelled mid-write run %s record = (%+v, %v), want cancelled", id, rec, ok)
+			}
+			var diskRec driftRunRecord
+			if err := mgr.readJSON(filepath.Join(id, driftRunRecordFile), &diskRec); err != nil || diskRec.Status != driftRunCancelled {
+				t.Fatalf("cancelled mid-write run %s disk record = (%+v, %v), want cancelled", id, diskRec, err)
+			}
+		}
+		if got := mgr.statusSnapshot()["queued"]; got != driftRunQueueCap {
+			t.Fatalf("final queued = %v, want %d", got, driftRunQueueCap)
+		}
+		if _, err := mgr.enqueue(makeSpec()); !errors.Is(err, errDriftQueueFull) {
+			t.Fatalf("final enqueue over full queue = %v, want errDriftQueueFull", err)
+		}
+	})
+
+	t.Run("UnreadableOrSlowVenueLockoutDoesNotBlockStatusOrHoldMu", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := filepath.Join(tmp, "config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lockDir := t.TempDir()
+		lockPath := filepath.Join(lockDir, driftVenueLockoutFile)
+		if err := os.WriteFile(lockPath, []byte("{corrupt"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lockPath, 0o600) })
+
+		mgr, err := newDriftRunManager(cfgPath, backtestDriftSettings{MaxRetainedRuns: 10}, noopRunner)
+		if err != nil {
+			t.Fatalf("newDriftRunManager: %v", err)
+		}
+		t.Cleanup(mgr.closeRoot)
+		now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+		budget := newDriftVenueBudget(lockDir, "websocket")
+		budget.clock = func() time.Time { return now }
+		mgr.setVenueBudget(budget)
+		ss, muUnlocked := makeServer(t, mgr)
+
+		// Unreadable lockout at startup -> /status returns 200 with lockout_until=null, without holding ss.mu.
+		req := httptest.NewRequest(http.MethodGet, "/status", nil)
+		rec := httptest.NewRecorder()
+		ss.handleStatus(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /status with unreadable lockout = %d (%s), want 200", rec.Code, rec.Body.String())
+		}
+		var body1 struct {
+			BacktestDrift map[string]any `json:"backtest_drift"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body1); err != nil {
+			t.Fatalf("decode /status: %v", err)
+		}
+		if body1.BacktestDrift["lockout_until"] != nil {
+			t.Fatalf("lockout_until with unreadable startup file = %v, want nil", body1.BacktestDrift["lockout_until"])
+		}
+		if !muUnlocked.Load() {
+			t.Fatal("ss.mu was held while reading drift statusSnapshot")
+		}
+
+		// After a valid lockout is cached, making venue_lockout.json unreadable again
+		// still lets /status return the cached (stale) lockout_until without touching disk or holding ss.mu.
+		if err := os.Chmod(lockPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(lockPath); err != nil {
+			t.Fatal(err)
+		}
+		budget.writeLockout("api.hyperliquid.xyz", "http_429", now.Add(time.Minute), now)
+		if err := os.WriteFile(lockPath, []byte("{corrupt"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+
+		muUnlocked.Store(false)
+		req2 := httptest.NewRequest(http.MethodGet, "/status", nil)
+		rec2 := httptest.NewRecorder()
+		ss.handleStatus(rec2, req2)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("GET /status with post-cache unreadable lockout = %d (%s), want 200", rec2.Code, rec2.Body.String())
+		}
+		var body2 struct {
+			BacktestDrift map[string]any `json:"backtest_drift"`
+		}
+		if err := json.Unmarshal(rec2.Body.Bytes(), &body2); err != nil {
+			t.Fatalf("decode /status 2: %v", err)
+		}
+		wantUntil := now.Add(time.Minute + driftVenueLockoutAfter).UTC().Format(time.RFC3339)
+		if body2.BacktestDrift["lockout_until"] != wantUntil {
+			t.Fatalf("lockout_until = %v, want cached %q", body2.BacktestDrift["lockout_until"], wantUntil)
+		}
+		if !muUnlocked.Load() {
+			t.Fatal("ss.mu was held during second drift statusSnapshot")
+		}
+	})
+}

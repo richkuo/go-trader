@@ -15,8 +15,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// driftAtomicWriteHook is an optional test-only hook invoked inside
+// writeDriftBytesAtomic before persisting bytes, used to verify non-blocking
+// status snapshots and cancel/queue concurrency while disk writes are in flight.
+var driftAtomicWriteHook atomic.Pointer[func(relPath string)]
 
 const (
 	driftRunSchemaVersion    = 1
@@ -249,6 +255,8 @@ type driftRunManager struct {
 	mu              sync.RWMutex
 	runs            map[string]driftRunRecord
 	pending         []driftRunJob
+	enqueuing       map[string]bool // reserved queue slots currently writing initial files outside mu
+	enqueuingWrites map[string]bool // runs whose initial files are actively being written outside mu
 	settings        backtestDriftSettings
 	rosterProvider  func() []string
 	cancelRequested map[string]bool
@@ -261,12 +269,13 @@ type driftRunManager struct {
 	workerDone   chan struct{}
 	stopped      bool
 
-	pruneMu         sync.Mutex
-	pruneStateMu    sync.Mutex
-	prunePending    bool
-	pruneActive     bool
-	pruneDone       chan struct{}
-	beforeRemoveRun func(id string)
+	pruneMu          sync.Mutex
+	pruneStateMu     sync.Mutex
+	prunePending     bool
+	pruneActive      bool
+	pruneDone        chan struct{}
+	beforeRemoveRun  func(id string)
+	onStatusSnapshot func()
 }
 
 func resolveDriftPaths(configPath string) (string, string, error) {
@@ -315,6 +324,8 @@ func newDriftRunManager(configPath string, settings backtestDriftSettings, runne
 		runner:          runner,
 		now:             func() time.Time { return time.Now().UTC() },
 		runs:            make(map[string]driftRunRecord),
+		enqueuing:       make(map[string]bool),
+		enqueuingWrites: make(map[string]bool),
 		settings:        settings,
 		cancelRequested: make(map[string]bool),
 	}
@@ -618,7 +629,7 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 	}
 
 	m.mu.Lock()
-	if len(m.pending) >= driftRunQueueCap {
+	if len(m.pending)+len(m.enqueuing) >= driftRunQueueCap {
 		m.mu.Unlock()
 		return driftRunRecord{}, errDriftQueueFull
 	}
@@ -628,7 +639,7 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 		m.mu.Unlock()
 		return driftRunRecord{}, err
 	}
-	for _, exists := m.runs[id]; exists; _, exists = m.runs[id] {
+	for m.runs[id].ID != "" || m.enqueuing[id] || m.enqueuingWrites[id] {
 		id, err = newDriftRunID(m.now())
 		if err != nil {
 			m.mu.Unlock()
@@ -687,32 +698,59 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 		Strategies:    initialResults,
 	}
 
-	if err := m.root.Mkdir(id, 0o700); err != nil {
+	// Reserve the queue slot and publish the queued record before releasing mu so
+	// statusSnapshot and other callers never wait on disk writes, while concurrent
+	// enqueues respect driftRunQueueCap and cancel(id) can cancel cleanly mid-write.
+	m.enqueuing[id] = true
+	m.enqueuingWrites[id] = true
+	m.runs[id] = rec
+	m.mu.Unlock()
+
+	cleanupFailedWrite := func() {
+		_ = m.root.RemoveAll(id)
+		m.mu.Lock()
+		delete(m.enqueuing, id)
+		delete(m.enqueuingWrites, id)
+		delete(m.runs, id)
+		delete(m.cancelRequested, id)
 		m.mu.Unlock()
+	}
+
+	if err := m.root.Mkdir(id, 0o700); err != nil {
+		cleanupFailedWrite()
 		return driftRunRecord{}, fmt.Errorf("create drift run %s: %w", id, err)
 	}
 	if err := m.writeJSONAtomic(filepath.Join(id, driftRunSpecFile), spec); err != nil {
-		_ = m.root.RemoveAll(id)
-		m.mu.Unlock()
+		cleanupFailedWrite()
 		return driftRunRecord{}, fmt.Errorf("persist drift spec: %w", err)
 	}
 	if err := m.writeJSONAtomic(filepath.Join(id, driftRunSummaryFile), initSummary); err != nil {
-		_ = m.root.RemoveAll(id)
-		m.mu.Unlock()
+		cleanupFailedWrite()
 		return driftRunRecord{}, fmt.Errorf("persist drift summary: %w", err)
 	}
 	if err := m.writeJSONAtomic(filepath.Join(id, driftRunRecordFile), rec); err != nil {
-		_ = m.root.RemoveAll(id)
-		m.mu.Unlock()
+		cleanupFailedWrite()
 		return driftRunRecord{}, fmt.Errorf("persist drift record: %w", err)
 	}
+
 	job := driftRunJob{
 		ID:     id,
 		RunDir: filepath.Join(m.rootDir, id),
 		Spec:   spec,
 	}
+	m.mu.Lock()
+	delete(m.enqueuingWrites, id)
+	wasReserved := m.enqueuing[id]
+	delete(m.enqueuing, id)
+	if !wasReserved || m.cancelRequested[id] {
+		cancelledRec := m.runs[id]
+		m.mu.Unlock()
+		_ = m.writeRunRecord(cancelledRec)
+		m.markSummaryCancelled(id, cancelledRec)
+		m.pruneRetainedRuns()
+		return cancelledRec, nil
+	}
 	m.pending = append(m.pending, job)
-	m.runs[id] = rec
 	m.mu.Unlock()
 	select {
 	case m.wake <- struct{}{}:
@@ -750,6 +788,14 @@ func (m *driftRunManager) cancel(id string) (driftRunRecord, error) {
 		rec.Error = "cancelled by operator"
 		m.runs[id] = rec
 		m.cancelRequested[id] = true
+		if m.enqueuingWrites[id] {
+			// Free the reserved queue slot once; enqueue finishes persisting
+			// the cancelled record/summary and pruning after its initial write
+			// completes so we never race on the run directory.
+			delete(m.enqueuing, id)
+			m.mu.Unlock()
+			return rec, nil
+		}
 		m.removePendingLocked(id)
 		m.mu.Unlock()
 		_ = m.writeRunRecord(rec)
@@ -1013,7 +1059,7 @@ func (m *driftRunManager) pruneRetainedRuns() {
 	}
 	terminal := make([]driftRunRecord, 0, len(m.runs))
 	for _, rec := range m.runs {
-		if driftRunStatusIsTerminal(rec.Status) {
+		if driftRunStatusIsTerminal(rec.Status) && !m.enqueuingWrites[rec.ID] {
 			terminal = append(terminal, rec)
 		}
 	}
@@ -1201,17 +1247,21 @@ func (m *driftRunManager) readReport(runID string, index int) ([]byte, string, e
 
 func (m *driftRunManager) statusSnapshot() map[string]any {
 	m.mu.RLock()
-	queued := len(m.pending)
+	queued := len(m.pending) + len(m.enqueuing)
 	running := 0
 	activeID := m.activeRunID
 	budget := m.venueBudget
 	settings := m.settings
+	onSnapshot := m.onStatusSnapshot
 	for _, r := range m.runs {
 		if r.Status == driftRunRunning {
 			running++
 		}
 	}
 	m.mu.RUnlock()
+	if onSnapshot != nil {
+		onSnapshot()
+	}
 
 	venueMode := "frozen_only"
 	var lockoutUntil *string
@@ -1267,6 +1317,9 @@ func (m *driftRunManager) readJSON(relPath string, dst any) error {
 }
 
 func writeDriftBytesAtomic(root *os.Root, relPath string, data []byte) error {
+	if hookPtr := driftAtomicWriteHook.Load(); hookPtr != nil && *hookPtr != nil {
+		(*hookPtr)(relPath)
+	}
 	dir := filepath.Dir(relPath)
 	if dir != "." && dir != "" {
 		if err := root.MkdirAll(dir, 0o700); err != nil {
