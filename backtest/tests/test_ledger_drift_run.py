@@ -356,3 +356,28 @@ def test_plan_manual_export_refuses_without_simulation(tmp_path):
     assert plan["verdict"] == "unsupported"
     assert plan["reason_codes"] == ["unsupported_owner_manual"]
     assert plan["candidates"] == []
+
+
+def test_verdict_from_report_strict_incomplete_and_no_trades():
+    incomplete_report = {
+        "outcome": "strict_success",
+        "drift_summary": {
+            "label": "summary_incomplete",
+            "summary_complete": False,
+            "incomplete_reasons": ["conservation_failed"],
+        },
+    }
+    assert ldr._verdict_from_report(incomplete_report) == "incomplete"
+    codes, reasons = ldr._collect_reasons(incomplete_report)
+    assert "conservation_failed" in codes
+    assert any(r["code"] == "conservation_failed" for r in reasons)
+
+    no_trades_report = {
+        "outcome": "strict_success",
+        "drift_summary": {
+            "label": "no_trades",
+            "summary_complete": True,
+            "incomplete_reasons": [],
+        },
+    }
+    assert ldr._verdict_from_report(no_trades_report) == "no_trades"

@@ -242,12 +242,13 @@ type driftRunManager struct {
 	rootDir    string
 	root       *os.Root
 	configPath string
-	jobs       chan driftRunJob
+	wake       chan struct{}
 	runner     driftRunRunner
 	now        func() time.Time
 
 	mu              sync.RWMutex
 	runs            map[string]driftRunRecord
+	pending         []driftRunJob
 	settings        backtestDriftSettings
 	rosterProvider  func() []string
 	cancelRequested map[string]bool
@@ -259,6 +260,13 @@ type driftRunManager struct {
 	workerCancel context.CancelFunc
 	workerDone   chan struct{}
 	stopped      bool
+
+	pruneMu         sync.Mutex
+	pruneStateMu    sync.Mutex
+	prunePending    bool
+	pruneActive     bool
+	pruneDone       chan struct{}
+	beforeRemoveRun func(id string)
 }
 
 func resolveDriftPaths(configPath string) (string, string, error) {
@@ -303,7 +311,7 @@ func newDriftRunManager(configPath string, settings backtestDriftSettings, runne
 		rootDir:         rootDir,
 		root:            root,
 		configPath:      resolvedConfig,
-		jobs:            make(chan driftRunJob, driftRunQueueCap),
+		wake:            make(chan struct{}, 1),
 		runner:          runner,
 		now:             func() time.Time { return time.Now().UTC() },
 		runs:            make(map[string]driftRunRecord),
@@ -364,7 +372,75 @@ func (m *driftRunManager) applySettings(settings backtestDriftSettings) {
 	m.mu.Lock()
 	m.settings = settings
 	m.mu.Unlock()
-	m.pruneRetainedRuns()
+	m.schedulePrune()
+}
+
+func (m *driftRunManager) schedulePrune() {
+	if m == nil {
+		return
+	}
+	m.workerMu.Lock()
+	if m.stopped {
+		m.workerMu.Unlock()
+		return
+	}
+	m.pruneStateMu.Lock()
+	m.prunePending = true
+	if m.pruneActive {
+		m.pruneStateMu.Unlock()
+		m.workerMu.Unlock()
+		return
+	}
+	m.pruneActive = true
+	done := make(chan struct{})
+	m.pruneDone = done
+	m.pruneStateMu.Unlock()
+	m.workerMu.Unlock()
+
+	go func() {
+		defer close(done)
+		for {
+			m.pruneStateMu.Lock()
+			if !m.prunePending {
+				m.pruneActive = false
+				m.pruneStateMu.Unlock()
+				return
+			}
+			m.prunePending = false
+			m.pruneStateMu.Unlock()
+
+			m.workerMu.Lock()
+			stopped := m.stopped
+			m.workerMu.Unlock()
+			if stopped {
+				m.pruneStateMu.Lock()
+				m.pruneActive = false
+				m.pruneStateMu.Unlock()
+				return
+			}
+			m.pruneRetainedRuns()
+		}
+	}()
+}
+
+func (m *driftRunManager) waitForScheduledPrune(timeout time.Duration) bool {
+	if m == nil {
+		return true
+	}
+	m.pruneStateMu.Lock()
+	done := m.pruneDone
+	m.pruneStateMu.Unlock()
+	if done == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func (m *driftRunManager) currentSettings() backtestDriftSettings {
@@ -404,6 +480,9 @@ func (m *driftRunManager) stop() {
 	m.stopped = true
 	cancel := m.workerCancel
 	done := m.workerDone
+	m.pruneStateMu.Lock()
+	pruneDone := m.pruneDone
+	m.pruneStateMu.Unlock()
 	m.workerMu.Unlock()
 
 	m.mu.Lock()
@@ -415,13 +494,31 @@ func (m *driftRunManager) stop() {
 	if cancel != nil {
 		cancel()
 	}
+	deadline := time.Now().Add(driftStopTimeout)
 	if done != nil {
-		timer := time.NewTimer(driftStopTimeout)
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			rem = time.Millisecond
+		}
+		timer := time.NewTimer(rem)
 		select {
 		case <-done:
 			timer.Stop()
 		case <-timer.C:
 			log.Printf("[drift] worker did not exit within %s; continuing shutdown", driftStopTimeout)
+		}
+	}
+	if pruneDone != nil {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			rem = time.Millisecond
+		}
+		timer := time.NewTimer(rem)
+		select {
+		case <-pruneDone:
+			timer.Stop()
+		case <-timer.C:
+			log.Printf("[drift] retention prune did not exit within %s; continuing shutdown", driftStopTimeout)
 		}
 	}
 	m.markRemainingInterrupted("scheduler shutting down before the backtest drift run completed")
@@ -430,6 +527,7 @@ func (m *driftRunManager) stop() {
 
 func (m *driftRunManager) markRemainingInterrupted(reason string) {
 	m.mu.Lock()
+	m.pending = nil
 	var nonTerminal []driftRunRecord
 	for _, rec := range m.runs {
 		if rec.Status == driftRunQueued || rec.Status == driftRunRunning {
@@ -520,13 +618,7 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 	}
 
 	m.mu.Lock()
-	activeQueued := 0
-	for _, r := range m.runs {
-		if r.Status == driftRunQueued {
-			activeQueued++
-		}
-	}
-	if activeQueued >= driftRunQueueCap {
+	if len(m.pending) >= driftRunQueueCap {
 		m.mu.Unlock()
 		return driftRunRecord{}, errDriftQueueFull
 	}
@@ -619,15 +711,24 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 		RunDir: filepath.Join(m.rootDir, id),
 		Spec:   spec,
 	}
+	m.pending = append(m.pending, job)
+	m.runs[id] = rec
+	m.mu.Unlock()
 	select {
-	case m.jobs <- job:
-		m.runs[id] = rec
-		m.mu.Unlock()
-		return rec, nil
+	case m.wake <- struct{}{}:
 	default:
-		_ = m.root.RemoveAll(id)
-		m.mu.Unlock()
-		return driftRunRecord{}, errDriftQueueFull
+	}
+	return rec, nil
+}
+
+func (m *driftRunManager) removePendingLocked(id string) {
+	for i := range m.pending {
+		if m.pending[i].ID == id {
+			copy(m.pending[i:], m.pending[i+1:])
+			m.pending[len(m.pending)-1] = driftRunJob{}
+			m.pending = m.pending[:len(m.pending)-1]
+			return
+		}
 	}
 }
 
@@ -649,6 +750,7 @@ func (m *driftRunManager) cancel(id string) (driftRunRecord, error) {
 		rec.Error = "cancelled by operator"
 		m.runs[id] = rec
 		m.cancelRequested[id] = true
+		m.removePendingLocked(id)
 		m.mu.Unlock()
 		_ = m.writeRunRecord(rec)
 		m.markSummaryCancelled(id, rec)
@@ -688,13 +790,32 @@ func (m *driftRunManager) markSummaryCancelled(id string, rec driftRunRecord) {
 	_ = m.writeJSONAtomic(filepath.Join(id, driftRunSummaryFile), sum)
 }
 
+func (m *driftRunManager) nextPendingJob() (driftRunJob, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.pending) == 0 {
+		return driftRunJob{}, false
+	}
+	job := m.pending[0]
+	copy(m.pending, m.pending[1:])
+	m.pending[len(m.pending)-1] = driftRunJob{}
+	m.pending = m.pending[:len(m.pending)-1]
+	return job, true
+}
+
 func (m *driftRunManager) runLoop(ctx context.Context) {
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if job, ok := m.nextPendingJob(); ok {
+			m.processJob(ctx, job)
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case job := <-m.jobs:
-			m.processJob(ctx, job)
+		case <-m.wake:
 		}
 	}
 }
@@ -879,9 +1000,13 @@ func (m *driftRunManager) pruneRetainedRuns() {
 	if m == nil {
 		return
 	}
+	m.pruneMu.Lock()
+	defer m.pruneMu.Unlock()
+
 	m.mu.Lock()
 	maxRetained := m.settings.MaxRetainedRuns
 	rosterFn := m.rosterProvider
+	beforeRemove := m.beforeRemoveRun
 	if maxRetained <= 0 {
 		m.mu.Unlock()
 		return
@@ -934,6 +1059,15 @@ func (m *driftRunManager) pruneRetainedRuns() {
 	for _, rec := range terminal {
 		if keep[rec.ID] {
 			continue
+		}
+		m.workerMu.Lock()
+		stopped := m.stopped
+		m.workerMu.Unlock()
+		if stopped {
+			return
+		}
+		if beforeRemove != nil {
+			beforeRemove(rec.ID)
 		}
 		if err := m.root.RemoveAll(rec.ID); err != nil {
 			log.Printf("[drift] prune run %s failed: %v", rec.ID, err)
@@ -1067,18 +1201,13 @@ func (m *driftRunManager) readReport(runID string, index int) ([]byte, string, e
 
 func (m *driftRunManager) statusSnapshot() map[string]any {
 	m.mu.RLock()
-	queued := 0
+	queued := len(m.pending)
 	running := 0
 	activeID := m.activeRunID
 	budget := m.venueBudget
 	settings := m.settings
-	m.mu.RUnlock()
-	m.mu.RLock()
 	for _, r := range m.runs {
-		switch r.Status {
-		case driftRunQueued:
-			queued++
-		case driftRunRunning:
+		if r.Status == driftRunRunning {
 			running++
 		}
 	}

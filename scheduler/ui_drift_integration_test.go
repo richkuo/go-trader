@@ -452,6 +452,177 @@ func TestBacktestDriftQueue(t *testing.T) {
 			t.Fatalf("expected newest run %s to be retained", ids[3])
 		}
 	})
+
+	t.Run("CancelledQueuedRunsFreeSlots", func(t *testing.T) {
+		cfgPath, _ := makeCfg(t)
+		activeStarted := make(chan struct{}, 1)
+		releaseActive := make(chan struct{})
+		ran := make(chan string, 16)
+		mgr, err := newDriftRunManager(cfgPath, backtestDriftSettings{MaxRetainedRuns: 20, WarmupBars: 10}, func(ctx context.Context, job driftRunJob) (*driftRunSummary, error) {
+			if job.Spec.StrategyIDs[0] == "s-active" {
+				select {
+				case activeStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseActive:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			ran <- job.Spec.StrategyIDs[0]
+			return &driftRunSummary{
+				Strategies: []driftStrategyResult{{Index: 0, StrategyID: job.Spec.StrategyIDs[0], Partition: "paper", Status: "completed", Verdict: "consistent"}},
+			}, nil
+		})
+		if err != nil {
+			t.Fatalf("newDriftRunManager: %v", err)
+		}
+		defer mgr.stop()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		mgr.start(ctx)
+
+		if _, err := mgr.enqueue(makeSpec("s-active")); err != nil {
+			t.Fatalf("enqueue active: %v", err)
+		}
+		<-activeStarted
+
+		queuedIDs := make([]string, driftRunQueueCap)
+		for i := 0; i < driftRunQueueCap; i++ {
+			rec, err := mgr.enqueue(makeSpec("s-q"))
+			if err != nil {
+				t.Fatalf("enqueue %d: %v", i, err)
+			}
+			queuedIDs[i] = rec.ID
+		}
+		if _, err := mgr.enqueue(makeSpec("s-overflow")); !errors.Is(err, errDriftQueueFull) {
+			t.Fatalf("9th enqueue while full err = %v, want errDriftQueueFull", err)
+		}
+		for _, id := range queuedIDs {
+			if _, err := mgr.cancel(id); err != nil {
+				t.Fatalf("cancel %s: %v", id, err)
+			}
+		}
+		if got := mgr.statusSnapshot()["queued"]; got != 0 {
+			t.Fatalf("statusSnapshot queued after cancelling all 8 = %v, want 0", got)
+		}
+		fresh, err := mgr.enqueue(makeSpec("s-fresh"))
+		if err != nil {
+			t.Fatalf("enqueue after cancelling all 8 queued runs failed: %v", err)
+		}
+		close(releaseActive)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, _ := mgr.record(fresh.ID)
+			if cur.Status == driftRunCompleted {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("fresh run %s did not complete after active run finished", fresh.ID)
+	})
+
+	t.Run("ReloadLoweringRetentionPrunesOffReloadCall", func(t *testing.T) {
+		cfgPath, _ := makeCfg(t)
+		mgr, err := newDriftRunManager(cfgPath, backtestDriftSettings{MaxRetainedRuns: 500, WarmupBars: 10}, nil)
+		if err != nil {
+			t.Fatalf("newDriftRunManager: %v", err)
+		}
+		defer mgr.stop()
+
+		// Seed 500 completed retained runs on disk and in the manager index.
+		baseTime := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+		mgr.mu.Lock()
+		for i := 0; i < 500; i++ {
+			ts := baseTime.Add(time.Duration(i) * time.Minute)
+			id := fmt.Sprintf("20260701T%06d000000000Z-%012x", i, i)
+			rec := driftRunRecord{
+				ID:          id,
+				Status:      driftRunCompleted,
+				Partition:   "paper",
+				Mode:        "strict",
+				StrategyIDs: []string{"hl-btc-paper"},
+				CreatedAt:   ts,
+				CompletedAt: &ts,
+			}
+			if err := mgr.root.Mkdir(id, 0o700); err != nil {
+				mgr.mu.Unlock()
+				t.Fatalf("mkdir %s: %v", id, err)
+			}
+			if err := mgr.writeRunRecord(rec); err != nil {
+				mgr.mu.Unlock()
+				t.Fatalf("write record %s: %v", id, err)
+			}
+			mgr.runs[id] = rec
+		}
+		mgr.mu.Unlock()
+
+		releasePrune := make(chan struct{})
+		removeStarted := make(chan struct{}, 1)
+		var removeCount int64
+		mgr.mu.Lock()
+		mgr.beforeRemoveRun = func(string) {
+			select {
+			case removeStarted <- struct{}{}:
+			default:
+			}
+			<-releasePrune
+			atomic.AddInt64(&removeCount, 1)
+		}
+		mgr.mu.Unlock()
+
+		var stateMu sync.RWMutex
+		state := NewAppState()
+		sc := StrategyConfig{ID: "hl-btc-paper", Platform: "hyperliquid", Type: "perps", Args: []string{"sma", "BTC", "1h", "--mode=paper"}}
+		ss := NewStatusServer(state, &stateMu, "tok", []StrategyConfig{sc}, nil)
+		ss.drift = mgr
+
+		max500 := 500
+		max1 := 1
+		curCfg := &Config{
+			ConfigVersion: CurrentConfigVersion,
+			BacktestDrift: &BacktestDriftConfig{MaxRetainedRuns: &max500},
+			Strategies:    []StrategyConfig{sc},
+		}
+		nextCfg := &Config{
+			ConfigVersion: CurrentConfigVersion,
+			BacktestDrift: &BacktestDriftConfig{MaxRetainedRuns: &max1},
+			Strategies:    []StrategyConfig{sc},
+		}
+
+		// applyHotReloadConfig must return WITHOUT calling RemoveAll synchronously
+		// (if it did, beforeRemoveRun would block forever on releasePrune).
+		doneReload := make(chan error, 1)
+		go func() {
+			_, rerr := applyHotReloadConfig(curCfg, nextCfg, state, nil, ss)
+			doneReload <- rerr
+		}()
+		select {
+		case rerr := <-doneReload:
+			if rerr != nil {
+				t.Fatalf("applyHotReloadConfig: %v", rerr)
+			}
+		case <-time.After(2 * time.Second):
+			close(releasePrune)
+			t.Fatal("applyHotReloadConfig blocked on RemoveAll while holding scheduler state lock")
+		}
+		if got := atomic.LoadInt64(&removeCount); got != 0 {
+			t.Fatalf("RemoveAll ran %d times before releasePrune", got)
+		}
+
+		// Unblock async prune and confirm 499 folders are removed, leaving 1.
+		close(releasePrune)
+		if !mgr.waitForScheduledPrune(10 * time.Second) {
+			t.Fatal("scheduled retention prune did not finish")
+		}
+		if got := len(mgr.list("")); got != 1 {
+			t.Fatalf("retained runs after prune = %d, want 1", got)
+		}
+		if got := atomic.LoadInt64(&removeCount); got != 499 {
+			t.Fatalf("RemoveAll count = %d, want 499", got)
+		}
+	})
 }
 
 func TestBacktestDriftAPI(t *testing.T) {
@@ -629,6 +800,12 @@ func TestBacktestDriftAPI(t *testing.T) {
 	if repRec.Code != http.StatusOK || repRec.Header().Get("X-Report-SHA256") != reportSHA || !bytes.Equal(repRec.Body.Bytes(), reportPayload) {
 		t.Fatalf("GET report = %d sha=%q body=%q", repRec.Code, repRec.Header().Get("X-Report-SHA256"), repRec.Body.String())
 	}
+	if cc := repRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("GET report Cache-Control = %q, want no-store", cc)
+	}
+	if cc := detRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("GET detail Cache-Control = %q, want no-store", cc)
+	}
 	if badRep := doReq(http.MethodGet, "/api/drift/runs/"+created.ID+"/reports/99", "", true, false, false); badRep.Code != http.StatusNotFound {
 		t.Fatalf("bad report index = %d, want 404", badRep.Code)
 	}
@@ -638,10 +815,25 @@ func TestBacktestDriftAPI(t *testing.T) {
 		t.Fatalf("cancel completed = %d, want 409", cancelDone.Code)
 	}
 
-	// Strategy latest endpoint.
+	// Strategy latest endpoint + ?partition= resolution + Cache-Control: no-store.
 	latRec := doReq(http.MethodGet, "/api/strategies/hl-btc-paper/drift", "", true, false, false)
 	if latRec.Code != http.StatusOK || !strings.Contains(latRec.Body.String(), created.ID) {
 		t.Fatalf("GET strategy drift = %d (%s)", latRec.Code, latRec.Body.String())
+	}
+	if cc := latRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("GET strategy drift Cache-Control = %q, want no-store", cc)
+	}
+	if rec := doReq(http.MethodGet, "/api/strategies/hl-btc-paper/drift?partition=paper:unowned", "", true, false, false); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET strategy drift unowned partition = %d, want 404", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/strategies/hl-btc-paper/drift?partition=bad::part", "", true, false, false); rec.Code != http.StatusBadRequest {
+		t.Fatalf("GET strategy drift bad partition = %d, want 400", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/strategies/hl-btc-paper/drift?partition=live", "", true, false, false); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET strategy drift wrong owned partition = %d, want 404", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/strategies/hl-btc-paper/drift?partition=paper", "", true, false, false); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), created.ID) {
+		t.Fatalf("GET strategy drift matching partition = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
 
 	// /status reports backtest_drift.venue_mode.

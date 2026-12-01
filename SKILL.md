@@ -1956,7 +1956,7 @@ The child receives only an explicit allowlist environment (no trading keys, secr
 
 Market data & venue admission (`market_feed_drift.go`, `offline_manifest.py`): `plan` checks journal coverage, flat start, and whether a covering frozen manifest exists under `frozen_inputs_dir` (ignoring bars closing after the export cutoff).
 Missing market data (or `market_source: "venue"`) requires an active shared feed weight budget (`feedRestDrift`, `feedWeightRequiredReason`, `enforcesSharedWeight`; without one, venue fetches are refused and `/status` reports `venue_mode: "frozen_only"`).
-Admitted venue calls obey per-run weight caps and persist a 429 cooldown in `drift_runs/venue_lockout.json`.
+Admitted venue calls draw from the shared feed weight ledger while leaving a keep reserve for trading feed corrections/recovery/funding/mids, kill-switch `clearinghouseState` reads, and lot-metadata `meta`, and persist a 429 cooldown in `drift_runs/venue_lockout.json`.
 Staged OHLCV and funding `.csv.gz` series are packaged atomically by `offline_manifest.package_staged` (hash, grid, and cutoff checks).
 `strict` mode never retries as `approximate`; automatic interval selection advances only on `boundary_pending_decision_unmodeled` (`interval_attempts_exhausted` if all refuse).
 

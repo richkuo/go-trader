@@ -562,7 +562,11 @@ def _verdict_from_report(report: dict) -> str:
     ds = report.get("drift_summary") or {}
     label = ds.get("label")
     if outcome == "strict_success":
-        return "no_trades" if label == "no_trades" else "consistent"
+        if label == "no_trades":
+            return "no_trades"
+        if label == "summary_incomplete" or ds.get("summary_complete") is False:
+            return "incomplete"
+        return "consistent"
     if outcome == "mismatch":
         return "drift" if label == "drift" else "incomplete"
     if outcome in ("refused", "unverified", "incomplete"):

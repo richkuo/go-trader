@@ -1010,6 +1010,9 @@ func main() {
 	if driftManager != nil {
 		if vb := driftManager.getVenueBudget(); vb != nil {
 			vb.setBudget(feedOwnerCtx, feedOwner)
+			vb.setProtectiveKeep(func() driftProtectiveDemand {
+				return driftProtectiveDemandFromRoster(server.tuningStrategySnapshot())
+			})
 		}
 	}
 

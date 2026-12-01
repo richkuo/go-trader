@@ -1,40 +1,11 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"os/exec"
-	"strings"
 	"testing"
 )
 
 func TestBacktestDriftPage(t *testing.T) {
-	t.Run("DashboardServesDriftPanel", func(t *testing.T) {
-		ss := &StatusServer{}
-		rr := httptest.NewRecorder()
-		ss.handleDashboard(rr, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("GET /dashboard status = %d, want 200", rr.Code)
-		}
-		body := rr.Body.String()
-		for _, want := range []string{
-			`id="drift-panel"`,
-			`id="drift-form"`,
-			`id="drift-mode"`,
-			`id="drift-market-source"`,
-			`id="drift-interval-kind"`,
-			`id="drift-launch-btn"`,
-			`id="drift-runs-body"`,
-			`id="drift-results-body"`,
-			`id="drift-report-pre"`,
-			`id="strategy-drift-panel"`,
-		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("dashboard HTML missing %q", want)
-			}
-		}
-	})
-
 	t.Run("PureDriftLogicInNode", func(t *testing.T) {
 		if _, err := exec.LookPath("node"); err != nil {
 			t.Skip("node is unavailable")

@@ -368,4 +368,163 @@ func TestBacktestDriftVenueAdmission(t *testing.T) {
 			t.Fatalf("err = %v, want market_data_stale", err)
 		}
 	})
+
+	t.Run("ProtectiveKeepReservesKillSwitchAndLotMetadata", func(t *testing.T) {
+		account := "0x0000000000000000000000000000000000000001"
+		srv, _, _ := newTestVenue(t, func(w http.ResponseWriter, reqType string, payload map[string]any) {
+			w.Header().Set("Content-Type", "application/json")
+			switch reqType {
+			case "clearinghouseState":
+				_, _ = w.Write([]byte(`{"assetPositions":[],"marginSummary":{"accountValue":"1000"}}`))
+			default:
+				writeStandardVenue(false)(w, reqType, payload)
+			}
+		})
+
+		// Verify roster derivation matches the kill switch's live HL roster and tracks updates.
+		paperOnly := driftProtectiveDemandFromRoster([]StrategyConfig{
+			{ID: "hl-p", Platform: "hyperliquid", Type: "perps", Args: []string{"sma", "BTC", "1h", "--mode=paper"}},
+		})
+		if paperOnly.KillSwitchHLAccounts != 0 || !paperOnly.ReserveLotMeta {
+			t.Fatalf("paperOnly protective demand = %+v, want accounts=0 lotMeta=true", paperOnly)
+		}
+		liveRoster := driftProtectiveDemandFromRoster([]StrategyConfig{
+			{ID: "hl-l", Platform: "hyperliquid", Type: "perps", Args: []string{"sma", "BTC", "1h", "--mode=live"}},
+		})
+		if liveRoster.KillSwitchHLAccounts != 1 || !liveRoster.ReserveLotMeta {
+			t.Fatalf("liveRoster protective demand = %+v, want accounts=1 lotMeta=true", liveRoster)
+		}
+
+		// Compute exact weights for 1 ready feed key (K), 1 drift acquire (meta + 6-bar candleSnapshot + fundingHistory),
+		// 1 clearinghouseState read, and 1 lot-metadata meta read.
+		env := newFAEnv(t)
+		now := env.clock.Wall()
+		nowMs := now.UnixMilli()
+		feedOwner := newMarketFeedOwner(nil, func(string, ...any) {})
+		feedOwner.connected = true
+		feedKey := marketFeedKey{Host: feedHostOf(srv.URL), Symbol: "BTC", Timeframe: "1h"}
+		feedOwner.keys[feedKey] = &feedKeyState{
+			Key:             feedKey,
+			IntervalMs:      hourMs,
+			Required:        1,
+			historyTarget:   10,
+			historyLookback: 1,
+			Bars:            []feedBar{{OpenMs: nowMs - hourMs, CloseMs: nowMs - 1}},
+			LastRecvAt:      now,
+		}
+		corrW, err := hlInfoWeight("candleSnapshot", feedIncrementalRows)
+		if err != nil {
+			t.Fatalf("corr weight: %v", err)
+		}
+		csW, err := hlInfoWeight("clearinghouseState", 0)
+		if err != nil {
+			t.Fatalf("clearinghouseState weight: %v", err)
+		}
+		metaW, err := hlInfoWeight("meta", 0)
+		if err != nil {
+			t.Fatalf("meta weight: %v", err)
+		}
+		candleChunkW, err := hlInfoWeight("candleSnapshot", 6)
+		if err != nil {
+			t.Fatalf("candle chunk weight: %v", err)
+		}
+		fundingChunkW, err := hlInfoWeight("fundingHistory", 6)
+		if err != nil {
+			t.Fatalf("funding chunk weight: %v", err)
+		}
+		// Base feed keep K (with 0 protective accounts, 0 lotMeta).
+		feedKeepK, err := driftFeedKeepWeightAndReady(feedOwner, now, driftProtectiveDemand{})
+		if err != nil {
+			t.Fatalf("feedKeepK: %v", err)
+		}
+		// Total drift acquire weight = metaW (20) + candleChunkW (20) + fundingChunkW (20) = 60.
+		// Choose PerMinute = 60 + feedKeepK + 1*csW + metaW (exact to the single weight unit):
+		// - With 1 live HL account: drift succeeds, leaving exact room for K + 1*clearinghouseState + meta.
+		// - With 2 live HL accounts: keep grows by +csW, so the final drift chunk leaves less than keep
+		//   and returns budget_room_unavailable.
+		perMinute := metaW + candleChunkW + fundingChunkW + feedKeepK + csW + metaW
+
+		// Cases 1 & 2: 1 live HL account + feed keep K + lot-metadata meta.
+		policy := &feedBudgetConfig{
+			PerMinute: 60, Startup: 10,
+			WeightPerMinute: feedIntPtr(perMinute), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0),
+		}
+		o := env.owner("drift-protective-1", policy)
+		env.settle(o)
+
+		b := newDriftVenueBudget(t.TempDir(), "websocket")
+		b.clock = env.clock.Wall
+		b.waitTimeout = 30 * time.Millisecond
+		b.pollInterval = 5 * time.Millisecond
+		ledgerCtx := withFeedLedger(context.Background(), o.l)
+		b.setBudget(ledgerCtx, feedOwner)
+		b.setProtectiveKeep(func() driftProtectiveDemand {
+			return driftProtectiveDemand{KillSwitchHLAccounts: 1, ReserveLotMeta: true}
+		})
+
+		if _, err := b.acquireMarket(context.Background(), sampleReq); err != nil {
+			t.Fatalf("acquireMarket with 1 live HL account failed: %v", err)
+		}
+
+		// Consume K (feedKeepK) via feed correction requests in the same window.
+		for corrUsed := 0; corrUsed+corrW <= feedKeepK; corrUsed += corrW {
+			p, aerr := o.l.acquireShared(context.Background(), feedAcquireSpec{
+				host: feedHostOf(srv.URL), reason: string(feedRestCorrection), reqType: "candleSnapshot", input: feedKey.String(), rows: feedIncrementalRows,
+			}, false)
+			if aerr != nil {
+				t.Fatalf("feed correction acquire at used=%d/%d failed: %v", corrUsed, feedKeepK, aerr)
+			}
+			_ = p.beginSend()
+			p.finish(200, "")
+		}
+
+		// Kill-switch clearinghouseState read in the same window must be admitted.
+		ksReader := newHLKillSwitchPositionReader(ledgerCtx)
+		if _, err := ksReader(context.Background(), hlPositionTarget{Account: account, Endpoint: srv.URL}); err != nil {
+			t.Fatalf("kill-switch clearinghouseState read was refused after drift + K corrections: %v", err)
+		}
+
+		// Lot-metadata meta refresh in the same window must also be admitted.
+		if _, err := fetchHLLotMetadataRaw(ledgerCtx, srv.URL); err != nil {
+			t.Fatalf("lot-metadata meta refresh was refused after drift + K corrections + kill switch: %v", err)
+		}
+
+		// Case 3: Two live Hyperliquid accounts grows keep by 2 * clearinghouseState weight.
+		// With the exact same PerMinute, keep grows by +csW, so the drift funding chunk
+		// would leave less than keep and must return budget_room_unavailable.
+		keep1, err := driftFeedKeepWeightAndReady(feedOwner, now, driftProtectiveDemand{KillSwitchHLAccounts: 1, ReserveLotMeta: true})
+		if err != nil {
+			t.Fatalf("keep1: %v", err)
+		}
+		keep2, err := driftFeedKeepWeightAndReady(feedOwner, now, driftProtectiveDemand{KillSwitchHLAccounts: 2, ReserveLotMeta: true})
+		if err != nil {
+			t.Fatalf("keep2: %v", err)
+		}
+		if keep2-feedKeepK-metaW != 2*csW || keep2-keep1 != csW {
+			t.Fatalf("keep1=%d keep2=%d feedKeepK=%d metaW=%d csW=%d, want keep2 = K + meta + 2*csW", keep1, keep2, feedKeepK, metaW, csW)
+		}
+
+		env2 := newFAEnv(t)
+		now2 := env2.clock.Wall()
+		now2Ms := now2.UnixMilli()
+		feedOwner.keys[feedKey].Bars = []feedBar{{OpenMs: now2Ms - hourMs, CloseMs: now2Ms - 1}}
+		feedOwner.keys[feedKey].LastRecvAt = now2
+		o2 := env2.owner("drift-protective-2", policy)
+		env2.settle(o2)
+
+		b2 := newDriftVenueBudget(t.TempDir(), "websocket")
+		b2.clock = env2.clock.Wall
+		b2.waitTimeout = 30 * time.Millisecond
+		b2.pollInterval = 5 * time.Millisecond
+		b2.setBudget(withFeedLedger(context.Background(), o2.l), feedOwner)
+		b2.setProtectiveKeep(func() driftProtectiveDemand {
+			return driftProtectiveDemand{KillSwitchHLAccounts: 2, ReserveLotMeta: true}
+		})
+
+		_, err = b2.acquireMarket(context.Background(), sampleReq)
+		var ve *driftVenueError
+		if !errors.As(err, &ve) || ve.Code != "budget_room_unavailable" {
+			t.Fatalf("two-account acquire err = %v, want budget_room_unavailable", err)
+		}
+	})
 }

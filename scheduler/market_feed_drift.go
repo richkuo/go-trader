@@ -83,15 +83,38 @@ type driftVenueAcquireResult struct {
 	Costs    driftMarketCosts
 }
 
+type driftProtectiveDemand struct {
+	KillSwitchHLAccounts int
+	ReserveLotMeta       bool
+}
+
+func driftProtectiveDemandFromRoster(strategies []StrategyConfig) driftProtectiveDemand {
+	var hlReconcileAll []StrategyConfig
+	var demand driftProtectiveDemand
+	for _, sc := range strategies {
+		if sc.Platform == "hyperliquid" && sc.Type == "perps" {
+			demand.ReserveLotMeta = true
+		}
+		if isHLLiveReconcilable(sc) {
+			hlReconcileAll = append(hlReconcileAll, sc)
+		}
+	}
+	if len(withoutQuoteOwned(hlReconcileAll, nil)) > 0 {
+		demand.KillSwitchHLAccounts = 1
+	}
+	return demand
+}
+
 type driftVenueBudget struct {
-	mu           sync.RWMutex
-	ledgerCtx    context.Context
-	owner        *marketFeedOwner
-	feedMode     string
-	lockoutDir   string
-	clock        func() time.Time
-	waitTimeout  time.Duration
-	pollInterval time.Duration
+	mu             sync.RWMutex
+	ledgerCtx      context.Context
+	owner          *marketFeedOwner
+	feedMode       string
+	lockoutDir     string
+	clock          func() time.Time
+	waitTimeout    time.Duration
+	pollInterval   time.Duration
+	protectiveKeep func() driftProtectiveDemand
 }
 
 func newDriftVenueBudget(lockoutDir, feedMode string) *driftVenueBudget {
@@ -112,6 +135,28 @@ func (b *driftVenueBudget) setBudget(ledgerCtx context.Context, owner *marketFee
 	defer b.mu.Unlock()
 	b.ledgerCtx = ledgerCtx
 	b.owner = owner
+}
+
+func (b *driftVenueBudget) setProtectiveKeep(fn func() driftProtectiveDemand) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.protectiveKeep = fn
+}
+
+func (b *driftVenueBudget) protectiveDemand() driftProtectiveDemand {
+	if b == nil {
+		return driftProtectiveDemand{}
+	}
+	b.mu.RLock()
+	fn := b.protectiveKeep
+	b.mu.RUnlock()
+	if fn == nil {
+		return driftProtectiveDemand{}
+	}
+	return fn()
 }
 
 func (b *driftVenueBudget) enforcesVenueBudget() bool {
@@ -275,62 +320,75 @@ func (b *driftVenueBudget) venueStatus() (mode, reason, lockoutUntil string) {
 	return mode, "", ""
 }
 
-func driftFeedKeepWeightAndReady(owner *marketFeedOwner, now time.Time) (int, error) {
-	if owner == nil {
-		return 0, nil
-	}
-	owner.feedMu.Lock()
-	defer owner.feedMu.Unlock()
-
-	corrWeight, err := hlInfoWeight("candleSnapshot", feedIncrementalRows)
-	if err != nil {
-		return 0, err
-	}
+func driftFeedKeepWeightAndReady(owner *marketFeedOwner, now time.Time, protective driftProtectiveDemand) (int, error) {
 	keep := 0
-	maxRecovery := 0
-	for k, st := range owner.keys {
-		ks := keyReadiness(st, now, owner.connected)
-		if !ks.Ready {
-			return 0, &driftVenueError{
-				Code:   "feed_not_ready",
-				Detail: fmt.Sprintf("trading feed key %s is %s", k, ks.Status),
-			}
-		}
-		keep += corrWeight
-		target := st.historyTarget
-		if target <= 0 {
-			target = feedIncrementalRows
-		}
-		if target > hlCandleRowCap {
-			target = hlCandleRowCap
-		}
-		if rw, rerr := hlInfoWeight("candleSnapshot", target); rerr == nil && rw > maxRecovery {
-			maxRecovery = rw
-		}
-	}
-	keep += maxRecovery
+	if owner != nil {
+		owner.feedMu.Lock()
+		defer owner.feedMu.Unlock()
 
-	if len(owner.fundingNeeds) > 0 {
-		if fw, ferr := hlInfoWeight("metaAndAssetCtxs", 0); ferr == nil {
-			keep += fw
+		corrWeight, err := hlInfoWeight("candleSnapshot", feedIncrementalRows)
+		if err != nil {
+			return 0, err
 		}
-		hasRecords := false
-		for _, need := range owner.fundingNeeds {
-			if need.Records {
-				hasRecords = true
-				break
+		maxRecovery := 0
+		for k, st := range owner.keys {
+			ks := keyReadiness(st, now, owner.connected)
+			if !ks.Ready {
+				return 0, &driftVenueError{
+					Code:   "feed_not_ready",
+					Detail: fmt.Sprintf("trading feed key %s is %s", k, ks.Status),
+				}
+			}
+			keep += corrWeight
+			target := st.historyTarget
+			if target <= 0 {
+				target = feedIncrementalRows
+			}
+			if target > hlCandleRowCap {
+				target = hlCandleRowCap
+			}
+			if rw, rerr := hlInfoWeight("candleSnapshot", target); rerr == nil && rw > maxRecovery {
+				maxRecovery = rw
 			}
 		}
-		if hasRecords {
-			if pw, perr := hlInfoWeightAtCap("fundingHistory"); perr == nil {
-				keep += pw
+		keep += maxRecovery
+
+		if len(owner.fundingNeeds) > 0 {
+			if fw, ferr := hlInfoWeight("metaAndAssetCtxs", 0); ferr == nil {
+				keep += fw
+			}
+			hasRecords := false
+			for _, need := range owner.fundingNeeds {
+				if need.Records {
+					hasRecords = true
+					break
+				}
+			}
+			if hasRecords {
+				if pw, perr := hlInfoWeightAtCap("fundingHistory"); perr == nil {
+					keep += pw
+				}
+			}
+		}
+		if len(owner.midCoins) > 0 {
+			if mw, merr := hlInfoWeight("allMids", 0); merr == nil {
+				keep += mw
 			}
 		}
 	}
-	if len(owner.midCoins) > 0 {
-		if mw, merr := hlInfoWeight("allMids", 0); merr == nil {
-			keep += mw
+	if protective.KillSwitchHLAccounts > 0 {
+		csWeight, err := hlInfoWeight("clearinghouseState", 0)
+		if err != nil {
+			return 0, err
 		}
+		keep += protective.KillSwitchHLAccounts * csWeight
+	}
+	if protective.ReserveLotMeta {
+		metaWeight, err := hlInfoWeight("meta", 0)
+		if err != nil {
+			return 0, err
+		}
+		keep += metaWeight
 	}
 	return keep, nil
 }
@@ -382,7 +440,7 @@ func (b *driftVenueBudget) preflightAndKeep(ledger *feedRequestLedger, owner *ma
 			Detail: fmt.Sprintf("venue reads locked out until %s (%s)", until.Format(time.RFC3339), lo.Reason),
 		}
 	}
-	keep, err := driftFeedKeepWeightAndReady(owner, now)
+	keep, err := driftFeedKeepWeightAndReady(owner, now, b.protectiveDemand())
 	if err != nil {
 		return 0, err
 	}

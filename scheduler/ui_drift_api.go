@@ -24,6 +24,7 @@ func (ss *StatusServer) handleAPIDriftRuns(w http.ResponseWriter, r *http.Reques
 	if ss.rejectIfDraining(w) {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
 		if !ss.requireAPIAuth(w, r) {
@@ -238,6 +239,7 @@ func (ss *StatusServer) handleAPIDriftRun(w http.ResponseWriter, r *http.Request
 	if ss.rejectIfDraining(w) {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	rest := strings.TrimPrefix(r.URL.Path, "/api/drift/runs/")
 	if rest == "" {
 		http.NotFound(w, r)
@@ -344,8 +346,13 @@ func (ss *StatusServer) handleAPIDriftRun(w http.ResponseWriter, r *http.Request
 }
 
 func (ss *StatusServer) handleAPIStrategyDrift(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set("Cache-Control", "no-store")
 	if ss.drift == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "backtest drift service unavailable")
+		return
+	}
+	filter, ok := ss.uiPartitionParam(w, r)
+	if !ok {
 		return
 	}
 	sc, ok := ss.strategyConfig(id)
@@ -353,7 +360,12 @@ func (ss *StatusServer) handleAPIStrategyDrift(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusNotFound, "strategy not found")
 		return
 	}
-	part := partitionFor(sc).String()
+	scPart := partitionFor(sc)
+	if !filter.All && scPart != filter.Partition {
+		writeJSONError(w, http.StatusNotFound, "strategy not found in partition")
+		return
+	}
+	part := scPart.String()
 	latest, err := ss.drift.latestForStrategy(sc.ID, part)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())

@@ -187,18 +187,18 @@ Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config.go, 
 Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_candles.go, scheduler/hyperliquid_funding.go, scheduler/hyperliquid_marks.go, scheduler/hyperliquid_lot_metadata.go, scheduler/hyperliquid_paper_funding*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/shared-feed-convert.sh, scripts/feed-parity.sh, scripts/feed-source-compare.sh, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/test_shared_feed_convert_budget.sh, scripts/hl_request_ledger/**
 
 
-- `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe).
-  - Seal bytes immutable;missed/evicted/pre-start key=`unavailable`,NEVER current data;sealer never takes `mu`.
-  - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,NEVER private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;ready backup fills ONLY missing|unready candle key,never by lookback.
-  - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback),refund ONLY `settle`;candle window>5000 rows NEVER sent;429=host pause,no retry,`rate_limited` til post-pause fetch,never unhealthy.
-  - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,seal v9 `forming_bar_omitted`);WS seal/repair incremental-only.
-  - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish.
-  - Funding checkpoint:validated pages ONLY,boundary recheck,never in a seal;complete records survive scalar/transient failure;conflict|missing anchor invalidates.
-  - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(residual room ONLY;deferral!=refusal);workers joined before freeze.
-  - Weight recovery DM ONLY when every refused still-required input passed its OWN validation;removed input=retired,never recovered.
-  - Correction:outside `feedMu`,closed bars only,never `LastRecvAt`/seals/readiness.
-  - Weight file(not SQLite):no `flock` wait under mutex;never unlink locks;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
-- `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,never full close):live partial=`check_hyperliquid.py`,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle.
+- `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe)
+ - Seal bytes immutable;missed/evicted/pre-start key=`unavailable`,NEVER current data;sealer never takes `mu`
+ - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=err,NEVER private fetch;1 deadline/cycle,non-nil degraded,primary>backup;ready backup fills ONLY missing|unready key,never lookback
+ - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback),refund ONLY `settle`;candle window>5000 rows NEVER sent;429=host pause,no retry,`rate_limited` til post-pause fetch,never unhealthy
+ - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,seal v9 `forming_bar_omitted`);WS seal/repair incremental-only
+ - Funding range=`funding_skew` readers ONLY(union coin+key,retained cfg kept);seal v10 proof,consumer+check hold on missing/earlier/stale/boundary>`records_through_ms`;coverage id equal at prepare+freeze+publish
+ - Funding checkpoint:validated pages ONLY,boundary recheck,never in seal;complete records survive scalar/transient err;conflict|missing anchor invalidates
+ - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(residual room ONLY;deferral!=refusal);workers joined pre freeze
+ - Weight recovery DM ONLY when all refused still-required inputs pass OWN validation;removed=retired,never recovered
+ - Correction:outside `feedMu`,closed bars only,never `LastRecvAt`/seals/readiness
+ - Weight file(not SQLite):no `flock` wait under mutex;never unlink locks;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
+- `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,never full close):live partial=`check_hyperliquid.py`,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle
 
 ## Merge paper instance
 
@@ -220,14 +220,14 @@ Source .claude/rules/robinhood.md. Scope: scheduler/robinhood*.go, platforms/rob
 Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, scheduler/static/**, scheduler/executor.go, scheduler/trade_feedback*.go, scheduler/trade_review*.go, scheduler/candle_archive_cmd.go, scheduler/tuning_*.go
 
 
-- `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion.
-- Exit/gate apply(`tuning_activation*.go`):typed v4 ONLY;daemon boundary commits ONLY paused+flat(roster+disk+store,live=strict venue);record pre marked rename,ack pre marker clear;start/reload never activate unacked;marker alone restores incumbent;held=paused,writes+unpause refused
+- `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion
+- Exit/gate apply(`tuning_activation*.go`):typed v4 payload ONLY;daemon boundary commits ONLY paused+flat(roster+disk+owning store,live=strict venue read);record pre marked rename,ack pre marker clear;start/reload never activate unacked candidate;marker alone restores incumbent;held=paused,writes+unpause refused
 - `uiPartitionParam`=sole `?partition=` resolver:unparseable=400,unowned=404;diagnostics filter `SourceRole` pre paging+total;cash flow `live_owned`;selected correlation/portfolio-risk NEVER untagged legacy
-- Dashboard candles(`ui_candle_*`):published feed|ro archive|display trades;read/miss NEVER venue/Python/`mu`/feed req;review:archive ONLY,recheck gen under `configWriteMu`(SKILL.md Dashboard Candle Sources)
-- Attribution(`/api/attribution`,`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file err=fail whole;nulls have reasons,`unsplit` balances;net=`diagnosticsNetFor`(ledger|labelled fallback)
-- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/file:`ReadEdgePartition`(own ro handle;limit=503),ALL reads pre compute,fail whole;funding binds ONLY via producer evidence;test unresolved individually;verdict order+BY family/partition(SKILL.md Edge check)
-- Improvement(`ui_improvement_*`):suggest-only,1 paid call/req,append-only:`StateStore`;apply ONLY `POST /api/tuning/apply`
-- Drift(`/api/drift/runs`,`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/` root-confined;shared weight+429 lockout
+- Dashboard candles(`ui_candle_*`):published feed copies|ro archive|display-only trades;read/miss NEVER venue/Python/`mu`/requires feed;review:archive ONLY,recheck gen under `configWriteMu`(SKILL.md Dashboard Candle Sources)
+- Attribution(`/api/attribution`,`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/owning file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file err=fail whole;nulls have reasons,`unsplit` balances;net=`diagnosticsNetFor`(ledger|labelled fallback)
+- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads pre compute,fail whole;funding binds ONLY by producer evidence;test unresolved individually;verdict order+BY family/partition(SKILL.md Edge check)
+- Improvement(`ui_improvement_*`):suggest-only,1 paid call/req,append-only events:`StateStore`;apply ONLY `POST /api/tuning/apply`
+- Drift(`/api/drift/runs`,`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/` root;shared weight+429 lockout
 
 ## Workflows
 
