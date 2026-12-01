@@ -1550,13 +1550,17 @@ def inspect(unit, instance, exec_timeout=None):
     runtime_rel = set()
     rel_cfg_dir = rel_inside(cfg_dir_src, wd_real)
     if rel_cfg_dir is not None:
-        for n in ("tuning_runs", "ohlcv_cache.sqlite3", "ohlcv_cache.sqlite3-wal", "ohlcv_cache.sqlite3-shm", "ohlcv_cache.sqlite3-journal"):
+        for n in ("tuning_runs", "drift_runs", "ohlcv_cache.sqlite3", "ohlcv_cache.sqlite3-wal", "ohlcv_cache.sqlite3-shm", "ohlcv_cache.sqlite3-journal"):
             runtime_rel.add(os.path.normpath(os.path.join(rel_cfg_dir, n)))
     d["runtime_excludes"] = sorted(runtime_rel)
     tuning_src = os.path.join(cfg_dir_src, "tuning_runs")
     d["tuning_runs_source"] = tuning_src if os.path.isdir(tuning_src) else None
     if d["tuning_runs_source"]:
         plan.change("tuning run history is copied from %s to %s/tuning_runs after the stop; the OHLCV cache starts empty" % (tuning_src, cfg_dir))
+    drift_src = os.path.join(cfg_dir_src, "drift_runs")
+    d["drift_runs_source"] = drift_src if os.path.isdir(drift_src) else None
+    if d["drift_runs_source"]:
+        plan.change("backtest drift run history is copied from %s to %s/drift_runs after the stop" % (drift_src, cfg_dir))
     plan.change("ownership: like the README template install, %s owns the new tree, its .env (0600) and %s; scripts/update.sh and scripts/shared-feed-convert.sh run as root trust only %s for each git command and give files they write there back to %s, so no safe.directory setting is needed" % (t_user, cfg_dir, tgt_wd, t_user))
     au = cfg.get("auto_update") or "off"
     if au != "off":
@@ -2162,6 +2166,12 @@ def stage_lock_and_snapshot(t):
         chown_tree(dest, m["target_uid"], m["target_gid"])
         os.chmod(dest, 0o700)
         t.journal("tuning-runs", source=m["tuning_runs_source"], target=dest)
+    if m.get("drift_runs_source") and os.path.isdir(m["drift_runs_source"]):
+        dest = os.path.join(m["target_config_dir"], "drift_runs")
+        run(["rsync", "-a", "--numeric-ids", m["drift_runs_source"] + "/", dest + "/"], timeout=3600)
+        chown_tree(dest, m["target_uid"], m["target_gid"])
+        os.chmod(dest, 0o700)
+        t.journal("drift-runs", source=m["drift_runs_source"], target=dest)
     return snaps
 
 

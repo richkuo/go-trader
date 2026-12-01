@@ -218,6 +218,77 @@
                 <div id="improvement-eligibility"></div>
                 <div id="improvement-history"></div>
               </div>
+              <div class="ops-panel ops-panel--wide" id="drift-panel">
+                <h3>Backtest drift</h3>
+                <p class="panel-muted">Compares booked ledger events against an offline backtest replay. Read-only: changes no strategy setting or trading state. Strict mode is the default; approximate mode is explicitly marked.</p>
+                <form id="drift-form" class="panel-row drift-controls">
+                  <label>Strategy
+                    <select id="drift-strategy-select" aria-label="Drift strategy">
+                      <option value="">All in partition</option>
+                    </select>
+                  </label>
+                  <label>Mode
+                    <select id="drift-mode" aria-label="Drift comparison mode">
+                      <option value="strict">Strict</option>
+                      <option value="approximate">Approximate</option>
+                    </select>
+                  </label>
+                  <label>Market source
+                    <select id="drift-market-source" aria-label="Drift market source">
+                      <option value="auto">Auto (frozen first)</option>
+                      <option value="frozen">Frozen only</option>
+                      <option value="venue">Venue (budgeted)</option>
+                    </select>
+                  </label>
+                  <label>Interval
+                    <select id="drift-interval-kind" aria-label="Drift interval mode">
+                      <option value="auto">Automatic flat boundary</option>
+                      <option value="explicit">Explicit UTC range</option>
+                    </select>
+                  </label>
+                  <span id="drift-interval-dates" class="drift-interval-dates" hidden>
+                    <label>Start (UTC)
+                      <input id="drift-interval-start" type="text" autocomplete="off" spellcheck="false" placeholder="2026-01-05T00:00:00Z">
+                    </label>
+                    <label>End (UTC)
+                      <input id="drift-interval-end" type="text" autocomplete="off" spellcheck="false" placeholder="2026-01-06T20:00:00Z">
+                    </label>
+                  </span>
+                  <button type="submit" class="tuner-button primary" id="drift-launch-btn" disabled>Run drift check</button>
+                  <button type="button" class="tuner-button secondary" id="drift-cancel-btn" hidden>Cancel run</button>
+                </form>
+                <p id="drift-status" class="panel-muted"></p>
+                <p id="drift-venue-note" class="panel-muted"></p>
+                <p id="drift-message" class="controls-message" hidden></p>
+                <div class="ops-table-scroll">
+                  <table class="ops-table">
+                    <thead>
+                      <tr><th>Run</th><th>Partition</th><th>Mode</th><th>Status</th><th>Strategies</th><th>Created</th></tr>
+                    </thead>
+                    <tbody id="drift-runs-body"></tbody>
+                  </table>
+                </div>
+                <p id="drift-runs-empty" class="panel-muted" hidden>No backtest drift runs yet</p>
+                <div id="drift-results-wrap" hidden>
+                  <h4 id="drift-results-heading">Run results</h4>
+                  <div class="ops-table-scroll">
+                    <table class="ops-table">
+                      <thead>
+                        <tr><th>Strategy</th><th>Verdict</th><th>Net drift (bps)</th><th>Interval</th><th>Market</th><th>Reasons</th><th>Report</th></tr>
+                      </thead>
+                      <tbody id="drift-results-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div id="drift-report-wrap" hidden>
+                  <div class="panel-row">
+                    <h4 id="drift-report-heading">Comparison report</h4>
+                    <button type="button" class="tuner-button secondary" id="drift-report-close">Close report</button>
+                  </div>
+                  <p id="drift-report-meta" class="panel-muted"></p>
+                  <pre id="drift-report-pre" class="drift-report-pre"></pre>
+                </div>
+              </div>
               <div class="ops-panel">
                 <h3>Cashflow journal</h3>
                 <div id="cashflow-content" class="panel-list"></div>
@@ -448,6 +519,14 @@
                 <div id="feedback-analysis-summary" class="feedback-analysis-summary"></div>
                 <div id="feedback-analysis-list" class="feedback-analysis-list"></div>
                 <p id="feedback-analysis-message" class="controls-message" hidden></p>
+              </section>
+              <section id="strategy-drift-panel" class="tuner-panel" hidden>
+                <div class="tuner-header">
+                  <h3>Backtest drift</h3>
+                  <span id="strategy-drift-status" class="tuner-status"></span>
+                </div>
+                <p id="strategy-drift-summary" class="tuner-note">No backtest drift run recorded for this strategy yet.</p>
+                <div id="strategy-drift-reasons" class="panel-list"></div>
               </section>
             </aside>
           </div>

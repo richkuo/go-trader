@@ -542,6 +542,8 @@ const (
 
 	feedRestCorrection      feedRestReason = "correction"
 	feedRestCorrectionRetry feedRestReason = "correction_retry"
+
+	feedRestDrift feedRestReason = "backtest_drift"
 )
 
 type feedMetrics struct {

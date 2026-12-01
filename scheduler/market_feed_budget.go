@@ -547,10 +547,19 @@ func (l *feedRequestLedger) priceLocked(reqType string, rows int) (cost, epoch i
 
 func feedWeightRequiredReason(reason string) bool {
 	switch feedRestReason(reason) {
-	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch:
+	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestDrift:
 		return false
 	}
 	return reason != "other"
+}
+
+func (l *feedRequestLedger) enforcesSharedWeight() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.weight != nil && l.authority != nil
 }
 
 func (l *feedRequestLedger) countWeightRefusalLocked(spec feedAcquireSpec, cause string, now time.Time) {

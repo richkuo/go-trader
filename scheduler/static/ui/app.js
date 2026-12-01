@@ -290,6 +290,159 @@
     return { Authorization: "Bearer " + token };
   }
 
+  function driftResultLabel(sr) {
+    const verdict = sr && sr.verdict ? String(sr.verdict) : "unknown";
+    const approx = !!(sr && sr.approximate);
+    const baseMap = {
+      consistent: "Consistent",
+      no_trades: "No trades",
+      drift: "Drift",
+      incomplete: "Incomplete",
+      unverified: "Unverified",
+      refused: "Refused",
+      unsupported: "Unsupported",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      interrupted: "Interrupted",
+      queued: "Queued",
+      running: "Running",
+    };
+    const base = baseMap[verdict] || verdict;
+    if (approx && (verdict === "consistent" || verdict === "no_trades" || verdict === "drift" || verdict === "incomplete" || verdict === "unverified")) {
+      return base + " (approximate)";
+    }
+    return base;
+  }
+
+  function driftRowView(sr) {
+    const s = sr || {};
+    const sum = s.summary || {};
+    const bps = sum.net_drift_bps_of_notional;
+    let netDriftText = "-";
+    if (typeof bps === "number" && Number.isFinite(bps)) {
+      const sign = bps > 0 ? "+" : "";
+      netDriftText = sign + bps.toFixed(2) + " bps";
+    }
+    const codes = Array.isArray(s.reason_codes) ? s.reason_codes.filter(Boolean) : [];
+    const reasonSummary = codes.length > 0 ? codes.join(", ") : (s.error ? String(s.error) : "-");
+    const iv = s.interval || {};
+    let intervalText = iv.kind ? String(iv.kind) : "-";
+    if (iv.start && iv.end) {
+      intervalText = iv.start + " .. " + iv.end;
+    }
+    const marketSource = s.market && s.market.source ? String(s.market.source) : "-";
+    const hasReport = !!(s.report && s.report.file);
+    return {
+      index: typeof s.index === "number" ? s.index : 0,
+      strategy_id: s.strategy_id ? String(s.strategy_id) : "",
+      partition: s.partition ? String(s.partition) : "",
+      verdict: s.verdict ? String(s.verdict) : "unknown",
+      label: driftResultLabel(s),
+      approximate: !!s.approximate,
+      net_drift_text: netDriftText,
+      reason_summary: reasonSummary,
+      reasons: Array.isArray(s.reasons) ? s.reasons : [],
+      interval_text: intervalText,
+      market_source: marketSource,
+      has_report: hasReport,
+    };
+  }
+
+  function driftDetailView(detail) {
+    const d = detail || {};
+    const run = d.run || {};
+    const sum = d.summary || {};
+    const status = run.status ? String(run.status) : "unknown";
+    const strategies = Array.isArray(sum.strategies) ? sum.strategies : [];
+    return {
+      run_id: run.id ? String(run.id) : "",
+      status: status,
+      partition: run.partition ? String(run.partition) : "",
+      mode: run.mode ? String(run.mode) : "strict",
+      cancellable: status === "queued" || status === "running",
+      created_at: run.created_at || "",
+      completed_at: run.completed_at || "",
+      error: run.error || "",
+      counts: sum.counts || run.counts || {},
+      rows: strategies.map(driftRowView),
+    };
+  }
+
+  function driftRequestBody(form) {
+    const f = form || {};
+    const partition = String(f.partition || "").trim();
+    if (!partition || partition === "all") {
+      return { error: "Select a single partition (live, paper, or paper:<source>) to start a backtest drift run." };
+    }
+    const mode = String(f.mode || "strict").trim() || "strict";
+    if (mode !== "strict" && mode !== "approximate") {
+      return { error: "Mode must be strict or approximate." };
+    }
+    const marketSource = String(f.market_source || "auto").trim() || "auto";
+    if (marketSource !== "auto" && marketSource !== "frozen" && marketSource !== "venue") {
+      return { error: "Market source must be auto, frozen, or venue." };
+    }
+    const intervalKind = String(f.interval_kind || "auto").trim() || "auto";
+    let interval = { kind: "auto" };
+    if (intervalKind === "explicit") {
+      const start = String(f.interval_start || "").trim();
+      const end = String(f.interval_end || "").trim();
+      if (!start || !end) {
+        return { error: "Explicit interval requires both start and end UTC timestamps." };
+      }
+      interval = { kind: "explicit", start: start, end: end };
+    } else if (intervalKind !== "auto") {
+      return { error: "Interval kind must be auto or explicit." };
+    }
+    const body = {
+      partition: partition,
+      mode: mode,
+      market_source: marketSource,
+      interval: interval,
+    };
+    const ids = Array.isArray(f.strategy_ids) ? f.strategy_ids.map(function (s) { return String(s || "").trim(); }).filter(Boolean) : [];
+    if (ids.length > 0) {
+      body.strategy_ids = ids;
+    }
+    return { body: body };
+  }
+
+  function driftLaunchState(partition, statusBlock, busy) {
+    const part = String(partition || "").trim();
+    const st = statusBlock || {};
+    const venueMode = st.venue_mode ? String(st.venue_mode) : "frozen_only";
+    const lockoutUntil = st.lockout_until ? String(st.lockout_until) : "";
+    const queued = typeof st.queued === "number" ? st.queued : 0;
+    const running = typeof st.running === "number" ? st.running : 0;
+    const cap = typeof st.queue_capacity === "number" ? st.queue_capacity : 8;
+    const queueText = "Running: " + running + " · Queued: " + queued + "/" + cap;
+    let venueNote = venueMode === "budgeted_venue"
+      ? "Market inputs: frozen manifests or budgeted Hyperliquid venue reads."
+      : "Market inputs: frozen manifests only (venue reads disabled without enforced weight policy).";
+    if (lockoutUntil) {
+      venueNote += " Venue lockout active until " + lockoutUntil + ".";
+    }
+    if (!part || part === "all") {
+      return { enabled: false, reason: "Select a single partition to start a backtest drift run.", venue_mode: venueMode, lockout_until: lockoutUntil, venue_note: venueNote, queue_text: queueText };
+    }
+    if (st.enabled === false) {
+      return { enabled: false, reason: "Backtest drift is disabled in this mode.", venue_mode: venueMode, lockout_until: lockoutUntil, venue_note: venueNote, queue_text: queueText };
+    }
+    if (busy) {
+      return { enabled: false, reason: "Submitting backtest drift run…", venue_mode: venueMode, lockout_until: lockoutUntil, venue_note: venueNote, queue_text: queueText };
+    }
+    if (queued >= cap) {
+      return { enabled: false, reason: "Backtest drift queue is full (" + queued + "/" + cap + ").", venue_mode: venueMode, lockout_until: lockoutUntil, venue_note: venueNote, queue_text: queueText };
+    }
+    return { enabled: true, reason: "", venue_mode: venueMode, lockout_until: lockoutUntil, venue_note: venueNote, queue_text: queueText };
+  }
+
+  function driftAcceptResponse(reqSeq, currentSeq, reqPartition, selectedPartition) {
+    if (reqSeq !== currentSeq) return false;
+    if (reqPartition && selectedPartition && reqPartition !== selectedPartition) return false;
+    return true;
+  }
+
   const tuningLogic = {
     baselineState: tuningBaselineState,
     paramDiff: tuningParamDiff,
@@ -304,6 +457,12 @@
     bookPositionLines: bookPositionLines,
     createTokenState: createTokenState,
     bearerHeaders: bearerHeaders,
+    driftResultLabel: driftResultLabel,
+    driftRowView: driftRowView,
+    driftDetailView: driftDetailView,
+    driftRequestBody: driftRequestBody,
+    driftLaunchState: driftLaunchState,
+    driftAcceptResponse: driftAcceptResponse,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = tuningLogic;
   if (typeof document === "undefined") return;
@@ -510,6 +669,34 @@
     feedbackResearchStrategy: document.getElementById("feedback-research-strategy"),
     feedbackResearchGrid: document.getElementById("feedback-research-grid"),
     feedbackResearchGo: document.getElementById("feedback-research-go"),
+    driftPanel: document.getElementById("drift-panel"),
+    driftForm: document.getElementById("drift-form"),
+    driftStrategySelect: document.getElementById("drift-strategy-select"),
+    driftMode: document.getElementById("drift-mode"),
+    driftMarketSource: document.getElementById("drift-market-source"),
+    driftIntervalKind: document.getElementById("drift-interval-kind"),
+    driftIntervalDates: document.getElementById("drift-interval-dates"),
+    driftIntervalStart: document.getElementById("drift-interval-start"),
+    driftIntervalEnd: document.getElementById("drift-interval-end"),
+    driftLaunchBtn: document.getElementById("drift-launch-btn"),
+    driftCancelBtn: document.getElementById("drift-cancel-btn"),
+    driftStatus: document.getElementById("drift-status"),
+    driftVenueNote: document.getElementById("drift-venue-note"),
+    driftMessage: document.getElementById("drift-message"),
+    driftRunsBody: document.getElementById("drift-runs-body"),
+    driftRunsEmpty: document.getElementById("drift-runs-empty"),
+    driftResultsWrap: document.getElementById("drift-results-wrap"),
+    driftResultsHeading: document.getElementById("drift-results-heading"),
+    driftResultsBody: document.getElementById("drift-results-body"),
+    driftReportWrap: document.getElementById("drift-report-wrap"),
+    driftReportHeading: document.getElementById("drift-report-heading"),
+    driftReportMeta: document.getElementById("drift-report-meta"),
+    driftReportPre: document.getElementById("drift-report-pre"),
+    driftReportClose: document.getElementById("drift-report-close"),
+    strategyDriftPanel: document.getElementById("strategy-drift-panel"),
+    strategyDriftStatus: document.getElementById("strategy-drift-status"),
+    strategyDriftSummary: document.getElementById("strategy-drift-summary"),
+    strategyDriftReasons: document.getElementById("strategy-drift-reasons"),
   };
 
   function isMobileSidebar() {
@@ -4485,6 +4672,291 @@
       });
   }
 
+  const driftState = {
+    listSeq: 0,
+    detailSeq: 0,
+    strategySeq: 0,
+    submitting: false,
+    selectedRunID: "",
+    status: null,
+  };
+
+  function driftNode(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = String(text);
+    return el;
+  }
+
+  function driftSetMessage(text, isError) {
+    if (!els.driftMessage) return;
+    if (!text) {
+      els.driftMessage.hidden = true;
+      els.driftMessage.textContent = "";
+      return;
+    }
+    els.driftMessage.hidden = false;
+    els.driftMessage.textContent = text;
+    els.driftMessage.className = "controls-message" + (isError ? " error" : "");
+  }
+
+  function driftSyncStrategyOptions() {
+    if (!els.driftStrategySelect) return;
+    const prev = els.driftStrategySelect.value;
+    const list = (state.strategies || []).slice().sort(function (a, b) {
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
+    els.driftStrategySelect.replaceChildren();
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All in partition (" + list.length + ")";
+    els.driftStrategySelect.appendChild(allOpt);
+    list.forEach(function (s) {
+      const opt = document.createElement("option");
+      opt.value = s.id;
+      opt.textContent = s.id + (s.symbol ? " (" + s.symbol + ")" : "");
+      els.driftStrategySelect.appendChild(opt);
+    });
+    if (prev && list.some(function (s) { return s.id === prev; })) {
+      els.driftStrategySelect.value = prev;
+    }
+  }
+
+  function driftSyncLaunchControls() {
+    if (!els.driftLaunchBtn) return;
+    const part = state.partitionFilter || "all";
+    const ls = driftLaunchState(part, driftState.status, driftState.submitting);
+    els.driftLaunchBtn.disabled = !ls.enabled;
+    if (els.driftStatus) {
+      els.driftStatus.textContent = ls.reason ? ls.reason + " " + ls.queue_text : ls.queue_text;
+    }
+    if (els.driftVenueNote) {
+      els.driftVenueNote.textContent = ls.venue_note;
+    }
+  }
+
+  function renderDriftRunsTable(runs) {
+    if (!els.driftRunsBody) return;
+    els.driftRunsBody.replaceChildren();
+    const list = Array.isArray(runs) ? runs : [];
+    if (els.driftRunsEmpty) els.driftRunsEmpty.hidden = list.length > 0;
+    list.forEach(function (run) {
+      const tr = document.createElement("tr");
+      if (run.id === driftState.selectedRunID) tr.className = "drift-row-selected";
+      tr.style.cursor = "pointer";
+      tr.addEventListener("click", function () {
+        driftState.selectedRunID = run.id;
+        renderDriftRunsTable(list);
+        refreshDriftRunDetail(run.id).catch(handleRefreshError);
+      });
+      tr.appendChild(driftNode("td", null, run.id));
+      tr.appendChild(driftNode("td", null, run.partition || "-"));
+      tr.appendChild(driftNode("td", null, run.mode || "strict"));
+      tr.appendChild(driftNode("td", null, run.status || "-"));
+      const count = Array.isArray(run.strategy_ids) ? run.strategy_ids.length : 0;
+      tr.appendChild(driftNode("td", null, String(count)));
+      tr.appendChild(driftNode("td", null, run.created_at ? String(run.created_at).replace("T", " ").replace("Z", " UTC") : "-"));
+      els.driftRunsBody.appendChild(tr);
+    });
+  }
+
+  function renderDriftRunDetail(detail) {
+    if (!els.driftResultsWrap || !els.driftResultsBody) return;
+    if (!detail) {
+      els.driftResultsWrap.hidden = true;
+      if (els.driftCancelBtn) els.driftCancelBtn.hidden = true;
+      return;
+    }
+    const view = driftDetailView(detail);
+    els.driftResultsWrap.hidden = false;
+    if (els.driftResultsHeading) {
+      els.driftResultsHeading.textContent = "Run " + view.run_id + " (" + view.status + ", " + view.mode + ")";
+    }
+    if (els.driftCancelBtn) {
+      els.driftCancelBtn.hidden = !view.cancellable;
+      els.driftCancelBtn.disabled = false;
+    }
+    els.driftResultsBody.replaceChildren();
+    view.rows.forEach(function (row) {
+      const tr = document.createElement("tr");
+      tr.appendChild(driftNode("td", null, row.strategy_id));
+      const vTd = document.createElement("td");
+      const badgeCls = "drift-badge drift-badge--" + (row.approximate ? "approximate" : row.verdict);
+      vTd.appendChild(driftNode("span", badgeCls, row.label));
+      tr.appendChild(vTd);
+      tr.appendChild(driftNode("td", null, row.net_drift_text));
+      tr.appendChild(driftNode("td", null, row.interval_text));
+      tr.appendChild(driftNode("td", null, row.market_source));
+      const rTd = document.createElement("td");
+      rTd.textContent = row.reason_summary;
+      if (row.reasons && row.reasons.length) {
+        rTd.title = row.reasons.map(function (r) { return r.code + (r.detail ? ": " + r.detail : ""); }).join("\n");
+      }
+      tr.appendChild(rTd);
+      const repTd = document.createElement("td");
+      if (row.has_report) {
+        const btn = driftNode("button", "tuner-button secondary", "Report JSON");
+        btn.type = "button";
+        btn.addEventListener("click", function () {
+          openDriftReport(view.run_id, row.index, row.strategy_id).catch(handleRefreshError);
+        });
+        repTd.appendChild(btn);
+      } else {
+        repTd.textContent = "-";
+      }
+      tr.appendChild(repTd);
+      els.driftResultsBody.appendChild(tr);
+    });
+  }
+
+  async function openDriftReport(runID, index, strategyID) {
+    if (!els.driftReportWrap || !els.driftReportPre) return;
+    try {
+      const data = await getJSON("/api/drift/runs/" + encodeURIComponent(runID) + "/reports/" + encodeURIComponent(String(index)));
+      els.driftReportWrap.hidden = false;
+      if (els.driftReportHeading) {
+        els.driftReportHeading.textContent = "Comparison report: " + strategyID + " (" + runID + ")";
+      }
+      if (els.driftReportMeta) {
+        els.driftReportMeta.textContent = "Outcome: " + (data.outcome || "-") + " · Strict success: " + String(!!data.strict_success);
+      }
+      els.driftReportPre.textContent = JSON.stringify(data, null, 2);
+    } catch (err) {
+      driftSetMessage("Cannot load report: " + (err && err.message ? err.message : String(err)), true);
+    }
+  }
+
+  async function refreshDriftRunDetail(runID) {
+    if (!runID || !els.driftResultsWrap) return;
+    const seq = ++driftState.detailSeq;
+    try {
+      const detail = await getJSON("/api/drift/runs/" + encodeURIComponent(runID));
+      if (!driftAcceptResponse(seq, driftState.detailSeq, "", "")) return;
+      renderDriftRunDetail(detail);
+    } catch (err) {
+      if (!driftAcceptResponse(seq, driftState.detailSeq, "", "")) return;
+      if (err && err.status === 404) {
+        driftState.selectedRunID = "";
+        renderDriftRunDetail(null);
+      }
+    }
+  }
+
+  async function refreshDriftPanel() {
+    if (!els.driftPanel) return;
+    driftSyncStrategyOptions();
+    const seq = ++driftState.listSeq;
+    const reqPart = state.partitionFilter || "all";
+    try {
+      const read = await getJSONForPartition("/api/drift/runs");
+      if (!driftAcceptResponse(seq, driftState.listSeq, read.partition, state.partitionFilter)) return;
+      driftState.status = read.data.status || null;
+      driftSyncLaunchControls();
+      const runs = read.data.runs || [];
+      if (!driftState.selectedRunID && runs.length > 0) {
+        driftState.selectedRunID = runs[0].id;
+      } else if (driftState.selectedRunID && !runs.some(function (r) { return r.id === driftState.selectedRunID; })) {
+        driftState.selectedRunID = runs.length > 0 ? runs[0].id : "";
+      }
+      renderDriftRunsTable(runs);
+      if (driftState.selectedRunID) {
+        await refreshDriftRunDetail(driftState.selectedRunID);
+      } else {
+        renderDriftRunDetail(null);
+      }
+    } catch (err) {
+      if (!driftAcceptResponse(seq, driftState.listSeq, reqPart, state.partitionFilter)) return;
+      if (err && err.status === 503) {
+        driftState.status = { enabled: false };
+        driftSyncLaunchControls();
+      }
+    }
+  }
+
+  async function submitDriftRun(event) {
+    if (event) event.preventDefault();
+    if (!els.driftLaunchBtn) return;
+    const selectedStrat = els.driftStrategySelect ? els.driftStrategySelect.value : "";
+    const req = driftRequestBody({
+      partition: state.partitionFilter || "all",
+      strategy_ids: selectedStrat ? [selectedStrat] : [],
+      mode: els.driftMode ? els.driftMode.value : "strict",
+      market_source: els.driftMarketSource ? els.driftMarketSource.value : "auto",
+      interval_kind: els.driftIntervalKind ? els.driftIntervalKind.value : "auto",
+      interval_start: els.driftIntervalStart ? els.driftIntervalStart.value : "",
+      interval_end: els.driftIntervalEnd ? els.driftIntervalEnd.value : "",
+    });
+    if (req.error) {
+      driftSetMessage(req.error, true);
+      return;
+    }
+    driftState.submitting = true;
+    driftSyncLaunchControls();
+    driftSetMessage("", false);
+    try {
+      const created = await postJSON("/api/drift/runs", req.body);
+      driftState.selectedRunID = created.id;
+      driftSetMessage("Queued drift run " + created.id + ".", false);
+      await refreshDriftPanel();
+    } catch (err) {
+      driftSetMessage("Drift run refused: " + (err && err.message ? err.message : String(err)), true);
+    } finally {
+      driftState.submitting = false;
+      driftSyncLaunchControls();
+    }
+  }
+
+  async function cancelSelectedDriftRun() {
+    if (!driftState.selectedRunID) return;
+    if (els.driftCancelBtn) els.driftCancelBtn.disabled = true;
+    try {
+      await postJSON("/api/drift/runs/" + encodeURIComponent(driftState.selectedRunID) + "/cancel", {});
+      driftSetMessage("Cancellation requested for " + driftState.selectedRunID + ".", false);
+      await refreshDriftPanel();
+    } catch (err) {
+      driftSetMessage("Cancel failed: " + (err && err.message ? err.message : String(err)), true);
+    } finally {
+      if (els.driftCancelBtn) els.driftCancelBtn.disabled = false;
+    }
+  }
+
+  async function refreshStrategyDriftPanel() {
+    if (!els.strategyDriftPanel || !state.selectedId) return;
+    const sid = state.selectedId;
+    const seq = ++driftState.strategySeq;
+    try {
+      const data = await getJSON("/api/strategies/" + encodeURIComponent(sid) + "/drift");
+      if (seq !== driftState.strategySeq || state.selectedId !== sid) return;
+      els.strategyDriftPanel.hidden = false;
+      const latest = data && data.latest ? data.latest : null;
+      if (!latest || !latest.result) {
+        if (els.strategyDriftStatus) els.strategyDriftStatus.textContent = "None";
+        if (els.strategyDriftSummary) els.strategyDriftSummary.textContent = "No backtest drift run recorded for this strategy yet.";
+        if (els.strategyDriftReasons) els.strategyDriftReasons.replaceChildren();
+        return;
+      }
+      const row = driftRowView(latest.result);
+      if (els.strategyDriftStatus) els.strategyDriftStatus.textContent = row.label;
+      if (els.strategyDriftSummary) {
+        els.strategyDriftSummary.textContent = "Run " + latest.run_id + " · Net drift: " + row.net_drift_text + " · Interval: " + row.interval_text + " · Market: " + row.market_source;
+      }
+      if (els.strategyDriftReasons) {
+        els.strategyDriftReasons.replaceChildren();
+        const reasons = row.reasons && row.reasons.length ? row.reasons : [];
+        if (reasons.length === 0) {
+          els.strategyDriftReasons.appendChild(driftNode("p", "panel-muted", row.reason_summary));
+        } else {
+          reasons.forEach(function (r) {
+            els.strategyDriftReasons.appendChild(driftNode("div", "panel-row", r.code + (r.detail ? " — " + r.detail : "")));
+          });
+        }
+      }
+    } catch (_err) {
+      if (seq !== driftState.strategySeq) return;
+      els.strategyDriftPanel.hidden = true;
+    }
+  }
+
   async function refreshCashflowPanel() {
     if (!els.cashflowContent) return;
     try {
@@ -4653,6 +5125,7 @@
       refreshAttributionPanel(options),
       refreshEdgePanel(options),
       refreshImprovementPanel(options),
+      refreshDriftPanel(options),
       refreshCashflowPanel(),
       refreshCorrelationPanel(),
       refreshDeadStrategiesPanel(),
@@ -4693,6 +5166,7 @@
         refreshTransitionsPanel(),
         loadTunerConfig(),
         refreshFeedbackAnalysis({ tick: tick }),
+        refreshStrategyDriftPanel(),
         loadSparklines(filteredStrategies().map(function (s) {
           return s.id;
         })),
@@ -5323,6 +5797,28 @@
   if (els.partitionSelect) {
     els.partitionSelect.addEventListener("change", function () {
       setPartitionFilter(els.partitionSelect.value);
+    });
+  }
+  if (els.driftForm) {
+    els.driftForm.addEventListener("submit", function (event) {
+      submitDriftRun(event).catch(handleRefreshError);
+    });
+  }
+  if (els.driftIntervalKind) {
+    els.driftIntervalKind.addEventListener("change", function () {
+      if (els.driftIntervalDates) {
+        els.driftIntervalDates.hidden = els.driftIntervalKind.value !== "explicit";
+      }
+    });
+  }
+  if (els.driftCancelBtn) {
+    els.driftCancelBtn.addEventListener("click", function () {
+      cancelSelectedDriftRun().catch(handleRefreshError);
+    });
+  }
+  if (els.driftReportClose) {
+    els.driftReportClose.addEventListener("click", function () {
+      if (els.driftReportWrap) els.driftReportWrap.hidden = true;
     });
   }
   document.querySelectorAll(".sort-button").forEach(function (button) {

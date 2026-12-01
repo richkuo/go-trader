@@ -81,6 +81,13 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 			server.tuning.setMaxRetainedRuns(cfg.tuningMaxRetainedRuns())
 		}
 	}
+	if !reflect.DeepEqual(cfg.BacktestDrift, next.BacktestDrift) {
+		addChange("backtest_drift: %s -> %s", formatBacktestDriftConfig(cfg.BacktestDrift), formatBacktestDriftConfig(next.BacktestDrift))
+		cfg.BacktestDrift = cloneBacktestDriftConfig(next.BacktestDrift)
+		if server != nil && server.drift != nil {
+			server.drift.applySettings(cfg.backtestDriftSettings())
+		}
+	}
 	if !reflect.DeepEqual(cfg.UserDefaults, next.UserDefaults) {
 		addChange("user_defaults: %s -> %s", formatUserDefaults(cfg.UserDefaults), formatUserDefaults(next.UserDefaults))
 		cfg.UserDefaults = cloneUserDefaults(next.UserDefaults)
@@ -1131,6 +1138,36 @@ func cloneTuningConfig(t *TuningConfig) *TuningConfig {
 	}
 	cp := *t
 	return &cp
+}
+
+func cloneBacktestDriftConfig(b *BacktestDriftConfig) *BacktestDriftConfig {
+	if b == nil {
+		return nil
+	}
+	cp := &BacktestDriftConfig{
+		FrozenInputsDir: b.FrozenInputsDir,
+		Tolerances:      cloneBacktestDriftTolerances(b.Tolerances),
+	}
+	if b.MaxRetainedRuns != nil {
+		v := *b.MaxRetainedRuns
+		cp.MaxRetainedRuns = &v
+	}
+	if b.WarmupBars != nil {
+		v := *b.WarmupBars
+		cp.WarmupBars = &v
+	}
+	return cp
+}
+
+func formatBacktestDriftConfig(b *BacktestDriftConfig) string {
+	if b == nil {
+		return "defaults"
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return fmt.Sprintf("%+v", b)
+	}
+	return string(raw)
 }
 
 func cloneRegimeTransitionAlertsConfig(t *RegimeTransitionAlertsConfig) *RegimeTransitionAlertsConfig {

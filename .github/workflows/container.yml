@@ -98,10 +98,10 @@ jobs:
           set -euo pipefail
           canary="go-trader-context-canary-$(openssl rand -hex 16)"
           echo "CANARY=$canary" >>"$GITHUB_ENV"
-          mkdir -p logs docker scheduler/tuning_runs
+          mkdir -p logs docker scheduler/tuning_runs scheduler/drift_runs
           for f in .env docker/go-trader.env docker/.env scheduler/config.json scheduler/config.json.bak \
                    scheduler/state.db scheduler/state.db-wal scheduler/state.db-shm scheduler/state.db.lock \
-                   scheduler/tuning_runs/run.json shared_tools/trading_bot.db backtest/local.sqlite3 \
+                   scheduler/tuning_runs/run.json scheduler/drift_runs/run.json shared_tools/trading_bot.db backtest/local.sqlite3 \
                    logs/go-trader.log go-trader.pid .git/canary; do
             printf '%s\n' "$canary" >"$f"
           done

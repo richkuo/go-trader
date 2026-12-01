@@ -2388,7 +2388,7 @@ chmod +x "$ow_bin"/*
         cp "$owner_repo_root/scripts/update.sh" "$owner_repo_root/scripts/update_helpers.sh" "$p/deploy/scripts/"
         printf 'package main\nfunc main() {}\n' >"$p/deploy/scheduler/main.go"
         printf 'v1\n' >"$p/deploy/README.md"
-        printf 'go-trader\ngo-trader.*\nrun.sh\nwrapper.pid\nscheduler/config.json\nscheduler/tuning_runs/\nscheduler/logs/\nstate/\n.venv/\n' >"$p/deploy/.gitignore"
+        printf 'go-trader\ngo-trader.*\nrun.sh\nwrapper.pid\nscheduler/config.json\nscheduler/tuning_runs/\nscheduler/drift_runs/\nscheduler/logs/\nstate/\n.venv/\n' >"$p/deploy/.gitignore"
         git -C "$p/deploy" add .
         git -C "$p/deploy" commit -q -m v1
         git -C "$p/deploy" push -q -u origin HEAD:main 2>/dev/null

@@ -251,14 +251,34 @@ func publishLedgerFile(t ledgerOutputTarget, data []byte, beforeLink func() erro
 		return err
 	}
 	defer root.Close()
+	return publishLedgerFileToRoot(root, t.Name, t.Final, data, beforeLink)
+}
+
+func publishLedgerFileToRoot(root *os.Root, name, finalPath string, data []byte, beforeLink func() error) error {
+	if root == nil {
+		return fmt.Errorf("publish %q: output directory root is nil", finalPath)
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') {
+		return fmt.Errorf("output %q does not name a single entry", name)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if strings.HasSuffix(name, suffix) {
+			return fmt.Errorf("output %q uses a reserved SQLite sidecar name", finalPath)
+		}
+	}
+	if _, err := root.Lstat(name); err == nil {
+		return fmt.Errorf("output %q already exists; refusing to replace or reuse it", finalPath)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("check output %q: %w", finalPath, err)
+	}
 	suffix, err := ledgerRandomSuffix()
 	if err != nil {
 		return fmt.Errorf("staging name: %w", err)
 	}
-	staging := "." + t.Name + "." + suffix + ".staging"
+	staging := "." + name + "." + suffix + ".staging"
 	f, err := root.OpenFile(staging, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("create staging file in %q: %w", t.ParentCanonical, err)
+		return fmt.Errorf("create staging file for %q: %w", finalPath, err)
 	}
 	cleanup := func() { root.Remove(staging) }
 	if _, err := f.Write(data); err != nil {
@@ -281,15 +301,15 @@ func publishLedgerFile(t ledgerOutputTarget, data []byte, beforeLink func() erro
 			return err
 		}
 	}
-	if err := root.Link(staging, t.Name); err != nil {
+	if err := root.Link(staging, name); err != nil {
 		cleanup()
-		return fmt.Errorf("publish %q without replacement: %w", t.Final, err)
+		return fmt.Errorf("publish %q without replacement: %w", finalPath, err)
 	}
 	if err := root.Remove(staging); err != nil {
-		fmt.Fprintf(os.Stderr, "[WARN] published %s but could not remove staging file %s: %v\n", t.Final, staging, err)
+		fmt.Fprintf(os.Stderr, "[WARN] published %s but could not remove staging file %s: %v\n", finalPath, staging, err)
 	}
 	if err := syncRootDir(root); err != nil {
-		fmt.Fprintf(os.Stderr, "[WARN] published %s but could not sync its directory: %v\n", t.Final, err)
+		fmt.Fprintf(os.Stderr, "[WARN] published %s but could not sync its directory: %v\n", finalPath, err)
 	}
 	return nil
 }

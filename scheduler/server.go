@@ -28,6 +28,7 @@ type StatusServer struct {
 	candles          *candleService
 	tuning           *tuningRunManager
 	tuningActivation *tuningActivator
+	drift            *driftRunManager
 
 	settingsJournal *settingsJournal
 
@@ -326,6 +327,8 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/tuning/runs/", ss.handleAPITuningRun)
 	mux.HandleFunc("/api/tuning/apply", ss.handleAPITuningApply)
 	mux.HandleFunc("/api/tuning/support", ss.handleAPITuningSupport)
+	mux.HandleFunc("/api/drift/runs", ss.handleAPIDriftRuns)
+	mux.HandleFunc("/api/drift/runs/", ss.handleAPIDriftRun)
 	mux.HandleFunc(improvementRoute, ss.handleAPIImprovementAnalyses)
 	mux.HandleFunc(improvementRoute+"/", ss.handleAPIImprovementAnalyses)
 	mux.HandleFunc("/api/config/notifications", ss.handleAPIConfigNotifications)
@@ -481,6 +484,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Egress               egressStatus                    `json:"egress"`
 		DashboardCandles     dashboardCandlesStatus          `json:"dashboard_candles"`
 		SettingsJournal      *settingsJournalStatus          `json:"settings_journal,omitempty"`
+		BacktestDrift        map[string]any                  `json:"backtest_drift,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -567,6 +571,9 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.PortfolioRisk = *prs
 	}
 	resp.Correlation = ss.state.partitionCorrelation(legacyScope)
+	if ss.drift != nil {
+		resp.BacktestDrift = ss.drift.statusSnapshot()
+	}
 
 	for id, s := range ss.state.Strategies {
 		pv := displayStrategyValue(s, prices)
