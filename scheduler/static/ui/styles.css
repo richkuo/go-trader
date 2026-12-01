@@ -2310,3 +2310,63 @@ html.dark {
   gap: 4px;
   padding-left: 12px;
 }
+
+.drift-controls {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: flex-end;
+}
+
+.drift-interval-dates {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drift-interval-dates[hidden] {
+  display: none;
+}
+
+.drift-row-selected {
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.drift-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.drift-badge--consistent,
+.drift-badge--no_trades {
+  background: rgba(34, 197, 94, 0.18);
+  color: #16a34a;
+}
+
+.drift-badge--drift,
+.drift-badge--failed {
+  background: rgba(239, 68, 68, 0.18);
+  color: #dc2626;
+}
+
+.drift-badge--refused,
+.drift-badge--unverified,
+.drift-badge--incomplete,
+.drift-badge--unsupported,
+.drift-badge--approximate {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+}
+
+.drift-report-pre {
+  max-height: 360px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

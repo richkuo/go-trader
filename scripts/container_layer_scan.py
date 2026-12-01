@@ -29,6 +29,8 @@ def check_path(path, problems):
         problems.append(f"git metadata: {path}")
     if "tuning_runs" in parts and app_owned(path):
         problems.append(f"tuning artifacts: {path}")
+    if "drift_runs" in parts and app_owned(path):
+        problems.append(f"drift artifacts: {path}")
     for d in EMPTY_DIRS:
         if path.startswith(d + "/") and path.rstrip("/") != d:
             problems.append(f"content in a mount target: {path}")

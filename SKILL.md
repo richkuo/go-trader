@@ -678,7 +678,7 @@ A git failure names the tree, its owner, the account that ran git, and the git e
 `scripts/test_migrate_service_layout_fixture.sh` (scenarios `update`, `update_recovery` and `update_recovery_restart`; Linux systemd host, run by the `shell-suites-migrate-1`, `shell-suites-migrate-3` and `shell-suites-migrate-4` CI jobs) proves the update, the rollback, the snapshot recovery, the feed build and `--all` on such trees.
 
 **`--rsync-from <src>`** replaces `git pull --ff-only` with an rsync from a source clone.
-It keeps the deployment `.git/` frozen, and one shared exclusion builder (`update_managed_rsync_excludes`) protects `.git/`, `.env`, `scheduler/config.json` (and any in-tree symlink target), `tuning_runs/` and `ohlcv_cache.sqlite3*` next to the resolved config, configured state DBs (`db_file`, `paper_db_file`, `paper_sources[].db_file`, `replay_log_path`) and their WAL/lock sidecars, `.venv/`, `logs/` (and any custom `log_dir`), `robinhood-session/`, binaries, and the signal log across forward rsync, snapshot, and restore.
+It keeps the deployment `.git/` frozen, and one shared exclusion builder (`update_managed_rsync_excludes`) protects `.git/`, `.env`, `scheduler/config.json` (and any in-tree symlink target), `tuning_runs/`, `drift_runs/` and `ohlcv_cache.sqlite3*` next to the resolved config, configured state DBs (`db_file`, `paper_db_file`, `paper_sources[].db_file`, `replay_log_path`) and their WAL/lock sidecars, `.venv/`, `logs/` (and any custom `log_dir`), `robinhood-session/`, binaries, and the signal log across forward rsync, snapshot, and restore.
 Use it when the deployment directory has local changes or was not cloned from origin.
 Before the restart it warns on stderr about any required `EnvironmentFile=` the unit declares but the disk does not have; optional entries prefixed with `-` are skipped silently.
 
@@ -1286,7 +1286,7 @@ Statuses: `available`, or `unavailable` with `journal_absent`, `journal_not_runn
 A capture records `binding: persisted_only`; it uses persisted proof only.
 If the cut scan reaches the journal row cap, the capture still exports booked rows. Each affected cut has `match: false`, `reason: ledger_too_large` and `recomputed: null`. The late-row list is empty because the scan did not finish.
 
-**In-process read (issue 2194).** `exportLedgerInProcess` is the store-snapshot export for issue 2195; no route, command or worker reaches it yet, and it never hands a database path to anyone.
+**In-process read (issue 2194).** `exportLedgerInProcess` (split into `selectLedgerInProcess`, `buildLedgerInProcess`, and `publishLedgerInRunDir` in `ledger_export_inprocess.go`) is the store-snapshot export used by dashboard backtest drift runs (§ Backtest drift runs); it never hands a database path to any child process.
 It selects the strategy from a value copy of the running configuration (the same platform, type, partition and identity checks as the capture; manual owners stay exportable and ineligible for strict comparison), takes the journal candidate (run id, generation, `adoption_pending`, owner key, file id, last seal), reads the view, rechecks the candidate token, builds events and wallet context with the shared builders, encodes, enforces the artifact size limit, releases the transaction and handle, and publishes through the same no-replace staging path with the token recheck before the link.
 The read uses its own per-call `mode=ro` handle with `busy_timeout(250)` and `query_only(1)` (never `immutable`), runs outside every trading and configuration lock, and is bounded: one read per store at a time, 2 s connection and slot wait, 20 s transaction age, 400000 rows (trades, diagnostics, wallet, journal and cut-scan rows), 64 MiB artifact.
 Cancellation, an exhausted limit or any error rolls back, closes the handle and leaves no output (`errLedgerViewBusy`, `errLedgerViewBudget`, `errLedgerViewDeadline`, `errLedgerViewArtifactSize`).
@@ -1937,6 +1937,33 @@ Benjamini-Yekutieli at 0.05 adjusts both directions of every tested strategy in 
 Estimates assume independent day clusters and describe the selected historical cohort; a new threshold or window is a new analysis.
 Each strategy also reports its paused flag, registry `no_edge` label and references, `allow_no_edge`, funding writer, coverage reasons (for example `funding_coverage_unproven` and `venue_funding_not_booked`), win rate, fee sources and first and last sample close. Output is ordered below, inconclusive, above, incomplete, not enough data, unsupported, then by id.
 The dashboard's Edge check panel (beside Trade attribution) offers a 0, 10, 25 or 50 bps threshold and an all, 30, 90 or 180 day period, shows the cut list first and labels each row LIVE or PAPER with its partition. It clears itself on a partition change and drops replies for an older request or another partition. It has no pause button: a strategy name opens that strategy, whose Controls panel holds Pause. Every table-view refresh that is not an automatic tick (a selector or partition change, the Refresh button, a switch to the table view, a token entry) reads at once; an automatic tick reads it at most once a minute for the same partition, threshold and period. A strategy name opens the detail view, which reads no edge check.
+
+### Backtest drift runs (#2195)
+
+Operators can run booked-against-backtest comparisons from the dashboard and inspect each strategy's verdict, reason codes, net drift (USD and basis points of opening notional), and full comparison report.
+The feature is strictly read-only against trading state, configuration, and venue orders.
+
+Configuration: optional root `backtest_drift` (`BacktestDriftConfig` in `config.go`, strict unknown-key check in `config_unknown_keys.go`, hot-reloadable in `config_reload.go`): `max_retained_runs` (default `20`, 1–500), `warmup_bars` (default `1500`, 0–5000), `frozen_inputs_dir` (optional path to pre-acquired frozen manifests), and `tolerances` (`time_seconds`, `price_relative`, `quantity_absolute`, `money_absolute`).
+
+Storage & manager (`ui_drift.go`): initialized only in daemon mode (never in `--once` or read-only report commands).
+Artifacts live under `<resolved-config-dir>/drift_runs/` confined by `*os.Root` (`resolveDriftPaths`; excluded from updates, Docker context, and layout migrations alongside `tuning_runs/`).
+A single worker drains a FIFO queue capped at 8 runs (`429` when full) with at most 16 strategies per run.
+Unsupported strategies (`manual`, non-Hyperliquid, non-perps) are classified at enqueue (`unsupported_owner_manual`, `unsupported_platform`, `unsupported_strategy_type`).
+Queued and running runs can be cancelled (`POST /api/drift/runs/<id>/cancel`); shutdown bounds worker stop to 5 s; startup marks stale `queued`/`running` records `interrupted` and removes `work/`; retention keeps the newest `max_retained_runs` runs plus the latest terminal run per current roster strategy.
+
+Worker & child isolation (`ui_drift_worker.go`, `ui_drift_market.go`, `executor.go`): for each strategy, the worker selects under `StateMu.RLock` > `StrategiesMu.RLock` (`selectLedgerInProcess` + `journal.exportCandidate`), builds and publishes the v3 ledger export lock-free into the run workdir (`buildLedgerInProcess`, `publishLedgerInRunDir`) with bounded retries on `errLedgerViewRace`/`errLedgerViewBusy`, then invokes `backtest/ledger_drift_run.py` (`plan` then `compare`) via `spawnPythonProcessAllowlisted`.
+The child receives only an explicit allowlist environment (no trading keys, secrets, or status tokens; private `tmp`/`pycache`/`cache`/`home` subdirs; active egress proxy env forwarded), and Go verifies SHA-256 digests on exported inputs, child result JSON, and stored reports.
+
+Market data & venue admission (`market_feed_drift.go`, `offline_manifest.py`): `plan` checks journal coverage, flat start, and whether a covering frozen manifest exists under `frozen_inputs_dir` (ignoring bars closing after the export cutoff).
+Missing market data (or `market_source: "venue"`) requires an active shared feed weight budget (`feedRestDrift`, `feedWeightRequiredReason`, `enforcesSharedWeight`; without one, venue fetches are refused and `/status` reports `venue_mode: "frozen_only"`).
+Admitted venue calls draw from the shared feed weight ledger while leaving a keep reserve for trading feed corrections/recovery/funding/mids, kill-switch `clearinghouseState` reads, and lot-metadata `meta`, and persist a 429 cooldown in `drift_runs/venue_lockout.json`.
+Staged OHLCV and funding `.csv.gz` series are packaged atomically by `offline_manifest.package_staged` (hash, grid, and cutoff checks).
+`strict` mode never retries as `approximate`; automatic interval selection advances only on `boundary_pending_decision_unmodeled` (`interval_attempts_exhausted` if all refuse).
+
+Routes & dashboard (`ui_drift_api.go`, `server.go`, `ui_server.go`, `static/ui/`): behind drain, `Cache-Control: no-store`, and the status token (plus same-origin and JSON content-type checks on POST).
+`GET /api/drift/runs[?partition=]` lists runs, `POST /api/drift/runs` queues a run (`202`, body: `partition`, optional `strategy_ids`, `mode` `strict`|`approximate`, `market_source` `auto`|`frozen`|`venue`, `interval`), `GET /api/drift/runs/<id>` returns run details, `POST /api/drift/runs/<id>/cancel` cancels a run, `GET /api/drift/runs/<id>/reports/<index>` returns the verified comparison report, and `GET /api/strategies/<id>/drift` returns the strategy's latest result.
+`/status` includes `backtest_drift` (`enabled`, `queued`, `running`, `queue_capacity`, `active_run_id`, `venue_mode`, `lockout_until`, `frozen_inputs_dir`, `max_retained_runs`, `warmup_bars`).
+The overview **Backtest Drift** panel and per-strategy **Backtest Drift** card expose launch, cancellation, per-strategy verdict/reasons/net-drift-bps, and report inspection.
 
 ### Trade mark analysis (#1995)
 
@@ -3796,7 +3823,7 @@ Per-subsystem mechanism notes for coding agents. `CLAUDE.md` and its `.claude/ru
   An absent key keeps every partition.
   `uiPartitionParam` (`ui_partition.go`) is the single resolver: unparseable text is 400, and a well-formed partition this process does not own is 404, so a stale selector never reads another deployment's view.
   `/status` carries a `partitions` roster (partition, label, scope, source) in the stable order live, default paper, then sources by id; an unlabelled source reads as its partition text, never the bare id.
-  `/api/strategies`, `/api/strategies/overview`, `/api/leaderboard`, `/api/strategies/dead`, `/api/diagnostics`, `/api/attribution` and `/api/strategies/edge` honour the key; `UIStrategy` and `UIStrategyOverview` carry `partition` and `paper_source`.
+  `/api/strategies`, `/api/strategies/overview`, `/api/leaderboard`, `/api/strategies/dead`, `/api/diagnostics`, `/api/attribution`, `/api/strategies/edge`, `/api/drift/runs` and `/api/strategies/<id>/drift` honour the key; `UIStrategy` and `UIStrategyOverview` carry `partition` and `paper_source`.
   Diagnostics filters before paging **and** before the total, through `TradeDiagnosticsPageWithLedgerForPartition`, which resolves the owning file by `SourceRole` (never by scope), counts only that partition's ids and reads the page's position ledger in the same transaction; `/api/attribution` and `/api/strategies/edge` route the same way and read only the partition's configured ids from a shared primary file; a `strategy` query outside the selected partition returns an empty page.
   Cash flow stays live-owned (`live_owned: true`) and answers a paper partition with `available: false` and a reason instead of the live wallets under a paper label; the close-evaluator catalogue stays shared (`shared: true`).
   Correlation and portfolio risk are already keyed by partition, so the front end reads only the selected key: under a selection the untagged single-value `correlation` and `portfolio_risk` fields, which belong to the legacy scope, are never a fallback, and the panel reports no reading instead.

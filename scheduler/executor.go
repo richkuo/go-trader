@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -236,6 +237,53 @@ func (b *pythonBoundedBuffer) Write(p []byte) (int, error) {
 
 func spawnPythonProcessWithEnvLimited(parentCtx context.Context, script string, args []string, stdinData []byte, timeout time.Duration, envOverrides map[string]string, limits pythonOutputLimits) ([]byte, []byte, error) {
 	stdout, stderr, err := spawnPythonProcessRawLimited(parentCtx, ".venv/bin/python3", egressPythonArgv(script, args), stdinData, timeout, egressChildEnvironment(envOverrides), limits)
+	return stdout, processEgress.recordChildOutcome(stderr), err
+}
+
+type pythonAllowlistEnv struct {
+	WorkDir string
+}
+
+func (e pythonAllowlistEnv) mapValues() map[string]string {
+	work := filepath.Clean(e.WorkDir)
+	tmp := filepath.Join(work, "tmp")
+	m := map[string]string{
+		"GO_TRADER_OHLCV_CACHE_DB": filepath.Join(work, "cache", "ohlcv_cache.sqlite3"),
+		"TMPDIR":                   tmp,
+		"TMP":                      tmp,
+		"TEMP":                     tmp,
+		"PYTHONPYCACHEPREFIX":      filepath.Join(work, "pycache"),
+		"HOME":                     filepath.Join(work, "home"),
+		"PATH":                     "/usr/bin:/bin",
+		"LANG":                     "C.UTF-8",
+		"PYTHONUTF8":               "1",
+		"PYTHONNOUSERSITE":         "1",
+		"PYTHONHASHSEED":           "0",
+		"OMP_NUM_THREADS":          "1",
+		"OPENBLAS_NUM_THREADS":     "1",
+	}
+	for k, v := range processEgress.childPolicyEnv() {
+		m[k] = v
+	}
+	return m
+}
+
+func (e pythonAllowlistEnv) list() []string {
+	m := e.mapValues()
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+m[k])
+	}
+	return out
+}
+
+func spawnPythonProcessAllowlisted(parentCtx context.Context, script string, args []string, stdinData []byte, timeout time.Duration, env pythonAllowlistEnv, limits pythonOutputLimits) ([]byte, []byte, error) {
+	stdout, stderr, err := spawnPythonProcessRawLimited(parentCtx, ".venv/bin/python3", egressPythonArgv(script, args), stdinData, timeout, env.list(), limits)
 	return stdout, processEgress.recordChildOutcome(stderr), err
 }
 

@@ -1346,7 +1346,7 @@ fixture_managed_manifest() {
     "$PY3" - "$1" <<'PY'
 import fnmatch, hashlib, os, stat, sys
 root = os.path.realpath(sys.argv[1])
-skip_top = {".git", ".venv", "logs", "robinhood-session", "node_modules", "__pycache__", "tuning_runs"}
+skip_top = {".git", ".venv", "logs", "robinhood-session", "node_modules", "__pycache__", "tuning_runs", "drift_runs"}
 skip_names = {".env", "go-trader", "go-trader.new", "go-trader.prev", "go-trader.pid", "go-trader-signal.log"}
 rows = []
 for cur, dirs, files in os.walk(root, topdown=True, followlinks=False):
@@ -1355,7 +1355,7 @@ for cur, dirs, files in os.walk(root, topdown=True, followlinks=False):
         rel_cur = ""
         dirs[:] = sorted(d for d in dirs if d not in skip_top)
     else:
-        dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "tuning_runs"))
+        dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "tuning_runs", "drift_runs"))
     entries = sorted(set(dirs + files))
     for name in entries:
         rel = os.path.join(rel_cur, name) if rel_cur else name

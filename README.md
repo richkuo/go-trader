@@ -432,6 +432,15 @@ positions, or closes or costs it cannot assign), or unsupported. Strategies
 below the threshold are listed first. The panel changes nothing; pause a
 strategy from its Controls panel (SKILL.md § Edge check).
 
+The dashboard's **Backtest Drift** panel (`GET/POST /api/drift/runs`,
+`GET /api/strategies/<id>/drift`) compares each Hyperliquid perps strategy's
+in-process booked ledger against a deterministic backtest over frozen market
+manifests (`backtest_drift.frozen_inputs_dir`) or shared-weight-budgeted venue
+history, showing per-strategy strict or approximate verdicts, refusal/mismatch
+reasons, net drift in USD and basis points of opening notional, and the full
+comparison report. It is read-only and never alters config, state, or orders
+(SKILL.md § Backtest drift runs).
+
 ---
 
 ## Build & Deploy

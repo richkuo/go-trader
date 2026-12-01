@@ -328,6 +328,7 @@ type Config struct {
 	TradingViewExport        TradingViewExportConfig      `json:"tradingview_export,omitempty"`
 	UserDefaults             *UserDefaultsConfig          `json:"user_defaults,omitempty"`
 	Tuning                   *TuningConfig                `json:"tuning,omitempty"`
+	BacktestDrift            *BacktestDriftConfig         `json:"backtest_drift,omitempty"`
 	TradeFeedbackAnalysis    *TradeFeedbackAnalysisConfig `json:"trade_feedback_analysis,omitempty"`
 	DashboardCandles         *DashboardCandlesConfig      `json:"dashboard_candles,omitempty"`
 	MarketFeed               string                       `json:"market_feed,omitempty"`
@@ -372,6 +373,137 @@ func (c *Config) MigrationBaseVersion() int {
 
 type TuningConfig struct {
 	MaxRetainedRuns int `json:"max_retained_runs,omitempty"`
+}
+
+const (
+	backtestDriftConfigKey         = "backtest_drift"
+	backtestDriftDefaultRetained   = 20
+	backtestDriftMinRetainedRuns   = 1
+	backtestDriftMaxRetainedRuns   = 500
+	backtestDriftDefaultWarmupBars = 1500
+	backtestDriftMinWarmupBars     = 0
+	backtestDriftMaxWarmupBars     = 5000
+)
+
+type BacktestDriftTolerancesConfig struct {
+	TimeSeconds      *float64 `json:"time_seconds,omitempty"`
+	PriceRelative    *float64 `json:"price_relative,omitempty"`
+	QuantityAbsolute *float64 `json:"quantity_absolute,omitempty"`
+	MoneyAbsolute    *float64 `json:"money_absolute,omitempty"`
+}
+
+type BacktestDriftConfig struct {
+	MaxRetainedRuns *int                           `json:"max_retained_runs,omitempty"`
+	WarmupBars      *int                           `json:"warmup_bars,omitempty"`
+	Tolerances      *BacktestDriftTolerancesConfig `json:"tolerances,omitempty"`
+	FrozenInputsDir string                         `json:"frozen_inputs_dir,omitempty"`
+}
+
+type backtestDriftSettings struct {
+	MaxRetainedRuns int                            `json:"max_retained_runs"`
+	WarmupBars      int                            `json:"warmup_bars"`
+	Tolerances      *BacktestDriftTolerancesConfig `json:"tolerances,omitempty"`
+	FrozenInputsDir string                         `json:"frozen_inputs_dir,omitempty"`
+}
+
+func (c *Config) backtestDriftMaxRetainedRuns() int {
+	if c == nil || c.BacktestDrift == nil || c.BacktestDrift.MaxRetainedRuns == nil {
+		return backtestDriftDefaultRetained
+	}
+	return *c.BacktestDrift.MaxRetainedRuns
+}
+
+func (c *Config) backtestDriftWarmupBars() int {
+	if c == nil || c.BacktestDrift == nil || c.BacktestDrift.WarmupBars == nil {
+		return backtestDriftDefaultWarmupBars
+	}
+	return *c.BacktestDrift.WarmupBars
+}
+
+func (c *Config) backtestDriftFrozenInputsDir() string {
+	if c == nil || c.BacktestDrift == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.BacktestDrift.FrozenInputsDir)
+}
+
+func (c *Config) backtestDriftTolerances() *BacktestDriftTolerancesConfig {
+	if c == nil || c.BacktestDrift == nil || c.BacktestDrift.Tolerances == nil {
+		return nil
+	}
+	return cloneBacktestDriftTolerances(c.BacktestDrift.Tolerances)
+}
+
+func (c *Config) backtestDriftSettings() backtestDriftSettings {
+	return backtestDriftSettings{
+		MaxRetainedRuns: c.backtestDriftMaxRetainedRuns(),
+		WarmupBars:      c.backtestDriftWarmupBars(),
+		Tolerances:      c.backtestDriftTolerances(),
+		FrozenInputsDir: c.backtestDriftFrozenInputsDir(),
+	}
+}
+
+func cloneBacktestDriftTolerances(t *BacktestDriftTolerancesConfig) *BacktestDriftTolerancesConfig {
+	if t == nil {
+		return nil
+	}
+	cp := &BacktestDriftTolerancesConfig{}
+	if t.TimeSeconds != nil {
+		v := *t.TimeSeconds
+		cp.TimeSeconds = &v
+	}
+	if t.PriceRelative != nil {
+		v := *t.PriceRelative
+		cp.PriceRelative = &v
+	}
+	if t.QuantityAbsolute != nil {
+		v := *t.QuantityAbsolute
+		cp.QuantityAbsolute = &v
+	}
+	if t.MoneyAbsolute != nil {
+		v := *t.MoneyAbsolute
+		cp.MoneyAbsolute = &v
+	}
+	return cp
+}
+
+func validateBacktestDriftConfig(b *BacktestDriftConfig) []string {
+	if b == nil {
+		return nil
+	}
+	var errs []string
+	if b.MaxRetainedRuns != nil {
+		n := *b.MaxRetainedRuns
+		if n < backtestDriftMinRetainedRuns || n > backtestDriftMaxRetainedRuns {
+			errs = append(errs, fmt.Sprintf("%s.max_retained_runs must be from %d to %d, got %d", backtestDriftConfigKey, backtestDriftMinRetainedRuns, backtestDriftMaxRetainedRuns, n))
+		}
+	}
+	if b.WarmupBars != nil {
+		n := *b.WarmupBars
+		if n < backtestDriftMinWarmupBars || n > backtestDriftMaxWarmupBars {
+			errs = append(errs, fmt.Sprintf("%s.warmup_bars must be from %d to %d, got %d", backtestDriftConfigKey, backtestDriftMinWarmupBars, backtestDriftMaxWarmupBars, n))
+		}
+	}
+	if b.FrozenInputsDir != "" {
+		if !filepath.IsAbs(b.FrozenInputsDir) || filepath.Clean(b.FrozenInputsDir) != b.FrozenInputsDir {
+			errs = append(errs, fmt.Sprintf("%s.frozen_inputs_dir must be a clean absolute path, got %q", backtestDriftConfigKey, b.FrozenInputsDir))
+		}
+	}
+	if b.Tolerances != nil {
+		checkTol := func(name string, v *float64) {
+			if v == nil {
+				return
+			}
+			if math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 {
+				errs = append(errs, fmt.Sprintf("%s.tolerances.%s must be a finite number >= 0, got %v", backtestDriftConfigKey, name, *v))
+			}
+		}
+		checkTol("time_seconds", b.Tolerances.TimeSeconds)
+		checkTol("price_relative", b.Tolerances.PriceRelative)
+		checkTol("quantity_absolute", b.Tolerances.QuantityAbsolute)
+		checkTol("money_absolute", b.Tolerances.MoneyAbsolute)
+	}
+	return errs
 }
 
 type UserDefaultsConfig struct {
@@ -1125,6 +1257,9 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateDashboardCandlesJSON(data); len(rawErrs) > 0 {
+		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
+	}
+	if rawErrs := validateBacktestDriftJSON(data); len(rawErrs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	var cfg Config
@@ -2658,6 +2793,7 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	if cfg.Tuning != nil && cfg.Tuning.MaxRetainedRuns < 0 {
 		errs = append(errs, fmt.Sprintf("tuning.max_retained_runs must be >= 0 (0 = keep-all), got %d", cfg.Tuning.MaxRetainedRuns))
 	}
+	errs = append(errs, validateBacktestDriftConfig(cfg.BacktestDrift)...)
 
 	for k, v := range cfg.TradingViewExport.SymbolOverrides {
 		if strings.TrimSpace(k) == "" {

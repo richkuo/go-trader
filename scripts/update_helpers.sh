@@ -2783,6 +2783,8 @@ PY
         --exclude='scheduler/ohlcv_cache.sqlite3*'
         --exclude='/scheduler/tuning_runs/'
         --exclude='scheduler/tuning_runs/'
+        --exclude='/scheduler/drift_runs/'
+        --exclude='scheduler/drift_runs/'
     )
     local line db_excl db_glob rel_p cfg_dir_rel
     while IFS= read -r line; do
@@ -2796,6 +2798,8 @@ PY
                     UPDATE_MANAGED_EXCLUDES+=(
                         --exclude='/tuning_runs/'
                         --exclude='tuning_runs/'
+                        --exclude='/drift_runs/'
+                        --exclude='drift_runs/'
                         --exclude='/ohlcv_cache.sqlite3*'
                         --exclude='ohlcv_cache.sqlite3*'
                     )
@@ -2803,6 +2807,8 @@ PY
                     UPDATE_MANAGED_EXCLUDES+=(
                         --exclude="/${cfg_dir_rel}/tuning_runs/"
                         --exclude="${cfg_dir_rel}/tuning_runs/"
+                        --exclude="/${cfg_dir_rel}/drift_runs/"
+                        --exclude="${cfg_dir_rel}/drift_runs/"
                         --exclude="/${cfg_dir_rel}/ohlcv_cache.sqlite3*"
                         --exclude="${cfg_dir_rel}/ohlcv_cache.sqlite3*"
                     )

@@ -768,6 +768,276 @@ def _write_csv_gz(df: pd.DataFrame, path: str) -> None:
         fh.write(buf.getvalue())
 
 
+def _read_staged_csv(path: str, columns: tuple) -> pd.DataFrame:
+    if path.endswith(".gz"):
+        return _read_csv_gz(path, columns)
+    df = pd.read_csv(path)
+    if tuple(df.columns) != columns:
+        raise ManifestError(f"{path}: columns must be {list(columns)}, got {list(df.columns)}")
+    return df
+
+
+def _cost_scalar(raw, key: str, default: Optional[float] = None) -> float:
+    val = raw.get(key)
+    if val is None and default is not None:
+        return _finite_nonneg(f"costs.{key}", default)
+    if isinstance(val, dict) and "value" in val:
+        val = val["value"]
+    return _finite_nonneg(f"costs.{key}", val)
+
+
+def _normalize_staged_costs(raw_costs: dict) -> tuple[dict, float]:
+    if not isinstance(raw_costs, dict):
+        raise ManifestError("acquisition costs must be an object")
+    if "slippage_bps" in raw_costs:
+        slippage_bps = _cost_scalar(raw_costs, "slippage_bps")
+    elif "slippage_pct" in raw_costs:
+        slippage_bps = _cost_scalar(raw_costs, "slippage_pct") * 10_000.0
+    else:
+        raise ManifestError("acquisition costs must include slippage_bps or slippage_pct")
+    if "min_notional_usd" in raw_costs:
+        min_notional_usd = _cost_scalar(raw_costs, "min_notional_usd")
+    else:
+        min_notional_usd = _cost_scalar(raw_costs, "min_order_notional_usd")
+    if "min_notional_margin" in raw_costs:
+        min_notional_margin = _cost_scalar(raw_costs, "min_notional_margin")
+    else:
+        min_notional_margin = _cost_scalar(raw_costs, "min_order_notional_margin")
+    costs = {
+        "taker_fee_pct": _cost_scalar(raw_costs, "taker_fee_pct"),
+        "maker_fee_pct": _cost_scalar(raw_costs, "maker_fee_pct"),
+        "slippage_bps": slippage_bps,
+        "min_notional_usd": min_notional_usd,
+        "min_notional_margin": min_notional_margin,
+    }
+    half_spread = _cost_scalar(raw_costs, "half_spread_bps", default=0.0)
+    return costs, half_spread
+
+
+def package_staged(
+    staged_dir: str,
+    acquisition_path: str,
+    out_dir: str,
+    *,
+    coin: str,
+    interval: str,
+    windows: dict,
+    warmup_bars: int,
+    cutoff_ms: int,
+    study: str = "backtest_drift_run",
+) -> dict:
+    """Verify staged market files against acquisition.json and package a verified frozen manifest.
+
+    Reads only local staged files inside ``staged_dir`` and writes only inside ``out_dir``.
+    Never performs any network request or touches any cache database.
+    """
+    staged_dir = os.path.abspath(staged_dir)
+    out_dir = os.path.abspath(out_dir)
+    if interval not in INTERVAL_MS:
+        raise ManifestError(f"unsupported interval {interval!r}")
+    step = INTERVAL_MS[interval]
+    if isinstance(warmup_bars, bool) or not isinstance(warmup_bars, int) or warmup_bars < 0:
+        raise ManifestError(f"warmup_bars must be a non-negative integer, got {warmup_bars!r}")
+    if not isinstance(windows, dict) or not windows:
+        raise ManifestError("windows must be a non-empty object")
+
+    parsed_windows = {}
+    min_start_ms = None
+    max_end_ms = None
+    for name, spec in windows.items():
+        if not isinstance(spec, dict) or not spec.get("start") or not spec.get("end"):
+            raise ManifestError(f"window {name!r} needs start and end")
+        s_ms, e_ms = _ts_ms(spec["start"]), _ts_ms(spec["end"])
+        if s_ms >= e_ms:
+            raise ManifestError(f"window {name!r}: start must precede end")
+        if e_ms > cutoff_ms:
+            raise ManifestError(f"window {name!r}: end {e_ms} exceeds cutoff {cutoff_ms}")
+        if (s_ms % step) != 0 or (e_ms % step) != 0:
+            raise ManifestError(f"window {name!r}: bounds are off the {interval} grid")
+        parsed_windows[name] = {
+            "start": spec["start"],
+            "end": spec["end"],
+            "role": spec.get("role", "backtest drift comparison window"),
+        }
+        min_start_ms = s_ms if min_start_ms is None else min(min_start_ms, s_ms)
+        max_end_ms = e_ms if max_end_ms is None else max(max_end_ms, e_ms)
+
+    with open(acquisition_path, "rb") as fh:
+        acq = json.load(fh)
+    if not isinstance(acq, dict):
+        raise ManifestError("acquisition.json must be a JSON object")
+    files = acq.get("files")
+    if not isinstance(files, dict):
+        raise ManifestError("acquisition.json missing files map")
+    for req_key in ("meta", "candles", "funding"):
+        if req_key not in files:
+            raise ManifestError(f"acquisition.json missing staged file entry {req_key!r}")
+
+    staged_meta = _file_ref(staged_dir, files["meta"], "staged.meta", verify=True)
+    staged_candles = _file_ref(staged_dir, files["candles"], "staged.candles", verify=True)
+    staged_funding = _file_ref(staged_dir, files["funding"], "staged.funding", verify=True)
+
+    size_table = _meta_size_decimals(staged_meta["abs_path"])
+    if coin not in size_table:
+        raise ManifestError(f"staged venue meta has no szDecimals entry for {coin!r}")
+    size_decimals = size_table[coin]
+
+    cdf = _read_staged_csv(staged_candles["abs_path"], CANDLE_COLUMNS)
+    if cdf.empty:
+        raise ManifestError(f"{coin} {interval}: staged candles are empty")
+    ts = pd.to_numeric(cdf["timestamp"], errors="coerce")
+    if ts.isna().any():
+        raise ManifestError(f"{coin} {interval}: non-numeric candle timestamp")
+    ts_arr = ts.astype("int64").to_numpy()
+    if len(ts_arr) > 1 and not bool((np.diff(ts_arr) > 0).all()):
+        raise ManifestError(f"{coin} {interval}: candle timestamps must be unique and strictly increasing")
+    if bool(((ts_arr + step) > cutoff_ms).any()):
+        latest_close = int((ts_arr + step).max())
+        raise ManifestError(
+            f"{coin} {interval}: staged candles include a bar closing at {latest_close} after cutoff {cutoff_ms}"
+        )
+    for col in ("open", "high", "low", "close", "volume"):
+        vals = pd.to_numeric(cdf[col], errors="coerce").to_numpy(dtype=float)
+        if not bool(np.isfinite(vals).all()):
+            raise ManifestError(f"{coin} {interval}: non-finite candle {col}")
+    o, h, l, c, v = (pd.to_numeric(cdf[k]).to_numpy(dtype=float) for k in ("open", "high", "low", "close", "volume"))
+    if not bool((o > 0).all() and (c > 0).all() and (l > 0).all()
+                and (h >= np.maximum(o, c)).all() and (l <= np.minimum(o, c)).all() and (v >= 0).all()):
+        raise ManifestError(f"{coin} {interval}: invalid OHLCV candle values")
+
+    req_candle_start = min_start_ms - warmup_bars * step
+    req_candle_end = max_end_ms
+    in_span = (ts_arr >= req_candle_start) & (ts_arr < req_candle_end)
+    span_ts = ts_arr[in_span]
+    expected_bars = int((req_candle_end - req_candle_start) // step)
+    if len(span_ts) != expected_bars:
+        raise ManifestError(
+            f"{coin} {interval}: candle grid gap or missing bars (got {len(span_ts)}, expected {expected_bars} "
+            f"over [{req_candle_start}, {req_candle_end}))"
+        )
+    if int(span_ts[0]) != req_candle_start or int(span_ts[-1]) != req_candle_end - step:
+        raise ManifestError(f"{coin} {interval}: candle grid edge mismatch")
+    if len(span_ts) > 1 and not bool((np.diff(span_ts) == step).all()):
+        raise ManifestError(f"{coin} {interval}: candle grid gap detected")
+    out_candles_df = cdf.loc[in_span].copy().reset_index(drop=True)
+    out_candles_df["timestamp"] = span_ts
+
+    fdf = _read_staged_csv(staged_funding["abs_path"], FUNDING_COLUMNS)
+    if fdf.empty:
+        raise ManifestError(f"{coin}: staged funding is empty")
+    fts = pd.to_numeric(fdf["timestamp"], errors="coerce")
+    frate = pd.to_numeric(fdf["rate"], errors="coerce")
+    if fts.isna().any() or frate.isna().any() or not bool(np.isfinite(frate.to_numpy(dtype=float)).all()):
+        raise ManifestError(f"{coin}: non-numeric or non-finite funding row")
+    fts_arr = fts.astype("int64").to_numpy()
+    if len(fts_arr) > 1 and not bool((np.diff(fts_arr) > 0).all()):
+        raise ManifestError(f"{coin}: funding timestamps must be unique and strictly increasing")
+    req_fund_start = min_start_ms - step + HOUR_MS
+    req_fund_end = max_end_ms - step + HOUR_MS
+    if req_fund_end > req_fund_start:
+        f_in = (fts_arr >= req_fund_start) & (fts_arr < req_fund_end)
+        f_span = fts_arr[f_in]
+        expected_hours = int((req_fund_end - req_fund_start) // HOUR_MS)
+        if len(f_span) != expected_hours or int(f_span[0]) != req_fund_start or int(f_span[-1]) != req_fund_end - HOUR_MS:
+            raise ManifestError(
+                f"{coin}: funding grid gap or missing hours (got {len(f_span)}, expected {expected_hours} "
+                f"over [{req_fund_start}, {req_fund_end}))"
+            )
+        if len(f_span) > 1 and not bool((np.diff(f_span) == HOUR_MS).all()):
+            raise ManifestError(f"{coin}: funding grid gap detected")
+        out_funding_df = fdf.loc[f_in].copy().reset_index(drop=True)
+        out_funding_df["timestamp"] = f_span
+    else:
+        out_funding_df = fdf.copy().reset_index(drop=True)
+        out_funding_df["timestamp"] = fts_arr
+
+    costs, half_spread = _normalize_staged_costs(acq.get("costs") or {})
+    if "half_spread_bps" in acq:
+        half_spread = _cost_scalar(acq, "half_spread_bps")
+
+    prov = acq.get("provenance")
+    if not isinstance(prov, dict) or prov.get("kind") not in PROVENANCE_KINDS or not str(prov.get("label") or "").strip():
+        source_kind = str(acq.get("source") or "venue")
+        if source_kind == "venue":
+            prov = {"kind": "venue", "label": "Hyperliquid public /info via scheduler budgeted path"}
+        else:
+            prov = {"kind": "proxy", "label": f"staged frozen manifest ({source_kind})"}
+
+    os.makedirs(out_dir, exist_ok=True)
+    meta_rel = "venue_meta.json"
+    candles_rel = f"{coin}_{interval}_candles.csv.gz"
+    funding_rel = f"{coin}_funding.csv.gz"
+    meta_out = os.path.join(out_dir, meta_rel)
+    candles_out = os.path.join(out_dir, candles_rel)
+    funding_out = os.path.join(out_dir, funding_rel)
+
+    with open(staged_meta["abs_path"], "rb") as src_fh:
+        meta_bytes = src_fh.read()
+    with open(meta_out, "wb") as dst_fh:
+        dst_fh.write(meta_bytes)
+    _write_csv_gz(out_candles_df, candles_out)
+    _write_csv_gz(out_funding_df, funding_out)
+
+    manifest_doc = {
+        "schema": SCHEMA,
+        "study": study,
+        "venue": "hyperliquid",
+        "provenance": dict(prov),
+        "interval": interval,
+        "warmup_bars": warmup_bars,
+        "windows": parsed_windows,
+        "costs": costs,
+        "acquisition": {
+            "source": str(acq.get("source") or "staged"),
+            "packaged_from": os.path.basename(acquisition_path),
+            "cutoff_ms": int(cutoff_ms),
+            "staged_sha256": {
+                "meta": staged_meta["sha256"],
+                "candles": staged_candles["sha256"],
+                "funding": staged_funding["sha256"],
+            },
+        },
+        "venue_reference": {
+            "meta": {
+                "path": meta_rel,
+                "sha256": sha256_file(meta_out),
+            }
+        },
+        "datasets": [
+            {
+                "coin": coin,
+                "symbol": str(acq.get("symbol") or f"{coin}/USDT"),
+                "size_decimals": size_decimals,
+                "half_spread_bps": half_spread,
+                "candles": {
+                    "path": candles_rel,
+                    "sha256": sha256_file(candles_out),
+                },
+                "funding": {
+                    "path": funding_rel,
+                    "sha256": sha256_file(funding_out),
+                },
+            }
+        ],
+    }
+
+    manifest_path = os.path.join(out_dir, "manifest.json")
+    fd, tmp_path = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(manifest_doc, fh, indent=2, allow_nan=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, manifest_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    return load_manifest(manifest_path, verify=True)
+
+
 def _acquire_targets(manifest: dict) -> dict:
     base = manifest["base_dir"]
     raw = manifest["raw"]

@@ -313,6 +313,12 @@ func (ss *StatusServer) handleAPIStrategy(w http.ResponseWriter, r *http.Request
 		ss.handleAPIStrategyStructural(w, r, id, resource)
 	case paperCloseCommandName:
 		ss.handleAPIStrategyPaperClose(w, r, id)
+	case "drift":
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ss.handleAPIStrategyDrift(w, r, id)
 	default:
 		http.NotFound(w, r)
 	}

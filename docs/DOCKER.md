@@ -363,7 +363,7 @@ Back up the data volume while the bot is **stopped**, so the config and every da
 
 3. Start the bot again: `docker compose start`.
 
-The copy holds `config.json`, every state database with its `-wal` and `-shm` files, the lock files, `tuning_runs/`, the OHLCV cache and, when Robinhood is used, `robinhood-session/`.
+The copy holds `config.json`, every state database with its `-wal` and `-shm` files, the lock files, `tuning_runs/`, `drift_runs/`, the OHLCV cache and, when Robinhood is used, `robinhood-session/`.
 `robinhood-session/` holds a Robinhood session token, so protect the backup like `go-trader.env`.
 Keep `go-trader.env` in its own protected backup; this backup does not contain it.
 
@@ -477,7 +477,7 @@ To fix it, first look at what the volume holds:
 docker run --rm -v go-trader_data:/data --entrypoint ls ghcr.io/richkuo/go-trader:<tag> -lan /data
 ```
 
-Use the data volume only for go-trader. When it holds only go-trader files (`config.json`, `*.db` files and their sidecars, `tuning_runs`, `ohlcv_cache.sqlite3`), give it to user 10001:
+Use the data volume only for go-trader. When it holds only go-trader files (`config.json`, `*.db` files and their sidecars, `tuning_runs`, `drift_runs`, `ohlcv_cache.sqlite3`), give it to user 10001:
 
 ```bash
 docker run --rm --user 0:0 -v go-trader_data:/data --entrypoint chown ghcr.io/richkuo/go-trader:<tag> -R 10001:10001 /data

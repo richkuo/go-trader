@@ -658,6 +658,35 @@ func main() {
 		improvementService := startStrategyImprovement(server, store, tuningManager, feedbackAnalysisManager)
 		defer improvementService.stop()
 	}
+	var driftManager *driftRunManager
+	if !*once && !readOnlyReport {
+		if dm, driftErr := newDriftRunManager(*configPath, cfg.backtestDriftSettings(), nil); driftErr != nil {
+			fmt.Printf("[WARN] backtest drift API unavailable: %v\n", driftErr)
+		} else {
+			driftManager = dm
+			driftManager.setRosterProvider(func() []string {
+				server.strategiesMu.RLock()
+				defer server.strategiesMu.RUnlock()
+				ids := make([]string, len(server.strategies))
+				for i, sc := range server.strategies {
+					ids[i] = sc.ID
+				}
+				return ids
+			})
+			driftManager.runner = makeDriftWorkerRunner(driftWorkerDeps{
+				StateMu:      &mu,
+				StrategiesMu: &server.strategiesMu,
+				Config:       func() *Config { return cfg },
+				Store:        store,
+				Journal:      settingsJournalRun,
+				Manager:      driftManager,
+			})
+			driftManager.setVenueBudget(newDriftVenueBudget(driftManager.rootDir, cfg.marketFeedMode()))
+			server.drift = driftManager
+			driftManager.start(shutdownReadOnlyCtx)
+			defer driftManager.stop()
+		}
+	}
 	markSchedulerStarted()
 	if tuningManager != nil {
 		go tuningManager.run(shutdownReadOnlyCtx)
@@ -978,6 +1007,14 @@ func main() {
 
 	hlLotMetadata.configure(feedOwnerCtx)
 	hlKillSwitchPositionReader := newHLKillSwitchPositionReader(feedOwnerCtx)
+	if driftManager != nil {
+		if vb := driftManager.getVenueBudget(); vb != nil {
+			vb.setBudget(feedOwnerCtx, feedOwner)
+			vb.setProtectiveKeep(func() driftProtectiveDemand {
+				return driftProtectiveDemandFromRoster(server.tuningStrategySnapshot())
+			})
+		}
+	}
 
 	lastRun := make(map[string]time.Time)
 	var lastLiquidationAudit time.Time

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -374,6 +375,79 @@ func validateDashboardCandlesJSON(rawData []byte) []string {
 	}
 	if _, ok := obj["archive_dir"]; !ok && len(errs) == 0 {
 		errs = append(errs, dashboardCandlesConfigKey+": archive_dir is required; omit the block to turn the archive off")
+	}
+	return errs
+}
+
+func validateBacktestDriftJSON(rawData []byte) []string {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(rawData, &root); err != nil {
+		return nil
+	}
+	raw, ok := root[backtestDriftConfigKey]
+	if !ok {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return []string{backtestDriftConfigKey + ": must be an object; omit the block to use defaults"}
+	}
+	known := knownJSONKeys(reflect.TypeOf(BacktestDriftConfig{}))
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var errs []string
+	for _, k := range keys {
+		if !known[k] {
+			errs = append(errs, fmt.Sprintf("%s: unknown field %q", backtestDriftConfigKey, k))
+			continue
+		}
+		text := strings.TrimSpace(string(obj[k]))
+		switch k {
+		case "max_retained_runs":
+			n, err := strconv.ParseInt(text, 10, 64)
+			if err != nil || n < backtestDriftMinRetainedRuns || n > backtestDriftMaxRetainedRuns {
+				errs = append(errs, fmt.Sprintf("%s.max_retained_runs: must be a whole number from %d to %d, got %s", backtestDriftConfigKey, backtestDriftMinRetainedRuns, backtestDriftMaxRetainedRuns, text))
+			}
+		case "warmup_bars":
+			n, err := strconv.ParseInt(text, 10, 64)
+			if err != nil || n < backtestDriftMinWarmupBars || n > backtestDriftMaxWarmupBars {
+				errs = append(errs, fmt.Sprintf("%s.warmup_bars: must be a whole number from %d to %d, got %s", backtestDriftConfigKey, backtestDriftMinWarmupBars, backtestDriftMaxWarmupBars, text))
+			}
+		case "frozen_inputs_dir":
+			var dir string
+			if err := json.Unmarshal(obj[k], &dir); err != nil {
+				errs = append(errs, backtestDriftConfigKey+".frozen_inputs_dir: must be a string")
+				continue
+			}
+			if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+				errs = append(errs, fmt.Sprintf("%s.frozen_inputs_dir: must be a clean absolute path, got %q", backtestDriftConfigKey, dir))
+			}
+		case "tolerances":
+			var tolObj map[string]json.RawMessage
+			if err := json.Unmarshal(obj[k], &tolObj); err != nil || tolObj == nil {
+				errs = append(errs, backtestDriftConfigKey+".tolerances: must be an object")
+				continue
+			}
+			tolKnown := knownJSONKeys(reflect.TypeOf(BacktestDriftTolerancesConfig{}))
+			tolKeys := make([]string, 0, len(tolObj))
+			for tk := range tolObj {
+				tolKeys = append(tolKeys, tk)
+			}
+			sort.Strings(tolKeys)
+			for _, tk := range tolKeys {
+				if !tolKnown[tk] {
+					errs = append(errs, fmt.Sprintf("%s.tolerances: unknown field %q", backtestDriftConfigKey, tk))
+					continue
+				}
+				var v float64
+				if err := json.Unmarshal(tolObj[tk], &v); err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+					errs = append(errs, fmt.Sprintf("%s.tolerances.%s: must be a finite number >= 0, got %s", backtestDriftConfigKey, tk, strings.TrimSpace(string(tolObj[tk]))))
+				}
+			}
+		}
 	}
 	return errs
 }
