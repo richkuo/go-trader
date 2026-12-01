@@ -320,6 +320,8 @@ func (b *driftVenueBudget) venueStatus() (mode, reason, lockoutUntil string) {
 	return mode, "", ""
 }
 
+const driftKillSwitchReadsPerAccount = 2 // pre-close position read + post-close flat verification
+
 func driftFeedKeepWeightAndReady(owner *marketFeedOwner, now time.Time, protective driftProtectiveDemand) (int, error) {
 	keep := 0
 	if owner != nil {
@@ -353,21 +355,21 @@ func driftFeedKeepWeightAndReady(owner *marketFeedOwner, now time.Time, protecti
 		}
 		keep += maxRecovery
 
+		needFundingRecords := len(owner.accountingCoins) > 0
 		if len(owner.fundingNeeds) > 0 {
 			if fw, ferr := hlInfoWeight("metaAndAssetCtxs", 0); ferr == nil {
 				keep += fw
 			}
-			hasRecords := false
 			for _, need := range owner.fundingNeeds {
 				if need.Records {
-					hasRecords = true
+					needFundingRecords = true
 					break
 				}
 			}
-			if hasRecords {
-				if pw, perr := hlInfoWeightAtCap("fundingHistory"); perr == nil {
-					keep += pw
-				}
+		}
+		if needFundingRecords {
+			if pw, perr := hlInfoWeightAtCap("fundingHistory"); perr == nil {
+				keep += pw
 			}
 		}
 		if len(owner.midCoins) > 0 {
@@ -381,7 +383,7 @@ func driftFeedKeepWeightAndReady(owner *marketFeedOwner, now time.Time, protecti
 		if err != nil {
 			return 0, err
 		}
-		keep += protective.KillSwitchHLAccounts * csWeight
+		keep += driftKillSwitchReadsPerAccount * protective.KillSwitchHLAccounts * csWeight
 	}
 	if protective.ReserveLotMeta {
 		metaWeight, err := hlInfoWeight("meta", 0)

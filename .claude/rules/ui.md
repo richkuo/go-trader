@@ -19,4 +19,4 @@ paths:
 - Attribution(`/api/attribution`,`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/owning file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file err=fail whole;nulls have reasons,`unsplit` balances;net=`diagnosticsNetFor`(ledger|labelled fallback)
 - Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads pre compute,fail whole;funding binds ONLY by producer evidence;test unresolved individually;verdict order+BY family/partition(SKILL.md Edge check)
 - Improvement(`ui_improvement_*`):suggest-only,1 paid call/req,append-only events:`StateStore`;apply ONLY `POST /api/tuning/apply`
-- Drift(`/api/drift/runs`,`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/` root;shared weight+429 lockout
+- Drift(`/api/drift/runs`,`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/`;shared weight+429 lockout

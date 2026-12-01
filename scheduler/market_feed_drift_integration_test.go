@@ -395,8 +395,9 @@ func TestBacktestDriftVenueAdmission(t *testing.T) {
 			t.Fatalf("liveRoster protective demand = %+v, want accounts=1 lotMeta=true", liveRoster)
 		}
 
-		// Compute exact weights for 1 ready feed key (K), 1 drift acquire (meta + 6-bar candleSnapshot + fundingHistory),
-		// 1 clearinghouseState read, and 1 lot-metadata meta read.
+		// Compute exact weights for 1 ready feed key (correction + recovery), scalar funding
+		// (metaAndAssetCtxs), mids (allMids), 1 drift acquire (meta + 6-bar candleSnapshot +
+		// fundingHistory), 2 clearinghouseState reads (pre-close + post-close), and lot meta.
 		env := newFAEnv(t)
 		now := env.clock.Wall()
 		nowMs := now.UnixMilli()
@@ -412,10 +413,9 @@ func TestBacktestDriftVenueAdmission(t *testing.T) {
 			Bars:            []feedBar{{OpenMs: nowMs - hourMs, CloseMs: nowMs - 1}},
 			LastRecvAt:      now,
 		}
-		corrW, err := hlInfoWeight("candleSnapshot", feedIncrementalRows)
-		if err != nil {
-			t.Fatalf("corr weight: %v", err)
-		}
+		feedOwner.fundingNeeds["BTC"] = feedFundingNeed{Scalar: true, Records: false}
+		feedOwner.midCoins["BTC"] = true
+
 		csW, err := hlInfoWeight("clearinghouseState", 0)
 		if err != nil {
 			t.Fatalf("clearinghouseState weight: %v", err)
@@ -432,19 +432,52 @@ func TestBacktestDriftVenueAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatalf("funding chunk weight: %v", err)
 		}
-		// Base feed keep K (with 0 protective accounts, 0 lotMeta).
+		fundingCapW, err := hlInfoWeightAtCap("fundingHistory")
+		if err != nil {
+			t.Fatalf("fundingHistory cap weight: %v", err)
+		}
+
+		consumeFeedShare := func(t *testing.T, l *feedRequestLedger) {
+			t.Helper()
+			specs := []feedAcquireSpec{
+				{host: feedHostOf(srv.URL), reason: string(feedRestCorrection), reqType: "candleSnapshot", input: feedKey.String(), rows: feedIncrementalRows},
+				{host: feedHostOf(srv.URL), reason: string(feedRestRecovery), reqType: "candleSnapshot", input: feedKey.String(), rows: 10},
+				{host: feedHostOf(srv.URL), reason: string(feedRestFunding), reqType: "metaAndAssetCtxs", input: "funding"},
+				{host: feedHostOf(srv.URL), reason: string(feedRestMids), reqType: "allMids", input: "mids"},
+			}
+			for _, spec := range specs {
+				p, aerr := l.acquireShared(context.Background(), spec, false)
+				if aerr != nil {
+					t.Fatalf("feed %s acquire failed: %v", spec.reason, aerr)
+				}
+				_ = p.beginSend()
+				p.finish(200, "")
+			}
+		}
+
+		// Case 3 (paper-only roster): KillSwitchHLAccounts == 0 reserves no clearinghouseState weight.
 		feedKeepK, err := driftFeedKeepWeightAndReady(feedOwner, now, driftProtectiveDemand{})
 		if err != nil {
 			t.Fatalf("feedKeepK: %v", err)
 		}
-		// Total drift acquire weight = metaW (20) + candleChunkW (20) + fundingChunkW (20) = 60.
-		// Choose PerMinute = 60 + feedKeepK + 1*csW + metaW (exact to the single weight unit):
-		// - With 1 live HL account: drift succeeds, leaving exact room for K + 1*clearinghouseState + meta.
-		// - With 2 live HL accounts: keep grows by +csW, so the final drift chunk leaves less than keep
-		//   and returns budget_room_unavailable.
-		perMinute := metaW + candleChunkW + fundingChunkW + feedKeepK + csW + metaW
+		keepPaperOnly, err := driftFeedKeepWeightAndReady(feedOwner, now, paperOnly)
+		if err != nil {
+			t.Fatalf("keepPaperOnly: %v", err)
+		}
+		if keepPaperOnly != feedKeepK+metaW {
+			t.Fatalf("paper-only keep = %d, want feedKeepK(%d)+metaW(%d)=%d (no clearinghouseState)", keepPaperOnly, feedKeepK, metaW, feedKeepK+metaW)
+		}
 
-		// Cases 1 & 2: 1 live HL account + feed keep K + lot-metadata meta.
+		// Case 1: One live Hyperliquid account reserves 2 * clearinghouseState weight (pre-close + post-close).
+		keep1, err := driftFeedKeepWeightAndReady(feedOwner, now, liveRoster)
+		if err != nil {
+			t.Fatalf("keep1: %v", err)
+		}
+		if keep1-keepPaperOnly != 2*csW {
+			t.Fatalf("keep1=%d keepPaperOnly=%d csW=%d, want keep1-keepPaperOnly = 2*csW", keep1, keepPaperOnly, csW)
+		}
+		driftChunkW := metaW + candleChunkW + fundingChunkW
+		perMinute := driftChunkW + keep1
 		policy := &feedBudgetConfig{
 			PerMinute: 60, Startup: 10,
 			WeightPerMinute: feedIntPtr(perMinute), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0),
@@ -458,50 +491,85 @@ func TestBacktestDriftVenueAdmission(t *testing.T) {
 		b.pollInterval = 5 * time.Millisecond
 		ledgerCtx := withFeedLedger(context.Background(), o.l)
 		b.setBudget(ledgerCtx, feedOwner)
-		b.setProtectiveKeep(func() driftProtectiveDemand {
-			return driftProtectiveDemand{KillSwitchHLAccounts: 1, ReserveLotMeta: true}
-		})
+		b.setProtectiveKeep(func() driftProtectiveDemand { return liveRoster })
 
 		if _, err := b.acquireMarket(context.Background(), sampleReq); err != nil {
 			t.Fatalf("acquireMarket with 1 live HL account failed: %v", err)
 		}
+		consumeFeedShare(t, o.l)
 
-		// Consume K (feedKeepK) via feed correction requests in the same window.
-		for corrUsed := 0; corrUsed+corrW <= feedKeepK; corrUsed += corrW {
-			p, aerr := o.l.acquireShared(context.Background(), feedAcquireSpec{
-				host: feedHostOf(srv.URL), reason: string(feedRestCorrection), reqType: "candleSnapshot", input: feedKey.String(), rows: feedIncrementalRows,
-			}, false)
-			if aerr != nil {
-				t.Fatalf("feed correction acquire at used=%d/%d failed: %v", corrUsed, feedKeepK, aerr)
-			}
-			_ = p.beginSend()
-			p.finish(200, "")
-		}
-
-		// Kill-switch clearinghouseState read in the same window must be admitted.
+		// Both pre-close and post-close kill-switch clearinghouseState reads in the same window are admitted.
 		ksReader := newHLKillSwitchPositionReader(ledgerCtx)
 		if _, err := ksReader(context.Background(), hlPositionTarget{Account: account, Endpoint: srv.URL}); err != nil {
-			t.Fatalf("kill-switch clearinghouseState read was refused after drift + K corrections: %v", err)
+			t.Fatalf("kill-switch pre-close clearinghouseState read refused: %v", err)
 		}
-
-		// Lot-metadata meta refresh in the same window must also be admitted.
+		if _, err := ksReader(context.Background(), hlPositionTarget{Account: account, Endpoint: srv.URL}); err != nil {
+			t.Fatalf("kill-switch post-close clearinghouseState read refused: %v", err)
+		}
 		if _, err := fetchHLLotMetadataRaw(ledgerCtx, srv.URL); err != nil {
-			t.Fatalf("lot-metadata meta refresh was refused after drift + K corrections + kill switch: %v", err)
+			t.Fatalf("lot-metadata meta refresh refused: %v", err)
 		}
 
-		// Case 3: Two live Hyperliquid accounts grows keep by 2 * clearinghouseState weight.
-		// With the exact same PerMinute, keep grows by +csW, so the drift funding chunk
-		// would leave less than keep and must return budget_room_unavailable.
-		keep1, err := driftFeedKeepWeightAndReady(feedOwner, now, driftProtectiveDemand{KillSwitchHLAccounts: 1, ReserveLotMeta: true})
-		if err != nil {
-			t.Fatalf("keep1: %v", err)
+		// Case 2: Same setup with one accounting coin and no Records funding need.
+		// After the drift chunk + feed share, refreshAccountingFunding in the same window is admitted
+		// and not marked weightHeld.
+		envAcct := newFAEnv(t)
+		nowAcct := envAcct.clock.Wall()
+		nowAcctMs := nowAcct.UnixMilli()
+		feedOwnerAcct := newMarketFeedOwner(nil, func(string, ...any) {})
+		feedOwnerAcct.connected = true
+		feedOwnerAcct.keys[feedKey] = &feedKeyState{
+			Key:             feedKey,
+			IntervalMs:      hourMs,
+			Required:        1,
+			historyTarget:   10,
+			historyLookback: 1,
+			Bars:            []feedBar{{OpenMs: nowAcctMs - hourMs, CloseMs: nowAcctMs - 1}},
+			LastRecvAt:      nowAcct,
 		}
+		feedOwnerAcct.fundingNeeds["BTC"] = feedFundingNeed{Scalar: true, Records: false}
+		feedOwnerAcct.midCoins["BTC"] = true
+		feedOwnerAcct.accountingCoins["BTC"] = true
+
+		keepAcct, err := driftFeedKeepWeightAndReady(feedOwnerAcct, nowAcct, liveRoster)
+		if err != nil {
+			t.Fatalf("keepAcct: %v", err)
+		}
+		if keepAcct-keep1 != fundingCapW {
+			t.Fatalf("keepAcct=%d keep1=%d fundingCapW=%d, want accounting coin to add fundingCapW", keepAcct, keep1, fundingCapW)
+		}
+		policyAcct := &feedBudgetConfig{
+			PerMinute: 60, Startup: 10,
+			WeightPerMinute: feedIntPtr(driftChunkW + keepAcct), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0),
+		}
+		oAcct := envAcct.owner("drift-protective-acct", policyAcct)
+		envAcct.settle(oAcct)
+		bAcct := newDriftVenueBudget(t.TempDir(), "websocket")
+		bAcct.clock = envAcct.clock.Wall
+		bAcct.waitTimeout = 30 * time.Millisecond
+		bAcct.pollInterval = 5 * time.Millisecond
+		acctCtx := withFeedLedger(context.Background(), oAcct.l)
+		bAcct.setBudget(acctCtx, feedOwnerAcct)
+		bAcct.setProtectiveKeep(func() driftProtectiveDemand { return liveRoster })
+
+		if _, err := bAcct.acquireMarket(context.Background(), sampleReq); err != nil {
+			t.Fatalf("acquireMarket with accounting coin failed: %v", err)
+		}
+		consumeFeedShare(t, oAcct.l)
+		feedOwnerAcct.refreshAccountingFunding(acctCtx, "BTC", nowAcct)
+		entry := feedOwnerAcct.accountingEntry("BTC")
+		if entry == nil || entry.weightHeld || entry.Err != "" || len(entry.Records) == 0 {
+			t.Fatalf("refreshAccountingFunding after drift = %+v, want admitted without weightHeld or error", entry)
+		}
+
+		// Two live Hyperliquid accounts grows keep by 4 * clearinghouseState weight (+2*csW over 1 account),
+		// so under the 1-account PerMinute the drift acquire returns budget_room_unavailable.
 		keep2, err := driftFeedKeepWeightAndReady(feedOwner, now, driftProtectiveDemand{KillSwitchHLAccounts: 2, ReserveLotMeta: true})
 		if err != nil {
 			t.Fatalf("keep2: %v", err)
 		}
-		if keep2-feedKeepK-metaW != 2*csW || keep2-keep1 != csW {
-			t.Fatalf("keep1=%d keep2=%d feedKeepK=%d metaW=%d csW=%d, want keep2 = K + meta + 2*csW", keep1, keep2, feedKeepK, metaW, csW)
+		if keep2-keepPaperOnly != 4*csW || keep2-keep1 != 2*csW {
+			t.Fatalf("keep1=%d keep2=%d keepPaperOnly=%d csW=%d, want keep2 = keepPaperOnly + 4*csW", keep1, keep2, keepPaperOnly, csW)
 		}
 
 		env2 := newFAEnv(t)
