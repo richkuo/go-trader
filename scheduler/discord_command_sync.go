@@ -98,7 +98,7 @@ func slashPassStop(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || discordcmd.IsRateLimited(err)
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || discordcmd.IsRateLimited(err) || slashDeferred(err)
 }
 
 func validateDesiredSlashCommands(desired []*discordgo.ApplicationCommand) (map[string]bool, error) {

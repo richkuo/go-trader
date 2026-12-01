@@ -28,13 +28,17 @@ func brokerContext(_ []discordgo.RequestOption) (context.Context, context.Cancel
 }
 
 func (b *brokerDiscordTransport) selfID() string {
-	if id := b.c.Hello().DiscordUserID; id != "" {
+	snap := b.c.Snapshot()
+	if !snap.Ready() {
+		return ""
+	}
+	if id := snap.Hello.DiscordUserID; id != "" {
 		return id
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	hello, _ := b.c.RefreshHello(ctx)
-	return hello.DiscordUserID
+	refreshed, _ := b.c.RefreshHello(ctx, snap)
+	return refreshed.Hello.DiscordUserID
 }
 
 func (b *brokerDiscordTransport) close() {
@@ -146,6 +150,14 @@ type notifyBrokerSession struct {
 	discord *brokerDiscordTransport
 }
 
+func newNotifyBrokerSession(socket string, brokerUID int) *notifyBrokerSession {
+	dt := &brokerDiscordTransport{}
+	client := notifybroker.NewClient(socket, brokerUID,
+		[]string{notifybroker.EventDiscordInteraction, notifybroker.EventDiscordMessage}, dt.dispatch)
+	dt.c = client
+	return &notifyBrokerSession{client: client, discord: dt}
+}
+
 func connectNotifyBroker() (*notifyBrokerSession, error) {
 	processEgress.mu.Lock()
 	a := processEgress.attestation
@@ -153,11 +165,8 @@ func connectNotifyBroker() (*notifyBrokerSession, error) {
 	if a == nil || a.Notify == nil {
 		return nil, fmt.Errorf("direct notifications need a notification broker attestation")
 	}
-	dt := &brokerDiscordTransport{}
-	client := notifybroker.NewClient(a.Notify.Socket, a.Notify.BrokerUID,
-		[]string{notifybroker.EventDiscordInteraction, notifybroker.EventDiscordMessage}, dt.dispatch)
-	dt.c = client
-	sess := &notifyBrokerSession{client: client, discord: dt}
+	sess := newNotifyBrokerSession(a.Notify.Socket, a.Notify.BrokerUID)
+	client := sess.client
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	err := client.Start(ctx)
 	cancel()
@@ -206,16 +215,32 @@ func setProcessNotifyBroker(s *notifyBrokerSession) {
 	notifyBrokerMu.Unlock()
 }
 
-func newBrokerTelegramNotifier(sess *notifyBrokerSession, ownerChatID string) (*TelegramNotifier, error) {
+func newBrokerTelegramNotifier(sess *notifyBrokerSession, snap notifybroker.Snapshot, ownerChatID string) (*TelegramNotifier, error) {
 	t := &TelegramNotifier{ownerChatID: ownerChatID, broker: sess.client}
-	if !sess.client.Connected() {
+	if !snap.Ready() {
 		return t, nil
 	}
-	resp, err := t.apiCall("getMe", nil)
+	ctx, cancel := context.WithTimeout(shutdownReadOnlyCtx, brokerCallTimeout)
+	defer cancel()
+	var raw json.RawMessage
+	err := sess.client.CallOn(ctx, snap, notifybroker.OpTelegramCall, notifybroker.TelegramCallRequest{Method: "getMe"}, &raw)
 	if err != nil {
-		return nil, fmt.Errorf("telegram getMe through the notification broker failed: %w", err)
+		fmt.Printf("[WARN] Telegram getMe through the notification broker did not finish (%v); keeping Telegram, it sends when the broker answers\n", err)
+		return t, nil
 	}
-	if !resp.OK {
+	var resp struct {
+		OK          *bool  `json:"ok"`
+		Description string `json:"description,omitempty"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &resp) != nil || resp.OK == nil {
+		fmt.Println("[WARN] Telegram getMe through the notification broker returned no valid reply; keeping Telegram, it sends when the broker answers")
+		return t, nil
+	}
+	if !*resp.OK {
+		if !sess.client.Current(snap) {
+			fmt.Printf("[WARN] Telegram getMe was refused (%s) on a broker connection that closed before the check finished; keeping Telegram\n", resp.Description)
+			return t, nil
+		}
 		return nil, fmt.Errorf("telegram getMe: %s", resp.Description)
 	}
 	return t, nil

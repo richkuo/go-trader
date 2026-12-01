@@ -2,6 +2,7 @@ package notifybroker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,14 @@ import (
 	"trading-scheduler/internal/egresspolicy"
 )
 
-var ErrBrokerUnavailable = errors.New("notification broker unavailable")
+var (
+	ErrBrokerUnavailable = errors.New("notification broker unavailable")
+	ErrConnectionLost    = errors.New("the notification broker connection closed or was replaced")
+)
+
+func connectionLost() error {
+	return fmt.Errorf("%w: %w", ErrBrokerUnavailable, ErrConnectionLost)
+}
 
 type CallError struct {
 	Message string
@@ -26,19 +34,44 @@ func (e *CallError) Error() string {
 
 type EventHandler func(kind string, raw json.RawMessage)
 
+type callResult struct {
+	frame *Frame
+	err   error
+}
+
+type clientConn struct {
+	conn     net.Conn
+	wmu      sync.Mutex
+	pending  map[uint64]chan callResult
+	hello    HelloResponse
+	helloSeq uint64
+	ready    bool
+	detached bool
+}
+
+type Snapshot struct {
+	Hello HelloResponse
+	conn  *clientConn
+}
+
+func (s Snapshot) Ready() bool {
+	return s.conn != nil
+}
+
 type Client struct {
 	socket    string
 	brokerUID int
 	events    []string
 	onEvent   EventHandler
 
-	mu      sync.Mutex
-	conn    net.Conn
-	nextID  uint64
-	pending map[uint64]chan *Frame
-	hello   HelloResponse
-	closed  bool
-	wmu     sync.Mutex
+	mu         sync.Mutex
+	cur        *clientConn
+	nextID     uint64
+	refreshSeq uint64
+	closed     bool
+
+	afterDial          func()
+	beforeHelloPublish func()
 }
 
 func NewClient(socket string, brokerUID int, events []string, onEvent EventHandler) *Client {
@@ -47,7 +80,6 @@ func NewClient(socket string, brokerUID int, events []string, onEvent EventHandl
 		brokerUID: brokerUID,
 		events:    append([]string(nil), events...),
 		onEvent:   onEvent,
-		pending:   map[uint64]chan *Frame{},
 	}
 }
 
@@ -57,36 +89,124 @@ func (c *Client) Start(ctx context.Context) error {
 	return err
 }
 
-func (c *Client) RefreshHello(ctx context.Context) (HelloResponse, error) {
-	var hello HelloResponse
-	if err := c.Call(ctx, OpHello, HelloRequest{}, &hello); err != nil {
-		return c.Hello(), err
+func copyHello(h HelloResponse) HelloResponse {
+	h.Capabilities = append([]string(nil), h.Capabilities...)
+	return h
+}
+
+func (c *Client) snapshotLocked(cc *clientConn) Snapshot {
+	if c.closed || cc == nil || c.cur != cc || !cc.ready || cc.detached {
+		return Snapshot{}
+	}
+	return Snapshot{Hello: copyHello(cc.hello), conn: cc}
+}
+
+func (c *Client) Snapshot() Snapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotLocked(c.cur)
+}
+
+func (c *Client) Current(s Snapshot) bool {
+	if s.conn == nil {
+		return false
 	}
 	c.mu.Lock()
-	c.hello = hello
-	c.mu.Unlock()
-	return hello, nil
+	defer c.mu.Unlock()
+	return c.snapshotLocked(s.conn).Ready()
 }
 
 func (c *Client) Connected() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.conn != nil
+	return c.Snapshot().Ready()
 }
 
-func (c *Client) Hello() HelloResponse {
+func decodeHello(raw json.RawMessage) (HelloResponse, error) {
+	var hello HelloResponse
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return hello, errors.New("the broker hello reply has no payload")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
+		return hello, errors.New("the broker hello reply is not an object")
+	}
+	if err := json.Unmarshal(trimmed, &hello); err != nil {
+		return HelloResponse{}, fmt.Errorf("the broker hello reply is malformed: %v", err)
+	}
+	return hello, nil
+}
+
+func (c *Client) RefreshHello(ctx context.Context, s Snapshot) (Snapshot, error) {
+	if s.conn == nil {
+		return Snapshot{}, fmt.Errorf("%w: not connected", ErrBrokerUnavailable)
+	}
+	c.mu.Lock()
+	c.refreshSeq++
+	seq := c.refreshSeq
+	c.mu.Unlock()
+	raw, err := c.roundTrip(ctx, s.conn, true, false, OpHello, HelloRequest{})
+	var hello HelloResponse
+	if err == nil {
+		hello, err = decodeHello(raw)
+	}
+	if err == nil && c.beforeHelloPublish != nil {
+		c.beforeHelloPublish()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.hello
+	cur := c.snapshotLocked(s.conn)
+	if !cur.Ready() {
+		return Snapshot{}, connectionLost()
+	}
+	if err != nil {
+		return cur, err
+	}
+	if seq > s.conn.helloSeq {
+		s.conn.hello = hello
+		s.conn.helloSeq = seq
+	}
+	return c.snapshotLocked(s.conn), nil
+}
+
+func (c *Client) detachLocked(cc *clientConn) map[uint64]chan callResult {
+	if cc.detached {
+		return nil
+	}
+	cc.detached = true
+	cc.ready = false
+	if c.cur == cc {
+		c.cur = nil
+	}
+	pending := cc.pending
+	cc.pending = nil
+	return pending
+}
+
+func releaseDetached(cc *clientConn, pending map[uint64]chan callResult) {
+	_ = cc.conn.Close()
+	for _, ch := range pending {
+		ch <- callResult{err: connectionLost()}
+	}
+}
+
+func (c *Client) detach(cc *clientConn) {
+	c.mu.Lock()
+	pending := c.detachLocked(cc)
+	c.mu.Unlock()
+	releaseDetached(cc, pending)
 }
 
 func (c *Client) Close() {
 	c.mu.Lock()
 	c.closed = true
-	conn := c.conn
+	cc := c.cur
+	var pending map[uint64]chan callResult
+	if cc != nil {
+		pending = c.detachLocked(cc)
+	}
 	c.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
+	if cc != nil {
+		releaseDetached(cc, pending)
 	}
 }
 
@@ -104,17 +224,48 @@ func (c *Client) connect(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: %v", ErrBrokerUnavailable, err)
 	}
+	if c.afterDial != nil {
+		c.afterDial()
+	}
+	cc := &clientConn{conn: conn, pending: map[uint64]chan callResult{}}
 	c.mu.Lock()
-	c.conn = conn
-	c.mu.Unlock()
-	go c.readLoop(conn)
-	var hello HelloResponse
-	if err := c.Call(ctx, OpHello, HelloRequest{Events: c.events}, &hello); err != nil {
+	if c.closed {
+		c.mu.Unlock()
 		conn.Close()
+		return fmt.Errorf("%w: the client is closed", ErrBrokerUnavailable)
+	}
+	if c.cur != nil {
+		c.mu.Unlock()
+		conn.Close()
+		return fmt.Errorf("%w: another broker connection is open", ErrBrokerUnavailable)
+	}
+	c.cur = cc
+	c.mu.Unlock()
+	go c.readLoop(cc)
+	raw, err := c.roundTrip(ctx, cc, false, false, OpHello, HelloRequest{Events: c.events})
+	var hello HelloResponse
+	if err == nil {
+		hello, err = decodeHello(raw)
+	}
+	if err != nil {
+		c.detach(cc)
 		return err
 	}
+	if c.beforeHelloPublish != nil {
+		c.beforeHelloPublish()
+	}
 	c.mu.Lock()
-	c.hello = hello
+	if c.closed || c.cur != cc || cc.detached || ctx.Err() != nil {
+		pending := c.detachLocked(cc)
+		c.mu.Unlock()
+		releaseDetached(cc, pending)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return connectionLost()
+	}
+	cc.hello = hello
+	cc.ready = true
 	c.mu.Unlock()
 	return nil
 }
@@ -123,13 +274,13 @@ func (c *Client) maintain() {
 	backoff := time.Second
 	for {
 		c.mu.Lock()
-		conn := c.conn
+		cur := c.cur
 		closed := c.closed
 		c.mu.Unlock()
 		if closed {
 			return
 		}
-		if conn != nil {
+		if cur != nil {
 			time.Sleep(time.Second)
 			continue
 		}
@@ -147,8 +298,8 @@ func (c *Client) maintain() {
 	}
 }
 
-func (c *Client) readLoop(conn net.Conn) {
-	r := bufio.NewReaderSize(conn, 64<<10)
+func (c *Client) readLoop(cc *clientConn) {
+	r := bufio.NewReaderSize(cc.conn, 64<<10)
 	for {
 		f, err := readFrame(r)
 		if err != nil {
@@ -157,11 +308,11 @@ func (c *Client) readLoop(conn net.Conn) {
 		switch f.Type {
 		case FrameResponse:
 			c.mu.Lock()
-			ch := c.pending[f.ID]
-			delete(c.pending, f.ID)
+			ch := cc.pending[f.ID]
+			delete(cc.pending, f.ID)
 			c.mu.Unlock()
 			if ch != nil {
-				ch <- f
+				ch <- callResult{frame: f}
 			}
 		case FrameEvent:
 			if f.ID != 0 || c.onEvent == nil {
@@ -178,93 +329,107 @@ func (c *Client) readLoop(conn net.Conn) {
 			}
 		}
 	}
-	conn.Close()
-	c.mu.Lock()
-	if c.conn == conn {
-		c.conn = nil
+	c.detach(cc)
+}
+
+func decodeOut(raw json.RawMessage, out any) error {
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
 	}
-	pending := c.pending
-	c.pending = map[uint64]chan *Frame{}
-	c.mu.Unlock()
-	for _, ch := range pending {
-		ch <- &Frame{Type: FrameResponse, Error: "the notification broker connection closed"}
-	}
+	return nil
 }
 
 func (c *Client) Call(ctx context.Context, op string, req any, out any) error {
-	return c.call(ctx, op, req, out, false)
+	s := c.Snapshot()
+	if !s.Ready() {
+		return fmt.Errorf("%w: not connected", ErrBrokerUnavailable)
+	}
+	return c.CallOn(ctx, s, op, req, out)
 }
 
-func (c *Client) CallCancellable(ctx context.Context, op string, req any, out any) error {
-	return c.call(ctx, op, req, out, true)
+func (c *Client) CallOn(ctx context.Context, s Snapshot, op string, req any, out any) error {
+	return c.callOn(ctx, s, op, req, out, false)
 }
 
-func (c *Client) sendCancel(conn net.Conn, id uint64) {
+func (c *Client) CallCancellableOn(ctx context.Context, s Snapshot, op string, req any, out any) error {
+	return c.callOn(ctx, s, op, req, out, true)
+}
+
+func (c *Client) callOn(ctx context.Context, s Snapshot, op string, req any, out any, cancellable bool) error {
+	if s.conn == nil {
+		return fmt.Errorf("%w: not connected", ErrBrokerUnavailable)
+	}
+	raw, err := c.roundTrip(ctx, s.conn, true, cancellable, op, req)
+	if err != nil {
+		return err
+	}
+	return decodeOut(raw, out)
+}
+
+func (c *Client) sendCancel(cc *clientConn, id uint64) {
 	c.mu.Lock()
-	current := c.conn == conn
-	supported := c.hello.Has(CapabilityCancel)
+	supported := c.snapshotLocked(cc).Ready() && cc.hello.Has(CapabilityCancel)
 	c.mu.Unlock()
-	if !current || !supported {
+	if !supported {
 		return
 	}
 	data, err := encodeFrame(&Frame{ID: id, Type: FrameCancel})
 	if err != nil {
 		return
 	}
-	c.wmu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, _ = conn.Write(data)
-	c.wmu.Unlock()
+	cc.wmu.Lock()
+	_ = cc.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, _ = cc.conn.Write(data)
+	cc.wmu.Unlock()
 }
 
-func (c *Client) call(ctx context.Context, op string, req any, out any, cancellable bool) error {
+func (c *Client) roundTrip(ctx context.Context, cc *clientConn, requireReady, cancellable bool, op string, req any) (json.RawMessage, error) {
 	payload, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.mu.Lock()
-	conn := c.conn
-	if conn == nil {
+	if c.closed || c.cur != cc || cc.detached || (requireReady && !cc.ready) {
 		c.mu.Unlock()
-		return fmt.Errorf("%w: not connected", ErrBrokerUnavailable)
+		return nil, connectionLost()
 	}
 	c.nextID++
 	id := c.nextID
-	ch := make(chan *Frame, 1)
-	c.pending[id] = ch
+	ch := make(chan callResult, 1)
+	cc.pending[id] = ch
 	c.mu.Unlock()
 	data, err := encodeFrame(&Frame{ID: id, Type: FrameRequest, Op: op, Payload: payload})
 	if err != nil {
 		c.mu.Lock()
-		delete(c.pending, id)
+		delete(cc.pending, id)
 		c.mu.Unlock()
-		return err
+		return nil, err
 	}
-	c.wmu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(requestTimeout))
-	_, err = conn.Write(data)
-	c.wmu.Unlock()
+	cc.wmu.Lock()
+	_ = cc.conn.SetWriteDeadline(time.Now().Add(requestTimeout))
+	_, err = cc.conn.Write(data)
+	cc.wmu.Unlock()
 	if err != nil {
-		conn.Close()
-		return fmt.Errorf("%w: %v", ErrBrokerUnavailable, err)
+		c.detach(cc)
+		return nil, fmt.Errorf("%w: %w: %v", ErrBrokerUnavailable, ErrConnectionLost, err)
 	}
 	select {
-	case f := <-ch:
-		if f.Error != "" {
-			return &CallError{Message: f.Error, Detail: f.ErrorDetail}
+	case res := <-ch:
+		if res.err != nil {
+			return nil, res.err
 		}
-		if out != nil && len(f.Payload) > 0 {
-			return json.Unmarshal(f.Payload, out)
+		if res.frame.Error != "" {
+			return nil, &CallError{Message: res.frame.Error, Detail: res.frame.ErrorDetail}
 		}
-		return nil
+		return res.frame.Payload, nil
 	case <-ctx.Done():
 		c.mu.Lock()
-		_, inFlight := c.pending[id]
-		delete(c.pending, id)
+		_, inFlight := cc.pending[id]
+		delete(cc.pending, id)
 		c.mu.Unlock()
 		if cancellable && inFlight {
-			c.sendCancel(conn, id)
+			c.sendCancel(cc, id)
 		}
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 }

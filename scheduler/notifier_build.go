@@ -85,12 +85,15 @@ func buildBrokerNotifierFromConfig(cfg *Config) (*MultiNotifier, func()) {
 			sess.client.Close()
 		})
 	}
-	hello := sess.client.Hello()
-	if !sess.client.Connected() {
-		hello.Discord, hello.Telegram = true, true
+	snap := sess.client.Snapshot()
+	discordOn, telegramOn := true, true
+	if snap.Ready() {
+		discordOn, telegramOn = snap.Hello.Discord, snap.Hello.Telegram
+	} else {
+		fmt.Println("[WARN] the notification broker has not answered its handshake yet; each enabled Discord and Telegram backend stays registered and sends when it answers")
 	}
 	if cfg.Discord.Enabled {
-		if !hello.Discord {
+		if !discordOn {
 			fmt.Println("[WARN] Discord is enabled but the notification broker has no Discord token — continuing without Discord")
 		} else {
 			discord := newBrokerDiscordNotifier(sess, cfg.Discord.OwnerID)
@@ -108,9 +111,9 @@ func buildBrokerNotifierFromConfig(cfg *Config) (*MultiNotifier, func()) {
 		}
 	}
 	if cfg.Telegram.Enabled {
-		if !hello.Telegram {
+		if !telegramOn {
 			fmt.Println("[WARN] Telegram is enabled but the notification broker has no Telegram token — continuing without Telegram")
-		} else if tg, err := newBrokerTelegramNotifier(sess, cfg.Telegram.OwnerChatID); err != nil {
+		} else if tg, err := newBrokerTelegramNotifier(sess, snap, cfg.Telegram.OwnerChatID); err != nil {
 			fmt.Printf("[WARN] Telegram init failed: %v — continuing without Telegram\n", err)
 		} else {
 			fmt.Printf("Telegram connected through the notification broker (%d channels)\n", len(cfg.Telegram.Channels))

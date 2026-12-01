@@ -143,16 +143,18 @@ func slashDeferred(err error) bool {
 	return errors.As(err, &deferred) || errors.Is(err, errSlashIdentityPending)
 }
 
-func (w *slashCommandWorker) prepare(ctx context.Context) (string, error) {
+func (w *slashCommandWorker) prepare(ctx context.Context) (slashCommandAPI, string, error) {
 	if w.api == nil {
-		return "", &slashCommandDeferred{reason: "no Discord command transport"}
+		return nil, "", &slashCommandDeferred{reason: "no Discord command transport"}
 	}
-	if err := w.api.ready(); err != nil {
-		return "", err
+	api, err := w.api.begin()
+	if err != nil {
+		return nil, "", err
 	}
 	idCtx, cancel := slashOpContext(ctx)
 	defer cancel()
-	return w.api.identity(idCtx)
+	appID, err := api.identity(idCtx)
+	return api, appID, err
 }
 
 func (w *slashCommandWorker) run(ctx context.Context) {
@@ -182,10 +184,10 @@ func (w *slashCommandWorker) runCleanup(ctx context.Context) {
 		if !sleepUntil(jobCtx, w.notBefore) {
 			break
 		}
-		appID, err := w.prepare(jobCtx)
+		api, appID, err := w.prepare(jobCtx)
 		if err == nil {
 			var n int
-			n, err = cleanupOwnedSlashCommands(jobCtx, w.api, appID, w.policy.LegacyGuildID)
+			n, err = cleanupOwnedSlashCommands(jobCtx, api, appID, w.policy.LegacyGuildID)
 			removed += n
 			if n > 0 {
 				fmt.Printf("Discord slash command cleanup: removed %d go-trader command(s)\n", n)
@@ -245,17 +247,17 @@ func (w *slashCommandWorker) recordCreate() {
 func (w *slashCommandWorker) syncPass(ctx context.Context, guildDone *bool) (slashCommandSyncResult, error) {
 	passCtx, cancel := context.WithTimeout(ctx, slashPassDeadline)
 	defer cancel()
-	appID, err := w.prepare(passCtx)
+	api, appID, err := w.prepare(passCtx)
 	if err != nil {
 		return slashCommandSyncResult{}, err
 	}
-	res, err := syncOwnedSlashCommands(passCtx, w.api, appID, slashCommands(), w.allowCreate, w.recordCreate)
+	res, err := syncOwnedSlashCommands(passCtx, api, appID, slashCommands(), w.allowCreate, w.recordCreate)
 	if res.Listed {
 		w.listedOnce = true
 		w.lastOtherChat = res.OtherChatCommands
 	}
 	if err == nil && !*guildDone {
-		n, gerr := cleanupOwnedSlashCommandScope(passCtx, w.api, appID, w.policy.LegacyGuildID)
+		n, gerr := cleanupOwnedSlashCommandScope(passCtx, api, appID, w.policy.LegacyGuildID)
 		if gerr != nil {
 			return res, fmt.Errorf("legacy guild %s cleanup: %w", w.policy.LegacyGuildID, gerr)
 		}
