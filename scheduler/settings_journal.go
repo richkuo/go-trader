@@ -72,6 +72,7 @@ type settingsJournalBoundaryOwner struct {
 	ProjectionDigest string
 	BookCash         float64
 	Unstable         string
+	Control          *settingsJournalControlSpan
 }
 
 type settingsJournalBoundaryInput struct {
@@ -158,6 +159,19 @@ type settingsJournalGapView struct {
 	Persisted       bool   `json:"persisted"`
 }
 
+type settingsJournalControlView struct {
+	SpanSeq     int64    `json:"span_seq,omitempty"`
+	BoundarySeq int64    `json:"boundary_seq,omitempty"`
+	CoveredFrom string   `json:"covered_from,omitempty"`
+	CoveredTo   string   `json:"covered_to,omitempty"`
+	Passes      int      `json:"passes,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Breaks      []string `json:"breaks,omitempty"`
+	Acted       []string `json:"acted_controls,omitempty"`
+	LostSpans   int64    `json:"lost_spans"`
+	LastLoss    string   `json:"last_loss,omitempty"`
+}
+
 type settingsJournalStrategyView struct {
 	Available         bool                        `json:"available"`
 	Unavailable       string                      `json:"unavailable_reason,omitempty"`
@@ -173,6 +187,7 @@ type settingsJournalStrategyView struct {
 	LastSealed        *settingsJournalSealView    `json:"last_sealed,omitempty"`
 	LastGap           *settingsJournalGapView     `json:"last_gap,omitempty"`
 	PendingCashEvents int                         `json:"pending_cash_events,omitempty"`
+	ControlProof      *settingsJournalControlView `json:"control_proof,omitempty"`
 	Generation        int64                       `json:"generation,omitempty"`
 	ProcessedSeq      int64                       `json:"-"`
 }
@@ -209,7 +224,8 @@ type settingsJournal struct {
 	vmu  sync.Mutex
 	view map[string]settingsJournalStrategyView
 
-	worker *settingsJournalWorker
+	worker   *settingsJournalWorker
+	controls *controlObserver
 }
 
 func settingsJournalSourceCommit() string {
@@ -225,17 +241,18 @@ func newSettingsJournalRunID() string {
 
 func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 	j := &settingsJournal{
-		store:   store,
-		runID:   runID,
-		source:  settingsJournalSourceCommit(),
-		files:   make(map[storageRole]*settingsJournalFile),
-		queue:   make(chan settingsJournalInput, settingsJournalQueueSize),
-		stopped: make(chan struct{}),
-		seq:     make(map[string]int64),
-		current: make(map[string]settingsJournalCurrent),
-		retry:   make(map[string]*settingsJournalRevisionInput),
-		retired: make(map[string]bool),
-		view:    make(map[string]settingsJournalStrategyView),
+		store:    store,
+		runID:    runID,
+		source:   settingsJournalSourceCommit(),
+		files:    make(map[storageRole]*settingsJournalFile),
+		queue:    make(chan settingsJournalInput, settingsJournalQueueSize),
+		stopped:  make(chan struct{}),
+		seq:      make(map[string]int64),
+		current:  make(map[string]settingsJournalCurrent),
+		retry:    make(map[string]*settingsJournalRevisionInput),
+		retired:  make(map[string]bool),
+		view:     make(map[string]settingsJournalStrategyView),
+		controls: newControlObserver(),
 	}
 	if store != nil {
 		for _, role := range store.order {
@@ -378,6 +395,7 @@ func (j *settingsJournal) beginAdoption() int64 {
 	if !j.active() {
 		return 0
 	}
+	j.controls.noteReload()
 	j.cmu.Lock()
 	defer j.cmu.Unlock()
 	j.adopting = true
@@ -449,6 +467,8 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 	if !j.active() || cfg == nil || state == nil {
 		return nil
 	}
+	at := settingsJournalNow()
+	j.controls.endPass(cfg, state, at)
 	j.cmu.Lock()
 	defer j.cmu.Unlock()
 	if j.adopting {
@@ -457,7 +477,7 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 	in := &settingsJournalBoundaryInput{
 		Generation: j.generation,
 		Cycle:      cycle,
-		At:         settingsJournalNow(),
+		At:         at,
 		SaveErr:    make(map[storageRole]string),
 		Views:      make(map[storageRole]*settingsJournalPinnedView),
 		ViewReason: make(map[storageRole]string),
@@ -489,6 +509,7 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 		if _, digest, err := settingsProjectionCanonical(buildSettingsProjection(cfg, sc)); err != nil || digest != cur.digest {
 			owner.Unstable = settingsGapMidCycleChange
 		}
+		owner.Control = j.controls.freeze(sc, at, j.generation)
 		in.Owners = append(in.Owners, owner)
 		if j.worker.wantsAnchor(id, j.seq[id]) {
 			plan.pinRole[cur.ref.Role] = true

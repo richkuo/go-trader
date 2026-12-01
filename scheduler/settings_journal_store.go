@@ -164,6 +164,49 @@ var settingsJournalTables = []settingsJournalTableSpec{
 	},
 }
 
+var settingsJournalControlTables = []settingsJournalTableSpec{
+	{
+		name: "settings_journal_control_spans",
+		ddl: `CREATE TABLE IF NOT EXISTS settings_journal_control_spans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_key TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    boundary_seq INTEGER NOT NULL,
+    span_seq INTEGER NOT NULL,
+    partition TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    revision_seq INTEGER NOT NULL,
+    projection_digest TEXT NOT NULL,
+    from_cycle INTEGER NOT NULL,
+    to_cycle INTEGER NOT NULL,
+    covered_from TEXT NOT NULL,
+    covered_to TEXT NOT NULL,
+    run_start INTEGER NOT NULL,
+    passes INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    breaks TEXT NOT NULL,
+    controls TEXT NOT NULL,
+    boundary_digest TEXT NOT NULL,
+    previous_span_seq INTEGER NOT NULL,
+    previous_boundary_seq INTEGER NOT NULL,
+    previous_boundary_digest TEXT NOT NULL,
+    record_digest TEXT NOT NULL,
+    UNIQUE(owner_key, run_id, boundary_seq)
+)`,
+		key: []string{"owner_key", "run_id", "boundary_seq"},
+		columns: []string{"owner_key", "run_id", "boundary_seq", "span_seq", "partition", "generation", "revision_seq",
+			"projection_digest", "from_cycle", "to_cycle", "covered_from", "covered_to", "run_start", "passes", "status",
+			"breaks", "controls", "boundary_digest", "previous_span_seq", "previous_boundary_seq", "previous_boundary_digest",
+			"record_digest"},
+	},
+}
+
+func settingsJournalAllTables() []settingsJournalTableSpec {
+	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables))
+	out = append(out, settingsJournalTables...)
+	return append(out, settingsJournalControlTables...)
+}
+
 func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
 	conds := make([]string, len(t.key))
 	for i, k := range t.key {
@@ -177,8 +220,16 @@ func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
 }
 
 func settingsJournalTriggerNames() []string {
+	return settingsJournalTriggerNamesFor(settingsJournalTables)
+}
+
+func settingsJournalControlTriggerNames() []string {
+	return settingsJournalTriggerNamesFor(settingsJournalControlTables)
+}
+
+func settingsJournalTriggerNamesFor(tables []settingsJournalTableSpec) []string {
 	var out []string
-	for _, t := range settingsJournalTables {
+	for _, t := range tables {
 		out = append(out, t.name+"_no_update", t.name+"_no_delete", t.name+"_no_replace")
 	}
 	return out
@@ -226,7 +277,7 @@ func newSettingsJournalRow(table string, values map[string]interface{}) settings
 }
 
 func settingsJournalTable(name string) (settingsJournalTableSpec, bool) {
-	for _, t := range settingsJournalTables {
+	for _, t := range settingsJournalAllTables() {
 		if t.name == name {
 			return t, true
 		}
@@ -334,7 +385,7 @@ func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (
 	if err := settingsJournalFault("init_tx", role); err != nil {
 		return "", err
 	}
-	for _, t := range settingsJournalTables {
+	for _, t := range settingsJournalAllTables() {
 		if _, err := tx.ExecContext(ctx, t.ddl); err != nil {
 			return "", fmt.Errorf("create %s: %w", t.name, err)
 		}
@@ -345,6 +396,9 @@ func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (
 		}
 	}
 	if err := validateSettingsJournalSchemaTx(ctx, tx); err != nil {
+		return "", err
+	}
+	if err := validateSettingsJournalControlSchemaTx(ctx, tx); err != nil {
 		return "", err
 	}
 	now := formatTime(time.Now().UTC())
@@ -395,7 +449,15 @@ type settingsJournalQueryer interface {
 }
 
 func validateSettingsJournalSchemaTx(ctx context.Context, q settingsJournalQueryer) error {
-	for _, t := range settingsJournalTables {
+	return validateSettingsJournalTablesTx(ctx, q, settingsJournalTables, settingsJournalTriggerNames())
+}
+
+func validateSettingsJournalControlSchemaTx(ctx context.Context, q settingsJournalQueryer) error {
+	return validateSettingsJournalTablesTx(ctx, q, settingsJournalControlTables, settingsJournalControlTriggerNames())
+}
+
+func validateSettingsJournalTablesTx(ctx context.Context, q settingsJournalQueryer, tables []settingsJournalTableSpec, triggers []string) error {
+	for _, t := range tables {
 		rows, err := q.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", t.name))
 		if err != nil {
 			return fmt.Errorf("inspect %s: %w", t.name, err)
@@ -432,7 +494,7 @@ func validateSettingsJournalSchemaTx(ctx context.Context, q settingsJournalQuery
 		have[name] = true
 	}
 	rows.Close()
-	for _, name := range settingsJournalTriggerNames() {
+	for _, name := range triggers {
 		if !have[name] {
 			return fmt.Errorf("journal guard %s is missing", name)
 		}
@@ -510,6 +572,9 @@ func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
 		}
 		if err != sql.ErrNoRows {
 			return fmt.Errorf("probe %s: %w", spec.name, err)
+		}
+		if err := settingsJournalFault("append_row:"+spec.name, jf.role); err != nil {
+			return err
 		}
 		marks := make([]string, len(spec.columns))
 		args := make([]interface{}, len(spec.columns))

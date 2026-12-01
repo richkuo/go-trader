@@ -2,8 +2,9 @@ import hashlib
 import json
 
 EXPORT_SCHEMA = "go-trader.booked-ledger"
-SUPPORTED_EXPORT_VERSIONS = (1, 2, 3)
+SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4)
 SOURCE_KIND_VERSION = 3
+CONTROL_EVIDENCE_VERSION = 4
 SOURCE_CAPTURE = "capture_snapshot"
 SOURCE_IN_PROCESS = "in_process_read"
 SOURCE_KINDS = (SOURCE_CAPTURE, SOURCE_IN_PROCESS)
@@ -19,6 +20,10 @@ V3_SECTIONS = (
     "timestamp_meanings", "selection", "current_effective_configuration", "events", "wallet_orphan_context",
     "adopted_evidence",
 )
+V4_SECTIONS = V3_SECTIONS + ("control_evidence",)
+CONTROL_EVIDENCE_KEYS = ("status", "reason", "detail", "row_digests", "owner_key", "truncated", "max_records",
+                         "controls", "records", "rule")
+CONTROL_RECORD_KEYS = ("row", "boundary", "binding")
 CAPTURE_SOURCE_KEYS = ("capture_manifest_sha256", "capture", "snapshot_files")
 IN_PROCESS_SOURCE_KEYS = ("partition", "source_role", "read_started_at", "read_completed_at", "consistency",
                           "owner_binding", "seal_binding", "diagnostics")
@@ -48,6 +53,8 @@ def schema_version(doc: dict) -> int:
 
 
 def export_sections(version: int) -> tuple:
+    if version >= CONTROL_EVIDENCE_VERSION:
+        return V4_SECTIONS
     return V3_SECTIONS if version >= SOURCE_KIND_VERSION else LEGACY_SECTIONS
 
 
@@ -90,6 +97,35 @@ def adopted_evidence(doc: dict):
 def adopted_evidence_sha256(doc: dict):
     ev = adopted_evidence(doc)
     return None if ev is None else sha256_hex(canonical(ev))
+
+
+def control_evidence(doc: dict):
+    if schema_version(doc) < CONTROL_EVIDENCE_VERSION:
+        return None
+    return doc["control_evidence"]
+
+
+def control_evidence_sha256(doc: dict):
+    ev = control_evidence(doc)
+    return None if ev is None else sha256_hex(canonical(ev))
+
+
+def validate_control_evidence(doc: dict) -> None:
+    ev = doc.get("control_evidence")
+    if not isinstance(ev, dict) or set(ev) != set(CONTROL_EVIDENCE_KEYS):
+        raise ExportContractError(f"export control_evidence must have exactly the keys {list(CONTROL_EVIDENCE_KEYS)}")
+    if ev["status"] not in ADOPTED_STATUSES:
+        raise ExportContractError(f"export control_evidence.status {ev['status']!r} is unknown")
+    if ev["status"] == "unavailable" and not (isinstance(ev["reason"], str) and ev["reason"]):
+        raise ExportContractError("export control_evidence is unavailable without a reason")
+    if not isinstance(ev["records"], list) or not isinstance(ev["controls"], list):
+        raise ExportContractError("export control_evidence.records or controls is not a list")
+    for i, rec in enumerate(ev["records"]):
+        if not isinstance(rec, dict) or set(rec) != set(CONTROL_RECORD_KEYS):
+            raise ExportContractError(f"export control_evidence.records[{i}] must have exactly the keys "
+                                      f"{list(CONTROL_RECORD_KEYS)}")
+        if not isinstance(rec["row"], dict) or (rec["boundary"] is not None and not isinstance(rec["boundary"], dict)):
+            raise ExportContractError(f"export control_evidence.records[{i}] row or boundary is malformed")
 
 
 def require_capture(doc: dict, label: str) -> None:

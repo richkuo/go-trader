@@ -191,11 +191,11 @@ func TestLedgerInProcessGoToPythonChain(t *testing.T) {
 	}
 	controls := false
 	for _, r := range rep.Eligibility.Refusals {
-		if r.Reason == "capability_portfolio_controls" {
+		if r.Reason == "control_span_incomplete" {
 			controls = true
 		}
 	}
 	if rep.Outcome != "refused" || !controls || strings.Contains(string(data), `"label": "consistent"`) {
-		t.Fatalf("unproven control non-intervention must refuse the comparison, got outcome %s", rep.Outcome)
+		t.Fatalf("spans with no observed scheduler pass must refuse the comparison with control_span_incomplete, got outcome %s %+v", rep.Outcome, rep.Eligibility.Refusals)
 	}
 }

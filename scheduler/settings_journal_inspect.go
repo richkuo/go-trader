@@ -7,16 +7,19 @@ import (
 )
 
 type settingsJournalInspectOwner struct {
-	OwnerKey    string `json:"owner_key"`
-	Partition   string `json:"partition"`
-	StorageID   string `json:"storage_strategy_id"`
-	ProcessID   string `json:"process_strategy_id,omitempty"`
-	Incarnation int64  `json:"incarnation"`
-	Retired     bool   `json:"retired"`
-	Revisions   int64  `json:"revisions"`
-	Boundaries  int64  `json:"boundaries"`
-	Gaps        int64  `json:"gaps"`
-	CashEvents  int64  `json:"cash_events"`
+	OwnerKey          string `json:"owner_key"`
+	Partition         string `json:"partition"`
+	StorageID         string `json:"storage_strategy_id"`
+	ProcessID         string `json:"process_strategy_id,omitempty"`
+	Incarnation       int64  `json:"incarnation"`
+	Retired           bool   `json:"retired"`
+	Revisions         int64  `json:"revisions"`
+	Boundaries        int64  `json:"boundaries"`
+	Gaps              int64  `json:"gaps"`
+	CashEvents        int64  `json:"cash_events"`
+	ControlSpans      int64  `json:"control_spans"`
+	LastControlStatus string `json:"last_control_status,omitempty"`
+	LastControlBreaks string `json:"last_control_breaks,omitempty"`
 }
 
 type settingsJournalInspection struct {
@@ -25,6 +28,7 @@ type settingsJournalInspection struct {
 	Error     string                        `json:"error,omitempty"`
 	FileID    string                        `json:"file_id,omitempty"`
 	RowTotals map[string]int64              `json:"row_totals,omitempty"`
+	Controls  string                        `json:"control_proof,omitempty"`
 	Owners    []settingsJournalInspectOwner `json:"owners,omitempty"`
 }
 
@@ -54,8 +58,24 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		out.Error = "unavailable: file identity: " + err.Error()
 		return out
 	}
+	out.Controls = "absent"
+	controls := false
+	if present, err := tableExists(db, "settings_journal_control_spans"); err != nil {
+		out.Controls = "unavailable: " + err.Error()
+	} else if present {
+		if err := validateSettingsJournalControlSchemaTx(ctx, db.db); err != nil {
+			out.Controls = "incomplete: " + err.Error()
+		} else {
+			out.Controls = "present"
+			controls = true
+		}
+	}
+	tables := settingsJournalTables
+	if controls {
+		tables = settingsJournalAllTables()
+	}
 	out.RowTotals = make(map[string]int64)
-	for _, t := range settingsJournalTables {
+	for _, t := range tables {
 		var n int64
 		if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+t.name).Scan(&n); err != nil {
 			out.Error = "unavailable: count " + t.name + ": " + err.Error()
@@ -90,6 +110,25 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 	}
 	if err := rows.Err(); err != nil {
 		out.Error = "unavailable: owners: " + err.Error()
+		return out
+	}
+	rows.Close()
+	if !controls {
+		return out
+	}
+	for i := range out.Owners {
+		o := &out.Owners[i]
+		if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings_journal_control_spans WHERE owner_key = ?`, o.OwnerKey).Scan(&o.ControlSpans); err != nil {
+			out.Controls = "unavailable: " + err.Error()
+			return out
+		}
+		if o.ControlSpans == 0 {
+			continue
+		}
+		if err := db.db.QueryRowContext(ctx, `SELECT status, breaks FROM settings_journal_control_spans WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, o.OwnerKey).Scan(&o.LastControlStatus, &o.LastControlBreaks); err != nil {
+			out.Controls = "unavailable: " + err.Error()
+			return out
+		}
 	}
 	return out
 }
@@ -132,11 +171,13 @@ func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
 	if !sj.Present {
 		return []string{"  settings journal: absent (valid on a file the daemon has not opened since the journal shipped)"}
 	}
-	totals := make([]string, 0, len(settingsJournalTables))
-	for _, t := range settingsJournalTables {
-		totals = append(totals, fmt.Sprintf("%s=%d", strings.TrimPrefix(t.name, "settings_journal_"), sj.RowTotals[t.name]))
+	totals := make([]string, 0, len(settingsJournalTables)+len(settingsJournalControlTables))
+	for _, t := range settingsJournalAllTables() {
+		if n, ok := sj.RowTotals[t.name]; ok {
+			totals = append(totals, fmt.Sprintf("%s=%d", strings.TrimPrefix(t.name, "settings_journal_"), n))
+		}
 	}
-	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s", sj.FileID, strings.Join(totals, " "))}
+	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s, control proof %s", sj.FileID, strings.Join(totals, " "), sj.Controls)}
 	for _, o := range sj.Owners {
 		state := "active"
 		if o.Retired {
@@ -146,7 +187,11 @@ func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
 		if proc == "" {
 			proc = "(not in roster)"
 		}
-		lines = append(lines, fmt.Sprintf("    %s#%d [%s] -> %s %s: revisions=%d boundaries=%d gaps=%d cash_events=%d", o.StorageID, o.Incarnation, o.Partition, proc, state, o.Revisions, o.Boundaries, o.Gaps, o.CashEvents))
+		line := fmt.Sprintf("    %s#%d [%s] -> %s %s: revisions=%d boundaries=%d gaps=%d cash_events=%d control_spans=%d", o.StorageID, o.Incarnation, o.Partition, proc, state, o.Revisions, o.Boundaries, o.Gaps, o.CashEvents, o.ControlSpans)
+		if o.LastControlStatus != "" {
+			line += fmt.Sprintf(" last_control=%s %s", o.LastControlStatus, o.LastControlBreaks)
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }

@@ -402,11 +402,12 @@ mkdir -p "$EXPORTS" "$WORK/cwd"
 [[ -z "$(ls -A "$WORK/cwd")" ]] || fail "export created files in its working directory"
 LIVE="$EXPORTS/live.json"
 eq "schema" "$(get "$LIVE" schema)" "go-trader.booked-ledger"
-eq "schema_version" "$(get "$LIVE" schema_version)" "3"
+eq "schema_version" "$(get "$LIVE" schema_version)" "4"
 eq "source kind" "$(get "$LIVE" source_kind)" "capture_snapshot"
 grep -qx "artifact_sha256=$("$FX" sha256 "$LIVE")" "$WORK/last.err" || fail "the export did not report the sha256 of the published bytes"
 eq "manifest hash" "$(get "$LIVE" source.capture_manifest_sha256)" "$("$FX" sha256 "$SNAP/capture.json")"
 eq "adopted evidence binding" "$(get "$LIVE" adopted_evidence.binding)" "persisted_only"
+eq "control evidence" "$(get "$LIVE" control_evidence.status control_evidence.reason | tr '\n' ' ')" "unavailable control_table_absent "
 eq "time basis" "$(get "$LIVE" time_basis)" "UTC"
 eq "selection" "$(get "$LIVE" selection.partition selection.process_strategy_id selection.storage_strategy_id selection.source_role selection.platform | tr '\n' ' ')" "live hl-live-btc hl-live-btc primary hyperliquid "
 eq "consistency" "$(get "$LIVE" source.capture.consistency)" "transactional_per_file"
@@ -639,7 +640,7 @@ start_writer "$NOCM/state/primary.db"
 capture "$NOCM/cfg/config.json" "$WORK/snapshots/nocostmodel" || fail "capture of the pre-stamp schema fixture refused"
 stop_writer close
 ledger "$WORK/snapshots/nocostmodel/capture.json" live hl-live-btc "$EXPORTS/nocm.json" || fail "export of a schema without cost_model_version refused"
-eq "cost model column absent" "$(get "$EXPORTS/nocm.json" schema_version events.0.cost_model_version.status events.0.cost_model_version.reason events.0.cost_model_version.raw_value | tr '\n' ' ')" "3 unavailable column_absent null "
+eq "cost model column absent" "$(get "$EXPORTS/nocm.json" schema_version events.0.cost_model_version.status events.0.cost_model_version.reason events.0.cost_model_version.raw_value | tr '\n' ' ')" "4 unavailable column_absent null "
 ok "a schema without the optional cost_model_version column exports it as column_absent"
 
 NOT="$WORK/notrades"
@@ -696,4 +697,4 @@ ok "interrupted exports publish either nothing or the complete file ($seen_absen
 
 "$FX" fingerprint "$WORK/snap.final.json" "$SNAP"
 cmp -s "$WORK/snap.before.json" "$WORK/snap.final.json" || { diff "$WORK/snap.before.json" "$WORK/snap.final.json" | head -20 >&2; fail "the snapshot set changed during the suite"; }
-echo "PASS: ledger capture and export (active-WAL capture without source effects, version 3 export contract, every refusal leaves inputs unchanged)"
+echo "PASS: ledger capture and export (active-WAL capture without source effects, version 4 export contract, every refusal leaves inputs unchanged)"

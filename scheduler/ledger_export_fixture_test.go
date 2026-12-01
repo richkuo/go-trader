@@ -68,7 +68,7 @@ const ledgerFixtureProductionVersion = 2
 var ledgerFixtureSections = []string{
 	"schema", "schema_version", "source_kind", "source", "inspected_revision", "time_basis",
 	"timestamp_meanings", "selection", "current_effective_configuration",
-	"events", "wallet_orphan_context", "adopted_evidence",
+	"events", "wallet_orphan_context", "adopted_evidence", "control_evidence",
 }
 
 func ledgerFixtureSHA256(t *testing.T, path string) string {
@@ -285,7 +285,7 @@ func TestLedgerExportFixture(t *testing.T) {
 	}
 	outDir := t.TempDir()
 	if regenerate {
-		if err := os.MkdirAll(filepath.Join(ledgerFixtureDir, "v3"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(ledgerFixtureDir, "v4"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

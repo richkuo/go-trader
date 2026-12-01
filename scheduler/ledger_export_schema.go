@@ -11,7 +11,7 @@ import (
 
 const (
 	LedgerExportSchema        = "go-trader.booked-ledger"
-	LedgerExportSchemaVersion = 3
+	LedgerExportSchemaVersion = 4
 )
 
 const (
@@ -220,6 +220,7 @@ type ledgerExportDocument struct {
 	Events                        []ledgerEvent             `json:"events"`
 	WalletOrphanContext           ledgerWalletOrphanContext `json:"wallet_orphan_context"`
 	AdoptedEvidence               *ledgerAdoptedEvidence    `json:"adopted_evidence"`
+	ControlEvidence               *ledgerControlEvidence    `json:"control_evidence"`
 }
 
 const (

@@ -62,8 +62,9 @@ from backtester import (
 REPORT_SCHEMA = "go-trader.ledger-reconciliation-report"
 REPORT_SCHEMA_VERSION = 3
 INPUT_SCHEMA = "go-trader.ledger-comparison-input"
-SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4, 5)
+SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4, 5, 6)
 ADOPTED_INPUT_VERSION = 5
+CONTROL_INPUT_VERSION = evidence_builder.CONTROL_INPUT_VERSION
 EXPORT_SCHEMA = contract.EXPORT_SCHEMA
 SUPPORTED_EXPORT_VERSIONS = contract.SUPPORTED_EXPORT_VERSIONS
 EXIT_STRICT_SUCCESS = 0
@@ -112,6 +113,7 @@ STARTING_RULES = ("attested", "booked_ledger_replay", "signal_replay")
 ADOPTED_STARTING_RULES = STARTING_RULES + evidence_builder.JOURNAL_RULES
 ADOPTED_EXPORT_BINDING_KEYS = ("schema", "schema_version", "source_kind", "artifact_sha256", "booked_sections_sha256",
                                "adopted_evidence_sha256", "capture_manifest_sha256", "selection", "owner")
+CONTROL_EXPORT_BINDING_KEYS = ADOPTED_EXPORT_BINDING_KEYS + ("control_evidence_sha256",)
 ADOPTED_SELECTION_KEYS = ("partition", "process_strategy_id", "storage_strategy_id", "source_role")
 DERIVED_SECTIONS = ("historical_configuration", "starting_state", "capability_evidence")
 HIGHER_TIMEFRAME_STRATEGIES = frozenset({"mtf_confluence", "regime_adaptive_htf"})
@@ -153,6 +155,21 @@ PORTFOLIO_CONTROL_FIELDS = (
     "max_drawdown_pct", "circuit_breaker", "cb_drawdown_cooldown_minutes",
     "cb_loss_streak_threshold", "cb_loss_streak_cooldown_minutes",
 )
+CB_CONTROLS = ("cb_drawdown", "cb_loss_streak", "cb_cooldown", "cb_pending_close")
+STRATEGY_CONTROL_MAP = {field: CB_CONTROLS for field in PORTFOLIO_CONTROL_FIELDS}
+PARTITION_CONTROL_MAP = {
+    "max_drawdown_pct": ("kill_switch", "kill_switch_reset"),
+    "max_notional_usd": ("notional",),
+    "daily_max_loss_usd": ("daily_loss",),
+    "daily_max_loss_pct": ("daily_loss",),
+    "max_same_direction_notional_usd": ("exposure",),
+    "max_asset_concentration_pct": ("exposure",),
+}
+PARTITION_INFORMATIONAL_FIELDS = {
+    "warn_threshold_pct": "warning threshold only",
+    "include_paused_in_warning": "changes warning text only",
+}
+CARRIED_CONTROLS = ("cb_cooldown", "cb_pending_close", "kill_switch", "kill_switch_reset", "pause")
 REGIME_FIELDS = (
     "allowed_regimes", "regime_gate_on_failure", "regime_gate_window",
     "regime_directional_window", "regime_atr_window", "regime_directional_policy", "regime_window_divergence",
@@ -418,6 +435,8 @@ def validate_export(doc) -> None:
     if doc["schema_version"] >= contract.SOURCE_KIND_VERSION:
         try:
             contract.validate_v3_source(doc)
+            if doc["schema_version"] >= contract.CONTROL_EVIDENCE_VERSION:
+                contract.validate_control_evidence(doc)
         except contract.ExportContractError as exc:
             raise LedgerInputError(str(exc))
     seen = set()
@@ -488,11 +507,13 @@ def validate_comparison_input(doc, base_dir: str) -> dict:
             f"comparison input must be {INPUT_SCHEMA!r} version {list(SUPPORTED_INPUT_VERSIONS)}")
     exp = doc.get("export")
     if version >= ADOPTED_INPUT_VERSION:
-        if not isinstance(exp, dict) or set(exp) != set(ADOPTED_EXPORT_BINDING_KEYS):
-            raise LedgerInputError(f"export must bind exactly {list(ADOPTED_EXPORT_BINDING_KEYS)} in a version "
-                                   f"{ADOPTED_INPUT_VERSION} input")
+        keys = CONTROL_EXPORT_BINDING_KEYS if version >= CONTROL_INPUT_VERSION else ADOPTED_EXPORT_BINDING_KEYS
+        if not isinstance(exp, dict) or set(exp) != set(keys):
+            raise LedgerInputError(f"export must bind exactly {list(keys)} in a version {version} input")
         for key in ("schema", "source_kind", "artifact_sha256", "booked_sections_sha256", "adopted_evidence_sha256"):
             _require(exp, key, str, "export")
+        if version >= CONTROL_INPUT_VERSION:
+            _require(exp, "control_evidence_sha256", str, "export")
         if exp["capture_manifest_sha256"] is not None and not isinstance(exp["capture_manifest_sha256"], str):
             raise LedgerInputError("export.capture_manifest_sha256 must be a string or null")
         if exp["owner"] is not None and not isinstance(exp["owner"], dict):
@@ -1655,7 +1676,9 @@ def capability_matrix(seg: dict, capability_evidence: dict, market: dict, stop_v
     strategy = seg.get("strategy") or {}
     regime = seg.get("regime") or {}
     risk = seg.get("portfolio_risk") or {}
-    controls_verified = _evidence_verified(capability_evidence.get("portfolio_controls"))
+    controls_entry = capability_evidence.get("portfolio_controls")
+    controls_verified = _evidence_verified(controls_entry)
+    control_proof = input_version >= CONTROL_INPUT_VERSION
     rows = []
 
     def row(field, category, value, decision, reason, approximable=False, reason_code=None):
@@ -1843,11 +1866,18 @@ def capability_matrix(seg: dict, capability_evidence: dict, market: dict, stop_v
         v = strategy.get(field)
         if not _active(v):
             row(field, "portfolio_controls", v, "inactive", "control not configured")
+        elif control_proof:
+            decision, reason, code = _control_proof_decision(controls_entry, STRATEGY_CONTROL_MAP[field])
+            row(field, "portfolio_controls", v, decision, reason, approximable=True, reason_code=code)
         else:
             row(field, "portfolio_controls", v, "requires_evidence_verified" if controls_verified else "refused",
                 "capability_evidence.portfolio_controls verifies the control did not act in the interval"
                 if controls_verified else "an unmodeled control may have acted; no verified non-intervention evidence",
                 approximable=True)
+    if control_proof:
+        decision, reason, code = _control_proof_decision(controls_entry, CARRIED_CONTROLS)
+        row("portfolio_controls.carried_state", "portfolio_controls", list(CARRIED_CONTROLS), decision,
+            "carried breaker, kill-switch, reset and pause state: " + reason, approximable=True, reason_code=code)
     handled.add("paused")
     row("paused", "portfolio_controls", strategy.get("paused"), "refused" if strategy.get("paused") else "inactive",
         "a paused strategy holds position-increasing signals")
@@ -1934,6 +1964,9 @@ def capability_matrix(seg: dict, capability_evidence: dict, market: dict, stop_v
                 reason_code="regime_timeframe_unprepared" if differs and needs_labels else "regime_timeframe_matches")
     for field in sorted(risk):
         v = risk[field]
+        if control_proof:
+            _control_proof_partition_row(row, field, v, controls_entry, market)
+            continue
         if field == "warn_threshold_pct":
             row(f"portfolio_risk.{field}", "notification", v, "informational", "warning threshold only")
         elif not _active(v):
@@ -1945,6 +1978,39 @@ def capability_matrix(seg: dict, capability_evidence: dict, market: dict, stop_v
                 if controls_verified else "an unmodeled portfolio control may have acted; no verified non-intervention evidence",
                 approximable=True)
     return rows
+
+
+def _control_proof_decision(entry, controls) -> tuple:
+    per = (entry or {}).get("controls") if isinstance(entry, dict) else None
+    codes, unproven = [], []
+    for name in controls:
+        item = per.get(name) if isinstance(per, dict) else None
+        if not isinstance(item, dict) or item.get("status") != "verified":
+            unproven.append(name)
+            codes.append((item or {}).get("reason_code") or evidence_builder.CONTROL_MISSING)
+    if not unproven and isinstance(entry, dict) and entry.get("rule") == evidence_builder.CONTROL_RULE:
+        return ("requires_evidence_verified",
+                "capability_evidence.portfolio_controls verifies " + ", ".join(controls) + " did not act in the interval",
+                None)
+    code = next((c for c in evidence_builder.CONTROL_CODE_PRIORITY if c in codes), codes[0])
+    return ("refused", f"{code}: " + ", ".join(sorted(unproven)) + " not proven inactive in the interval", code)
+
+
+def _control_proof_partition_row(row, field: str, value, entry, market) -> None:
+    label = f"portfolio_risk.{field}"
+    if field in PARTITION_INFORMATIONAL_FIELDS:
+        row(label, "notification", value, "informational", PARTITION_INFORMATIONAL_FIELDS[field])
+    elif field == "paper" and (market or {}).get("partition") == "live":
+        row(label, "notification", value, "informational",
+            "nested paper override: it applies only to paper partitions, never to this live partition")
+    elif not _active(value):
+        row(label, "portfolio_controls", value, "inactive", "control not configured")
+    elif field in PARTITION_CONTROL_MAP:
+        decision, reason, code = _control_proof_decision(entry, PARTITION_CONTROL_MAP[field])
+        row(label, "portfolio_controls", value, decision, reason, approximable=True, reason_code=code)
+    else:
+        row(label, "portfolio_controls", value, "refused",
+            "unknown active portfolio control: no control proof maps to it", reason_code="control_unmapped")
 
 
 def _signal_actions(frame: pd.DataFrame, direction: str, invert: bool) -> pd.Series:
@@ -2903,9 +2969,12 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
 
     input_version = parsed["input_version"]
     if input_version >= ADOPTED_INPUT_VERSION:
-        expected = evidence_builder.export_binding(doc, export_bytes)
-        binding = {k: cin["export"][k] == expected[k] for k in ADOPTED_EXPORT_BINDING_KEYS}
+        expected = evidence_builder.export_binding(doc, export_bytes, input_version)
+        keys = CONTROL_EXPORT_BINDING_KEYS if input_version >= CONTROL_INPUT_VERSION else ADOPTED_EXPORT_BINDING_KEYS
+        binding = {k: cin["export"][k] == expected.get(k) for k in keys}
         binding["schema"] = binding["schema"] and binding.pop("schema_version")
+        if input_version >= CONTROL_INPUT_VERSION:
+            binding["schema"] = binding["schema"] and doc["schema_version"] >= contract.CONTROL_EVIDENCE_VERSION
     else:
         binding = {
             "schema": cin["export"]["schema"] == doc["schema"] and cin["export"]["schema_version"] == doc["schema_version"],
@@ -2929,13 +2998,14 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
         if adopted["bound"]:
             derived = evidence_builder.json_roundtrip(evidence_builder.derive_sections(
                 doc, start, end,
-                evidence_builder.manifest_bar_seconds_from_path(parsed["manifest_path"]), tol))
+                evidence_builder.manifest_bar_seconds_from_path(parsed["manifest_path"]), tol, input_version))
             adopted["derived_sections_match"] = all(
                 contract.canonical(derived[k]) == contract.canonical(cin.get(k)) for k in DERIVED_SECTIONS)
             if not adopted["derived_sections_match"]:
                 refusals.append({"reason": "input_binding", "field": "derived_sections",
-                                 "detail": "the version 5 historical configuration, starting state or capability "
-                                           "evidence differs from the sections re-derived from the bound export"})
+                                 "detail": f"the version {input_version} historical configuration, starting state or "
+                                           "capability evidence differs from the sections re-derived from the bound "
+                                           "export"})
         if not (adopted["bound"] and adopted["derived_sections_match"]):
             cin["historical_configuration"] = {"timeline": []}
             cin["capability_evidence"] = {}
@@ -3021,6 +3091,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
         regime_context = resolve_regime_context(
             seg, cin.get("capability_evidence") or {}, regime_binding, market_for_regime,
             bool(stop_verdict.get("needs_labels")), mode, os.path.dirname(input_path))
+    market_ctx["partition"] = doc["selection"]["partition"]
     matrix = (capability_matrix(seg, cin.get("capability_evidence", {}), market_ctx, stop_verdict, atr_verdict,
                                 regime_context, input_version, resting_rule)
               if seg else [])
