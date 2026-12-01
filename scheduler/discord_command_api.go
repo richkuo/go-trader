@@ -14,7 +14,7 @@ import (
 )
 
 type slashCommandAPI interface {
-	ready() error
+	begin() (slashCommandAPI, error)
 	identity(ctx context.Context) (string, error)
 	list(ctx context.Context, appID, guildID string) ([]*discordgo.ApplicationCommand, error)
 	create(ctx context.Context, appID string, cmd *discordgo.ApplicationCommand) (*discordgo.ApplicationCommand, error)
@@ -50,8 +50,8 @@ type directSlashCommandAPI struct {
 	c *discordcmd.Client
 }
 
-func (a *directSlashCommandAPI) ready() error {
-	return nil
+func (a *directSlashCommandAPI) begin() (slashCommandAPI, error) {
+	return a, nil
 }
 
 func (a *directSlashCommandAPI) identity(context.Context) (string, error) {
@@ -88,34 +88,70 @@ func (a *directSlashCommandAPI) remove(ctx context.Context, appID, guildID, cmdI
 }
 
 type brokerSlashCommandAPI struct {
-	c *notifybroker.Client
+	c     *notifybroker.Client
+	snap  notifybroker.Snapshot
+	bound bool
 }
 
-func (a *brokerSlashCommandAPI) ready() error {
-	if !a.c.Connected() {
+func brokerSlashSelection(snap notifybroker.Snapshot) error {
+	if !snap.Ready() {
 		return &slashCommandDeferred{reason: "the notification broker is not connected"}
 	}
-	if !a.c.Hello().Has(notifybroker.CapabilityCommandPolicy) {
+	if !snap.Hello.Has(notifybroker.CapabilityCommandPolicy) {
 		return &slashCommandDeferred{reason: "the notification broker runs an older build without the command policy; command maintenance waits until it is updated" + brokerUpgradeHint()}
 	}
 	return nil
 }
 
+func (a *brokerSlashCommandAPI) begin() (slashCommandAPI, error) {
+	snap := a.c.Snapshot()
+	if err := brokerSlashSelection(snap); err != nil {
+		return nil, err
+	}
+	return &brokerSlashCommandAPI{c: a.c, snap: snap, bound: true}, nil
+}
+
+func (a *brokerSlashCommandAPI) selection() (*brokerSlashCommandAPI, error) {
+	if a.bound {
+		return a, nil
+	}
+	pass, err := a.begin()
+	if err != nil {
+		return nil, err
+	}
+	return pass.(*brokerSlashCommandAPI), nil
+}
+
+func brokerSlashConnectionLost(err error) error {
+	return &slashCommandDeferred{reason: "the notification broker connection changed during command maintenance; the next pass starts on the current connection (" + err.Error() + ")"}
+}
+
 func (a *brokerSlashCommandAPI) identity(ctx context.Context) (string, error) {
-	if id := a.c.Hello().DiscordUserID; id != "" {
+	pass, err := a.selection()
+	if err != nil {
+		return "", err
+	}
+	if id := pass.snap.Hello.DiscordUserID; id != "" {
 		return id, nil
 	}
-	hello, err := a.c.RefreshHello(ctx)
+	refreshed, err := pass.c.RefreshHello(ctx, pass.snap)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
+		if errors.Is(err, notifybroker.ErrBrokerUnavailable) {
+			return "", brokerSlashConnectionLost(err)
+		}
 		return "", fmt.Errorf("%w: %v", errSlashIdentityPending, err)
 	}
-	if hello.DiscordUserID == "" {
+	if err := brokerSlashSelection(refreshed); err != nil {
+		return "", err
+	}
+	pass.snap = refreshed
+	if refreshed.Hello.DiscordUserID == "" {
 		return "", errSlashIdentityPending
 	}
-	return hello.DiscordUserID, nil
+	return refreshed.Hello.DiscordUserID, nil
 }
 
 func brokerTimeoutMS(ctx context.Context) int64 {
@@ -131,15 +167,19 @@ func brokerTimeoutMS(ctx context.Context) int64 {
 }
 
 func (a *brokerSlashCommandAPI) call(ctx context.Context, op string, req any, out any) error {
-	if err := a.ready(); err != nil {
+	pass, err := a.selection()
+	if err != nil {
 		return err
 	}
-	err := a.c.CallCancellable(ctx, op, req, out)
+	err = pass.c.CallCancellableOn(ctx, pass.snap, op, req, out)
 	if err == nil {
 		return nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
+	}
+	if errors.Is(err, notifybroker.ErrBrokerUnavailable) {
+		return brokerSlashConnectionLost(err)
 	}
 	var ce *notifybroker.CallError
 	if errors.As(err, &ce) && ce.Detail != nil {

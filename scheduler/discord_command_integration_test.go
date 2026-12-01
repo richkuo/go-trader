@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -808,4 +809,165 @@ func TestSlashCommandWorkerWaitsForTheBrokerCommandPolicy(t *testing.T) {
 		return reflect.DeepEqual(slashOwnedNames(env.services, ""), slashDesiredNames())
 	})
 	t.Log("case: the old broker is replaced by the current broker on the same socket: the scheduler reconnected and the worker registered every command")
+}
+
+func scriptedCommandOps(c *scriptedNotifyConn) []string {
+	var out []string
+	for _, op := range c.seen() {
+		if strings.HasPrefix(op, "discord.") && strings.Contains(op, "command") || op == "cancel" {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+func TestNotifyBrokerSlashCommandsWaitForAReadyCommandBroker(t *testing.T) {
+	tuneSlashTimers(t, 100*time.Millisecond)
+	broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto("", nil))
+	sess, started := startScriptedBrokerSession(t, sock)
+	conn := broker.accept(t)
+	hello := conn.nextHeld(t, notifybroker.OpHello)
+	notifier, cleanup := buildBrokerNotifierFromConfig(&Config{Discord: DiscordConfig{Enabled: true, OwnerID: slashTestOwner}})
+	t.Cleanup(cleanup)
+	d := notifier.DiscordBackend()
+	if d == nil {
+		t.Fatal("no Discord backend while hello is held")
+	}
+	env := &slashTestEnv{transport: "broker", d: d, notifier: notifier, brokerSess: sess}
+	env.start(t, slashCommandPolicy{Enabled: true})
+	time.Sleep(600 * time.Millisecond)
+	if ops := scriptedCommandOps(conn); len(ops) != 0 {
+		t.Fatalf("command frames before the handshake finished: %v", ops)
+	}
+	t.Log("case: hello held: the worker sent no command frame in 600ms")
+
+	conn.reply(hello, scriptedBrokerReply{payload: `{"discord_user_id":"999","discord":true,"telegram":false}`})
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	waitBrokerReady(t, sess, "after the hello reply")
+	time.Sleep(600 * time.Millisecond)
+	if ops := scriptedCommandOps(conn); len(ops) != 0 {
+		t.Fatalf("command frames to a broker without the command policy: %v", ops)
+	}
+	t.Logf("case: a ready broker without the command policy: no command frame in 600ms (frames %v)", conn.seen())
+}
+
+func TestNotifyBrokerSlashCommandPassStaysOnItsCheckedConnection(t *testing.T) {
+	var helloMu sync.Mutex
+	identityLate := false
+	auto := func(op string, payload json.RawMessage) (scriptedBrokerReply, bool) {
+		switch op {
+		case notifybroker.OpHello:
+			helloMu.Lock()
+			late := identityLate
+			identityLate = false
+			helloMu.Unlock()
+			if late {
+				return scriptedBrokerReply{payload: `{"discord":true,"capabilities":["discord.command_policy.v1","cancel.v1"]}`}, true
+			}
+			return scriptedBrokerReply{payload: scriptedHelloAll}, true
+		case notifybroker.OpDiscordCommandList:
+			return scriptedBrokerReply{payload: `[]`}, true
+		case notifybroker.OpDiscordCommandCreate:
+			return scriptedBrokerReply{payload: `{"id":"1","name":"go-trader-health"}`}, true
+		}
+		return scriptedBrokerReply{}, false
+	}
+	broker, sock := startScriptedNotifyBroker(t, auto)
+	sess, started := startScriptedBrokerSession(t, sock)
+	conn1 := broker.accept(t)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	api := &brokerSlashCommandAPI{c: sess.client}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pass, err := api.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn1.conn.Close()
+	conn2 := broker.accept(t)
+	waitBrokerReady(t, sess, "after the first replacement")
+	if _, err := pass.list(ctx, "999", ""); !slashDeferred(err) {
+		t.Fatalf("list on a replaced selection = %v, want a deferred pass", err)
+	}
+	if ops := scriptedCommandOps(conn2); len(ops) != 0 {
+		t.Fatalf("the replacement received the old pass's request: %v", ops)
+	}
+	t.Log("case: the socket was replaced between selection and submission: the list was deferred and the replacement received no command frame")
+
+	pass, err = api.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pass.list(ctx, "999", ""); err != nil {
+		t.Fatalf("list on the current selection = %v", err)
+	}
+	conn2.conn.Close()
+	conn3 := broker.accept(t)
+	waitBrokerReady(t, sess, "after the second replacement")
+	if _, err := pass.create(ctx, "999", &discordgo.ApplicationCommand{Name: commandPrefix + "health", Description: "x"}); !slashDeferred(err) {
+		t.Fatalf("create after a list on a replaced selection = %v, want a deferred pass", err)
+	}
+	if ops := scriptedCommandOps(conn3); len(ops) != 0 {
+		t.Fatalf("the replacement received the old pass's write: %v", ops)
+	}
+	fresh, err := api.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.list(ctx, "999", ""); err != nil {
+		t.Fatalf("a later pass on the current connection = %v", err)
+	}
+	if got := scriptedCommandOps(conn3); !reflect.DeepEqual(got, []string{notifybroker.OpDiscordCommandList}) {
+		t.Fatalf("frames on the current connection = %v, want one list from the later pass", got)
+	}
+	t.Log("case: the socket was replaced after a list: the write was deferred and the next pass listed on the current connection")
+
+	broker.setAuto(func(op string, payload json.RawMessage) (scriptedBrokerReply, bool) {
+		if op == notifybroker.OpDiscordCommandList {
+			return scriptedBrokerReply{}, false
+		}
+		return auto(op, payload)
+	})
+	cancelCtx, cancelCall := context.WithCancel(context.Background())
+	listDone := make(chan error, 1)
+	go func() {
+		_, err := fresh.list(cancelCtx, "999", "")
+		listDone <- err
+	}()
+	held := conn3.nextHeld(t, notifybroker.OpDiscordCommandList)
+	cancelCall()
+	if err := <-listDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled list = %v", err)
+	}
+	conn3.waitFor(t, "cancel", 1)
+	conn3.reply(held, scriptedBrokerReply{payload: `[]`})
+	t.Log("case: a cancelled list sent its cancel frame on the connection that carries it")
+	broker.setAuto(auto)
+
+	helloMu.Lock()
+	identityLate = true
+	helloMu.Unlock()
+	conn3.conn.Close()
+	conn4 := broker.accept(t)
+	waitBrokerReady(t, sess, "after the third replacement")
+	late, err := api.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late.(*brokerSlashCommandAPI).snap.Hello.DiscordUserID != "" {
+		t.Fatal("the fixture did not serve a hello without a Discord identity")
+	}
+	id, err := late.identity(ctx)
+	if err != nil || id != "999" {
+		t.Fatalf("identity refresh on the selected connection = %q %v", id, err)
+	}
+	if n := conn4.count(notifybroker.OpHello); n != 2 {
+		t.Fatalf("hello frames on the selected connection = %d, want the handshake and one refresh", n)
+	}
+	t.Log("case: a ready broker without a Discord identity: the refresh on the selected connection returned the late identity")
 }

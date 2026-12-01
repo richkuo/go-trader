@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -1148,4 +1149,426 @@ func TestEgressRefusalDMIsRecordedOnlyWhenDelivered(t *testing.T) {
 		t.Fatalf("throttled refusal reached Discord: %v", got)
 	}
 	t.Log("case: delivered DM recorded; a later restart with the same reason is throttled")
+}
+
+type scriptedBrokerReply struct {
+	payload string
+	errMsg  string
+}
+
+type scriptedBrokerAuto func(op string, payload json.RawMessage) (scriptedBrokerReply, bool)
+
+type scriptedNotifyBroker struct {
+	ln    net.Listener
+	conns chan *scriptedNotifyConn
+	wg    sync.WaitGroup
+
+	mu   sync.Mutex
+	all  []*scriptedNotifyConn
+	auto scriptedBrokerAuto
+}
+
+type scriptedNotifyConn struct {
+	conn net.Conn
+	wmu  sync.Mutex
+	held chan *notifybroker.Frame
+
+	mu  sync.Mutex
+	ops []string
+}
+
+func scriptedOpKey(f *notifybroker.Frame) string {
+	if f.Type == notifybroker.FrameCancel {
+		return "cancel"
+	}
+	if f.Op == notifybroker.OpTelegramCall {
+		var req notifybroker.TelegramCallRequest
+		_ = json.Unmarshal(f.Payload, &req)
+		return f.Op + ":" + req.Method
+	}
+	return f.Op
+}
+
+func startScriptedNotifyBroker(t *testing.T, auto scriptedBrokerAuto) (*scriptedNotifyBroker, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "snb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "broker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &scriptedNotifyBroker{ln: ln, conns: make(chan *scriptedNotifyConn, 16), auto: auto}
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			sc := &scriptedNotifyConn{conn: conn, held: make(chan *notifybroker.Frame, 64)}
+			b.mu.Lock()
+			b.all = append(b.all, sc)
+			b.mu.Unlock()
+			b.wg.Add(1)
+			go func() {
+				defer b.wg.Done()
+				b.serve(sc)
+			}()
+			b.conns <- sc
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		b.mu.Lock()
+		for _, c := range b.all {
+			c.conn.Close()
+		}
+		b.mu.Unlock()
+		b.wg.Wait()
+		os.RemoveAll(dir)
+	})
+	return b, sock
+}
+
+func (b *scriptedNotifyBroker) setAuto(auto scriptedBrokerAuto) {
+	b.mu.Lock()
+	b.auto = auto
+	b.mu.Unlock()
+}
+
+func (b *scriptedNotifyBroker) serve(sc *scriptedNotifyConn) {
+	r := bufio.NewReaderSize(sc.conn, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var f notifybroker.Frame
+		if json.Unmarshal(line, &f) != nil {
+			return
+		}
+		sc.mu.Lock()
+		sc.ops = append(sc.ops, scriptedOpKey(&f))
+		sc.mu.Unlock()
+		if f.Type != notifybroker.FrameRequest {
+			continue
+		}
+		b.mu.Lock()
+		auto := b.auto
+		b.mu.Unlock()
+		if auto != nil {
+			if reply, ok := auto(scriptedOpKey(&f), f.Payload); ok {
+				sc.reply(&f, reply)
+				continue
+			}
+		}
+		sc.held <- &f
+	}
+}
+
+func (b *scriptedNotifyBroker) accept(t *testing.T) *scriptedNotifyConn {
+	t.Helper()
+	select {
+	case c := <-b.conns:
+		return c
+	case <-time.After(15 * time.Second):
+		t.Fatal("the scheduler never connected to the scripted broker")
+		return nil
+	}
+}
+
+func (c *scriptedNotifyConn) reply(f *notifybroker.Frame, r scriptedBrokerReply) {
+	resp := &notifybroker.Frame{ID: f.ID, Type: notifybroker.FrameResponse, Op: f.Op, Error: r.errMsg}
+	if r.payload != "" {
+		resp.Payload = json.RawMessage(r.payload)
+	}
+	data, _ := json.Marshal(resp)
+	c.wmu.Lock()
+	_, _ = c.conn.Write(append(data, '\n'))
+	c.wmu.Unlock()
+}
+
+func (c *scriptedNotifyConn) nextHeld(t *testing.T, op string) *notifybroker.Frame {
+	t.Helper()
+	select {
+	case f := <-c.held:
+		if key := scriptedOpKey(f); key != op {
+			t.Fatalf("held request = %s, want %s", key, op)
+		}
+		return f
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no held %s request", op)
+		return nil
+	}
+}
+
+func (c *scriptedNotifyConn) seen() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.ops...)
+}
+
+func (c *scriptedNotifyConn) count(op string) int {
+	n := 0
+	for _, o := range c.seen() {
+		if o == op {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *scriptedNotifyConn) waitFor(t *testing.T, op string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for c.count(op) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("the broker connection saw %v, want %d %s", c.seen(), n, op)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+const (
+	scriptedHelloAll      = `{"discord_user_id":"999","discord":true,"telegram":true,"github":false,"capabilities":["discord.command_policy.v1","cancel.v1"]}`
+	scriptedTelegramOK    = `{"ok":true,"result":{"id":1,"is_bot":true,"username":"fixture_bot"}}`
+	scriptedTelegramSent  = `{"ok":true,"result":{"message_id":41}}`
+	scriptedDiscordDM     = `{"id":"5001","type":1}`
+	scriptedDiscordSent   = `{"id":"7001","channel_id":"5001","content":"ok"}`
+	scriptedTelegramGetMe = notifybroker.OpTelegramCall + ":getMe"
+	scriptedTelegramSend  = notifybroker.OpTelegramCall + ":sendMessage"
+)
+
+func scriptedDeliveryAuto(hello string, getMe *scriptedBrokerReply) scriptedBrokerAuto {
+	return func(op string, _ json.RawMessage) (scriptedBrokerReply, bool) {
+		switch op {
+		case notifybroker.OpHello:
+			if hello == "" {
+				return scriptedBrokerReply{}, false
+			}
+			return scriptedBrokerReply{payload: hello}, true
+		case scriptedTelegramGetMe:
+			if getMe == nil {
+				return scriptedBrokerReply{}, false
+			}
+			return *getMe, true
+		case notifybroker.OpDiscordUserChannel:
+			return scriptedBrokerReply{payload: scriptedDiscordDM}, true
+		case notifybroker.OpDiscordSend:
+			return scriptedBrokerReply{payload: scriptedDiscordSent}, true
+		case scriptedTelegramSend:
+			return scriptedBrokerReply{payload: scriptedTelegramSent}, true
+		}
+		return scriptedBrokerReply{}, false
+	}
+}
+
+func startScriptedBrokerSession(t *testing.T, sock string) (*notifyBrokerSession, chan error) {
+	t.Helper()
+	sess := newNotifyBrokerSession(sock, os.Getuid())
+	started := make(chan error, 1)
+	go func() { started <- sess.client.Start(context.Background()) }()
+	setProcessNotifyBroker(sess)
+	t.Cleanup(func() {
+		setProcessNotifyBroker(nil)
+		sess.client.Close()
+	})
+	return sess, started
+}
+
+func waitBrokerReady(t *testing.T, sess *notifyBrokerSession, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !sess.client.Connected() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: the broker client never became ready", desc)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func notifierServices(m *MultiNotifier) []string {
+	var out []string
+	for _, b := range m.snapshotBackends() {
+		out = append(out, b.service)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func scriptedSetupConfig() *Config {
+	return &Config{
+		Discord:  DiscordConfig{Enabled: true, OwnerID: "424242", Channels: map[string]string{"spot": "6001"}},
+		Telegram: TelegramConfig{Enabled: true, OwnerChatID: "777"},
+	}
+}
+
+func TestNotifyBrokerSetupRegistersBackendsWhileHelloIsHeld(t *testing.T) {
+	broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto("", &scriptedBrokerReply{payload: scriptedTelegramOK}))
+	sess, started := startScriptedBrokerSession(t, sock)
+	conn := broker.accept(t)
+	hello := conn.nextHeld(t, notifybroker.OpHello)
+	if sess.client.Connected() {
+		t.Fatal("the client reports ready while hello is held")
+	}
+	notifier, cleanup := buildBrokerNotifierFromConfig(scriptedSetupConfig())
+	defer cleanup()
+	if got := notifierServices(notifier); !reflect.DeepEqual(got, []string{"discord", "telegram"}) {
+		t.Fatalf("backends while hello is held = %v, want discord and telegram", got)
+	}
+	if n := conn.count(scriptedTelegramGetMe); n != 0 {
+		t.Fatalf("%d Telegram getMe probe(s) before the handshake finished", n)
+	}
+	t.Log("case: hello held during notifier setup: both enabled backends registered and no Telegram probe was sent")
+
+	conn.reply(hello, scriptedBrokerReply{payload: scriptedHelloAll})
+	if err := <-started; err != nil {
+		t.Fatalf("Start after the hello reply = %v", err)
+	}
+	waitBrokerReady(t, sess, "after the hello reply")
+	if !notifier.SendOwnerDMDelivered("held hello drill") {
+		t.Fatal("the owner DM was not delivered after the handshake")
+	}
+	conn.waitFor(t, notifybroker.OpDiscordSend, 1)
+	conn.waitFor(t, scriptedTelegramSend, 1)
+	t.Logf("case: the handshake finished after setup: the owner DM went through Discord and Telegram (frames %v)", conn.seen())
+}
+
+func TestNotifyBrokerSetupTelegramProbeFollowsItsConnection(t *testing.T) {
+	t.Run("ready service flags", func(t *testing.T) {
+		for _, tc := range []struct {
+			hello string
+			want  []string
+			probe int
+		}{
+			{`{"discord_user_id":"999","discord":false,"telegram":true}`, []string{"telegram"}, 1},
+			{`{"discord_user_id":"999","discord":true,"telegram":false}`, []string{"discord"}, 0},
+			{`{"discord":false,"telegram":false}`, nil, 0},
+		} {
+			broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto(tc.hello, &scriptedBrokerReply{payload: scriptedTelegramOK}))
+			sess, started := startScriptedBrokerSession(t, sock)
+			conn := broker.accept(t)
+			if err := <-started; err != nil {
+				t.Fatal(err)
+			}
+			notifier, cleanup := buildBrokerNotifierFromConfig(scriptedSetupConfig())
+			if got := notifierServices(notifier); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("hello %s: backends %v, want %v", tc.hello, got, tc.want)
+			}
+			if n := conn.count(scriptedTelegramGetMe); n != tc.probe {
+				t.Fatalf("hello %s: %d getMe probe(s), want %d", tc.hello, n, tc.probe)
+			}
+			cleanup()
+			sess.client.Close()
+			t.Logf("case: ready hello %s: backends %v, %d getMe probe(s)", tc.hello, tc.want, tc.probe)
+		}
+	})
+
+	t.Run("explicit rejection", func(t *testing.T) {
+		broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto(scriptedHelloAll, &scriptedBrokerReply{payload: `{"ok":false,"error_code":401,"description":"Unauthorized"}`}))
+		_, started := startScriptedBrokerSession(t, sock)
+		conn := broker.accept(t)
+		if err := <-started; err != nil {
+			t.Fatal(err)
+		}
+		notifier, cleanup := buildBrokerNotifierFromConfig(scriptedSetupConfig())
+		defer cleanup()
+		if got := notifierServices(notifier); !reflect.DeepEqual(got, []string{"discord"}) {
+			t.Fatalf("backends after a getMe rejection = %v, want discord only", got)
+		}
+		if n := conn.count(scriptedTelegramGetMe); n != 1 {
+			t.Fatalf("%d getMe probe(s), want 1", n)
+		}
+		t.Log("case: Telegram rejected getMe on the selected connection: Telegram omitted")
+	})
+
+	t.Run("inconclusive reply", func(t *testing.T) {
+		broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto(scriptedHelloAll, &scriptedBrokerReply{}))
+		_, started := startScriptedBrokerSession(t, sock)
+		conn := broker.accept(t)
+		if err := <-started; err != nil {
+			t.Fatal(err)
+		}
+		notifier, cleanup := buildBrokerNotifierFromConfig(scriptedSetupConfig())
+		defer cleanup()
+		if got := notifierServices(notifier); !reflect.DeepEqual(got, []string{"discord", "telegram"}) {
+			t.Fatalf("backends after a getMe reply without a payload = %v, want both", got)
+		}
+		if n := conn.count(scriptedTelegramGetMe); n != 1 {
+			t.Fatalf("%d getMe probe(s), want 1", n)
+		}
+		t.Log("case: getMe returned no payload: inconclusive, Telegram kept")
+	})
+
+	t.Run("replacement before probe submission", func(t *testing.T) {
+		broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto(scriptedHelloAll, &scriptedBrokerReply{payload: scriptedTelegramOK}))
+		sess, started := startScriptedBrokerSession(t, sock)
+		conn1 := broker.accept(t)
+		if err := <-started; err != nil {
+			t.Fatal(err)
+		}
+		snap := sess.client.Snapshot()
+		if !snap.Ready() {
+			t.Fatal("no ready selection")
+		}
+		conn1.conn.Close()
+		conn2 := broker.accept(t)
+		waitBrokerReady(t, sess, "after the replacement")
+		tg, err := newBrokerTelegramNotifier(sess, snap, "777")
+		if err != nil || tg == nil {
+			t.Fatalf("Telegram setup on a replaced selection = %v, want the backend kept", err)
+		}
+		if n := conn1.count(scriptedTelegramGetMe) + conn2.count(scriptedTelegramGetMe); n != 0 {
+			t.Fatalf("%d getMe probe(s) on a replaced selection, want 0", n)
+		}
+		if err := tg.SendDM("777", "after replacement"); err != nil {
+			t.Fatalf("the kept Telegram backend could not send through the replacement: %v", err)
+		}
+		conn2.waitFor(t, scriptedTelegramSend, 1)
+		t.Log("case: the selected connection was replaced before getMe was sent: no probe on the replacement, Telegram kept and delivered through it")
+	})
+
+	t.Run("replacement during a held probe", func(t *testing.T) {
+		broker, sock := startScriptedNotifyBroker(t, scriptedDeliveryAuto(scriptedHelloAll, nil))
+		sess, started := startScriptedBrokerSession(t, sock)
+		conn1 := broker.accept(t)
+		if err := <-started; err != nil {
+			t.Fatal(err)
+		}
+		type built struct {
+			n       *MultiNotifier
+			cleanup func()
+		}
+		done := make(chan built, 1)
+		go func() {
+			n, c := buildBrokerNotifierFromConfig(scriptedSetupConfig())
+			done <- built{n, c}
+		}()
+		conn1.nextHeld(t, scriptedTelegramGetMe)
+		conn1.conn.Close()
+		var b built
+		select {
+		case b = <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("notifier setup did not finish after its probe connection closed")
+		}
+		defer b.cleanup()
+		if got := notifierServices(b.n); !reflect.DeepEqual(got, []string{"discord", "telegram"}) {
+			t.Fatalf("backends after the probe connection closed = %v, want both", got)
+		}
+		conn2 := broker.accept(t)
+		waitBrokerReady(t, sess, "after the replacement")
+		if !b.n.SendOwnerDMDelivered("after a lost probe") {
+			t.Fatal("no owner DM delivered through the replacement")
+		}
+		conn2.waitFor(t, scriptedTelegramSend, 1)
+		if n := conn2.count(scriptedTelegramGetMe); n != 0 {
+			t.Fatalf("%d getMe probe(s) on the replacement, want 0", n)
+		}
+		t.Log("case: the probe connection closed while getMe was held: Telegram kept and the owner message went through the replacement")
+	})
 }
