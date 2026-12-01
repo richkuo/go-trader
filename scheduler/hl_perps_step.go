@@ -204,6 +204,9 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		result.Regime = &storeRegime
 		decisionGate := closedBarGateViewFor(sc, result.StrategyDecisionFields, storeRegime, cfg.Regime)
 		result.RegimeReadinessHold = regimeDependencyHold(sc, storeRegime, decisionGate.Regime, cfg.Regime, false)
+		if result.RegimeReadinessHold != "" && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
+			x.journal.noteControlLane(sc.ID, controlBreakRegimeReadiness)
+		}
 		applyRegimeReadinessHold(result.RegimeReadinessHold, &result.Signal, &result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc), logger)
 		logClosedBarDecision(sc, result.StrategyDecisionFields, logger)
 		if sc.RegimeSide && x.hlPosQty > 0 && result.Signal != 0 && (hlPosQty <= 0 || pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc))) {
@@ -219,6 +222,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		hurstDecision := closedBarHurstGate(sc, decisionGate, cfg.Regime, stratState, mu, hlPosQty)
 		if decisionGate.HoldReason != "" && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Warn("Closed-bar decision: %s signal suppressed — %s (#1712)", signalStr, decisionGate.HoldReason)
+			x.journal.noteControlLane(sc.ID, controlBreakDecisionHold)
 			result.Signal = 0
 		}
 		if htfHeld, htfWhy := htfFilterHoldsSignal(sc, result.StrategyDecisionFields, result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); htfHeld {
@@ -247,6 +251,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		}
 		if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
+			x.journal.noteControlLane(sc.ID, controlBreakPersistenceHold)
 			result.Signal = 0
 		}
 		if capBlocked, capWhy := exposureCapBlocksSignal(sr.ExposureCapStatus, extractAsset(sc), result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); capBlocked {
@@ -261,10 +266,12 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		}
 		if feedHeld, feedWhy := feedCtx.feedHoldsSignal(sc); feedHeld && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Warn("Market feed: %s signal suppressed (%s) — closes, stops, ratchet and protection continue (#1524)", signalStr, feedWhy)
+			x.journal.noteControlLane(sc.ID, controlBreakFeedHold)
 			result.Signal = 0
 		}
 		if tooOld, ageWhy := feedCtx.decisionTooOld(tradingNow(), intervals[sc.ID]); tooOld && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Warn("Market feed: %s signal suppressed (%s) — closes, stops, ratchet and protection continue (#1524)", signalStr, ageWhy)
+			x.journal.noteControlLane(sc.ID, controlBreakFeedHold)
 			result.Signal = 0
 		}
 		entryAdm := admitClosedBarEntry(sc, stratState, mu, result.Symbol, result.StrategyDecisionFields, result.Signal, result.CloseFraction, hlPosQty, hlPosSide, tradingNow())

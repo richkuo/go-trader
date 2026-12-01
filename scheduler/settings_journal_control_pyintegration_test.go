@@ -52,9 +52,17 @@ func TestSettingsJournalControlHoldsFromTheRealHyperliquidStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	persistenceHold, calm := false, false
 	step := func(name string, mutate func(sc *StrategyConfig, sr *scopeCycleRisk)) ctlSpanRow {
 		t.Helper()
 		snap, mark := htfITHLSnapshot(60, true)
+		if calm {
+			hour := snap.keys[feedKeyFor("BTC", "1h")]
+			last := &hour.Bars[len(hour.Bars)-1]
+			last.High, last.Close = last.High-12, last.Close-12
+			mark = last.Close
+			snap.mids["BTC"] = feedMid{Px: mark, RecvAt: snap.SealedAt, Source: "test"}
+		}
 		feed := &marketFeedContext{Enabled: true, Requirements: feedReq, Snapshot: snap, Interval: h.cfg.IntervalSeconds}
 		prices := map[string]float64{"BTC": mark}
 		sc := h.cfg.Strategies[0]
@@ -72,7 +80,7 @@ func TestSettingsJournalControlHoldsFromTheRealHyperliquidStep(t *testing.T) {
 		h.j.noteControlRisk(sc.ID, allowed, reason)
 		runHyperliquidPerpsStep(&hlPerpsStep{journal: h.j, sc: sc, mu: mu, logger: logger, stratState: s, notifier: NewMultiNotifier(), cfg: h.cfg,
 			stratDB: stratDB, store: h.store, state: h.state, sr: sr, prices: prices, feedCtx: feed, intervals: map[string]int{sc.ID: 3600},
-			stratScope: part.Scope, hlScaleInCash: s.Cash})
+			stratScope: part.Scope, hlScaleInCash: s.Cash, persistenceHold: persistenceHold})
 		mu.Lock()
 		plan := h.j.prepareCycle(h.cfg, []StrategyConfig{h.cfg.Strategies[0]}, h.state, h.cycle)
 		out := h.store.SaveAllCycle(h.state, plan.probe)
@@ -118,6 +126,25 @@ func TestSettingsJournalControlHoldsFromTheRealHyperliquidStep(t *testing.T) {
 			}
 		}
 	}
+
+	persistenceHold = true
+	held := step("persistence hold", func(*StrategyConfig, *scopeCycleRisk) {})
+	if !strings.Contains(logBuf.String(), "Persistence hold: BUY signal suppressed") {
+		t.Fatalf("the real step must suppress the breakout entry under the persistence hold, log:\n%s", logBuf.String())
+	}
+	if !flat() {
+		t.Fatal("an entry held by the persistence hold must not open a position")
+	}
+	if held.Status != controlSpanIncomplete || !sjContains(held.Breaks, controlBreakPersistenceHold) {
+		t.Fatalf("a span whose entry the persistence hold suppressed must break on %s, got status=%s breaks=%v", controlBreakPersistenceHold, held.Status, held.Breaks)
+	}
+	calm = true
+	heldCalm := step("persistence hold with no entry signal", func(*StrategyConfig, *scopeCycleRisk) {})
+	persistenceHold, calm = false, false
+	if strings.Contains(logBuf.String(), "signal suppressed") || !flat() {
+		t.Fatalf("with no breakout the persistence hold must have nothing to suppress, log:\n%s", logBuf.String())
+	}
+	ctlRequireClean(t, "a persistence hold that changed no signal", heldCalm)
 
 	clean := step("evaluated", func(*StrategyConfig, *scopeCycleRisk) {})
 	if flat() {

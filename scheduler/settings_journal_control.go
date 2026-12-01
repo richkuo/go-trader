@@ -40,17 +40,21 @@ const (
 )
 
 const (
-	controlBreakReload         = "reload"
-	controlBreakGeneration     = "generation_changed"
-	controlBreakOverflow       = "overflow"
-	controlBreakNoPass         = "no_pass_observed"
-	controlBreakOwnerAdded     = "owner_added_mid_run"
-	controlBreakPartition      = "partition_changed"
-	controlBreakPlatform       = "unobserved_lane:unsupported_platform"
-	controlBreakQuote          = "unobserved_lane:quote_owner"
-	controlBreakMirror         = "unobserved_lane:replay_mirror"
-	controlBreakManual         = "unobserved_lane:manual_action"
-	controlBreakLimitReconcile = "unobserved_lane:limit_order_reconcile"
+	controlBreakReload          = "reload"
+	controlBreakGeneration      = "generation_changed"
+	controlBreakOverflow        = "overflow"
+	controlBreakNoPass          = "no_pass_observed"
+	controlBreakOwnerAdded      = "owner_added_mid_run"
+	controlBreakPartition       = "partition_changed"
+	controlBreakPlatform        = "unobserved_lane:unsupported_platform"
+	controlBreakQuote           = "unobserved_lane:quote_owner"
+	controlBreakMirror          = "unobserved_lane:replay_mirror"
+	controlBreakManual          = "unobserved_lane:manual_action"
+	controlBreakLimitReconcile  = "unobserved_lane:limit_order_reconcile"
+	controlBreakPersistenceHold = "unobserved_lane:persistence_hold"
+	controlBreakFeedHold        = "unobserved_lane:market_feed_hold"
+	controlBreakDecisionHold    = "unobserved_lane:closed_bar_decision_hold"
+	controlBreakRegimeReadiness = "unobserved_lane:regime_readiness_hold"
 )
 
 const (
