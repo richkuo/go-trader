@@ -92,6 +92,7 @@ type RegimePayload struct {
 	Legacy    string
 	Windows   map[string]RegimeSnapshot
 	MultiMode bool
+	Override  *regimeOverrideApplied
 }
 
 func (p RegimePayload) IsEmpty() bool {
@@ -464,6 +465,22 @@ func syncStrategyRegimeState(stratState *StrategyState, payload RegimePayload, r
 	stratState.Regime = payload.PrimaryLabel(rc)
 	stratState.RegimeWindows = cloneStringMap(payload.WindowLabels())
 	stratState.RegimeSnapshots = payload.Snapshots()
+	measured := payload.measured()
+	stratState.RegimeMeasured = measured.PrimaryLabel(rc)
+	stratState.RegimeMeasuredWindows = cloneStringMap(measured.WindowLabels())
+	source, revision := regimeOverrideSourceMeasured, int64(0)
+	if payload.Override != nil {
+		source, revision = regimeOverrideSourceOverride, payload.Override.Revision
+	}
+	if (stratState.RegimeSource != "" && stratState.RegimeSource != source) || stratState.RegimeOverrideRevision != revision {
+		for _, pos := range stratState.Positions {
+			if pos != nil {
+				pos.RegimePendingLabel = ""
+				pos.RegimePendingCount = 0
+			}
+		}
+	}
+	stratState.RegimeSource, stratState.RegimeOverrideRevision = source, revision
 }
 
 func strategyRegimeWindowField(sc StrategyConfig, field string) string {
@@ -483,6 +500,22 @@ func positionFeatureRegimeLabel(pos *Position, sc StrategyConfig, feature string
 	if pos == nil {
 		return ""
 	}
+	if feature == "atr" {
+		if label, ok := regimeOverrideFrozenProtectionLabel(sc); ok {
+			return label
+		}
+	}
+	return positionMeasuredFeatureRegimeLabel(pos, sc, feature)
+}
+
+func positionMeasuredATRRegimeLabel(pos *Position, sc StrategyConfig) string {
+	if pos == nil {
+		return ""
+	}
+	return positionMeasuredFeatureRegimeLabel(pos, sc, "atr")
+}
+
+func positionMeasuredFeatureRegimeLabel(pos *Position, sc StrategyConfig, feature string) string {
 	key := normalizeRegimeWindowKey(strategyRegimeWindowField(sc, feature))
 	if key == "" || key == regimeWindowDefaultKey {
 		if snap, ok := pos.RegimeSnapshots[regimeWindowReservedName]; ok {
@@ -577,6 +610,9 @@ func strategyRegimeStopDependent(sc StrategyConfig) bool {
 }
 
 func regimeDependencyHold(sc StrategyConfig, current, decision RegimePayload, rc *RegimeConfig, stopOnly bool) string {
+	if hold := regimeOverrideHold(sc); hold != "" {
+		return hold
+	}
 	rc = regimeConfigForStrategy(sc, rc)
 	type dependency struct {
 		name, key string
@@ -662,7 +698,7 @@ func backfillPositionStopRegimeEvidence(s *StrategyState, sc StrategyConfig, pay
 		return false
 	}
 	pos := s.Positions[sc.Symbol]
-	if pos == nil || pos.Quantity <= 0 || positionATRRegimeLabel(pos, sc) != "" {
+	if pos == nil || pos.Quantity <= 0 || positionMeasuredATRRegimeLabel(pos, sc) != "" {
 		return false
 	}
 	rc = regimeConfigForStrategy(sc, rc)
@@ -687,7 +723,7 @@ func backfillPositionStopRegimeEvidence(s *StrategyState, sc StrategyConfig, pay
 		pos.RegimeWindows = windows
 	}
 	pos.RegimeSnapshots = snapshots
-	return positionATRRegimeLabel(pos, sc) != ""
+	return positionMeasuredATRRegimeLabel(pos, sc) != ""
 }
 
 func regimeGateFailClosedActive(sc StrategyConfig, stratState *StrategyState, rc *RegimeConfig) bool {
@@ -719,6 +755,10 @@ func stampPositionRegimeFromPayload(s *StrategyState, symbol string, payload Reg
 	if pos.RegimeSnapshots != nil || len(pos.RegimeWindows) > 0 || pos.Regime != "" {
 		return
 	}
+	if payload.Override != nil && pos.RegimeOverrideAtOpen == nil {
+		pos.RegimeOverrideAtOpen = cloneRegimeOverrideApplied(payload.Override)
+	}
+	payload = payload.measured()
 	pos.RegimeWindows = cloneStringMap(payload.WindowLabels())
 	pos.RegimeSnapshots = entryRegimeSnapshots(payload, rc)
 	if pos.RegimeSnapshots == nil {

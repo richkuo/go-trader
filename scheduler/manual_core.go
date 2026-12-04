@@ -777,6 +777,18 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		}
 		regimeAdmitted = true
 	}
+	if !in.RecordOnly {
+		ovView, ovActive, ovHold := manualRegimeOverrideGate(d.stateDB, cfg, sc, time.Now().UTC())
+		if ovHold != "" {
+			return res, manualFailf("manual-open held: %s", ovHold)
+		}
+		if ovActive {
+			entryRegime = applyRegimeOverrideToPayload(entryRegime, ovView, regimeConfigForStrategy(sc, cfg.Regime))
+			if entryRegime.Override != nil {
+				res.errf("[manual-open] %s: regime override revision %d (%s) selects the opening protection row", strategyID, entryRegime.Override.Revision, entryRegime.Override.Label)
+			}
+		}
+	}
 
 	entryATR := in.ATR
 	if in.RecordOnly && entryATR > 0 && in.FillPrice > 0 && entryATR > 0.5*in.FillPrice {
@@ -984,7 +996,8 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		StopLossOID:                     stopLossOID,
 		StopLossTriggerPx:               stopLossTriggerPx,
 		EntryATR:                        entryATR,
-		RegimeSnapshots:                 entryRegimeSnapshots(entryRegime, cfg.Regime),
+		RegimeSnapshots:                 entryRegimeSnapshots(entryRegime.measured(), cfg.Regime),
+		RegimeOverride:                  cloneRegimeOverrideApplied(entryRegime.Override),
 		ATRMethod:                       resolveATRMethod(sc, cfg),
 		TPOIDs:                          tpOIDs,
 		RatchetFallbackNormalizePending: ratchetFallbackNormalizePending && stopLossOID > 0 && stopLossTriggerPx > 0,
@@ -2290,6 +2303,9 @@ func manualRegimeAdmission(d manualCoreDeps, sc StrategyConfig, res *manualCoreR
 		}
 		res.errf("regime stop window unavailable: %v; using the manual fallback protection policy", err)
 		return RegimePayload{Snapshot: &RegimeSnapshot{}}, ""
+	}
+	if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+		return payload, hold
 	}
 	return payload, regimeDependencyHold(sc, payload, payload, d.cfg.Regime, true)
 }

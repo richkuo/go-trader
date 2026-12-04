@@ -31,7 +31,7 @@ from htf_filter import (
     htf_unavailable_block,
     run_htf_filter,
 )
-from regime import latest_regime, parse_regime_windows_spec_json, prepare_check_regime
+from regime import apply_regime_override, latest_regime, parse_regime_windows_spec_json, prepare_check_regime
 
 TEXT_INDICATOR_COLUMNS = ("eom_reason", "vsb_reason", "invfvg_reason")
 FULL_PRECISION_INDICATOR_PREFIXES = ("vsb_", "invfvg_")
@@ -103,7 +103,7 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
                      regime_payload_json=None,
                      close_params_by_name=None,
                      atr_method="simple", gate_mode=None, acknowledgement=None,
-                     closed_bar=False, decision_regime_timeframe=""):
+                     closed_bar=False, decision_regime_timeframe="", regime_override=None):
     try:
         from adapter import OKXExchangeAdapter
         from strategies import apply_strategy, get_strategy, list_strategies
@@ -197,6 +197,8 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
             atr_window=regime_atr_window,
             injected_payload_json=regime_payload_json,
         )
+        live_regime, strategy_regime, override_echo = apply_regime_override(
+            stdout_regime, live_regime, strategy_regime, regime_override, atr_window=regime_atr_window)
         current_params = dict(strategy_params)
         current_params["regime"] = strategy_regime
         if strategy_params_override:
@@ -233,6 +235,10 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
                         windows_spec=regime_windows_spec,
                         injected_payload_json=None,
                     )
+                    _decision_live, decision_strategy_regime, decision_echo = apply_regime_override(
+                        decision_regime_payload, _decision_live, decision_strategy_regime, regime_override)
+                    if override_echo is not None and decision_echo is not None:
+                        override_echo["decision_applied"] = decision_echo["applied"]
                     decision_params["regime"] = decision_strategy_regime
                 else:
                     decision_params["regime"] = strategy_regime
@@ -381,6 +387,8 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
             output["closed_bar_decision"] = closed_meta
             if decision_regime_payload is not None:
                 output["decision_regime"] = decision_regime_payload
+        if override_echo is not None:
+            output["regime_override"] = override_echo
         print(json.dumps(output))
 
     except Exception as e:
@@ -929,6 +937,12 @@ def main():
             help="Startup compatibility probe (#645): validate argv shape and exit 0.")
         args = parser.parse_args()
         if args.probe_only:
+            from strategy_composition import parse_strategy_refs_arg
+            try:
+                parse_strategy_refs_arg(args.strategy_refs)
+            except ValueError as e:
+                print(f"invalid --strategy-refs: {e}", file=sys.stderr)
+                sys.exit(2)
             sys.exit(0)
         from strategy_composition import parse_allow_no_edge_tokens, parse_raw_gate_mode, parse_strategy_refs_arg
         refs = parse_strategy_refs_arg(args.strategy_refs)
@@ -954,6 +968,7 @@ def main():
             acknowledgement=parse_allow_no_edge_tokens(sys.argv[1:]),
             closed_bar=args.closed_bar_decisions,
             decision_regime_timeframe=args.decision_regime_timeframe,
+            regime_override=refs.get("regime_override") if refs else None,
         )
 
 

@@ -78,6 +78,12 @@ func (ss *StatusServer) removeStrategyRefusal(id string) string {
 	if reason := ss.removeStrategyQueuedRowRefusal(id); reason != "" {
 		return reason
 	}
+	if v, ok := globalRegimeOverrides.view(id); ok {
+		return fmt.Sprintf("strategy %q has an active regime override (revision %d, %s); clear it with `go-trader regime-override clear %s` before removing the strategy, so a later strategy with this id cannot inherit it", id, v.Revision, v.Status, id)
+	}
+	if reason := ss.removeStrategyOverrideRowRefusal(id); reason != "" {
+		return reason
+	}
 	if ss.state != nil && ss.state.Strategies[id] != nil && ss.state.Strategies[id].OKXProtection.unresolved() {
 		p := ss.state.Strategies[id].OKXProtection
 		return fmt.Sprintf("strategy %q has an unresolved OKX stop %s; cancel it and confirm it is gone before removing the strategy", id, p.AlgoClientID)
@@ -155,6 +161,28 @@ func (ss *StatusServer) removedStrategyRefusal(id string) string {
 	defer ss.removedMu.Unlock()
 	if ss.removedStrategies[id] {
 		return fmt.Sprintf("strategy %q was removed from the config; it opens nothing until the restart that drops it", id)
+	}
+	return ""
+}
+
+func (ss *StatusServer) removeStrategyOverrideRowRefusal(id string) string {
+	if ss.stateDB == nil {
+		return "state store unavailable; cannot prove the strategy has no active regime override"
+	}
+	sc, ok := ss.strategyConfig(id)
+	if !ok {
+		return ""
+	}
+	db, err := ss.stateDB.dbForStrategy(id)
+	if err != nil {
+		return fmt.Sprintf("cannot prove strategy %q has no active regime override: %v", id, err)
+	}
+	row, err := db.loadRegimeOverrideRow(id, partitionFor(sc))
+	if err != nil {
+		return fmt.Sprintf("cannot prove strategy %q has no active regime override: %v", id, err)
+	}
+	if row != nil && row.State == regimeOverrideStateActive {
+		return fmt.Sprintf("strategy %q has an active regime override (revision %d); clear it before removing the strategy", id, row.Revision)
 	}
 	return ""
 }

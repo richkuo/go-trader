@@ -633,6 +633,7 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 			RatchetFallbackNormalizePending: a.RatchetFallbackNormalizePending,
 		}
 		pos.RegimeSnapshots = cloneRegimeSnapshots(a.RegimeSnapshots)
+		pos.RegimeOverrideAtOpen = cloneRegimeOverrideApplied(a.RegimeOverride)
 		if a.RegimeSnapshots != nil {
 			payload := RegimePayload{MultiMode: true, Windows: a.RegimeSnapshots}
 			pos.RegimeWindows = payload.WindowLabels()

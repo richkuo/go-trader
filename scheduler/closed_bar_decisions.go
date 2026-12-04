@@ -302,7 +302,7 @@ func closedBarGateViewFor(sc StrategyConfig, fields StrategyDecisionFields, stor
 		return closedBarGateView{Held: true, HoldReason: "closed-bar decision held: " + fields.ClosedBar.HoldReason}
 	}
 	if fields.DecisionRegime != nil && !fields.DecisionRegime.IsEmpty() {
-		return closedBarGateView{Regime: *fields.DecisionRegime}
+		return closedBarGateView{Regime: regimeOverrideEffectivePayload(sc, *fields.DecisionRegime, rc)}
 	}
 	if closedBarDecisionNeedsRegime(sc, rc) {
 		return closedBarGateView{HoldReason: "the check returned no closed-bar decision regime, so entry gates cannot read the decision bar"}

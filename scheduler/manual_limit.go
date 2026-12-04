@@ -332,6 +332,23 @@ func runManualLimitOpen(cfg *Config, sc StrategyConfig, stateDB *StateStore, in 
 			return 1
 		}
 	}
+	var limitOverride *regimeOverrideApplied
+	if sc.RegimeOverrideAllowed {
+		unlockOverride, lockErr := stateDB.manualActionLock(in.strategyID)
+		if lockErr != nil {
+			fmt.Fprintf(os.Stderr, "manual limit-open held: %v — refusing so the regime override revision cannot change between check and send\n", lockErr)
+			return 1
+		}
+		defer unlockOverride()
+		ovView, ovActive, ovHold := manualRegimeOverrideGate(stateDB, cfg, sc, time.Now().UTC())
+		if ovHold != "" {
+			fmt.Fprintf(os.Stderr, "manual limit-open held: %s\n", ovHold)
+			return 1
+		}
+		if ovActive {
+			limitOverride = &regimeOverrideApplied{Revision: ovView.Revision, Label: ovView.Label, Status: ovView.Status}
+		}
+	}
 	held, heldErr := limitCoinOperatorHold(cfg, stateDB, sc.Symbol)
 	if heldErr != nil {
 		fmt.Fprintf(os.Stderr, "manual limit-open held: the resting limit order queue could not be read before placement (%v), so a row that holds %s fills cannot be ruled out\n", heldErr, sc.Symbol)
@@ -368,6 +385,7 @@ func runManualLimitOpen(cfg *Config, sc StrategyConfig, stateDB *StateStore, in 
 		expiresAt = time.Now().UTC().Add(in.expireAfter)
 	}
 	row := PendingLimitOrder{
+		RegimeOverride:  limitOverride,
 		RegimeSnapshots: entrySnapshots,
 		StrategyID:      in.strategyID,
 		Symbol:          sc.Symbol,
@@ -702,6 +720,7 @@ func applyLimitFillProgressInner(ss *StrategyState, sc StrategyConfig, o Pending
 			ATRMethodAtOpen: atrMethod,
 		}
 		pos.RegimeSnapshots = cloneRegimeSnapshots(o.RegimeSnapshots)
+		pos.RegimeOverrideAtOpen = cloneRegimeOverrideApplied(o.RegimeOverride)
 		if pos.RegimeSnapshots == nil {
 			pos.RegimeSnapshots = map[string]RegimeSnapshot{}
 		}

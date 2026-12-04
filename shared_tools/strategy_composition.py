@@ -73,7 +73,24 @@ def parse_strategy_refs_arg(raw: Optional[str], validate_open_side: bool = True)
         parsed["invert_open_signal"] = payload.get("invert_open_signal")
     if "open_side" in payload:
         parsed["open_side"] = parse_open_side(payload["open_side"]) if validate_open_side else payload["open_side"]
+    if "regime_override" in payload:
+        parsed["regime_override"] = parse_regime_override(payload["regime_override"])
     return parsed
+
+
+def parse_regime_override(value) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"regime_override must be an object, got {value!r}")
+    revision = value.get("revision")
+    label = value.get("label")
+    windows = value.get("windows")
+    if type(revision) is not int or revision <= 0:
+        raise ValueError(f"regime_override.revision must be a positive integer, got {revision!r}")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"regime_override.label must be a non-empty string, got {label!r}")
+    if not isinstance(windows, list) or not windows or not all(isinstance(w, str) and w.strip() for w in windows):
+        raise ValueError(f"regime_override.windows must be a non-empty list of window names, got {windows!r}")
+    return {"revision": revision, "label": label.strip(), "windows": sorted({w.strip() for w in windows})}
 
 
 def parse_open_side(value) -> str:

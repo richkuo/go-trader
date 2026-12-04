@@ -3736,7 +3736,24 @@
     return dir + (cert ? " (certified)" : "");
   }
 
-  function regimeSideCell(side) {
+  function regimeOverrideCell(status) {
+    const ov = status.regime_override;
+    if (!ov) {
+      return null;
+    }
+    const measured = status.regime_measured_windows || {};
+    const effective = status.regime_windows || {};
+    const windows = (ov.windows || []).map(function (w) {
+      return w + ": measured " + (measured[w] || "-") + ", effective " + (effective[w] || "-");
+    }).join("; ");
+    let text = ov.status === "active" ? ov.label + " (revision " + ov.revision + ")" : "UNVERIFIED revision " + ov.revision + ": " + (ov.detail || "");
+    if (ov.expires_at) {
+      text += ", expires " + ov.expires_at;
+    }
+    return windows ? text + " [" + windows + "]" : text;
+  }
+
+    function regimeSideCell(side) {
     if (!side || !side.enabled) {
       return null;
     }
@@ -3800,6 +3817,10 @@
     const sideCell = regimeSideCell(status.regime_side);
     if (sideCell) {
       fields.push(["Regime side", sideCell]);
+    }
+    const overrideCell = regimeOverrideCell(status);
+    if (overrideCell) {
+      fields.push(["Regime override", overrideCell]);
     }
     if (status.regime_profile && status.regime_profile.active_profile) {
       let profile = status.regime_profile.active_profile;
