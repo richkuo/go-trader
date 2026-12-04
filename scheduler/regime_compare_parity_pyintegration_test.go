@@ -592,7 +592,7 @@ func regimeReadinessAdmissionIntegration(t *testing.T, bundles []*RegimeBundle, 
 	gen := storeRegime.resetForCycle(time.Now())
 	storeRegime.set(bundles[0], gen)
 	rc.Transitions = &RegimeTransitionAlertsConfig{Enabled: true}
-	processRegimeTransitionAlerts(db, storeRegime, rc, nil, time.Now())
+	processRegimeTransitionAlerts(singleFileStore(db), storeRegime, rc, nil, time.Now())
 	var history int
 	if err := db.db.QueryRow("SELECT COUNT(*) FROM regime_window_history").Scan(&history); err != nil {
 		t.Fatal(err)
@@ -807,7 +807,7 @@ func regimeReadinessRecoveryIntegration(t *testing.T, bundles []*RegimeBundle, r
 	coldStore := &RegimeStore{}
 	gen := coldStore.resetForCycle(time.Now())
 	coldStore.set(bundles[0], gen)
-	processRegimeTransitionAlerts(db, coldStore, rc, notifier, time.Now())
+	processRegimeTransitionAlerts(singleFileStore(db), coldStore, rc, notifier, time.Now())
 	if len(rec.messages)+len(rec.dms) != 0 {
 		t.Fatal("cold observation sent a transition alert")
 	}

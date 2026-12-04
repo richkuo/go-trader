@@ -1,9 +1,13 @@
 package main
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,7 +16,6 @@ import (
 
 const (
 	regimeTransitionDefaultDebounceCycles = 2
-	regimeTransitionDefaultRetentionDays  = 30
 	regimeTransitionStatusNoteLimit       = 5
 	regimeTransitionStatusNoteWindow      = 24 * time.Hour
 	regimeTransitionAPIDefaultLimit       = 50
@@ -39,13 +42,6 @@ func (c *RegimeTransitionAlertsConfig) debounceCycles() int {
 	return c.DebounceCycles
 }
 
-func (c *RegimeTransitionAlertsConfig) retentionDays() int {
-	if c == nil || c.RetentionDays <= 0 {
-		return regimeTransitionDefaultRetentionDays
-	}
-	return c.RetentionDays
-}
-
 func (c *RegimeTransitionAlertsConfig) reversalMinOpposing() int {
 	if c == nil || c.ReversalMinOpposing < 0 {
 		return 0
@@ -54,10 +50,10 @@ func (c *RegimeTransitionAlertsConfig) reversalMinOpposing() int {
 }
 
 func validateRegimeTransitionsConfig(cfg *Config) []string {
+	errs := validateRegimeHistoryConfig(cfg)
 	if cfg.Regime == nil || cfg.Regime.Transitions == nil {
-		return nil
+		return errs
 	}
-	var errs []string
 	t := cfg.Regime.Transitions
 	if t.DebounceCycles < 0 {
 		errs = append(errs, fmt.Sprintf("regime.transitions.debounce_cycles must be >= 0, got %d", t.DebounceCycles))
@@ -72,108 +68,39 @@ func validateRegimeTransitionsConfig(cfg *Config) []string {
 }
 
 type RegimeWindowTransitionRow struct {
-	ID         int64  `json:"id"`
-	Platform   string `json:"platform"`
-	AssetClass string `json:"asset_class"`
-	Symbol     string `json:"symbol"`
-	Timeframe  string `json:"timeframe"`
-	SpecJSON   string `json:"-"`
-	Window     string `json:"window"`
-	OldLabel   string `json:"old_label"`
-	NewLabel   string `json:"new_label"`
-	BarTime    string `json:"bar_time,omitempty"`
-	TS         string `json:"ts"`
-	AlertedAt  string `json:"alerted_at,omitempty"`
+	ID          int64  `json:"id"`
+	Platform    string `json:"platform"`
+	AssetClass  string `json:"asset_class"`
+	Symbol      string `json:"symbol"`
+	Timeframe   string `json:"timeframe"`
+	SpecJSON    string `json:"-"`
+	Window      string `json:"window"`
+	OldLabel    string `json:"old_label"`
+	NewLabel    string `json:"new_label"`
+	BarTime     string `json:"bar_time,omitempty"`
+	TS          string `json:"ts"`
+	AlertedAt   string `json:"alerted_at,omitempty"`
+	AlertStatus string `json:"alert_status"`
 
-	// SourceRole names the file a combined read took the row from. New writes
-	// always go to the primary; a paper file's pre-split history stays where it
-	// is and is reported with its source.
 	SourceRole storageRole `json:"-"`
 }
 
-type RegimeWindowHistoryEntry struct {
-	Label   string
-	BarTime string
-}
-
-func (sdb *StateDB) RegimeWindowTrailing(key regimeBundleKey, window string, limit int) ([]RegimeWindowHistoryEntry, error) {
-	rows, err := sdb.db.Query(`SELECT label, bar_time FROM regime_window_history
-		WHERE platform = ? AND asset_class = ? AND symbol = ? AND timeframe = ? AND spec_json = ? AND window = ?
-		ORDER BY id DESC LIMIT ?`,
-		key.Platform, key.AssetClass, key.Symbol, key.Timeframe, key.SpecJSON, window, limit)
-	if err != nil {
-		return nil, err
+func regimeTransitionStatusLabel(status string) string {
+	switch status {
+	case regimeAlertStatusPending:
+		return "pending"
+	case regimeAlertStatusSent:
+		return "alert sent"
+	case regimeAlertStatusAbsorbed:
+		return "no net change, not sent"
+	case regimeAlertStatusSuppressed:
+		return "alerts off, not sent"
+	case regimeAlertStatusExpired:
+		return "expired, not sent"
+	case regimeAlertStatusBaseline:
+		return "baseline, not sent"
 	}
-	defer rows.Close()
-	var out []RegimeWindowHistoryEntry
-	for rows.Next() {
-		var e RegimeWindowHistoryEntry
-		if err := rows.Scan(&e.Label, &e.BarTime); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
-func (sdb *StateDB) RegimeWindowTrailingLabels(key regimeBundleKey, window string, limit int) ([]string, error) {
-	entries, err := sdb.RegimeWindowTrailing(key, window, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, len(entries))
-	for i, e := range entries {
-		out[i] = e.Label
-	}
-	return out, nil
-}
-
-func (sdb *StateDB) InsertRegimeWindowHistoryRow(key regimeBundleKey, window, label, barTime, ts string) error {
-	_, err := sdb.db.Exec(`INSERT INTO regime_window_history
-		(platform, asset_class, symbol, timeframe, spec_json, window, label, bar_time, ts)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		key.Platform, key.AssetClass, key.Symbol, key.Timeframe, key.SpecJSON, window, label, barTime, ts)
-	return err
-}
-
-func (sdb *StateDB) InsertRegimeWindowTransition(key regimeBundleKey, window, oldLabel, newLabel, barTime, ts string) error {
-	_, err := sdb.db.Exec(`INSERT INTO regime_window_transitions
-		(platform, asset_class, symbol, timeframe, spec_json, window, old_label, new_label, bar_time, ts, alerted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
-		key.Platform, key.AssetClass, key.Symbol, key.Timeframe, key.SpecJSON, window, oldLabel, newLabel, barTime, ts)
-	return err
-}
-
-func (sdb *StateDB) UnalertedRegimeWindowTransitions(key regimeBundleKey, window string) ([]RegimeWindowTransitionRow, error) {
-	rows, err := sdb.db.Query(`SELECT id, old_label, new_label, bar_time, ts FROM regime_window_transitions
-		WHERE platform = ? AND asset_class = ? AND symbol = ? AND timeframe = ? AND spec_json = ? AND window = ? AND alerted_at = ''
-		ORDER BY id ASC`,
-		key.Platform, key.AssetClass, key.Symbol, key.Timeframe, key.SpecJSON, window)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []RegimeWindowTransitionRow
-	for rows.Next() {
-		r := RegimeWindowTransitionRow{
-			Platform: key.Platform, AssetClass: key.AssetClass, Symbol: key.Symbol, Timeframe: key.Timeframe,
-			SpecJSON: key.SpecJSON, Window: window,
-		}
-		if err := rows.Scan(&r.ID, &r.OldLabel, &r.NewLabel, &r.BarTime, &r.TS); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func (sdb *StateDB) MarkRegimeWindowTransitionsAlerted(ids []int64, ts string) error {
-	for _, id := range ids {
-		if _, err := sdb.db.Exec(`UPDATE regime_window_transitions SET alerted_at = ? WHERE id = ?`, ts, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return "delivery unknown"
 }
 
 func (sdb *StateDB) RecentRegimeWindowTransitions(limit int) ([]RegimeWindowTransitionRow, error) {
@@ -181,11 +108,19 @@ func (sdb *StateDB) RecentRegimeWindowTransitions(limit int) ([]RegimeWindowTran
 	if err != nil {
 		return nil, err
 	}
+	hasStatus, err := sdb.tableHasColumn("regime_window_transitions", "alert_status")
+	if err != nil {
+		return nil, err
+	}
 	classColumn := "''"
 	if hasClass {
 		classColumn = "asset_class"
 	}
-	rows, err := sdb.db.Query(`SELECT id, platform, `+classColumn+`, symbol, timeframe, spec_json, window, old_label, new_label, bar_time, ts, alerted_at
+	statusColumn := "''"
+	if hasStatus {
+		statusColumn = "alert_status"
+	}
+	rows, err := sdb.db.Query(`SELECT id, platform, `+classColumn+`, symbol, timeframe, spec_json, window, old_label, new_label, bar_time, ts, alerted_at, `+statusColumn+`
 		FROM regime_window_transitions ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -195,21 +130,16 @@ func (sdb *StateDB) RecentRegimeWindowTransitions(limit int) ([]RegimeWindowTran
 	for rows.Next() {
 		var r RegimeWindowTransitionRow
 		if err := rows.Scan(&r.ID, &r.Platform, &r.AssetClass, &r.Symbol, &r.Timeframe, &r.SpecJSON, &r.Window,
-			&r.OldLabel, &r.NewLabel, &r.BarTime, &r.TS, &r.AlertedAt); err != nil {
+			&r.OldLabel, &r.NewLabel, &r.BarTime, &r.TS, &r.AlertedAt, &r.AlertStatus); err != nil {
 			return nil, err
+		}
+		if strings.TrimSpace(r.AlertStatus) == "" {
+			r.AlertStatus = regimeAlertStatusUnknown
 		}
 		r.SourceRole = sdb.storageRoleOf()
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-func (sdb *StateDB) PruneRegimeWindowRows(cutoffTS string) error {
-	if _, err := sdb.db.Exec(`DELETE FROM regime_window_history WHERE ts < ?`, cutoffTS); err != nil {
-		return err
-	}
-	_, err := sdb.db.Exec(`DELETE FROM regime_window_transitions WHERE ts < ?`, cutoffTS)
-	return err
 }
 
 func (sdb *StateDB) RegimeReversalSignature(key regimeBundleKey) (string, error) {
@@ -369,84 +299,193 @@ var regimeAlertSendFn = func(notifier *MultiNotifier, msg string) {
 }
 
 type regimeReversalPending struct {
-	sig         string
-	count       int
-	inactive    int
-	lastBarTime string
+	sig          string
+	count        int
+	inactive     int
+	lastBarTime  string
+	needBaseline bool
+	baselineSig  string
 }
 
 var regimeReversalPendingState = map[regimeBundleKey]*regimeReversalPending{}
 
+var regimeReversalSeen = map[regimeBundleKey]bool{}
+
+type regimeAlertPeriodState struct {
+	Established bool
+	Enabled     bool
+	ID          string
+	EnabledAtMs int64
+}
+
+var regimeAlertPeriodCurrent regimeAlertPeriodState
+
+var regimeAlertPeriodNewID = func(now time.Time) string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("p%d", now.UnixNano())
+	}
+	return fmt.Sprintf("p%d-%s", now.UnixMilli(), hex.EncodeToString(b[:]))
+}
+
 var lastRegimeTransitionPrune time.Time
 
-func processRegimeTransitionAlerts(sdb *StateDB, store *RegimeStore, rc *RegimeConfig, notifier *MultiNotifier, now time.Time) {
-	if sdb == nil || store == nil || rc == nil || !rc.Transitions.enabled() {
+func regimeAlertsWanted(rc *RegimeConfig) bool {
+	return rc != nil && rc.Transitions.enabled()
+}
+
+func regimeObservationsWanted(rc *RegimeConfig) bool {
+	return rc != nil && (rc.Enabled || rc.Transitions.enabled())
+}
+
+func resetRegimeReversalState() {
+	regimeReversalPendingState = map[regimeBundleKey]*regimeReversalPending{}
+	regimeReversalSeen = map[regimeBundleKey]bool{}
+}
+
+func syncRegimeAlertPeriod(st *StateStore, rc *RegimeConfig, now time.Time) regimeAlertPeriodState {
+	desired := regimeAlertsWanted(rc)
+	cur := regimeAlertPeriodCurrent
+	if cur.Established && cur.Enabled == desired {
+		return cur
+	}
+	resetRegimeReversalState()
+	db, err := st.regimeOwnerFile()
+	if err != nil {
+		if cur.Established || cur.Enabled != desired {
+			fmt.Printf("[WARN] regime alerts: no writable state file for the alert period (%v); alert evaluation stays off\n", err)
+		}
+		regimeAlertPeriodCurrent = regimeAlertPeriodState{Enabled: desired}
+		return regimeAlertPeriodCurrent
+	}
+	id := ""
+	if desired {
+		id = regimeAlertPeriodNewID(now)
+	}
+	ts := now.UTC().Format(time.RFC3339)
+	if err := db.ApplyRegimeAlertBoundary(desired, id, now.UnixMilli(), ts); err != nil {
+		fmt.Printf("[WARN] regime alerts: the alert period boundary failed (%v); alert evaluation stays off until it is recorded\n", err)
+		regimeAlertPeriodCurrent = regimeAlertPeriodState{Enabled: desired}
+		return regimeAlertPeriodCurrent
+	}
+	regimeAlertPeriodCurrent = regimeAlertPeriodState{Established: true, Enabled: desired, ID: id, EnabledAtMs: now.UnixMilli()}
+	if desired {
+		fmt.Printf("[INFO] regime alerts: alert period %s starts at %s; earlier pending transitions expired and reversal patterns restart from a baseline\n", id, ts)
+	} else {
+		fmt.Printf("[INFO] regime alerts: transition alerts are off at %s; pending transitions expired and later label changes are stored as suppressed\n", ts)
+	}
+	return regimeAlertPeriodCurrent
+}
+
+func maybePruneRegimeHistory(st *StateStore, rc *RegimeConfig, now time.Time) {
+	if !regimeObservationsWanted(rc) {
 		return
 	}
-	tcfg := rc.Transitions
-	debounce := tcfg.debounceCycles()
+	if now.Sub(lastRegimeTransitionPrune) < regimeTransitionPruneInterval {
+		return
+	}
+	lastRegimeTransitionPrune = now
+	db, err := st.regimeOwnerFile()
+	if err != nil {
+		fmt.Printf("[ERROR] regime history: retention prune skipped: %v\n", err)
+		return
+	}
+	cutoff := regimeHistoryPruneCutoff(rc, now)
+	if err := db.PruneRegimeHistory(cutoff); err != nil {
+		fmt.Printf("[ERROR] regime history: retention prune before %s failed: %v; retrying at the next prune pass\n", cutoff, err)
+	}
+}
+
+func regimeObservationBatchFor(b *RegimeBundle, rc *RegimeConfig, period regimeAlertPeriodState, alertsOn bool, ts string) regimeObservationBatch {
+	batch := regimeObservationBatch{
+		Key:      b.Key,
+		BarTime:  b.BarTime,
+		Labels:   map[string]string{},
+		AlertsOn: alertsOn,
+		PeriodID: period.ID,
+		TS:       ts,
+	}
+	batch.BarMs, batch.BarUsable = parseRegimeBarTimeMs(b.Key.Platform, b.BarTime)
+	for window, label := range b.Payload.WindowLabels() {
+		if label = strings.TrimSpace(label); label != "" {
+			batch.Labels[window] = label
+		}
+	}
+	h := b.History
+	if h != nil {
+		batch.Source = h.Source
+		if alertsOn && h.CutoffMs > 0 && h.CutoffMs >= period.EnabledAtMs {
+			batch.InPeriod = true
+			batch.BarProvedInPeriod = h.LastOpenMs > 0 && h.LastOpenMs >= period.EnabledAtMs
+		}
+		if rc != nil && rc.Enabled {
+			batch.Closed = h.Closed
+		}
+	}
+	return batch
+}
+
+func logRegimeHistoryGap(b *RegimeBundle, rc *RegimeConfig) {
+	if rc == nil || !rc.Enabled {
+		return
+	}
+	reason := ""
+	switch {
+	case b.History == nil:
+		reason = "the regime worker was not asked for closed-bar history"
+	case b.History.Closed == nil:
+		reason = b.History.Gap
+	}
+	if logChanges.changed("regime-history\x00"+b.Key.String()+"\x00"+b.Key.SpecJSON, reason) && reason != "" {
+		fmt.Printf("[INFO] regime history %s: no closed-bar row this cycle: %s\n", b.Key, reason)
+	}
+}
+
+func processRegimeTransitionAlerts(st *StateStore, store *RegimeStore, rc *RegimeConfig, notifier *MultiNotifier, now time.Time) {
+	if st == nil || store == nil || rc == nil {
+		return
+	}
+	period := syncRegimeAlertPeriod(st, rc, now)
+	if !regimeObservationsWanted(rc) {
+		return
+	}
+	db, err := st.regimeOwnerFile()
+	if err != nil {
+		fmt.Printf("[WARN] regime history: observations not recorded: %v\n", err)
+		return
+	}
+	alertsOn := period.Established && period.Enabled && rc.Transitions.enabled()
+	debounce := rc.Transitions.debounceCycles()
 	ts := now.UTC().Format(time.RFC3339)
 	bundles, _ := store.Snapshot()
 	liveKeys := make(map[regimeBundleKey]bool, len(bundles))
 
 	for _, b := range bundles {
-		if b.Err != "" {
+		if b == nil || b.Err != "" {
 			continue
 		}
 		liveKeys[b.Key] = true
-		labels := b.Payload.WindowLabels()
-		for _, window := range sortedStringKeys(labels) {
-			label := strings.TrimSpace(labels[window])
-			if label == "" {
-				continue
-			}
-			trailing, err := sdb.RegimeWindowTrailing(b.Key, window, debounce)
-			if err != nil {
-				fmt.Printf("[WARN] regime transitions %s/%s: history read failed: %v\n", b.Key, window, err)
-				continue
-			}
-			if b.BarTime != "" && len(trailing) > 0 && trailing[0].BarTime == b.BarTime {
-				continue
-			}
-			labels := make([]string, len(trailing))
-			for i, e := range trailing {
-				labels[i] = e.Label
-			}
-			if err := sdb.InsertRegimeWindowHistoryRow(b.Key, window, label, b.BarTime, ts); err != nil {
-				fmt.Printf("[WARN] regime transitions %s/%s: history write failed: %v\n", b.Key, window, err)
-				continue
-			}
-			if len(trailing) > 0 && trailing[0].Label != label {
-				if err := sdb.InsertRegimeWindowTransition(b.Key, window, trailing[0].Label, label, b.BarTime, ts); err != nil {
-					fmt.Printf("[WARN] regime transitions %s/%s: transition write failed: %v\n", b.Key, window, err)
-					continue
-				}
-			}
-			if !regimeTransitionConfirmed(label, labels, debounce) {
-				continue
-			}
-			pending, err := sdb.UnalertedRegimeWindowTransitions(b.Key, window)
-			if err != nil {
-				fmt.Printf("[WARN] regime transitions %s/%s: pending read failed: %v\n", b.Key, window, err)
-				continue
-			}
-			if len(pending) == 0 || pending[len(pending)-1].NewLabel != label {
-				continue
-			}
-			oldLabel, alert := netRegimeTransition(pending, label)
-			ids := make([]int64, len(pending))
-			for i, p := range pending {
-				ids[i] = p.ID
-			}
-			if err := sdb.MarkRegimeWindowTransitionsAlerted(ids, ts); err != nil {
-				fmt.Printf("[WARN] regime transitions %s/%s: alert mark failed: %v\n", b.Key, window, err)
-				continue
-			}
-			if alert {
-				regimeAlertSendFn(notifier, formatRegimeTransitionDM(b.Key, window, oldLabel, label, b.BarTime))
-			}
+		logRegimeHistoryGap(b, rc)
+		batch := regimeObservationBatchFor(b, rc, period, alertsOn, ts)
+		commit, err := db.CommitRegimeObservations(batch)
+		if err != nil {
+			fmt.Printf("[WARN] regime history %s: observation not recorded (%v); no alert uses this evidence and trading continues\n", b.Key, err)
+			continue
 		}
-		processRegimeReversal(sdb, b, rc, notifier, debounce, ts)
+		if !alertsOn {
+			continue
+		}
+		advanced := false
+		for _, obs := range commit.Worker {
+			if !obs.InPeriod {
+				continue
+			}
+			advanced = true
+			evaluateRegimeWindowTransition(db, b, obs, period.ID, debounce, notifier, ts)
+		}
+		if advanced {
+			processRegimeReversal(db, b, rc, notifier, debounce, ts)
+		}
 	}
 
 	for key := range regimeReversalPendingState {
@@ -454,13 +493,40 @@ func processRegimeTransitionAlerts(sdb *StateDB, store *RegimeStore, rc *RegimeC
 			delete(regimeReversalPendingState, key)
 		}
 	}
+}
 
-	if now.Sub(lastRegimeTransitionPrune) >= regimeTransitionPruneInterval {
-		lastRegimeTransitionPrune = now
-		cutoff := now.UTC().Add(-time.Duration(tcfg.retentionDays()) * 24 * time.Hour).Format(time.RFC3339)
-		if err := sdb.PruneRegimeWindowRows(cutoff); err != nil {
-			fmt.Printf("[WARN] regime transitions: retention prune failed: %v\n", err)
-		}
+func evaluateRegimeWindowTransition(db *StateDB, b *RegimeBundle, obs regimeCommittedObservation, periodID string, debounce int, notifier *MultiNotifier, ts string) {
+	trailing, err := db.RegimeWorkerTrailingInPeriod(b.Key, obs.Window, periodID, obs.BarMs, debounce)
+	if err != nil {
+		fmt.Printf("[WARN] regime transitions %s/%s: history read failed: %v\n", b.Key, obs.Window, err)
+		return
+	}
+	if !regimeTransitionConfirmed(obs.Label, trailing, debounce) {
+		return
+	}
+	pending, err := db.PendingRegimeWindowTransitions(b.Key, obs.Window, periodID)
+	if err != nil {
+		fmt.Printf("[WARN] regime transitions %s/%s: pending read failed: %v\n", b.Key, obs.Window, err)
+		return
+	}
+	if len(pending) == 0 || pending[len(pending)-1].NewLabel != obs.Label {
+		return
+	}
+	oldLabel, alert := netRegimeTransition(pending, obs.Label)
+	ids := make([]int64, len(pending))
+	for i, p := range pending {
+		ids[i] = p.ID
+	}
+	status := regimeAlertStatusAbsorbed
+	if alert {
+		status = regimeAlertStatusSent
+	}
+	if err := db.DecideRegimeWindowTransitions(ids, status, ts); err != nil {
+		fmt.Printf("[WARN] regime transitions %s/%s: alert decision not recorded (%v); no message sent\n", b.Key, obs.Window, err)
+		return
+	}
+	if alert {
+		regimeAlertSendFn(notifier, formatRegimeTransitionDM(b.Key, obs.Window, oldLabel, obs.Label, b.BarTime))
 	}
 }
 
@@ -482,14 +548,23 @@ func processRegimeReversal(sdb *StateDB, b *RegimeBundle, rc *RegimeConfig, noti
 	result, active := classifyRegimeReversal(b.Payload.Windows, periods, rc.Transitions.reversalMinOpposing())
 	pending := regimeReversalPendingState[b.Key]
 	if pending == nil {
-		pending = &regimeReversalPending{}
+		pending = &regimeReversalPending{needBaseline: !regimeReversalSeen[b.Key]}
 		regimeReversalPendingState[b.Key] = pending
+		regimeReversalSeen[b.Key] = true
 	}
 	if b.BarTime != "" && pending.lastBarTime == b.BarTime {
 		return
 	}
 	pending.lastBarTime = b.BarTime
+	if pending.needBaseline {
+		pending.needBaseline = false
+		if active {
+			pending.baselineSig = regimeReversalSignatureString(result)
+			return
+		}
+	}
 	if !active {
+		pending.baselineSig = ""
 		pending.sig = ""
 		pending.count = 0
 		pending.inactive++
@@ -502,6 +577,12 @@ func processRegimeReversal(sdb *StateDB, b *RegimeBundle, rc *RegimeConfig, noti
 	}
 	pending.inactive = 0
 	sig := regimeReversalSignatureString(result)
+	if pending.baselineSig != "" {
+		if sig == pending.baselineSig {
+			return
+		}
+		pending.baselineSig = ""
+	}
 	if pending.sig == sig {
 		pending.count++
 	} else {
@@ -527,7 +608,7 @@ func processRegimeReversal(sdb *StateDB, b *RegimeBundle, rc *RegimeConfig, noti
 }
 
 func recentRegimeTransitionsNote(sdb *StateStore, rc *RegimeConfig, now time.Time) string {
-	if sdb == nil || rc == nil || !rc.Transitions.enabled() {
+	if sdb == nil {
 		return ""
 	}
 	rows, err := sdb.RecentRegimeWindowTransitions(regimeTransitionStatusNoteLimit)
@@ -544,6 +625,7 @@ func recentRegimeTransitionsNote(sdb *StateStore, rc *RegimeConfig, now time.Tim
 		if r.BarTime != "" {
 			line += " @ " + r.BarTime
 		}
+		line += " [" + regimeTransitionStatusLabel(r.AlertStatus) + "]"
 		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
@@ -582,4 +664,93 @@ func (ss *StatusServer) handleAPIRegimeTransitions(w http.ResponseWriter, r *htt
 		rows = []RegimeWindowTransitionRow{}
 	}
 	writeJSON(w, map[string]interface{}{"transitions": rows})
+}
+
+func writeRegimeHistoryError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func ceilMillis(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if t.Sub(time.UnixMilli(ms)) > 0 {
+		ms++
+	}
+	return ms
+}
+
+func parseRegimeHistoryQuery(v url.Values) (regimeHistoryQuery, error) {
+	q := regimeHistoryQuery{
+		Symbol:    strings.TrimSpace(v.Get("symbol")),
+		Timeframe: strings.TrimSpace(v.Get("timeframe")),
+		Window:    strings.TrimSpace(v.Get("window")),
+		Limit:     regimeTransitionAPIDefaultLimit,
+	}
+	if q.Symbol == "" {
+		return q, fmt.Errorf("symbol is required")
+	}
+	rawFrom, rawTo := strings.TrimSpace(v.Get("from")), strings.TrimSpace(v.Get("to"))
+	if rawFrom == "" || rawTo == "" {
+		return q, fmt.Errorf("from and to are required RFC 3339 times with an explicit offset")
+	}
+	from, err := time.Parse(time.RFC3339Nano, rawFrom)
+	if err != nil {
+		return q, fmt.Errorf("from %q is not an RFC 3339 time with an explicit offset", rawFrom)
+	}
+	to, err := time.Parse(time.RFC3339Nano, rawTo)
+	if err != nil {
+		return q, fmt.Errorf("to %q is not an RFC 3339 time with an explicit offset", rawTo)
+	}
+	if !from.Before(to) {
+		return q, fmt.Errorf("from must be before to")
+	}
+	q.FromMs, q.ToMs = ceilMillis(from), ceilMillis(to)
+	if raw := strings.TrimSpace(v.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > regimeTransitionAPIMaxLimit {
+			return q, fmt.Errorf("limit must be an integer from 1 to %d", regimeTransitionAPIMaxLimit)
+		}
+		q.Limit = n
+	}
+	return q, nil
+}
+
+func (ss *StatusServer) handleAPIRegimeHistory(w http.ResponseWriter, r *http.Request) {
+	if ss.rejectIfDraining(w) {
+		return
+	}
+	if strings.TrimSpace(ss.statusToken) == "" {
+		writeRegimeHistoryError(w, http.StatusForbidden, "the regime history route needs status_token; none is configured")
+		return
+	}
+	if !ss.requireAPIAuth(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	q, err := parseRegimeHistoryQuery(r.URL.Query())
+	if err != nil {
+		writeRegimeHistoryError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if ss.stateDB == nil {
+		writeRegimeHistoryError(w, http.StatusServiceUnavailable, "state store unavailable")
+		return
+	}
+	rows, truncated, err := ss.stateDB.ReadRegimeHistory(r.Context(), q)
+	if err != nil {
+		fmt.Printf("[WARN] %s read failed: %v\n", regimeHistoryRoute, err)
+		writeRegimeHistoryError(w, http.StatusInternalServerError, "regime history read failed")
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"rows":      rows,
+		"truncated": truncated,
+		"limit":     q.Limit,
+		"from":      regimeInstantText(q.FromMs),
+		"to":        regimeInstantText(q.ToMs),
+	})
 }

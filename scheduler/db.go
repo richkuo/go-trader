@@ -593,7 +593,15 @@ func OpenStateDB(path string) (*StateDB, error) {
 	return openStateDB(path, true)
 }
 
+func openStateDBForRole(path string, role storageRole) (*StateDB, error) {
+	return openStateDBWithRole(path, role, true)
+}
+
 func openStateDB(path string, migrate bool) (*StateDB, error) {
+	return openStateDBWithRole(path, storageRolePrimary, migrate)
+}
+
+func openStateDBWithRole(path string, role storageRole, migrate bool) (*StateDB, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
@@ -615,7 +623,7 @@ func openStateDB(path string, migrate bool) (*StateDB, error) {
 		}
 	}
 
-	sdb := &StateDB{db: db, path: path, role: storageRolePrimary}
+	sdb := &StateDB{db: db, path: path, role: role}
 	if !migrate {
 		return sdb, nil
 	}
@@ -815,6 +823,11 @@ func (sdb *StateDB) migrateSchema() error {
 	}
 	if err := sdb.migrateRegimeAssetClassSchema(); err != nil {
 		return err
+	}
+	if sdb.role == storageRolePrimary {
+		if err := sdb.migrateRegimeHistorySchema(); err != nil {
+			return err
+		}
 	}
 	if err := sdb.migrateStrategyImprovementSchema(); err != nil {
 		return err

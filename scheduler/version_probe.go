@@ -220,6 +220,7 @@ var checkRegimeProbeArgv = []string{
 	"--platform=binanceus", "--symbol=BTC/USDT", "--timeframe=1h",
 	"--regime-windows-spec-json", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`,
 	"--ohlcv-limit", "200", "--min-bars", "30",
+	regimeClosedHistoryFlag,
 	"--probe-only",
 }
 
@@ -228,6 +229,7 @@ var checkRegimeMarketProbeArgv = []string{
 	"--regime-windows-spec-json", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`,
 	"--ohlcv-limit", "200", "--min-bars", "30",
 	"--market-stdin",
+	regimeClosedHistoryFlag,
 	"--probe-only",
 }
 
@@ -236,6 +238,7 @@ var checkRegimeRobinhoodCryptoProbeArgv = []string{
 	"--regime-windows-spec-json", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`,
 	"--ohlcv-limit", "200", "--min-bars", "30",
 	"--asset-class", robinhoodAssetClassCrypto,
+	regimeClosedHistoryFlag,
 	"--probe-only",
 }
 
@@ -244,6 +247,7 @@ var checkRegimeRobinhoodStockProbeArgv = []string{
 	"--regime-windows-spec-json", optionsRegimeWindowsSpecJSON,
 	"--ohlcv-limit", "100", "--min-bars", "30",
 	"--asset-class", robinhoodAssetClassStock,
+	regimeClosedHistoryFlag,
 	"--probe-only",
 }
 

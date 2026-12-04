@@ -504,6 +504,7 @@ func buildSettingsProjection(cfg *Config, sc StrategyConfig) settingsProjection 
 			trimmed := *resolved
 			trimmed.DisplayWindows = nil
 			trimmed.Transitions = nil
+			trimmed.HistoryRetention = nil
 			p.Regime.Resolved = &trimmed
 		}
 		prov["regime.resolved"] = settingsProvenanceRuntime

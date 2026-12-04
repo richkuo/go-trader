@@ -21,6 +21,7 @@ from closed_bar import (
     fetch_rows_or_hold,
     hold_metadata,
     htf_closed_fetcher,
+    require_yahoo_newest_closed,
     select_opening_time,
     timings_timestamp_kind,
     unsupported_open_strategy_reason,
@@ -71,34 +72,11 @@ def _position_ctx_from_args(args):
     return ctx
 
 
-YAHOO_SETTLE_MS = 20_000
-
 LIVE_CLOSED_BAR_REFUSAL = (
     "closed_bar_decisions is not supported on live robinhood: live Robinhood fills settle through "
     "robinhood_order_attempts and the closed-bar entry ledger has no Robinhood provider, so one entry "
     "per decision candle and side cannot be enforced; use it on a --mode=paper strategy"
 )
-
-
-def _format_ms(ms):
-    return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _require_newest_closed(selection, timeframe, at_ms, cutoff_ms):
-    newest = int(at_ms) - int(at_ms) % int(selection.interval_ms)
-    if selection.boundary_ms != newest:
-        raise ClosedBarHold(
-            f"the newest completed {timeframe} bar (closed {_format_ms(newest)}) is missing from the Yahoo rows; "
-            f"the newest closed row ends {_format_ms(selection.boundary_ms)}")
-    if selection.forming_rows_dropped < 1:
-        raise ClosedBarHold(
-            f"Yahoo has not started the {timeframe} bar that opens {_format_ms(newest)}, "
-            f"so the {timeframe} bar that closed then can still change")
-    if YAHOO_SETTLE_MS > 0 and newest + YAHOO_SETTLE_MS > int(cutoff_ms):
-        raise ClosedBarHold(
-            f"the newest {timeframe} bar closed {_format_ms(newest)} is inside the {YAHOO_SETTLE_MS // 1000}s "
-            f"Yahoo settle window at the cutoff {_format_ms(cutoff_ms)}")
-    return selection
 
 
 def _select_fresh(rows, timeframe, at_ms, cutoff_ms, keep, min_rows=None):
@@ -110,7 +88,7 @@ def _select_fresh(rows, timeframe, at_ms, cutoff_ms, keep, min_rows=None):
     if min_rows is not None:
         kwargs["min_rows"] = min_rows
     selection = select_opening_time(rows, timeframe=timeframe, cutoff_ms=at_ms, **kwargs)
-    return _require_newest_closed(selection, timeframe, at_ms, cutoff_ms)
+    return require_yahoo_newest_closed(selection, timeframe, at_ms, cutoff_ms)
 
 
 def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=False,

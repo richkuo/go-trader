@@ -1154,6 +1154,8 @@ func main() {
 		mu.RUnlock()
 
 		processConfigReloads()
+		syncRegimeAlertPeriod(store, cfg.Regime, time.Now().UTC())
+		maybePruneRegimeHistory(store, cfg.Regime, time.Now().UTC())
 
 		cycleStart := time.Now()
 		mu.Lock()
@@ -2313,7 +2315,7 @@ func main() {
 				}
 			}
 			mu.Unlock()
-			processRegimeTransitionAlerts(store.primary(), globalRegimeStore, cfg.Regime, notifier, time.Now().UTC())
+			processRegimeTransitionAlerts(store, globalRegimeStore, cfg.Regime, notifier, time.Now().UTC())
 			reportLegacyUnifiedSLAfterGaps(cfg, state, &mu, notifier, func(id string) *StrategyLogger {
 				if logMgr == nil {
 					return nil

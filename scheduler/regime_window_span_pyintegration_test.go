@@ -445,23 +445,21 @@ func TestRegimeWindowSpanTransitionHistoryPerTimeframe(t *testing.T) {
 	}
 	defer sdb.Close()
 	var sent []string
-	prevSend := regimeAlertSendFn
+	resetRegimeAlertRuntime(t)
 	regimeAlertSendFn = func(_ *MultiNotifier, msg string) { sent = append(sent, msg) }
-	t.Cleanup(func() {
-		regimeAlertSendFn = prevSend
-		regimeReversalPendingState = map[regimeBundleKey]*regimeReversalPending{}
-	})
 	snap := func(label string) RegimeSnapshot {
 		return RegimeSnapshot{Ready: true, Bars: 500, Need: 337, Regime: label, Available: true}
 	}
 	cycle := func(cfg *Config, i int, fast string) {
 		store := &RegimeStore{}
 		gen := store.resetForCycle(time.Now())
+		at := time.Date(2026, 11, 29, i, 0, 0, 0, time.UTC)
 		for _, req := range collectRegimeBundleRequests(cfg.Strategies, cfg.Regime) {
-			store.set(&RegimeBundle{Key: req.Key, BarTime: "bar-" + itoa(i),
+			store.set(&RegimeBundle{Key: req.Key, BarTime: at.Add(-time.Minute).Format(time.RFC3339),
+				History: &regimeBundleHistory{Source: req.Key.Platform, CutoffMs: at.UnixMilli()},
 				Payload: RegimePayload{MultiMode: true, Windows: map[string]RegimeSnapshot{"slow": snap("trending_up"), "fast": snap(fast)}}}, gen)
 		}
-		processRegimeTransitionAlerts(sdb, store, cfg.Regime, nil, time.Date(2026, 11, 29, i, 0, 0, 0, time.UTC))
+		processRegimeTransitionAlerts(singleFileStore(sdb), store, cfg.Regime, nil, at)
 	}
 	cycle(spanCfg, 1, "trending_up")
 	cycle(spanCfg, 2, "trending_down")
@@ -479,8 +477,8 @@ func TestRegimeWindowSpanTransitionHistoryPerTimeframe(t *testing.T) {
 		}
 	}
 	for _, req := range reqs {
-		if trail, _ := sdb.RegimeWindowTrailing(req.Key, "fast", 10); len(trail) != 2 {
-			t.Fatalf("%s history rows = %d, want 2", req.Key, len(trail))
+		if n := regimeStreamRowCount(t, sdb.db, "regime_window_history", req.Key, "fast", ""); n != 2 {
+			t.Fatalf("%s history rows = %d, want 2", req.Key, n)
 		}
 	}
 	periodReq, _ := strategyRegimeBundleRequest(periodCfg.Strategies[0], periodCfg.Regime)
@@ -488,8 +486,8 @@ func TestRegimeWindowSpanTransitionHistoryPerTimeframe(t *testing.T) {
 		t.Fatalf("an equivalent period definition must reuse the span history key, got %s", periodReq.Key)
 	}
 	cycle(periodCfg, 3, "trending_down")
-	if trail, _ := sdb.RegimeWindowTrailing(periodReq.Key, "fast", 10); len(trail) != 3 {
-		t.Fatalf("equivalent definition history rows = %d, want 3", len(trail))
+	if n := regimeStreamRowCount(t, sdb.db, "regime_window_history", periodReq.Key, "fast", ""); n != 3 {
+		t.Fatalf("equivalent definition history rows = %d, want 3", n)
 	}
 	if strings.Count(strings.Join(sent, "\n"), "Regime reversal pattern") != 2 {
 		t.Fatalf("the equivalent definition must reuse the stored reversal signature: %q", sent)
