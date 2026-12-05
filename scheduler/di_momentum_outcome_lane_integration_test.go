@@ -513,6 +513,13 @@ func TestDIMomentumOutcomeAbsentSeriesEndsAfterGrace(t *testing.T) {
 	sharedPub := func(snap *marketSnapshot, endpoint string) diMomentumPublication {
 		return diMomentumPublication{Snapshot: snap, Shared: true, SharedStatus: feedFetchSealed, SharedEndpoint: endpoint, SharedPrimary: "primary"}
 	}
+	embeddedPub := func(r *diMomOutcomeBoundRig, keys []marketFeedKey, snapGen, ownerGen uint64) func(cut int64) diMomentumPublication {
+		return func(cut int64) diMomentumPublication {
+			snap := diMomOutcomeEvidenceSnap(cut, keys, r.bar, 12, 0)
+			snap.ConfigGeneration = snapGen
+			return diMomentumPublication{Snapshot: snap, Owner: &marketFeedOwner{gen: ownerGen}}
+		}
+	}
 	publish := func(r *diMomOutcomeBoundRig, n int, pub func(cut int64) diMomentumPublication, cut int64) {
 		for i := 0; i < n; i++ {
 			r.evd.observe(pub(cut + int64(i)*300000))
@@ -520,13 +527,11 @@ func TestDIMomentumOutcomeAbsentSeriesEndsAfterGrace(t *testing.T) {
 		r.lane.pass(context.Background())
 	}
 
-	t.Run("embedded owner answers untracked until past the bound", func(t *testing.T) {
+	t.Run("embedded owner at a published generation without the key ends the row after the bound", func(t *testing.T) {
 		r := newDIMomOutcomeBoundRig(t)
 		id := r.reserve(diMomentumSeriesKey{eth, diMomentumSourceEmbedded})
 		grace := diMomentumOutcomeAbsentGraceMs(300000)
-		untracked := func(cut int64) diMomentumPublication {
-			return diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(cut, []marketFeedKey{sol}, r.bar, 12, 0), Owner: &marketFeedOwner{}}
-		}
+		untracked := embeddedPub(r, []marketFeedKey{sol}, 1, 1)
 		r.lane.pass(context.Background())
 		r.at(r.horizonEnd() + 1)
 		publish(r, 6, untracked, r.horizonEnd())
@@ -547,6 +552,43 @@ func TestDIMomentumOutcomeAbsentSeriesEndsAfterGrace(t *testing.T) {
 		publish(r, 1, untracked, r.horizonEnd()+grace+300000)
 		if status, reason := r.row(id); status != diMomentumOutcomeIncomplete || !strings.Contains(reason, absentReason) {
 			t.Fatalf("the row must end incomplete within the bound: %s %q", status, reason)
+		}
+	})
+
+	t.Run("an embedded owner before its first generation never counts as omitting the key", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		sk := diMomentumSeriesKey{eth, diMomentumSourceEmbedded}
+		id := r.reserve(sk)
+		grace := diMomentumOutcomeAbsentGraceMs(300000)
+		r.lane.pass(context.Background())
+		r.at(r.horizonEnd() + grace)
+		publish(r, 5, embeddedPub(r, nil, 0, 0), r.horizonEnd()+grace)
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("an unpublished owner generation must not end the row, got %s", status)
+		}
+		if got := r.evd.view(sk, 0, 0, r.horizonEnd(), 0); got.Absent != 0 {
+			t.Fatalf("an unpublished owner generation must not count as an omission: %+v", got)
+		}
+		publish(r, 1, embeddedPub(r, []marketFeedKey{eth}, 1, 1), r.horizonEnd())
+		r.lane.pass(context.Background())
+		if status, reason := r.row(id); status != diMomentumOutcomeExpired {
+			t.Fatalf("once the generation publishes the key the row resolves from its bars: %s %q", status, reason)
+		}
+	})
+
+	t.Run("a snapshot of a superseded generation never counts as omitting the key", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		sk := diMomentumSeriesKey{eth, diMomentumSourceEmbedded}
+		id := r.reserve(sk)
+		grace := diMomentumOutcomeAbsentGraceMs(300000)
+		r.lane.pass(context.Background())
+		r.at(r.horizonEnd() + grace)
+		publish(r, 5, embeddedPub(r, []marketFeedKey{sol}, 1, 2), r.horizonEnd()+grace)
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("a generation_changed answer must not end the row, got %s", status)
+		}
+		if got := r.evd.view(sk, 0, 0, r.horizonEnd(), 0); got.Absent != 0 {
+			t.Fatalf("a generation_changed answer must not count as an omission: %+v", got)
 		}
 	})
 

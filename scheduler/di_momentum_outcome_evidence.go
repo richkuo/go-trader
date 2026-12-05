@@ -256,7 +256,9 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 			} else {
 				bars, interval, why := pub.Owner.advisoryClosedTail(sk.Key, e.copyBars, cutoff, pub.Snapshot.ConfigGeneration)
 				if strings.HasPrefix(why, "untracked:") {
-					e.markAbsentLocked(sk)
+					if pub.Snapshot.ConfigGeneration > 0 {
+						e.markAbsentLocked(sk)
+					}
 					continue
 				}
 				if strings.HasPrefix(why, "coverage not ready") {
