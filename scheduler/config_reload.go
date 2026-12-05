@@ -482,6 +482,8 @@ func regimeConfigEqualIgnoringReloadableFields(a, b *RegimeConfig) bool {
 	bc.Timeframe = ""
 	ac.Transitions = nil
 	bc.Transitions = nil
+	ac.HistoryRetention = nil
+	bc.HistoryRetention = nil
 	ac.GateOnFailure = ""
 	bc.GateOnFailure = ""
 	ac.HurstGateOnFailure = ""
@@ -544,6 +546,9 @@ func validateHotReloadCompatible(cfg, next *Config) error {
 	}
 	if !reflect.DeepEqual(cfg.Correlation, next.Correlation) {
 		errs = append(errs, "correlation changed (restart required)")
+	}
+	if prev, nextRaw := regimeHistoryRetentionRaw(cfg.Regime), regimeHistoryRetentionRaw(next.Regime); prev != nextRaw {
+		errs = append(errs, fmt.Sprintf("regime.history_retention_days changed (%s -> %s; restart required)", prev, nextRaw))
 	}
 	if !regimeConfigEqualIgnoringReloadableFields(cfg.Regime, next.Regime) {
 		if ok, why := regimeWindowsRepresentationChange(cfg, next); !ok {
@@ -652,6 +657,7 @@ func validateHotReloadCompatible(cfg, next *Config) error {
 func validateHotReloadStateCompatible(cfg, next *Config, state *AppState) error {
 	var errs []string
 	errs = append(errs, quoteReloadErrors(cfg, next, state)...)
+	errs = append(errs, regimeOverrideReloadErrors(cfg, next)...)
 	nextByID := strategyConfigByID(next.Strategies)
 	for _, sc := range cfg.Strategies {
 		ns, ok := nextByID[sc.ID]

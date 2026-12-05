@@ -84,6 +84,8 @@ func main() {
 			os.Exit(runInit(os.Args[2:]))
 		case "export":
 			os.Exit(runExport(os.Args[2:]))
+		case "regime-override":
+			os.Exit(runRegimeOverride(os.Args[2:]))
 		case "manual-open":
 			os.Exit(runManualOpen(os.Args[2:]))
 		case "manual-add":
@@ -700,6 +702,8 @@ func main() {
 			server.tuningActivation = act
 		}
 	}
+	globalRegimeOverrideOperator = newRegimeOverrideOperator()
+	globalRegimeOverrideOperator.RunBoundary(regimeOverrideBoundaryDeps{Cfg: cfg, Store: store, Server: server, Notify: notifier, ReadOnly: readOnlyReport})
 	armMainLoopDeadline(mainLoopWorkBudget)
 	server.ConfigureDashboardCandles(cfg.DashboardCandles)
 	server.Start(statusBindHost, statusPort)
@@ -1159,6 +1163,8 @@ func main() {
 		mu.RUnlock()
 
 		processConfigReloads()
+		syncRegimeAlertPeriod(store, cfg.Regime, time.Now().UTC())
+		maybePruneRegimeHistory(store, cfg.Regime, time.Now().UTC())
 
 		cycleStart := time.Now()
 		mu.Lock()
@@ -1188,6 +1194,8 @@ func main() {
 		totalTrades := 0
 		channelTrades := make(map[string]int)
 		channelTradeDetails := make(map[string][]string)
+
+		globalRegimeOverrideOperator.RunBoundary(regimeOverrideBoundaryDeps{Cfg: cfg, Store: store, Server: server, Notify: notifier, ReadOnly: readOnlyReport})
 
 		mu.Lock()
 		manualAlerts, manualCriticals := drainPendingManualActions(state, cfg, store)
@@ -1296,6 +1304,9 @@ func main() {
 				case <-tuningActivation.Wake():
 					timer.Stop()
 					continue
+				case <-globalRegimeOverrideOperator.Wake():
+					timer.Stop()
+					continue
 				case <-reloadCh:
 					timer.Stop()
 					reloadConfig()
@@ -1317,6 +1328,9 @@ func main() {
 				timer.Stop()
 				continue
 			case <-tuningActivation.Wake():
+				timer.Stop()
+				continue
+			case <-globalRegimeOverrideOperator.Wake():
 				timer.Stop()
 				continue
 			case <-reloadCh:
@@ -2316,12 +2330,15 @@ func main() {
 			for _, sc := range dueStrategies {
 				payload := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 				syncStrategyRegimeState(state.Strategies[sc.ID], payload, cfg.Regime)
+				if globalRegimeOverrideOperator.influences(sc, state.Strategies[sc.ID]) {
+					settingsJournalRun.noteControlLane(sc.ID, controlBreakRegimeOverride)
+				}
 				if backfillPositionStopRegimeEvidence(state.Strategies[sc.ID], sc, payload, cfg.Regime) {
 					fmt.Printf("[INFO] %s %s: recorded the ready regime stop window for a position with no usable entry evidence\n", sc.ID, sc.Symbol)
 				}
 			}
 			mu.Unlock()
-			processRegimeTransitionAlerts(store.primary(), globalRegimeStore, cfg.Regime, notifier, time.Now().UTC())
+			processRegimeTransitionAlerts(store, globalRegimeStore, cfg.Regime, notifier, time.Now().UTC())
 			reportLegacyUnifiedSLAfterGaps(cfg, state, &mu, notifier, func(id string) *StrategyLogger {
 				if logMgr == nil {
 					return nil
@@ -3298,6 +3315,8 @@ func main() {
 			timer.Stop()
 		case <-tuningActivation.Wake():
 			timer.Stop()
+		case <-globalRegimeOverrideOperator.Wake():
+			timer.Stop()
 		case <-reloadCh:
 			timer.Stop()
 			reloadConfig()
@@ -3432,6 +3451,12 @@ func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionC
 		return nil, "", 0, false
 	}
 	if msg := closedBarDecisionContractError(sc, result.StrategyDecisionFields); msg != "" {
+		logger.RunningOnFailure(sc.Script, args)
+		logger.Error("Script returned error: %s", msg)
+		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
+		return nil, "", 0, false
+	}
+	if msg := regimeOverrideContractError(sc, regime, result.StrategyDecisionFields); msg != "" {
 		logger.RunningOnFailure(sc.Script, args)
 		logger.Error("Script returned error: %s", msg)
 		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
@@ -3714,6 +3739,7 @@ func sendTradeAlertRows(sc StrategyConfig, newTrades []Trade, notifier tradeAler
 			} else {
 				msg = FormatTradeDM(sc, t, mode, rc)
 			}
+			msg += regimeOverrideTradeAlertSuffix(t)
 			if route.dmDest != "" {
 				if err := sendTradeDestination(route.notifier, route.dmDest, msg); err != nil {
 					fmt.Printf("[notify] DM trade alert failed: %v\n", err)
@@ -3896,6 +3922,10 @@ func finishHyperliquidCheckWithSide(sc *StrategyConfig, prices map[string]float6
 			errMsg = msg
 			mode = scriptFailureError
 			result = nil
+		} else if msg := regimeOverrideContractError(*sc, regime, result.StrategyDecisionFields); msg != "" {
+			errMsg = msg
+			mode = scriptFailureError
+			result = nil
 		} else if msg := restingTPRuleContractError(posCtx.RestingTP, posCtx.Side, result.StrategyDecisionFields); msg != "" {
 			errMsg = msg
 			mode = scriptFailureError
@@ -3933,7 +3963,7 @@ func finishHyperliquidCheckWithSide(sc *StrategyConfig, prices map[string]float6
 		clearScriptFailure(notifier, *sc)
 		logRestingTPRule(*sc, posCtx, result.StrategyDecisionFields, logger)
 	}
-	overrides := applyCheckDirectionalOverrides(sc, regimePayloadValue(result.Regime), posCtx, regime)
+	overrides := applyCheckDirectionalOverrides(sc, regimeOverrideEffectivePayload(*sc, regimePayloadValue(result.Regime), regime), posCtx, regime)
 	if overrides.PolicyApplied {
 		regimeKey := effectiveRegimeForPolicy(overrides.CurrentLabel, posCtx.DirectionalRegime, posCtx.Quantity)
 		logger.InfoOnChange("directional-policy", fmt.Sprintf("%s|%s|%t", regimeKey, overrides.PolicyEntry.Direction, overrides.PolicyEntry.InvertSignal),
@@ -3966,7 +3996,7 @@ func finishHyperliquidCheckWithSide(sc *StrategyConfig, prices map[string]float6
 	}
 	result.RegimeSide = sentSide
 	if sentSide.Enabled && result.Degraded == "" {
-		recomputed := resolveRegimeSide(*sc, posCtx.Quantity, regimePayloadValue(result.Regime), regime, currentRegimeSideEvidence(), time.Now().UTC())
+		recomputed := resolveRegimeSide(*sc, posCtx.Quantity, regimeOverrideEffectivePayload(*sc, regimePayloadValue(result.Regime), regime), regime, currentRegimeSideEvidence(), time.Now().UTC())
 		if posCtx.Quantity <= 0 && recomputed.Side != sentSide.Side {
 			if result.Signal != 0 {
 				logger.Warn("Regime side: the check returned regime evidence that selects %q (%s) but %q was sent; holding the entry this cycle", recomputed.Side, recomputed.HoldReason, sentSide.Side)
@@ -5127,6 +5157,12 @@ func completeOKXCheck(sc StrategyConfig, args []string, result *OKXResult, stder
 		return nil, "", 0, false
 	}
 	if msg := closedBarDecisionContractError(sc, result.StrategyDecisionFields); msg != "" {
+		logger.RunningOnFailure(sc.Script, args)
+		logger.Error("Script returned error: %s", msg)
+		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
+		return nil, "", 0, false
+	}
+	if msg := regimeOverrideContractError(sc, nil, result.StrategyDecisionFields); msg != "" {
 		logger.RunningOnFailure(sc.Script, args)
 		logger.Error("Script returned error: %s", msg)
 		notifyScriptFailure(notifier, sc, scriptFailureError, msg)

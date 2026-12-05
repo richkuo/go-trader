@@ -29,7 +29,7 @@ from htf_filter import (
     htf_unavailable_block,
     run_htf_filter,
 )
-from regime import latest_regime, parse_regime_windows_spec_json, prepare_check_regime
+from regime import apply_regime_override, latest_regime, parse_regime_windows_spec_json, prepare_check_regime
 
 TEXT_INDICATOR_COLUMNS = ("vsb_reason", "invfvg_reason")
 FULL_PRECISION_INDICATOR_PREFIXES = ("vsb_", "invfvg_")
@@ -80,6 +80,15 @@ def _position_ctx(position_side):
 
 def main():
     if "--probe-only" in sys.argv:
+        probe_refs = _arg_value("--strategy-refs")
+        if probe_refs:
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'shared_tools'))
+            from strategy_composition import parse_strategy_refs_arg
+            try:
+                parse_strategy_refs_arg(probe_refs)
+            except ValueError as e:
+                print(f"invalid --strategy-refs: {e}", file=sys.stderr)
+                sys.exit(2)
         sys.exit(0)
     htf_filter_enabled = "--htf-filter" in sys.argv
     regime_enabled = "--regime-enabled" in sys.argv
@@ -105,6 +114,7 @@ def main():
         if idx + 1 < len(sys.argv):
             strategy_params = json.loads(sys.argv[idx + 1])
     close_params_by_name = None
+    regime_override = None
     strategy_refs_raw = _arg_value("--strategy-refs")
     if strategy_refs_raw:
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'shared_tools'))
@@ -115,6 +125,7 @@ def main():
             close_strategies_raw = refs["close_csv"]
             strategy_params = refs["open_params"]
             close_params_by_name = refs["close_params_by_name"]
+            regime_override = refs.get("regime_override")
     open_close_enabled = bool(open_strategy or close_strategies_raw)
     filtered = []
     skip_next = False
@@ -253,6 +264,8 @@ def main():
             atr_window=regime_atr_window,
             injected_payload_json=regime_payload_json,
         )
+        live_regime, strategy_regime, override_echo = apply_regime_override(
+            stdout_regime, live_regime, strategy_regime, regime_override, atr_window=regime_atr_window)
         override_params = dict(strategy_params or {})
         strategy_params = dict(override_params)
         strategy_params["regime"] = strategy_regime
@@ -300,6 +313,10 @@ def main():
                         windows_spec=regime_windows_spec,
                         injected_payload_json=None,
                     )
+                    _decision_live, decision_strategy_regime, decision_echo = apply_regime_override(
+                        decision_regime_payload, _decision_live, decision_strategy_regime, regime_override)
+                    if override_echo is not None and decision_echo is not None:
+                        override_echo["decision_applied"] = decision_echo["applied"]
                     decision_params["regime"] = decision_strategy_regime
                 else:
                     decision_params["regime"] = strategy_regime
@@ -429,6 +446,8 @@ def main():
             output["closed_bar_decision"] = closed_meta
             if decision_regime_payload is not None:
                 output["decision_regime"] = decision_regime_payload
+        if override_echo is not None:
+            output["regime_override"] = override_echo
         print(json.dumps(output))
 
     except Exception as e:

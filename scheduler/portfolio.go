@@ -66,6 +66,7 @@ type Position struct {
 	AccountBindingSource            string                    `json:"account_binding_source,omitempty"`
 	PaperSimProof                   string                    `json:"-"`
 	PaperWarningReceipts            []paperWarningReceipt     `json:"-"`
+	RegimeOverrideAtOpen            *regimeOverrideApplied    `json:"regime_override_at_open,omitempty"`
 }
 
 func (p *Position) isHedgeLeg() bool {
@@ -452,10 +453,13 @@ type Trade struct {
 	CostModelVersion int    `json:"cost_model_version,omitempty"`
 	CostPolicyID     string `json:"cost_policy_id,omitempty"`
 
-	Regime               string `json:"regime,omitempty"`
-	RegimeDivergenceNote string `json:"-"`
-	RegimeProfileNote    string `json:"-"`
-	RegimeSideNote       string `json:"-"`
+	Regime                 string `json:"regime,omitempty"`
+	RegimeSource           string `json:"regime_source,omitempty"`
+	RegimeMeasured         string `json:"regime_measured,omitempty"`
+	RegimeOverrideRevision int64  `json:"regime_override_revision,omitempty"`
+	RegimeDivergenceNote   string `json:"-"`
+	RegimeProfileNote      string `json:"-"`
+	RegimeSideNote         string `json:"-"`
 
 	EntryATR          float64 `json:"entry_atr,omitempty"`
 	StopLossOID       int64   `json:"stop_loss_oid,omitempty"`

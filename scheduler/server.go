@@ -279,6 +279,19 @@ func statusBearerAuthorized(r *http.Request, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
+func listenerIsLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP != nil && tcp.IP.IsLoopback()
+}
+
+func (ss *StatusServer) registerLoopbackOnlyRoutes(mux *http.ServeMux, addr net.Addr) bool {
+	if !listenerIsLoopback(addr) {
+		return false
+	}
+	mux.HandleFunc(regimeHistoryRoute, ss.handleAPIRegimeHistory)
+	return true
+}
+
 func bindWithFallback(port, maxAttempts int) (net.Listener, int, error) {
 	return bindHostWithFallback(defaultStatusBindHost, port, maxAttempts)
 }
@@ -314,6 +327,7 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/strategies/overview", ss.handleAPIStrategiesOverview)
 	mux.HandleFunc("/api/regime", ss.handleAPIRegime)
 	mux.HandleFunc(manualRegimeRoute, ss.handleAPIRegimeManual)
+	mux.HandleFunc(regimeOverrideRoute, ss.handleAPIRegimeOverride)
 	mux.HandleFunc("/api/regime/transitions", ss.handleAPIRegimeTransitions)
 	mux.HandleFunc("/api/leaderboard", ss.handleAPILeaderboard)
 	mux.HandleFunc("/api/diagnostics", ss.handleAPIDiagnostics)
@@ -354,6 +368,9 @@ func (ss *StatusServer) Start(host string, port int) {
 	}
 	if !isLoopbackBindHost(host) {
 		fmt.Printf("[server] Listening on %s (container network; every API request needs the status token)\n", statusListenAddr(host, boundPort))
+	}
+	if !ss.registerLoopbackOnlyRoutes(mux, listener.Addr()) {
+		fmt.Printf("[server] %s is not served: the listener %s is not loopback-bound\n", regimeHistoryRoute, listener.Addr())
 	}
 	fmt.Printf("[server] Status endpoint at http://localhost:%d/status\n", boundPort)
 	fmt.Printf("[server] Dashboard at http://localhost:%d/dashboard\n", boundPort)
@@ -432,6 +449,9 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		RiskState                      RiskState                    `json:"risk_state"`
 		Regime                         string                       `json:"regime,omitempty"`
 		RegimeSnapshots                map[string]RegimeSnapshot    `json:"regime_snapshots,omitempty"`
+		RegimeMeasuredWindows          map[string]string            `json:"regime_measured_windows,omitempty"`
+		RegimeSource                   string                       `json:"regime_source,omitempty"`
+		RegimeOverride                 *regimeOverrideView          `json:"regime_override,omitempty"`
 		RegimeGateFailClosed           bool                         `json:"regime_gate_fail_closed,omitempty"`
 		BaseDirection                  string                       `json:"base_direction,omitempty"`
 		BaseInvertSignal               bool                         `json:"base_invert_signal,omitempty"`
@@ -611,6 +631,9 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			RiskState:                      s.RiskState,
 			Regime:                         strategyDisplayRegimeLabel(s, sc, ss.regime),
 			RegimeSnapshots:                cloneRegimeSnapshots(s.RegimeSnapshots),
+			RegimeMeasuredWindows:          cloneStringMap(s.RegimeMeasuredWindows),
+			RegimeSource:                   s.RegimeSource,
+			RegimeOverride:                 regimeOverrideViewPtr(id),
 			RegimeGateFailClosed:           regimeGateFailClosedActive(sc, s, ss.regime),
 			BaseDirection:                  dirView.BaseDirection,
 			BaseInvertSignal:               dirView.BaseInvertSignal,

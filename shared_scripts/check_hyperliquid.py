@@ -80,7 +80,7 @@ from htf_filter import (
     htf_unavailable_block,
     run_htf_filter,
 )
-from regime import latest_regime, parse_regime_windows_spec_json, prepare_check_regime
+from regime import apply_regime_override, latest_regime, parse_regime_windows_spec_json, prepare_check_regime
 from lead_lag_inputs import LEAD_LAG_STRATEGY, coin_of, prepare_sealed_inputs, support_bars, unavailable
 
 
@@ -1015,6 +1015,8 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
         atr_window=regime_atr_window,
         injected_payload_json=shared["regime_payload_json"],
     )
+    live_regime, strategy_regime, override_echo = apply_regime_override(
+        stdout_regime, live_regime, strategy_regime, slot.get("regime_override"), atr_window=regime_atr_window)
 
     closed_meta = None
     decision_regime_payload = None
@@ -1051,7 +1053,13 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
             regime_view = _shared_decision_regime(shared, selection)
             hold = regime_view["hold"]
             decision_regime_payload = regime_view["payload"]
-            decision_params["regime"] = regime_view["strategy"] if shared["regime_enabled"] else strategy_regime
+            decision_strategy_regime = regime_view["strategy"]
+            if shared["regime_enabled"]:
+                _decision_live, decision_strategy_regime, decision_echo = apply_regime_override(
+                    decision_regime_payload, "", decision_strategy_regime, slot.get("regime_override"))
+                if override_echo is not None and decision_echo is not None:
+                    override_echo["decision_applied"] = decision_echo["applied"]
+            decision_params["regime"] = decision_strategy_regime if shared["regime_enabled"] else strategy_regime
         if not hold and htf_applies:
             htf_tf = get_default_htf(timeframe)
             htf_closed = _shared_decision_htf(shared, symbol, htf_tf, 60, selection.boundary_ms)
@@ -1257,6 +1265,8 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
         output["closed_bar_decision"] = closed_meta
         if decision_regime_payload is not None:
             output["decision_regime"] = decision_regime_payload
+    if override_echo is not None:
+        output["regime_override"] = override_echo
     return output
 
 
@@ -1276,7 +1286,8 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
                      mode_args=None,
                      closed_bar=False,
                      decision_regime_timeframe="",
-                     resting_tp_rule=None):
+                     resting_tp_rule=None,
+                     regime_override=None):
     try:
         deps = _signal_check_deps()
         from strategy_composition import parse_allow_no_edge_tokens
@@ -1328,6 +1339,8 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
             slot["closed_bar_decisions"] = True
         if resting_tp_rule is not None:
             slot["resting_tp_rule"] = resting_tp_rule
+        if regime_override is not None:
+            slot["regime_override"] = regime_override
         output = evaluate_signal_slot(shared, slot, deps=deps, admission=admission)
         print(json.dumps(output, cls=SafeEncoder))
 
@@ -1434,6 +1447,8 @@ def parse_batch_request(raw_stdin):
                     slot["invert_open_signal"] = parsed["invert_open_signal"]
                 if "open_side" in parsed:
                     slot["open_side"] = parsed["open_side"]
+                if "regime_override" in parsed:
+                    slot["regime_override"] = parsed["regime_override"]
         if not str(slot.get("strategy") or "").strip():
             raise ValueError(f"slot {slot_id!r} is missing 'strategy'")
         out.append(slot)
@@ -4499,6 +4514,7 @@ def main():
             closed_bar=args.closed_bar_decisions,
             decision_regime_timeframe=args.decision_regime_timeframe,
             resting_tp_rule=resting_rule,
+            regime_override=refs.get("regime_override") if refs else None,
         )
 
 

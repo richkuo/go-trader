@@ -3736,7 +3736,24 @@
     return dir + (cert ? " (certified)" : "");
   }
 
-  function regimeSideCell(side) {
+  function regimeOverrideCell(status) {
+    const ov = status.regime_override;
+    if (!ov) {
+      return null;
+    }
+    const measured = status.regime_measured_windows || {};
+    const effective = status.regime_windows || {};
+    const windows = (ov.windows || []).map(function (w) {
+      return w + ": measured " + (measured[w] || "-") + ", effective " + (effective[w] || "-");
+    }).join("; ");
+    let text = ov.status === "active" ? ov.label + " (revision " + ov.revision + ")" : "UNVERIFIED revision " + ov.revision + ": " + (ov.detail || "");
+    if (ov.expires_at) {
+      text += ", expires " + ov.expires_at;
+    }
+    return windows ? text + " [" + windows + "]" : text;
+  }
+
+    function regimeSideCell(side) {
     if (!side || !side.enabled) {
       return null;
     }
@@ -3820,6 +3837,10 @@
     const sideCell = regimeSideCell(status.regime_side);
     if (sideCell) {
       fields.push(["Regime side", sideCell]);
+    }
+    const overrideCell = regimeOverrideCell(status);
+    if (overrideCell) {
+      fields.push(["Regime override", overrideCell]);
     }
     if (status.regime_profile && status.regime_profile.active_profile) {
       let profile = status.regime_profile.active_profile;
@@ -4102,6 +4123,18 @@
     }
   }
 
+  function regimeTransitionAlertStatusText(status) {
+    switch (status) {
+      case "pending": return "pending";
+      case "sent": return "alert sent";
+      case "absorbed": return "no net change, not sent";
+      case "suppressed": return "alerts off, not sent";
+      case "expired": return "expired, not sent";
+      case "baseline": return "baseline, not sent";
+      default: return "delivery unknown";
+    }
+  }
+
   async function refreshTransitionsPanel() {
     if (!els.transitionsContent) return;
     try {
@@ -4121,7 +4154,7 @@
         return '<div class="panel-row"><span class="panel-muted">' + escapeHTML(when) + "</span> " +
           escapeHTML(scope) + ": " + escapeHTML(humanizeRegimeLabel(row.old_label || "-")) +
           " → <strong>" + escapeHTML(humanizeRegimeLabel(row.new_label || "-")) + "</strong>" +
-          (row.alerted_at ? " 🔔" : "") + "</div>";
+          ' <span class="panel-muted">(' + escapeHTML(regimeTransitionAlertStatusText(row.alert_status)) + ")</span></div>";
       }).join("");
     } catch (_err) {
       panelFallback(els.transitionsContent, "-");

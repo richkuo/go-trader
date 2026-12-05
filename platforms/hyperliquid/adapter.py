@@ -212,29 +212,62 @@ def _ohlcv_cache_path(symbol: str, interval: str, limit: int,
 
 
 def _load_ohlcv_cache(path: str, ttl_s: int = OHLCV_CACHE_TTL_S, now: float = None):
+    return _load_ohlcv_cache_entry(path, ttl_s=ttl_s, now=now)[0]
+
+
+def _cached_ohlcv_timing(timing, candles):
+    if not isinstance(timing, dict):
+        return None
+    cutoff = timing.get("cutoff_ms")
+    bars = timing.get("bars")
+    if isinstance(cutoff, bool) or not isinstance(cutoff, int) or cutoff <= 0:
+        return None
+    if not isinstance(bars, list) or len(bars) != len(candles):
+        return None
+    return {"cutoff_ms": cutoff, "bars": bars}
+
+
+def _load_ohlcv_cache_entry(path: str, ttl_s: int = OHLCV_CACHE_TTL_S, now: float = None):
     try:
         with open(path, "r") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return None
+        return None, None
     if not isinstance(data, dict):
-        return None
+        return None, None
     ts = data.get("ts")
     try:
         ts_f = float(ts) if ts is not None else 0.0
     except (TypeError, ValueError):
-        return None
+        return None, None
     cur = now if now is not None else time.time()
     if cur - ts_f > ttl_s:
-        return None
+        return None, None
     candles = data.get("candles")
     if not isinstance(candles, list) or not candles:
+        return None, None
+    return candles, _cached_ohlcv_timing(data.get("timing"), candles)
+
+
+def _ohlcv_timing_bar(candle):
+    try:
+        open_ms = candle["t"]
+    except (KeyError, TypeError):
         return None
-    return candles
+    if isinstance(open_ms, bool) or not isinstance(open_ms, int):
+        return None
+    close_ms = candle.get("T")
+    if close_ms is None:
+        return [open_ms, open_ms, False]
+    if isinstance(close_ms, bool) or not isinstance(close_ms, int):
+        return None
+    return [open_ms, close_ms, True]
 
 
-def _save_ohlcv_cache(candles, path: str) -> None:
+def _save_ohlcv_cache(candles, path: str, timing=None) -> None:
     payload = {"ts": time.time(), "candles": candles}
+    if timing is not None:
+        payload["timing"] = timing
     dir_ = os.path.dirname(path) or "."
     fd = None
     tmp_path = None
@@ -662,18 +695,23 @@ class HyperliquidExchangeAdapter:
     }
 
     def get_ohlcv(self, symbol: str, interval: str = "1h", limit: int = 200) -> list:
+        return self.get_ohlcv_with_timing(symbol, interval=interval, limit=limit)[0]
+
+    def get_ohlcv_with_timing(self, symbol: str, interval: str = "1h", limit: int = 200):
         interval_ms = self._OHLCV_INTERVAL_MS.get(interval, 3_600_000)
 
         cache_enabled = _ohlcv_cache_enabled()
         cache_path = None
         if cache_enabled:
             cache_path = _ohlcv_cache_path(symbol, interval, limit)
-            cached = _load_ohlcv_cache(cache_path, ttl_s=_ohlcv_cache_ttl(interval_ms))
+            cached, cached_timing = _load_ohlcv_cache_entry(cache_path, ttl_s=_ohlcv_cache_ttl(interval_ms))
             if cached is not None:
-                return cached
+                return cached, cached_timing
 
+        cutoff_ms = int(time.time() * 1000)
         result = []
-        for c in self._candle_window(symbol, interval, limit):
+        bars = []
+        for c in self._candle_window(symbol, interval, limit, end_ms=cutoff_ms):
             result.append([
                 int(c.get("T", c.get("t", 0))),
                 float(c["o"]),
@@ -682,9 +720,13 @@ class HyperliquidExchangeAdapter:
                 float(c["c"]),
                 float(c["v"]),
             ])
+            bars.append(_ohlcv_timing_bar(c))
+        timing = None
+        if result and all(bar is not None for bar in bars):
+            timing = {"cutoff_ms": cutoff_ms, "bars": bars}
         if cache_enabled and result:
-            _save_ohlcv_cache(result, cache_path)
-        return result
+            _save_ohlcv_cache(result, cache_path, timing)
+        return result, timing
 
     RANGE_MAX_PAGES = 16
 
@@ -734,9 +776,10 @@ class HyperliquidExchangeAdapter:
             raise ValueError(f"unsupported Hyperliquid candle interval {interval!r}")
         return [dict(c) for c in self._candle_window(symbol, interval, limit)]
 
-    def _candle_window(self, symbol: str, interval: str, limit: int) -> list:
+    def _candle_window(self, symbol: str, interval: str, limit: int, end_ms: int = None) -> list:
         interval_ms = self._OHLCV_INTERVAL_MS.get(interval, 3_600_000)
-        end_ms = int(time.time() * 1000)
+        if end_ms is None:
+            end_ms = int(time.time() * 1000)
         requested = limit + OHLCV_GAP_MARGIN
         result = []
         prev_count = -1

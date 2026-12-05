@@ -76,7 +76,10 @@ type regimeBundleRequest struct {
 	OhlcvLimit        int
 	MinBars           int
 	AllowSpotFallback bool
+	ClosedHistory     bool
 }
+
+const regimeClosedHistoryFlag = "--closed-history"
 
 type RegimeBundleViews struct {
 	ADX3       RegimeSnapshot `json:"adx3"`
@@ -89,6 +92,7 @@ type RegimeBundle struct {
 	RawRegimeJSON string
 	Views         map[string]RegimeBundleViews
 	BarTime       string
+	History       *regimeBundleHistory
 	Err           string
 	At            time.Time
 }
@@ -439,6 +443,9 @@ func regimeBundleCheckArgs(req regimeBundleRequest) []string {
 	if req.AllowSpotFallback {
 		args = append(args, "--allow-spot-fallback")
 	}
+	if req.ClosedHistory {
+		args = append(args, regimeClosedHistoryFlag)
+	}
 	return args
 }
 
@@ -515,6 +522,9 @@ func runRegimeBundleCheck(ctx context.Context, req regimeBundleRequest, marketSt
 	stdout, stderr, err := runPython(ctx, regimeCheckScript, args, marketStdin)
 	now := time.Now().UTC()
 	if bundle, perr := parseRegimeBundleOutput(req.Key, stdout, now); perr == nil {
+		if req.ClosedHistory {
+			bundle.History = parseRegimeBundleHistory(req, stdout, bundle.BarTime, now)
+		}
 		return bundle, nil
 	} else if err == nil {
 		return nil, perr
@@ -582,6 +592,11 @@ func startRegimeStorePopulation(store *RegimeStore, due []StrategyConfig, rc *Re
 
 func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyConfig, rc *RegimeConfig, notifier *MultiNotifier, feed *marketFeedContext, exports map[string]manualRegimeExport) func() {
 	reqs := collectRegimeBundleRequests(due, rc)
+	if regimeObservationsWanted(rc) {
+		for i := range reqs {
+			reqs[i].ClosedHistory = true
+		}
+	}
 	errs := make([]error, len(reqs))
 	inputs := make([][]byte, len(reqs))
 	runnable := make(map[regimeBundleKey]bool, len(reqs))
@@ -693,6 +708,10 @@ func regimeStoreSummaryParts(store *RegimeStore) ([]string, []string) {
 }
 
 func (s *RegimeStore) PayloadForStrategy(sc StrategyConfig, rc *RegimeConfig) RegimePayload {
+	return regimeOverrideEffectivePayload(sc, s.MeasuredPayloadForStrategy(sc, rc), rc)
+}
+
+func (s *RegimeStore) MeasuredPayloadForStrategy(sc StrategyConfig, rc *RegimeConfig) RegimePayload {
 	req, ok := strategyRegimeBundleRequest(sc, rc)
 	if !ok {
 		return RegimePayload{}

@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2212: regime history is recorded with transition alerts off
+
+Runtime default; restart-required; primary-only idempotent SQLite migration (history columns `observation_basis`, `bar_ms`, `score`, `metrics_json`, `data_source`, `period_id`; transition columns `alert_status`, `alert_period`, `decided_at`, `bar_ms`; tables `regime_history_cursors` and `regime_alert_period`); optional key `regime.history_retention_days`; worker flag `--closed-history`.
+Before this change the scheduler wrote regime window history and transitions only while transition alerts were on, so a default state file had no regime timeline for post-trade review, and enabling alerts could send a message for a change or reversal observed before.
+Now each processed bundle stores the worker label per ready window and, with `regime.enabled`, the label, score and metrics of the newest verified closed bar, in one transaction with any transition and the stream cursor. Changes observed with alerts off are `suppressed`; startup and every enable or disable expire pending changes, start a new alert period and reset reversal state, and a change needs in-period evidence before it can alert. Retention prunes primary rows by recording time on the hourly pass with alerts on or off. `GET /api/regime/history` reads the rows from every state file on a loopback listener with `status_token`.
+Operator action: deploy Go and Python together with `bash scripts/update.sh --restart`. Expect more regime rows in the primary file while `regime.enabled` is on. Earlier unalerted transitions become `expired`, and pre-migration rows report `unknown` delivery.
+
 ### Issue 2165: the REST backup feed delivers its inputs inside its weight allocation and reports recovery per input
 
 Runtime default; restart-required; seal version 10 for coins with funding record readers; drawdown-warning check interval 75 seconds; no config key, SQLite schema or wire protocol change.

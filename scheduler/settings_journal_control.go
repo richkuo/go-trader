@@ -55,6 +55,7 @@ const (
 	controlBreakFeedHold        = "unobserved_lane:market_feed_hold"
 	controlBreakDecisionHold    = "unobserved_lane:closed_bar_decision_hold"
 	controlBreakRegimeReadiness = "unobserved_lane:regime_readiness_hold"
+	controlBreakRegimeOverride  = "unobserved_lane:regime_override"
 )
 
 const (
