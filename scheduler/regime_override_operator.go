@@ -205,15 +205,18 @@ func (o *regimeOverrideOperator) submit(req regimeOverrideRequest) (*regimeOverr
 		}
 		return job, nil
 	}
-	if prior, ok := o.results[req.RequestID]; ok && (prior.State == regimeOverrideResultCommit || prior.State == regimeOverrideResultReplayed) {
+	if prior, ok := o.results[req.RequestID]; ok {
 		if o.resultDigest[req.RequestID] != req.digest() {
 			o.mu.Unlock()
 			return nil, fmt.Errorf("request id %s was already used for a different override change", req.RequestID)
 		}
-		o.mu.Unlock()
-		job := &regimeOverrideJob{req: req, done: make(chan struct{}), res: prior}
-		close(job.done)
-		return job, nil
+		if prior.State == regimeOverrideResultCommit || prior.State == regimeOverrideResultReplayed {
+			o.mu.Unlock()
+			job := &regimeOverrideJob{req: req, done: make(chan struct{}), res: prior}
+			close(job.done)
+			return job, nil
+		}
+		o.dropResultLocked(req.RequestID)
 	}
 	job := &regimeOverrideJob{req: req, done: make(chan struct{})}
 	job.res = regimeOverrideResult{RequestID: req.RequestID, StrategyID: req.StrategyID, Action: req.Action, State: regimeOverrideResultQueued,
@@ -246,6 +249,17 @@ func (o *regimeOverrideOperator) wait(job *regimeOverrideJob, d time.Duration) r
 		return r
 	}
 	return job.res
+}
+
+func (o *regimeOverrideOperator) dropResultLocked(id string) {
+	delete(o.results, id)
+	delete(o.resultDigest, id)
+	for i, cur := range o.resultOrder {
+		if cur == id {
+			o.resultOrder = append(o.resultOrder[:i], o.resultOrder[i+1:]...)
+			break
+		}
+	}
 }
 
 func (o *regimeOverrideOperator) finish(job *regimeOverrideJob, res regimeOverrideResult) {

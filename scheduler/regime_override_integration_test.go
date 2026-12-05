@@ -239,29 +239,69 @@ func TestRegimeOverrideLifecycleIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("RetryOfARefusedRequestIsTriedAgain", func(t *testing.T) {
+	t.Run("RetryOfARefusedRequestRepliesWithItsOwnState", func(t *testing.T) {
 		cfg := roITLoad(t, t.TempDir(), roITStrategy("ro-a", true))
 		store := openSourceStore(t, cfg)
 		h := newROITHarness(t, cfg, store)
 		h.boundary()
+		db, _ := store.dbForStrategy("ro-a")
 		req := regimeOverrideRequest{RequestID: newRegimeOverrideRequestID(), StrategyID: "ro-a", Action: regimeOverrideActionSet, Label: "ranging",
-			Reason: "operator review", Actor: "it-operator", ExpectedRevision: int64p(1)}
-		if first := h.send(req); first.State != regimeOverrideResultRefused {
-			t.Fatalf("a set at a revision that does not exist yet must be refused, got %+v", first)
+			Reason: "operator review", Actor: "it-operator", ExpectedRevision: int64p(0)}
+		release, err := acquireManualActionFileLockWithWait(db.path, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if res := h.request("ro-a", regimeOverrideActionSet, "trending_up", 0, int64p(0)); res.State != regimeOverrideResultCommit || res.Revision != 1 {
-			t.Fatalf("set: %+v", res)
+		first := h.send(req)
+		release()
+		if first.State != regimeOverrideResultRefused || !strings.Contains(first.Detail, "lock is busy") {
+			t.Fatalf("a set while the manual-action lock is held must be refused as busy, got %+v", first)
 		}
-		retry := h.send(req)
-		if retry.State != regimeOverrideResultCommit || retry.Revision != 2 || retry.Label != "ranging" {
-			t.Fatalf("a retry with the same request id after a refusal must be tried again, got %+v", retry)
+		job, err := h.op.submit(req)
+		if err != nil {
+			t.Fatalf("a retry of a refused id with the same change must be accepted: %v", err)
 		}
-		if again := h.send(req); again.State != regimeOverrideResultCommit || again.Revision != 2 || again.EventID != retry.EventID {
-			t.Fatalf("a retry after the commit must replay it, got %+v", again)
+		if res := h.op.wait(job, 50*time.Millisecond); res.State != regimeOverrideResultQueued {
+			t.Fatalf("a retry waiting for a blocked boundary must reply queued, got %+v", res)
 		}
-		if events, _ := h.counts("ro-a"); events != 2 {
-			t.Fatalf("want 2 events, got %d", events)
+		again, err := h.op.submit(req)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if res := h.op.wait(again, 50*time.Millisecond); res.State != regimeOverrideResultQueued {
+			t.Fatalf("a third send while the job is queued must reply queued, got %+v", res)
+		}
+		changed := req
+		changed.Label = "trending_up"
+		if _, err := h.op.submit(changed); err == nil || !strings.Contains(err.Error(), "different change") {
+			t.Fatalf("the same id with a different change while queued must be refused for the new request, got %v", err)
+		}
+		h.boundary()
+		committed := h.op.wait(job, time.Second)
+		if committed.State != regimeOverrideResultCommit || committed.Revision != 1 || committed.Label != "ranging" {
+			t.Fatalf("the queued retry must commit at the boundary, got %+v", committed)
+		}
+		if res := h.send(req); res.State != regimeOverrideResultCommit || res.Revision != 1 || res.EventID != committed.EventID {
+			t.Fatalf("a send after the commit must return the committed revision, got %+v", res)
+		}
+		if events, _ := h.counts("ro-a"); events != 1 {
+			t.Fatalf("want 1 event, got %d", events)
+		}
+		t.Logf("case: busy refusal, then retry replied %s twice while blocked, then committed revision %d", regimeOverrideResultQueued, committed.Revision)
+
+		other := regimeOverrideRequest{RequestID: newRegimeOverrideRequestID(), StrategyID: "ro-a", Action: regimeOverrideActionClear,
+			Reason: "operator review", Actor: "it-operator", ExpectedRevision: int64p(5)}
+		if res := h.send(other); res.State != regimeOverrideResultRefused {
+			t.Fatalf("a clear at a stale revision must be refused, got %+v", res)
+		}
+		reused := other
+		reused.Action, reused.Label = regimeOverrideActionSet, "trending_up"
+		if _, err := h.op.submit(reused); err == nil || !strings.Contains(err.Error(), "already used for a different override change") {
+			t.Fatalf("a refused id resent for a different change must be refused for the new request, got %v", err)
+		}
+		if events, _ := h.counts("ro-a"); events != 1 {
+			t.Fatalf("the refused requests must write nothing, got %d events", events)
+		}
+		t.Logf("case: a refused id resent with a different change is refused: request id reuse")
 	})
 
 	t.Run("ConcurrentWriterLosesTheRevisionRace", func(t *testing.T) {
@@ -669,6 +709,49 @@ func TestRegimeOverrideProtectionAndManualEntryIntegration(t *testing.T) {
 		check("override cleared")
 	})
 
+	t.Run("FrozenRegimeTakeProfitStrategyKeepsItsOpeningStop", func(t *testing.T) {
+		cfg := roITLoad(t, t.TempDir(), roITStrategy("ro-a", true))
+		store := openSourceStore(t, cfg)
+		h := newROITHarness(t, cfg, store)
+		roITUseOperator(t, h.op)
+		h.boundary()
+		sc := StrategyConfig{ID: "ro-a", Type: "perps", Platform: "hyperliquid", Symbol: "ETH", Args: []string{"sma", "ETH", "1h", "--mode=live"},
+			CloseStrategy:         &StrategyRef{Name: "tiered_tp_atr_live_regime", Params: map[string]interface{}{"use_defaults": true}},
+			StopLossATRMultRegime: &RegimeATRBlock{TrendRegime: map[string]RegimeATREntry{"trending_up": {ATR: 2.0}, "ranging": {ATR: 1.5}, "trending_down": {ATR: 1.0}}},
+			RegimeOverrideAllowed: true}
+		if strategyUsesUnifiedRegimeClose(sc) || !sc.StopLossATRMultRegime.IsConfigured() {
+			t.Fatal("the fixture must be a non-unified regime take-profit close with a regime stop")
+		}
+		measured := func() *Position {
+			return &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, EntryATR: 40, Regime: "trending_up", OpenedAt: h.now.Add(-time.Hour),
+				StopLossOID: 7, StopLossTriggerPx: 1920}
+		}
+		underOverride := func() *Position {
+			return &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, EntryATR: 40, Regime: "trending_down", OpenedAt: h.now.Add(-time.Hour),
+				StopLossOID: 8, StopLossTriggerPx: 1940, RegimeOverrideAtOpen: &regimeOverrideApplied{Revision: 1, Label: "ranging", Status: regimeOverrideViewActive}}
+		}
+		stop := func(name string, p *Position, wantMult, wantTrigger float64) {
+			t.Helper()
+			plan, ok := buildHyperliquidProtectionPlan(sc, p, 0)
+			if !ok {
+				t.Fatalf("%s: plan did not build", name)
+			}
+			if plan.StopLossATRMult != wantMult || plan.StopLossTriggerPx != wantTrigger || plan.ForceSLReplace {
+				t.Fatalf("%s: want the opening stop row %.1f ATR at %g with no replace, got mult %g trigger %g force %v", name, wantMult, wantTrigger, plan.StopLossATRMult, plan.StopLossTriggerPx, plan.ForceSLReplace)
+			}
+			t.Logf("case: %s: stop stays on the opening row %.1f ATR at %g", name, wantMult, wantTrigger)
+		}
+		if res := h.request("ro-a", regimeOverrideActionSet, "ranging", 0, nil); res.State != regimeOverrideResultCommit {
+			t.Fatalf("set: %+v", res)
+		}
+		stop("measured trending_up open, override ranging with a tighter stop", measured(), 2.0, 1920)
+		h.now = h.now.Add(time.Minute)
+		if res := h.request("ro-a", regimeOverrideActionClear, "", 0, nil); res.State != regimeOverrideResultCommit {
+			t.Fatalf("clear: %+v", res)
+		}
+		stop("opened under override ranging, cleared, measured trending_down row tighter", underOverride(), 1.5, 1940)
+	})
+
 	manualAddFixture := func(t *testing.T, mutate func(*StrategyConfig)) (*Config, *StateStore, *StatusServer, StrategyConfig, *int) {
 		t.Helper()
 		cfg, _ := limitAdmissionConfig(t)
@@ -742,7 +825,9 @@ func TestRegimeOverrideProtectionAndManualEntryIntegration(t *testing.T) {
 		expires := at.Add(time.Hour)
 		roITCommitSet(t, db, live, "trending_up", at, &expires)
 		d := addDeps(ss, cfg, sent)
-		d.resolveRegime = func(StrategyConfig) (RegimePayload, error) { return RegimePayload{}, errors.New("regime feed unavailable") }
+		d.resolveRegime = func(StrategyConfig) (RegimePayload, error) {
+			return RegimePayload{}, errors.New("regime feed unavailable")
+		}
 		_, err = manualAddCore(d, live, manualAddInputs{StrategyID: live.ID, Size: 0.01})
 		if err == nil || !strings.Contains(err.Error(), "manual-add held") || !strings.Contains(err.Error(), "unverified") || *sent != 0 {
 			t.Fatalf("manual-add must hold on an uncommitted expiry before any send, got err %v sends %d", err, *sent)
