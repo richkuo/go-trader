@@ -639,3 +639,59 @@ func marketSnapshotLogLine(s *marketSnapshot, reqs cycleMarketRequirements) stri
 	return fmt.Sprintf("[feed] snapshot=%s/%d %s %s",
 		s.EvaluationID, s.ConfigGeneration, marketSnapshotHealth(s, reqs), metrics)
 }
+
+func (o *marketFeedOwner) advisoryFrame(key marketFeedKey, need int, cutoff time.Time, gen uint64) (marketFrame, string) {
+	if o == nil {
+		return marketFrame{}, "no embedded feed owner"
+	}
+	if need <= 0 || cutoff.IsZero() {
+		return marketFrame{}, "no closed-candle requirement or cutoff"
+	}
+	if !o.feedMu.TryLock() {
+		return marketFrame{}, "feed_busy"
+	}
+	defer o.feedMu.Unlock()
+	if o.gen != gen {
+		return marketFrame{}, "generation_changed"
+	}
+	st := o.keys[key]
+	if st == nil || !o.published[key] {
+		return marketFrame{}, "untracked: no independently maintained coverage for " + key.PayloadID()
+	}
+	now := o.now()
+	readiness := keyReadiness(st, now, o.connectedForReadinessLocked(now))
+	if !readiness.Ready || readiness.Stale {
+		return marketFrame{}, "coverage not ready for " + key.PayloadID()
+	}
+	if readiness.Required < need {
+		return marketFrame{}, fmt.Sprintf("coverage for %s holds %d bars, below the %d this profile needs", key.PayloadID(), readiness.Required, need)
+	}
+	cutoffMs := cutoff.UTC().UnixMilli()
+	end := 0
+	for i, b := range st.Bars {
+		if b.OpenMs+st.IntervalMs <= cutoffMs {
+			end = i + 1
+		}
+	}
+	if end < need {
+		return marketFrame{}, fmt.Sprintf("coverage for %s holds %d closed bars at the cutoff, below %d", key.PayloadID(), end, need)
+	}
+	bars := append([]feedBar(nil), st.Bars[end-need:end]...)
+	rows := make([]hlCandleRow, 0, len(bars))
+	timing := &marketFrameTiming{Rule: marketFrameTimingRuleHyperliquid, IntervalMs: st.IntervalMs, Bars: make([][3]any, 0, len(bars))}
+	for _, b := range bars {
+		rows = append(rows, b.row())
+		timing.Bars = append(timing.Bars, [3]any{b.OpenMs, b.CloseMs, b.HasClose})
+	}
+	return marketFrame{
+		Rows:        rows,
+		Required:    need,
+		Bars:        len(bars),
+		FirstOpenMs: bars[0].OpenMs,
+		LastOpenMs:  bars[len(bars)-1].OpenMs,
+		LastCloseMs: bars[len(bars)-1].CloseMs,
+		Source:      readiness.Source,
+		Ready:       true,
+		Timing:      timing,
+	}, ""
+}

@@ -3748,6 +3748,26 @@
     return label + " → " + req;
   }
 
+  function diMomentumCell(view) {
+    let text = view.state || "unavailable";
+    if (view.adx != null && view.plus_di != null && view.minus_di != null) {
+      text += " | ADX " + fmtNumber(view.adx) + " +DI " + fmtNumber(view.plus_di) + " -DI " + fmtNumber(view.minus_di);
+    }
+    if (view.bar_close_ms) {
+      text += " | bar " + new Date(view.bar_close_ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    }
+    if (view.stop && view.stop.trigger_px) {
+      text += " | " + view.stop.label + " " + fmtMoney(view.stop.trigger_px);
+      if (view.stop.distance_pct != null) {
+        text += " (" + fmtNumber(view.stop.distance_pct) + "% from mark)";
+      }
+    }
+    if (view.reason) {
+      text += " | " + view.reason;
+    }
+    return text;
+  }
+
   async function refreshStatus() {
     if (!state.activeID) return;
     const ticket = takeTicket("status");
@@ -3808,6 +3828,9 @@
       }
       fields.push(["Profile", profile]);
     }
+    (status.di_momentum || []).forEach(function (view) {
+      fields.push(["Momentum " + view.profile, diMomentumCell(view)]);
+    });
     els.statusGrid.innerHTML = fields.map(function (field) {
       const klass = field.length > 2 ? pnlClass(field[2], field[3]) : "";
       const dd = klass ? '<dd class="' + klass + '">' : "<dd>";

@@ -66,6 +66,7 @@ Post source edits regenerate+verify.Limits:this file<17500B(target 17000),rule<=
 - `trailing_tp_ratchet*`:NO on-chain TP;HL perps+`manual`;it and `hedge.go` reload-blocked while open;hedge backtester-rejected
 - `hurst_gate.go`:DEFAULT-OFF,no shipped threshold;holds pos-increasing only,fail-closed FLAT-ONLY;`metrics["hurst"]` ONLY from composite classifier;stays in `run_backtest.py` `stop_keys`
 - LLM entry analysis:advisory-only;`spawnPythonProcess` NEVER `runPython*`;sole `trade_diagnostics.llm_verdict` writer
+- `di_momentum_*`:advisory,DEFAULT-OFF,no trade/stop/feed/save effect;reserve pre-send,send once
 - Trade marks(`trade_review*.go`,`trade_feedback_analysis*.go`):append-only,no config write;recheck under `configWriteMu`;paid call never retried
 - `paper_close.go`:per-platform marks,never `AvgCost`
 - `removeStrategyGuarded` refuses with pos rows,unpaused,mirror,queued row;`tradeActionMu`>`configWriteMu`>`mu`

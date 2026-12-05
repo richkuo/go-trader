@@ -242,6 +242,10 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 			addChange("strategy[%s].regime_gate_on_failure: %q -> %q", sc.ID, sc.RegimeGateOnFailure, ns.RegimeGateOnFailure)
 			sc.RegimeGateOnFailure = ns.RegimeGateOnFailure
 		}
+		if !reflect.DeepEqual(sc.DIMomentumAlert, ns.DIMomentumAlert) {
+			addChange("strategy[%s].di_momentum_alert: %s -> %s", sc.ID, formatDIMomentumForLog(sc.DIMomentumAlert), formatDIMomentumForLog(ns.DIMomentumAlert))
+			sc.DIMomentumAlert = cloneDIMomentumAlertConfig(ns.DIMomentumAlert)
+		}
 		if !reflect.DeepEqual(sc.HurstGate, ns.HurstGate) {
 			addChange("strategy[%s].hurst_gate: %s -> %s", sc.ID, formatHurstGateForLog(sc.HurstGate), formatHurstGateForLog(ns.HurstGate))
 			sc.HurstGate = cloneHurstGateConfig(ns.HurstGate)
@@ -873,6 +877,7 @@ func strategyRestartShape(sc StrategyConfig) StrategyConfig {
 	sc.AllowedRegimes = nil
 	sc.RegimeGateOnFailure = ""
 	sc.HurstGate = nil
+	sc.DIMomentumAlert = nil
 	sc.MarginMode = ""
 	sc.TrailingStopPct = nil
 	sc.TrailingStopATRMult = nil

@@ -292,6 +292,9 @@ func quoteOwnerConfigErrors(sc StrategyConfig) []string {
 	if sc.HurstGate != nil {
 		add("the Hurst entry gate is refused for a quote owner")
 	}
+	if diMomentumEnabled(sc) {
+		add("di_momentum_alert is refused for a quote owner")
+	}
 	return errs
 }
 
