@@ -951,6 +951,110 @@ def _resting_rule_echo(request, obs, decision):
     }
 
 
+STOP_ATR_REQUEST_KEYS = frozenset({"v", "timeframe", "period", "method"})
+STOP_ATR_VERSION = 1
+STOP_ATR_PERIOD = 14
+STOP_ATR_METHODS = ("simple", "wilder")
+
+
+def parse_stop_atr_request(raw):
+    if raw is None:
+        return None, ""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            return None, f"request_invalid: stop_atr is not valid JSON: {e}"
+    if not isinstance(raw, dict):
+        return None, f"request_invalid: stop_atr must be a JSON object, got {type(raw).__name__}"
+    unknown = sorted(set(raw) - STOP_ATR_REQUEST_KEYS)
+    missing = sorted(STOP_ATR_REQUEST_KEYS - set(raw))
+    if unknown or missing:
+        return None, f"request_invalid: stop_atr keys must be exactly {sorted(STOP_ATR_REQUEST_KEYS)}; unknown={unknown} missing={missing}"
+    v = raw["v"]
+    if isinstance(v, bool) or not isinstance(v, int) or v != STOP_ATR_VERSION:
+        return None, f"request_invalid: stop_atr.v {v!r} is not {STOP_ATR_VERSION}"
+    period = raw["period"]
+    if isinstance(period, bool) or not isinstance(period, int) or period != STOP_ATR_PERIOD:
+        return None, f"request_invalid: stop_atr.period {period!r} is not {STOP_ATR_PERIOD}"
+    method = raw["method"]
+    if not isinstance(method, str) or method not in STOP_ATR_METHODS:
+        return None, f"request_invalid: stop_atr.method {method!r} is not one of {list(STOP_ATR_METHODS)}"
+    timeframe = raw["timeframe"]
+    if not isinstance(timeframe, str) or not timeframe.strip():
+        return None, f"request_invalid: stop_atr.timeframe {timeframe!r} is not a timeframe"
+    return {"v": v, "timeframe": timeframe.strip(), "period": period, "method": method}, ""
+
+
+def _stop_atr_echo(request, raw, hold_reason="", cutoff_ms=0, selection=None, atr=0.0):
+    req = request or {}
+    raw = raw if isinstance(raw, dict) else {}
+    out = {
+        "v": req.get("v", raw.get("v") if isinstance(raw.get("v"), int) and not isinstance(raw.get("v"), bool) else 0),
+        "timeframe": req.get("timeframe", raw.get("timeframe") if isinstance(raw.get("timeframe"), str) else ""),
+        "period": req.get("period", raw.get("period") if isinstance(raw.get("period"), int) and not isinstance(raw.get("period"), bool) else 0),
+        "method": req.get("method", raw.get("method") if isinstance(raw.get("method"), str) else ""),
+        "held": bool(hold_reason),
+        "hold_reason": hold_reason,
+        "cutoff_ms": int(cutoff_ms or 0),
+        "bar_open_ms": 0,
+        "bar_close_ms": 0,
+        "interval_ms": 0,
+        "atr": 0.0,
+        "rows": 0,
+        "input_sha256": "",
+    }
+    if selection is not None and not hold_reason:
+        out["bar_open_ms"] = int(selection.bar_open_ms)
+        out["bar_close_ms"] = int(selection.boundary_ms)
+        out["interval_ms"] = int(selection.interval_ms)
+        out["atr"] = float(atr)
+        out["rows"] = len(selection.rows)
+        out["input_sha256"] = selection.input_sha256
+    return out
+
+
+def _stop_atr_observation(shared, raw):
+    request, invalid = parse_stop_atr_request(raw)
+    cutoff_ms = 0
+    try:
+        cutoff_ms = int((shared.get("closed") or {}).get("cutoff_ms") or 0)
+    except (TypeError, ValueError):
+        cutoff_ms = 0
+    if invalid:
+        return _stop_atr_echo(None, raw, hold_reason=invalid, cutoff_ms=cutoff_ms)
+    try:
+        if request["timeframe"] != shared["timeframe"]:
+            return _stop_atr_echo(request, raw, cutoff_ms=cutoff_ms,
+                                  hold_reason=f"timeframe_mismatch: requested {request['timeframe']} but the check runs {shared['timeframe']}")
+        if not (shared.get("closed") or {}).get("timed"):
+            return _stop_atr_echo(request, raw, cutoff_ms=cutoff_ms,
+                                  hold_reason="no_timed_frame: the shared state carries no bar timing")
+        cache = shared["decision_cache"]
+        key = ("stop_atr", request["timeframe"], request["period"], request["method"])
+        if key not in cache:
+            primary = _shared_closed_decision(shared)
+            if primary["hold"]:
+                cache[key] = {"hold": "closed_history_unavailable: " + primary["hold"], "selection": None, "atr": 0.0}
+            else:
+                selection = primary["selection"]
+                if len(selection.rows) < request["period"] + 1:
+                    cache[key] = {"hold": f"insufficient_closed_history: {len(selection.rows)} closed bars (need {request['period'] + 1})",
+                                  "selection": None, "atr": 0.0}
+                else:
+                    value = latest_atr(_make_dataframe(selection.rows), request["period"], request["method"])
+                    if not (isinstance(value, float) and math.isfinite(value) and value > 0):
+                        cache[key] = {"hold": f"atr_unusable: {value!r}", "selection": None, "atr": 0.0}
+                    else:
+                        cache[key] = {"hold": "", "selection": selection, "atr": value}
+        found = cache[key]
+        return _stop_atr_echo(request, raw, hold_reason=found["hold"], cutoff_ms=cutoff_ms,
+                              selection=found["selection"], atr=found["atr"])
+    except Exception as e:
+        traceback.print_exc(file=sys.stderr)
+        return _stop_atr_echo(request, raw, cutoff_ms=cutoff_ms, hold_reason=f"observation_failed: {e}")
+
+
 def evaluate_signal_slot(shared, slot, deps=None, admission=None):
     if deps is None:
         deps = _signal_check_deps()
@@ -1267,6 +1371,8 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
             output["decision_regime"] = decision_regime_payload
     if override_echo is not None:
         output["regime_override"] = override_echo
+    if "stop_atr" in slot:
+        output["stop_atr"] = _stop_atr_observation(shared, slot.get("stop_atr"))
     return output
 
 
@@ -1287,7 +1393,8 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
                      closed_bar=False,
                      decision_regime_timeframe="",
                      resting_tp_rule=None,
-                     regime_override=None):
+                     regime_override=None,
+                     stop_atr=None):
     try:
         deps = _signal_check_deps()
         from strategy_composition import parse_allow_no_edge_tokens
@@ -1315,7 +1422,7 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
             market=market,
             closed_bar=closed_bar,
             decision_regime_timeframe=decision_regime_timeframe,
-            timed_rows=resting_tp_rule is not None,
+            timed_rows=resting_tp_rule is not None or stop_atr is not None,
         )
         slot = {
             "id": strategy_name,
@@ -1341,6 +1448,8 @@ def run_signal_check(strategy_name, symbol, timeframe, mode, htf_filter_enabled=
             slot["resting_tp_rule"] = resting_tp_rule
         if regime_override is not None:
             slot["regime_override"] = regime_override
+        if stop_atr is not None:
+            slot["stop_atr"] = stop_atr
         output = evaluate_signal_slot(shared, slot, deps=deps, admission=admission)
         print(json.dumps(output, cls=SafeEncoder))
 
@@ -1526,7 +1635,7 @@ def run_batch_signal_check(symbol, timeframe, slots, *, ohlcv_limit=200, atr_met
             market=market,
             closed_bar=any(slot.get("closed_bar_decisions") is True for slot in slots),
             decision_regime_timeframe=decision_regime_timeframe,
-            timed_rows=any("resting_tp_rule" in slot for slot in slots),
+            timed_rows=any("resting_tp_rule" in slot or "stop_atr" in slot for slot in slots),
         )
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
@@ -4417,6 +4526,8 @@ def main():
             help="#1712: regime timeframe for the closed-bar decision view; defaults to the strategy timeframe.")
         parser.add_argument("--resting-tp-rule-json", default=None,
             help="#1727: paper-only resting take-profit trade-through rule request from Go; live mode refuses it.")
+        parser.add_argument("--stop-atr-json", default=None,
+            help="#2216: closed-bar ATR observation request for an opted-in live_atr_stop position; never fails the check.")
         parser.add_argument("--probe-only", action="store_true",
             help="Startup compatibility probe (#645): validate argv shape and exit 0.")
         args = parser.parse_args()
@@ -4515,6 +4626,7 @@ def main():
             decision_regime_timeframe=args.decision_regime_timeframe,
             resting_tp_rule=resting_rule,
             regime_override=refs.get("regime_override") if refs else None,
+            stop_atr=args.stop_atr_json,
         )
 
 

@@ -112,6 +112,9 @@ func loadInspectState(cfg *Config) *AppState {
 	if state == nil {
 		return NewAppState()
 	}
+	if _, err := store.LoadLiveATRStops(state, cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "[inspect] %s state unavailable: %v\n", liveATRStopKey, err)
+	}
 	return state
 }
 
@@ -463,6 +466,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 		for _, line := range sl.Detail {
 			fmt.Fprintf(&b, "%s%s\n", inspectHLDetailIndent, line)
 		}
+		for _, line := range liveATRStopInspectLines(sc, state) {
+			fmt.Fprintf(&b, "%s\n", line)
+		}
 
 		tp := resolveTP(sc, explicit)
 		fmt.Fprintf(&b, "  take_profit:\n")
@@ -698,6 +704,9 @@ func buildStrategyInspectionJSON(sc StrategyConfig, explicit map[string]bool, cf
 			slMap["detail"] = sl.Detail
 		}
 		out["stop_loss"] = slMap
+		if v := liveATRStopInspectJSON(sc, state); v != nil {
+			out[liveATRStopKey] = v
+		}
 		tp := resolveTP(sc, explicit)
 		tpMap := map[string]interface{}{"configured": tp.OK}
 		if tp.OK {

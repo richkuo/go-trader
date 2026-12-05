@@ -47,6 +47,7 @@ type storageFileInspection struct {
 	RobinhoodHeld   []string                   `json:"unresolved_robinhood_order_attempts"`
 	RobinhoodBooks  []string                   `json:"robinhood_account_bindings"`
 	OKXStopRows     int                        `json:"okx_protection_rows"`
+	LiveATRStopRows int                        `json:"hl_atr_stop_state_rows"`
 	OKXStopHeld     []string                   `json:"unresolved_okx_stops"`
 	QuoteReplayRuns []string                   `json:"quote_replay_runs,omitempty"`
 	QuoteOwners     int                        `json:"quote_owner_contracts"`
@@ -311,6 +312,11 @@ func inspectOneStorageFile(db *StateDB, fi *storageFileInspection, layout storag
 		return nil, err
 	}
 	rejections = append(rejections, okxRejections...)
+	latrRejections, err := inspectLiveATRStopRows(db, fi, owned)
+	if err != nil {
+		return nil, err
+	}
+	rejections = append(rejections, latrRejections...)
 
 	rhRejections, err := inspectRobinhoodOrderRows(db, fi, ident, owned, liveRH)
 	if err != nil {
@@ -453,6 +459,7 @@ func formatStorageInspection(si storageInspection) string {
 			fmt.Fprintf(&b, "    ROBINHOOD BOOK %s\n", line)
 		}
 		fmt.Fprintf(&b, "  okx protection rows: %d\n", fi.OKXStopRows)
+		fmt.Fprintf(&b, "  live_atr_stop rows: %d\n", fi.LiveATRStopRows)
 		for _, line := range fi.OKXStopHeld {
 			fmt.Fprintf(&b, "    UNRESOLVED OKX STOP %s\n", line)
 		}
@@ -681,4 +688,28 @@ func inspectRobinhoodAccountBindings(db *StateDB, fi *storageFileInspection, ide
 			procID, symbol, side, qty, pos.TradePositionID, robinhoodKeyFingerprint(pos.AccountKey), robinhoodVenueFingerprint(pos.VenueAccountID), source, robinhoodKeyFingerprint(currentKey), state))
 	}
 	return rows.Err()
+}
+
+func inspectLiveATRStopRows(db *StateDB, fi *storageFileInspection, owned map[PortfolioScope]bool) ([]string, error) {
+	ok, err := tableExists(db, "hl_atr_stop_state")
+	if err != nil || !ok {
+		return nil, err
+	}
+	rows, err := db.db.Query("SELECT scope, strategy_id, symbol FROM hl_atr_stop_state ORDER BY strategy_id, symbol")
+	if err != nil {
+		return nil, fmt.Errorf("read hl_atr_stop_state in the %s state file: %w", fi.Role, err)
+	}
+	defer rows.Close()
+	var rejections []string
+	for rows.Next() {
+		var scope, sid, symbol string
+		if err := rows.Scan(&scope, &sid, &symbol); err != nil {
+			return nil, fmt.Errorf("scan hl_atr_stop_state in the %s state file: %w", fi.Role, err)
+		}
+		fi.LiveATRStopRows++
+		if scope != "" && !owned[PortfolioScope(scope)] {
+			rejections = append(rejections, fmt.Sprintf("%s state file: hl_atr_stop_state holds a %s row for %s/%s but the file does not own that scope", fi.Role, scope, sid, symbol))
+		}
+	}
+	return rejections, rows.Err()
 }

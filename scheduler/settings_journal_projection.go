@@ -89,20 +89,21 @@ type settingsRisk struct {
 }
 
 type settingsStops struct {
-	EffectiveStopLossPct       float64         `json:"effective_stop_loss_pct"`
-	RiskStopOwner              int             `json:"risk_stop_owner"`
-	RiskStopOwnerReason        string          `json:"risk_stop_owner_reason,omitempty"`
-	ExplicitStopOwner          bool            `json:"explicit_stop_owner"`
-	StopLossPct                *float64        `json:"stop_loss_pct,omitempty"`
-	StopLossMarginPct          *float64        `json:"stop_loss_margin_pct,omitempty"`
-	TrailingStopPct            *float64        `json:"trailing_stop_pct,omitempty"`
-	TrailingStopATRMult        *float64        `json:"trailing_stop_atr_mult,omitempty"`
-	StopLossATRMult            *float64        `json:"stop_loss_atr_mult,omitempty"`
-	StopLossATRMultRegime      *RegimeATRBlock `json:"stop_loss_atr_mult_regime,omitempty"`
-	TrailingStopATRMultRegime  *RegimeATRBlock `json:"trailing_stop_atr_mult_regime,omitempty"`
-	TrailingStopMinMovePct     *float64        `json:"trailing_stop_min_move_pct,omitempty"`
-	RootDefaultStopLossATRMult *float64        `json:"root_default_stop_loss_atr_mult,omitempty"`
-	ATRMethod                  string          `json:"atr_method"`
+	EffectiveStopLossPct       float64            `json:"effective_stop_loss_pct"`
+	RiskStopOwner              int                `json:"risk_stop_owner"`
+	RiskStopOwnerReason        string             `json:"risk_stop_owner_reason,omitempty"`
+	ExplicitStopOwner          bool               `json:"explicit_stop_owner"`
+	StopLossPct                *float64           `json:"stop_loss_pct,omitempty"`
+	StopLossMarginPct          *float64           `json:"stop_loss_margin_pct,omitempty"`
+	TrailingStopPct            *float64           `json:"trailing_stop_pct,omitempty"`
+	TrailingStopATRMult        *float64           `json:"trailing_stop_atr_mult,omitempty"`
+	StopLossATRMult            *float64           `json:"stop_loss_atr_mult,omitempty"`
+	StopLossATRMultRegime      *RegimeATRBlock    `json:"stop_loss_atr_mult_regime,omitempty"`
+	TrailingStopATRMultRegime  *RegimeATRBlock    `json:"trailing_stop_atr_mult_regime,omitempty"`
+	TrailingStopMinMovePct     *float64           `json:"trailing_stop_min_move_pct,omitempty"`
+	RootDefaultStopLossATRMult *float64           `json:"root_default_stop_loss_atr_mult,omitempty"`
+	ATRMethod                  string             `json:"atr_method"`
+	LiveATRStop                *LiveATRStopConfig `json:"live_atr_stop,omitempty"`
 }
 
 type settingsClose struct {
@@ -440,6 +441,14 @@ func buildSettingsProjection(cfg *Config, sc StrategyConfig) settingsProjection 
 		TrailingStopATRMultRegime: sc.TrailingStopATRMultRegime,
 		TrailingStopMinMovePct:    cloneFloatPtr(sc.TrailingStopMinMovePct),
 		ATRMethod:                 resolveATRMethod(sc, cfg),
+	}
+	if sc.LiveATRStop != nil {
+		resolved := &LiveATRStopConfig{Policy: liveATRStopPolicy(sc)}
+		if r := liveATRStopRatio(sc); r > 0 {
+			resolved.MaxWidenRatio = &r
+		}
+		p.Stops.LiveATRStop = resolved
+		prov["stops.live_atr_stop"] = settingsProvenanceConfigured
 	}
 	if cfg != nil && sc.Platform == "hyperliquid" && sc.Type == "perps" {
 		p.Stops.RootDefaultStopLossATRMult = cloneFloatPtr(cfg.DefaultStopLossATRMult)

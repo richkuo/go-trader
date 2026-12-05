@@ -644,6 +644,7 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 			pos.ATRMethodAtOpen = resolveATRMethod(sc, cfg)
 		}
 		pos.TradePositionID = newTradePositionID(a.StrategyID, a.Symbol, now)
+		admitLiveATRStopAtOpen(sc, pos.ATRMethodAtOpen, pos)
 		if paperSimQueueProofHolds(sc, a, "") {
 			pos.PaperSimProof = paperSimPositionProofJSON(pos.TradePositionID)
 		}
@@ -1139,18 +1140,18 @@ func manualRatchetOpeningTrailOrFallback(block *RegimeATRBlock, label string, fa
 	return defaultManualStopLossATRMult, true
 }
 
-func runManualCloseEval(sc StrategyConfig, ss *StrategyState, cfg *Config, notifier *MultiNotifier, logger *StrategyLogger, feed *marketFeedContext) (*HyperliquidResult, float64, float64, bool) {
+func runManualCloseEval(sc StrategyConfig, ss *StrategyState, cfg *Config, notifier *MultiNotifier, logger *StrategyLogger, feed *marketFeedContext) (*HyperliquidResult, float64, float64, bool, *stopATRRequest) {
 	pos := ss.Positions[sc.Symbol]
 	if pos == nil {
-		return nil, 0, 0, true
+		return nil, 0, 0, true, nil
 	}
 
 	posCtx := positionCtxForCheck(sc, pos, cfg.Regime)
 	result, _, price, ok := runHyperliquidCheck(&sc, feed.manualCheckPrices(), posCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger, nil, feed)
 	if !ok || result == nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, false, posCtx.StopATR
 	}
-	return result, result.CloseFraction, price, true
+	return result, result.CloseFraction, price, true, posCtx.StopATR
 }
 
 func resolveManualRegimePayload(sc StrategyConfig, cfg *Config) (RegimePayload, error) {

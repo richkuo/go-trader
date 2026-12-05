@@ -1061,6 +1061,9 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 		if err := manualPaperVenueActionRefusal(sc, "manual-add"); err != nil {
 			return res, err
 		}
+		if why := liveATRStopStoredConflict(d.stateDB, d.cfg, sc); why != "" {
+			return res, manualFailf("error: manual-add held: %s", why)
+		}
 	}
 	strategyID := in.StrategyID
 

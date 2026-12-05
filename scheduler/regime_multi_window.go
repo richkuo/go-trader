@@ -581,6 +581,7 @@ func positionCtxForCheck(sc StrategyConfig, pos *Position, regime *RegimeConfig)
 		ctx.OnChainTPResting, ctx.OnChainTPBlocked = hlOnChainTPState(sc, pos)
 	}
 	ctx.RestingTP = restingTPRuleRequestFor(sc, pos, ctx)
+	ctx.StopATR = liveATRStopRequestFor(sc, pos)
 	return ctx
 }
 

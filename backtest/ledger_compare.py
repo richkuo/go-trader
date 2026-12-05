@@ -1287,6 +1287,14 @@ def resolve_historical_stops(seg: dict, input_version: int, comparison_mode: str
         return verdict
     label = f"historical strategy {strategy.get('id')!r}"
     refusals = verdict["refusals"]
+    latr = strategy.get("live_atr_stop")
+    latr_policy = (str(latr.get("policy") or "tighten_only").strip().lower()
+                   if isinstance(latr, dict) else ("" if latr is None else "invalid"))
+    if latr_policy not in ("", "frozen"):
+        refusals.append(_stop_refusal(
+            "live_atr_stop_unmodeled", "live_atr_stop",
+            f"the historical strategy ran live_atr_stop policy {latr_policy!r}; the booked comparison does not "
+            "reproduce closed-bar ATR stop updates, so it cannot be strict", False))
     try:
         if basis == "loader_resolved":
             evidence = seg["stop_evidence"]
