@@ -94,6 +94,10 @@ type UIStrategyStatus struct {
 	DirectionalCertificationCell   string                `json:"directional_certification_cell,omitempty"`
 	RegimeProfile                  *RegimeProfileState   `json:"regime_profile,omitempty"`
 	RegimeSide                     *regimeSideResolution `json:"regime_side,omitempty"`
+	RegimeWindows                  map[string]string     `json:"regime_windows,omitempty"`
+	RegimeMeasuredWindows          map[string]string     `json:"regime_measured_windows,omitempty"`
+	RegimeSource                   string                `json:"regime_source,omitempty"`
+	RegimeOverride                 *regimeOverrideView   `json:"regime_override,omitempty"`
 }
 
 type UIEquityPoint struct {
@@ -701,6 +705,10 @@ func (ss *StatusServer) handleAPIStrategyStatus(w http.ResponseWriter, r *http.R
 	resp.DirectionalCertificationStatus = dirView.CertStatus
 	resp.DirectionalCertificationCell = dirView.CertCell
 	resp.RegimeSide = regimeSideStatusForState(sc, &snapshot, ss.regime)
+	resp.RegimeWindows = cloneStringMap(snapshot.RegimeWindows)
+	resp.RegimeMeasuredWindows = cloneStringMap(snapshot.RegimeMeasuredWindows)
+	resp.RegimeSource = snapshot.RegimeSource
+	resp.RegimeOverride = regimeOverrideViewPtr(sc.ID)
 	writeJSON(w, resp)
 }
 

@@ -327,6 +327,7 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/strategies/overview", ss.handleAPIStrategiesOverview)
 	mux.HandleFunc("/api/regime", ss.handleAPIRegime)
 	mux.HandleFunc(manualRegimeRoute, ss.handleAPIRegimeManual)
+	mux.HandleFunc(regimeOverrideRoute, ss.handleAPIRegimeOverride)
 	mux.HandleFunc("/api/regime/transitions", ss.handleAPIRegimeTransitions)
 	mux.HandleFunc("/api/leaderboard", ss.handleAPILeaderboard)
 	mux.HandleFunc("/api/diagnostics", ss.handleAPIDiagnostics)
@@ -448,6 +449,9 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		RiskState                      RiskState                    `json:"risk_state"`
 		Regime                         string                       `json:"regime,omitempty"`
 		RegimeSnapshots                map[string]RegimeSnapshot    `json:"regime_snapshots,omitempty"`
+		RegimeMeasuredWindows          map[string]string            `json:"regime_measured_windows,omitempty"`
+		RegimeSource                   string                       `json:"regime_source,omitempty"`
+		RegimeOverride                 *regimeOverrideView          `json:"regime_override,omitempty"`
 		RegimeGateFailClosed           bool                         `json:"regime_gate_fail_closed,omitempty"`
 		BaseDirection                  string                       `json:"base_direction,omitempty"`
 		BaseInvertSignal               bool                         `json:"base_invert_signal,omitempty"`
@@ -626,6 +630,9 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			RiskState:                      s.RiskState,
 			Regime:                         strategyDisplayRegimeLabel(s, sc, ss.regime),
 			RegimeSnapshots:                cloneRegimeSnapshots(s.RegimeSnapshots),
+			RegimeMeasuredWindows:          cloneStringMap(s.RegimeMeasuredWindows),
+			RegimeSource:                   s.RegimeSource,
+			RegimeOverride:                 regimeOverrideViewPtr(id),
 			RegimeGateFailClosed:           regimeGateFailClosedActive(sc, s, ss.regime),
 			BaseDirection:                  dirView.BaseDirection,
 			BaseInvertSignal:               dirView.BaseInvertSignal,

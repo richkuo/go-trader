@@ -777,6 +777,18 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		}
 		regimeAdmitted = true
 	}
+	if !in.RecordOnly {
+		ovView, ovActive, ovHold := manualRegimeOverrideGate(d.stateDB, cfg, sc, time.Now().UTC())
+		if ovHold != "" {
+			return res, manualFailf("manual-open held: %s", ovHold)
+		}
+		if ovActive {
+			entryRegime = applyRegimeOverrideToPayload(entryRegime, ovView, regimeConfigForStrategy(sc, cfg.Regime))
+			if entryRegime.Override != nil {
+				res.errf("[manual-open] %s: regime override revision %d (%s) selects the opening protection row", strategyID, entryRegime.Override.Revision, entryRegime.Override.Label)
+			}
+		}
+	}
 
 	entryATR := in.ATR
 	if in.RecordOnly && entryATR > 0 && in.FillPrice > 0 && entryATR > 0.5*in.FillPrice {
@@ -984,7 +996,8 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		StopLossOID:                     stopLossOID,
 		StopLossTriggerPx:               stopLossTriggerPx,
 		EntryATR:                        entryATR,
-		RegimeSnapshots:                 entryRegimeSnapshots(entryRegime, cfg.Regime),
+		RegimeSnapshots:                 entryRegimeSnapshots(entryRegime.measured(), cfg.Regime),
+		RegimeOverride:                  cloneRegimeOverrideApplied(entryRegime.Override),
 		ATRMethod:                       resolveATRMethod(sc, cfg),
 		TPOIDs:                          tpOIDs,
 		RatchetFallbackNormalizePending: ratchetFallbackNormalizePending && stopLossOID > 0 && stopLossTriggerPx > 0,
@@ -1137,6 +1150,9 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 		if err := d.tuningActivationRefusal("manual-add", strategyID); err != nil {
 			return res, err
 		}
+		if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+			return res, manualFailf("manual-add held: %s", hold)
+		}
 		pendingActionsQueued := func() error {
 			return refuseIfPendingManualPositionAction(d.stateDB, "manual-add", strategyID, sc.Symbol)
 		}
@@ -1182,6 +1198,12 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 	if in.DryRun && regimeAdmitted {
 		if err := manualConfirmRegimeAdmission(d, "manual-add"); err != nil {
 			return res, err
+		}
+	}
+
+	if in.DryRun && !in.RecordOnly {
+		if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+			return res, manualFailf("manual-add held: %s", hold)
 		}
 	}
 
@@ -2279,6 +2301,9 @@ func manualRegimeAdmission(d manualCoreDeps, sc StrategyConfig, res *manualCoreR
 		resolve = func(sc StrategyConfig) (RegimePayload, error) {
 			return RegimePayload{}, fmt.Errorf("manual regime resolver unavailable")
 		}
+	}
+	if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+		return RegimePayload{}, hold
 	}
 	payload, err := resolve(sc)
 	if err != nil {

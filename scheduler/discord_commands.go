@@ -48,6 +48,7 @@ var opsCommandNames = map[string]bool{
 	"resolve-entry":             true,
 	"resolve-rh-order":          true,
 	robinhoodAccountCommandName: true,
+	regimeOverrideCommandName:   true,
 }
 
 func authorizeCommand(name, invokerID, guildID, ownerID string) (bool, string) {
@@ -520,6 +521,7 @@ func slashCommands() []*discordgo.ApplicationCommand {
 				{Name: robinhoodAccountActionRelease, Value: robinhoodAccountActionRelease},
 			}},
 		}},
+		regimeOverrideSlashCommand(),
 	}
 	for _, c := range cmds {
 		if c.Contexts == nil {
@@ -626,6 +628,8 @@ func (d *DiscordNotifier) interactionCreate(s discordTransport, i *discordgo.Int
 		d.handleResolveRobinhoodOrder(s, i, data.Options)
 	case robinhoodAccountCommandName:
 		d.handleResolveRobinhoodAccount(s, i, data.Options)
+	case regimeOverrideCommandName:
+		d.handleRegimeOverride(s, i, data.Options)
 	default:
 		respondEphemeral(s, i, "unknown command")
 	}

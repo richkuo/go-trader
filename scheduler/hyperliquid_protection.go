@@ -186,6 +186,11 @@ func buildHyperliquidProtectionPlan(sc StrategyConfig, pos *Position, liquidatio
 		plan.PreserveMovedStop = true
 		plan.StopLossTriggerPx = trigger
 		plan.ForceSLReplace = plan.ForceSLReplace || force
+	} else if slMult > 0 && regimeOverrideTighterOnlyStop(sc, pos) {
+		trigger, force := hlMovedStopTrigger(pos, slMult, liquidationPx)
+		plan.PreserveMovedStop = true
+		plan.StopLossTriggerPx = trigger
+		plan.ForceSLReplace = plan.ForceSLReplace || force || hlTriggerStrictlyTighter(pos.Side, trigger, pos.StopLossTriggerPx)
 	}
 	return plan, true
 }

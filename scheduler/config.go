@@ -836,6 +836,7 @@ type StrategyConfig struct {
 	ATRMethod                   string                   `json:"atr_method,omitempty"`
 	InvertSignal                bool                     `json:"invert_signal,omitempty"`
 	RegimeSide                  bool                     `json:"regime_side,omitempty"`
+	RegimeOverrideAllowed       bool                     `json:"regime_override_allowed,omitempty"`
 	AllowUncertifiedRegimeSide  bool                     `json:"allow_uncertified_regime_side,omitempty"`
 	AllowShorts                 bool                     `json:"allow_shorts,omitempty"`
 	Direction                   string                   `json:"direction,omitempty"`
@@ -2103,6 +2104,8 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	errs = append(errs, closedBarDecisionsConfigErrors(cfg)...)
 
 	errs = append(errs, regimeSideConfigErrors(cfg)...)
+
+	errs = append(errs, validateRegimeOverrideConfig(cfg)...)
 
 	errs = append(errs, robinhoodTimeframeConfigErrors(cfg)...)
 

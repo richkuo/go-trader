@@ -708,6 +708,10 @@ func regimeStoreSummaryParts(store *RegimeStore) ([]string, []string) {
 }
 
 func (s *RegimeStore) PayloadForStrategy(sc StrategyConfig, rc *RegimeConfig) RegimePayload {
+	return regimeOverrideEffectivePayload(sc, s.MeasuredPayloadForStrategy(sc, rc), rc)
+}
+
+func (s *RegimeStore) MeasuredPayloadForStrategy(sc StrategyConfig, rc *RegimeConfig) RegimePayload {
 	req, ok := strategyRegimeBundleRequest(sc, rc)
 	if !ok {
 		return RegimePayload{}

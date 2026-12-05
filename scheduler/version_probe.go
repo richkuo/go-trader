@@ -303,6 +303,11 @@ func probeCheckScripts(cfg *Config) error {
 		if err := probeOneCheckScriptFn(script, probeCompositeArgv); err != nil {
 			return err
 		}
+		if configUsesRegimeOverrideScript(cfg, script) {
+			if err := probeRegimeOverrideContract(script); err != nil {
+				return err
+			}
+		}
 		if filepath.Base(script) == "check_hyperliquid.py" {
 			if err := probeOneCheckScriptFn(script, fetchATRProbeArgv); err != nil {
 				return err
@@ -681,4 +686,67 @@ func anyRobinhoodLiveSpot(cfg *Config) bool {
 		}
 	}
 	return false
+}
+
+func configUsesRegimeOverrideScript(cfg *Config, script string) bool {
+	if cfg == nil {
+		return false
+	}
+	for _, sc := range cfg.Strategies {
+		if sc.RegimeOverrideAllowed && sc.Script == script {
+			return true
+		}
+	}
+	return false
+}
+
+func regimeOverrideProbeArgv(base []string, override string) []string {
+	out := append([]string{}, base...)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == "--strategy-refs" {
+			out[i+1] = `{"open":{"name":"probe","params":{}},"closes":[{"name":"probe_close","params":{}}],"regime_override":` + override + `}`
+		}
+	}
+	return out
+}
+
+func probeRegimeOverrideContract(script string) error {
+	for _, base := range [][]string{probeArgv, probeCompositeArgv} {
+		if err := probeOneCheckScriptFn(script, regimeOverrideProbeArgv(base, `{"revision":1,"label":"ranging","windows":["default"]}`)); err != nil {
+			return err
+		}
+		if err := probeOneCheckScriptRejectsContractFn(script, regimeOverrideProbeArgv(base, `{"revision":0,"label":"ranging","windows":["default"]}`), "regime_override"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var probeOneCheckScriptRejectsContractFn = probeOneCheckScriptRejectsContract
+
+func probeOneCheckScriptRejectsContract(script string, argv []string, field string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ".venv/bin/python3", egressPythonArgv(script, argv)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if env := egressChildEnvironment(nil); env != nil {
+		cmd.Env = env
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		if cmd.Process != nil {
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return fmt.Errorf("%s: probe timed out after %s", script, probeTimeout)
+	}
+	if err == nil {
+		return fmt.Errorf("%s accepted an invalid %s request under --probe-only (binary/Python version mismatch: the check script does not read %s; sync Python with scripts/update.sh)", script, field, field)
+	}
+	if !strings.Contains(stderr.String(), field) {
+		return formatProbeFailure(script, err, stderr.String(), stdout.String())
+	}
+	return nil
 }

@@ -11,23 +11,24 @@ import (
 )
 
 type StrategyDecisionFields struct {
-	RegimeReadinessHold string             `json:"-"`
-	OpenStrategy        string             `json:"open_strategy,omitempty"`
-	CloseStrategies     []string           `json:"close_strategies,omitempty"`
-	OpenAction          string             `json:"open_action,omitempty"`
-	CloseFraction       float64            `json:"close_fraction"`
-	CloseStrategy       string             `json:"close_strategy,omitempty"`
-	CloseGate           string             `json:"close_gate,omitempty"`
-	CloseOwner          string             `json:"close_owner,omitempty"`
-	CloseTierFillPrice  float64            `json:"close_tier_fill_price,omitempty"`
-	OpenSignalInverted  bool               `json:"open_signal_inverted,omitempty"`
-	OpenSideApplied     *string            `json:"open_side_applied,omitempty"`
-	Regime              *RegimePayload     `json:"regime,omitempty"`
-	ClosedBar           *ClosedBarDecision `json:"closed_bar_decision,omitempty"`
-	DecisionRegime      *RegimePayload     `json:"decision_regime,omitempty"`
-	RestingTPRule       *RestingTPRuleEcho `json:"resting_tp_rule,omitempty"`
-	CloseRestingFill    json.RawMessage    `json:"close_resting_fill,omitempty"`
-	HTFFilter           *HTFFilterEcho     `json:"htf_filter,omitempty"`
+	RegimeReadinessHold string              `json:"-"`
+	OpenStrategy        string              `json:"open_strategy,omitempty"`
+	CloseStrategies     []string            `json:"close_strategies,omitempty"`
+	OpenAction          string              `json:"open_action,omitempty"`
+	CloseFraction       float64             `json:"close_fraction"`
+	CloseStrategy       string              `json:"close_strategy,omitempty"`
+	CloseGate           string              `json:"close_gate,omitempty"`
+	CloseOwner          string              `json:"close_owner,omitempty"`
+	CloseTierFillPrice  float64             `json:"close_tier_fill_price,omitempty"`
+	OpenSignalInverted  bool                `json:"open_signal_inverted,omitempty"`
+	OpenSideApplied     *string             `json:"open_side_applied,omitempty"`
+	Regime              *RegimePayload      `json:"regime,omitempty"`
+	ClosedBar           *ClosedBarDecision  `json:"closed_bar_decision,omitempty"`
+	DecisionRegime      *RegimePayload      `json:"decision_regime,omitempty"`
+	RestingTPRule       *RestingTPRuleEcho  `json:"resting_tp_rule,omitempty"`
+	CloseRestingFill    json.RawMessage     `json:"close_resting_fill,omitempty"`
+	HTFFilter           *HTFFilterEcho      `json:"htf_filter,omitempty"`
+	RegimeOverride      *RegimeOverrideEcho `json:"regime_override,omitempty"`
 }
 
 type PositionCtx struct {
@@ -140,6 +141,9 @@ func buildStrategyRefsArgWithSide(sc StrategyConfig, closeOwner string, invertOp
 	}
 	if openSide != "" {
 		payload["open_side"] = openSide
+	}
+	if ov := regimeOverrideStrategyRefsValue(sc, nil); ov != nil {
+		payload["regime_override"] = ov
 	}
 	blob, err := json.Marshal(payload)
 	if err != nil {

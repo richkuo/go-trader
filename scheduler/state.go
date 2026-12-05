@@ -33,6 +33,7 @@ func RecordTrade(s *StrategyState, trade Trade) {
 	}
 	stampTradeCostModel(&trade)
 	applyTradeExecReference(s, &trade)
+	stampTradeRegimeProvenance(s, &trade)
 	s.TradeHistory = append(s.TradeHistory, trade)
 	if tradeRecorder == nil || s.deferTradePersist {
 		return
@@ -85,6 +86,10 @@ type StrategyState struct {
 	RegimeWindows           map[string]string          `json:"regime_windows,omitempty"`
 	RegimeSnapshots         map[string]RegimeSnapshot  `json:"regime_snapshots,omitempty"`
 	RegimeDivergence        *RegimeDivergenceState     `json:"-"`
+	RegimeMeasuredWindows   map[string]string          `json:"-"`
+	RegimeMeasured          string                     `json:"-"`
+	RegimeSource            string                     `json:"-"`
+	RegimeOverrideRevision  int64                      `json:"-"`
 	RegimeProfile           *RegimeProfileState        `json:"regime_profile,omitempty"`
 	HurstGate               HurstGateState             `json:"hurst_gate_state,omitempty"`
 	ClosedPositions         []ClosedPosition           `json:"-"`
