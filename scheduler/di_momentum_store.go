@@ -108,6 +108,7 @@ type diMomentumFileState struct {
 	staleConverted bool
 	latched        bool
 	reason         string
+	reachOff       bool
 }
 
 type diMomentumStore struct {
@@ -224,7 +225,7 @@ func (s *diMomentumStore) ensureSchema(conn *sql.Conn) error {
 	return tx.Commit()
 }
 
-func (s *diMomentumStore) withTx(procID string, admitted map[storageRole]bool, fn func(ctx context.Context, tx *sql.Tx, db *StateDB) error) error {
+func (s *diMomentumStore) withTx(procID string, admitted map[storageRole]bool, fn func(ctx context.Context, tx *sql.Tx, db *StateDB, role storageRole, fs *diMomentumFileState) error) error {
 	if s == nil || s.st == nil {
 		return errDIMomentumNotAdmitted
 	}
@@ -279,7 +280,7 @@ func (s *diMomentumStore) withTx(procID string, admitted map[storageRole]bool, f
 			return err
 		}
 	}
-	if err := fn(ctx, tx, db); err != nil {
+	if err := fn(ctx, tx, db, role, fs); err != nil {
 		if diMomentumBusyErr(err) {
 			return errDIMomentumContention
 		}
@@ -330,11 +331,14 @@ type diMomentumAttemptRecord struct {
 }
 
 type diMomentumEventRecord struct {
-	ID       string
-	Kind     string
-	Message  string
-	Outcome  string
-	Attempts []diMomentumAttemptRecord
+	ID          string
+	Kind        string
+	Message     string
+	BaseMessage string
+	Outcome     string
+	Attempts    []diMomentumAttemptRecord
+	Reach       *diMomentumReachSnapshot
+	ReachReason string
 }
 
 type diMomentumCommitRequest struct {
@@ -351,14 +355,17 @@ type diMomentumCommitRequest struct {
 	Destinations []diMomentumDestination
 	RouteReasons []string
 	Admitted     map[storageRole]bool
+	Reach        *diMomentumReachSnapshot
 }
 
 type diMomentumCommitResult struct {
-	Activation diMomentumActivation
-	Resumed    bool
-	Created    bool
-	NoOp       bool
-	Event      *diMomentumEventRecord
+	Activation    diMomentumActivation
+	Resumed       bool
+	Created       bool
+	NoOp          bool
+	Event         *diMomentumEventRecord
+	Restored      *diMomentumReachSnapshot
+	RestoreReason string
 }
 
 func diMomentumNextState(act diMomentumActivation, state string) (string, bool) {
@@ -389,7 +396,7 @@ func diMomentumEventID(activationID, kind string, barOpenMs int64) string {
 
 func (s *diMomentumStore) commit(req diMomentumCommitRequest) (diMomentumCommitResult, error) {
 	var res diMomentumCommitResult
-	err := s.withTx(req.ProcID, req.Admitted, func(ctx context.Context, tx *sql.Tx, db *StateDB) error {
+	err := s.withTx(req.ProcID, req.Admitted, func(ctx context.Context, tx *sql.Tx, db *StateDB, role storageRole, fs *diMomentumFileState) error {
 		res = diMomentumCommitResult{}
 		sid, err := db.toStorageID(req.ProcID)
 		if err != nil {
@@ -416,6 +423,12 @@ WHERE scope = ? AND source = ? AND strategy_id = ? AND position_id = ? AND profi
 				loaded.Announced = announced != 0
 				act = &loaded
 				res.Resumed = true
+				if loaded.LastState == diMomentumStateAgainst && loaded.Announced {
+					res.Restored, res.RestoreReason = s.restoreReachSnapshot(ctx, tx, diMomentumReachBinding{ActivationID: loaded.ID, Scope: scope, Source: source,
+						StrategyID: sid, PositionID: req.PositionID, Profile: req.Profile.Name, Digest: req.Digest})
+				} else {
+					res.RestoreReason = "the activation is not in an announced adverse state"
+				}
 			case err != sql.ErrNoRows:
 				return err
 			}
@@ -490,6 +503,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, at.ID, ev.ID, at.Backend, at.Destination, diMomen
 			}
 			ev.Attempts = append(ev.Attempts, at)
 		}
+		ev.BaseMessage = msg
+		if kind == diMomentumEventAdverse && req.Reach != nil {
+			if _, err := s.saveReachSnapshot(ctx, tx, role, fs, diMomentumReachBinding{ActivationID: next.ID, Scope: scope, Source: source,
+				StrategyID: sid, PositionID: req.PositionID, Profile: req.Profile.Name, Digest: req.Digest}, ev, req.Reach); err != nil {
+				ev.ReachReason = "the reach snapshot was not stored: " + err.Error()
+			}
+		}
 		res.Event = ev
 		return nil
 	})
@@ -497,7 +517,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, at.ID, ev.ID, at.Backend, at.Destination, diMomen
 }
 
 func (s *diMomentumStore) recordAttempt(procID string, admitted map[storageRole]bool, attemptID, outcome, detail string) error {
-	return s.withTx(procID, admitted, func(ctx context.Context, tx *sql.Tx, db *StateDB) error {
+	return s.withTx(procID, admitted, func(ctx context.Context, tx *sql.Tx, db *StateDB, _ storageRole, _ *diMomentumFileState) error {
 		_, err := tx.ExecContext(ctx, `UPDATE di_momentum_attempts SET outcome = ?, detail = ?, finished_at = ? WHERE attempt_id = ? AND outcome = ?`,
 			outcome, detail, time.Now().UTC().Format(time.RFC3339Nano), attemptID, diMomentumOutcomeReserved)
 		return err
@@ -509,6 +529,7 @@ type diMomentumInspection struct {
 	ActiveActivations int64            `json:"active_activations"`
 	Events            map[string]int64 `json:"events_by_outcome,omitempty"`
 	Attempts          map[string]int64 `json:"attempts_by_outcome,omitempty"`
+	ReachSnapshots    *int64           `json:"reach_snapshots,omitempty"`
 	Error             string           `json:"error,omitempty"`
 }
 
@@ -538,6 +559,13 @@ func inspectDIMomentumRows(db *StateDB) (*diMomentumInspection, error) {
 		if err := rows.Close(); err != nil {
 			return out, err
 		}
+	}
+	n, present, err := countDIMomentumReachSnapshots(db)
+	if err != nil {
+		return out, err
+	}
+	if present {
+		out.ReachSnapshots = &n
 	}
 	return out, nil
 }
@@ -575,8 +603,12 @@ func formatDIMomentumInspection(di *diMomentumInspection) []string {
 	if di.Error != "" {
 		return []string{"  momentum advisory rows: unavailable (" + di.Error + ")"}
 	}
-	return []string{fmt.Sprintf("  momentum advisory rows: %d activations (%d active), events %s, attempts %s (report only)",
-		di.Activations, di.ActiveActivations, formatDIMomentumCounts(di.Events), formatDIMomentumCounts(di.Attempts))}
+	reach := ""
+	if di.ReachSnapshots != nil {
+		reach = fmt.Sprintf(", reach snapshots %d", *di.ReachSnapshots)
+	}
+	return []string{fmt.Sprintf("  momentum advisory rows: %d activations (%d active), events %s, attempts %s%s (report only)",
+		di.Activations, di.ActiveActivations, formatDIMomentumCounts(di.Events), formatDIMomentumCounts(di.Attempts), reach)}
 }
 
 func formatDIMomentumCounts(m map[string]int64) string {

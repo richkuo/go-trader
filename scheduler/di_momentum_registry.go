@@ -133,31 +133,42 @@ type diMomentumStopView struct {
 }
 
 type diMomentumProfileView struct {
-	Profile      string              `json:"profile"`
-	Timeframe    string              `json:"timeframe"`
-	Period       int                 `json:"period"`
-	ADXThreshold float64             `json:"adx_threshold"`
-	State        string              `json:"state"`
-	Reason       string              `json:"reason,omitempty"`
-	Direction    string              `json:"direction,omitempty"`
-	ADX          *float64            `json:"adx,omitempty"`
-	PlusDI       *float64            `json:"plus_di,omitempty"`
-	MinusDI      *float64            `json:"minus_di,omitempty"`
-	ATR          *float64            `json:"atr,omitempty"`
-	BarOpenMs    int64               `json:"bar_open_ms,omitempty"`
-	BarCloseMs   int64               `json:"bar_close_ms,omitempty"`
-	Symbol       string              `json:"symbol,omitempty"`
-	Side         string              `json:"side,omitempty"`
-	Quantity     float64             `json:"quantity,omitempty"`
-	Mark         float64             `json:"mark,omitempty"`
-	Stop         *diMomentumStopView `json:"stop,omitempty"`
-	Provenance   string              `json:"provenance,omitempty"`
-	UpdatedAt    time.Time           `json:"updated_at"`
+	Profile      string                   `json:"profile"`
+	Timeframe    string                   `json:"timeframe"`
+	Period       int                      `json:"period"`
+	ADXThreshold float64                  `json:"adx_threshold"`
+	State        string                   `json:"state"`
+	Reason       string                   `json:"reason,omitempty"`
+	Direction    string                   `json:"direction,omitempty"`
+	ADX          *float64                 `json:"adx,omitempty"`
+	PlusDI       *float64                 `json:"plus_di,omitempty"`
+	MinusDI      *float64                 `json:"minus_di,omitempty"`
+	ATR          *float64                 `json:"atr,omitempty"`
+	BarOpenMs    int64                    `json:"bar_open_ms,omitempty"`
+	BarCloseMs   int64                    `json:"bar_close_ms,omitempty"`
+	Symbol       string                   `json:"symbol,omitempty"`
+	Side         string                   `json:"side,omitempty"`
+	Quantity     float64                  `json:"quantity,omitempty"`
+	Mark         float64                  `json:"mark,omitempty"`
+	Stop         *diMomentumStopView      `json:"stop,omitempty"`
+	Provenance   string                   `json:"provenance,omitempty"`
+	Reach        *diMomentumReachSnapshot `json:"reach,omitempty"`
+	UpdatedAt    time.Time                `json:"updated_at"`
+	binding      *diMomentumReachViewBinding
+}
+
+type diMomentumReachViewBinding struct {
+	PositionID  string
+	Side        string
+	Epoch       uint64
+	Digest      string
+	ExpiresAtMs int64
 }
 
 type diMomentumViewStore struct {
-	mu   sync.Mutex
-	byID map[string]map[string]diMomentumProfileView
+	mu       sync.Mutex
+	byID     map[string]map[string]diMomentumProfileView
+	registry *diMomentumRegistry
 }
 
 var globalDIMomentumViews = newDIMomentumViewStore()
@@ -166,9 +177,21 @@ func newDIMomentumViewStore() *diMomentumViewStore {
 	return &diMomentumViewStore{byID: make(map[string]map[string]diMomentumProfileView)}
 }
 
+func (v *diMomentumViewStore) bindRegistry(r *diMomentumRegistry) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.registry = r
+	v.mu.Unlock()
+}
+
 func (v *diMomentumViewStore) publish(strategyID string, view diMomentumProfileView) {
 	if v == nil {
 		return
+	}
+	if view.binding == nil {
+		view.Reach = nil
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -222,7 +245,34 @@ func (v *diMomentumViewStore) strategyViews(strategyID string) []diMomentumProfi
 			stop := *view.Stop
 			view.Stop = &stop
 		}
+		view.Reach = view.Reach.clone()
 		out = append(out, view)
 	}
 	return out
+}
+
+func (v *diMomentumViewStore) strategyViewsAt(strategyID string, pos *Position, now time.Time, allowReach bool) []diMomentumProfileView {
+	views := v.strategyViews(strategyID)
+	var reg *diMomentumRegistry
+	if v != nil {
+		v.mu.Lock()
+		reg = v.registry
+		v.mu.Unlock()
+	}
+	for i := range views {
+		if views[i].Reach == nil {
+			continue
+		}
+		b := views[i].binding
+		ok := allowReach && b != nil && pos != nil && pos.TradePositionID == b.PositionID && pos.Side == b.Side && now.UTC().UnixMilli() < b.ExpiresAtMs
+		if ok {
+			e, found := reg.lookup(diMomentumProfileKey{StrategyID: strategyID, Profile: views[i].Profile})
+			ok = found && e.Epoch == b.Epoch && e.Digest == b.Digest
+		}
+		if !ok {
+			views[i].Reach = nil
+		}
+		views[i].binding = nil
+	}
+	return views
 }

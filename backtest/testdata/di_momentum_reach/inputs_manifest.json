@@ -1,0 +1,53 @@
+{
+  "datasets": [
+    {
+      "candles": {
+        "first_open_ms": 1796372400000,
+        "last_open_ms": 1796432100000,
+        "path": "hl_eth_5m.csv.gz",
+        "rows": 199,
+        "sha256": "b137bed7fa75ea5de881bfeddc1ebee508f4a7acf236771dcbe211778c5c4b6f"
+      },
+      "instrument_class": "perps",
+      "key": "hl_eth_5m",
+      "network": "mainnet",
+      "symbol": "ETH",
+      "timeframe": "5m",
+      "timestamp_rule": "hyperliquid_native_close",
+      "venue": "hyperliquid"
+    },
+    {
+      "candles": {
+        "first_open_ms": 1796372400000,
+        "last_open_ms": 1796432100000,
+        "path": "okx_eth_5m.csv.gz",
+        "rows": 200,
+        "sha256": "a82de3a2104848fa9df9150191c651f34afe1480d720d7db1174c28f5153ded4"
+      },
+      "instrument_class": "perps",
+      "key": "okx_eth_5m",
+      "network": "live",
+      "symbol": "ETH",
+      "timeframe": "5m",
+      "timestamp_rule": "opening_time_fixed_duration",
+      "venue": "okx"
+    },
+    {
+      "candles": {
+        "first_open_ms": 1796068800000,
+        "last_open_ms": 1796175000000,
+        "path": "hl_eth_30m.csv.gz",
+        "rows": 60,
+        "sha256": "65b53e3fab67a1de8efa660f4370491ebc283f73095e03c4643058cf5bc7f58d"
+      },
+      "instrument_class": "perps",
+      "key": "hl_eth_30m",
+      "network": "mainnet",
+      "symbol": "ETH",
+      "timeframe": "30m",
+      "timestamp_rule": "hyperliquid_native_close",
+      "venue": "hyperliquid"
+    }
+  ],
+  "schema": "di_momentum_reach_inputs/v1"
+}

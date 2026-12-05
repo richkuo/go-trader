@@ -9,6 +9,7 @@ try:
     from .closed_bar import (
         RULE_HYPERLIQUID_NATIVE,
         ClosedBarHold,
+        ClosedSelection,
         interval_ms_for,
         sealed_frame_timings,
         select_closed,
@@ -18,6 +19,7 @@ except ImportError:
     from closed_bar import (
         RULE_HYPERLIQUID_NATIVE,
         ClosedBarHold,
+        ClosedSelection,
         interval_ms_for,
         sealed_frame_timings,
         select_closed,
@@ -39,6 +41,7 @@ except ImportError:
 
 CALC_VERSION = "di_momentum.v1"
 ATR_PERIOD = 14
+ATR_METHOD = "simple"
 MIN_ROWS = 15
 MAX_PERIOD = 2000
 
@@ -59,7 +62,7 @@ def _period(value) -> int:
     return p
 
 
-def compute(rows: list, timing, timeframe: str, period, cutoff_ms) -> dict:
+def select_hyperliquid(rows: list, timing, timeframe: str, period, cutoff_ms) -> ClosedSelection:
     p = _period(period)
     need = required_rows(p)
     if not isinstance(rows, list) or not rows:
@@ -70,6 +73,10 @@ def compute(rows: list, timing, timeframe: str, period, cutoff_ms) -> dict:
     timings = sealed_frame_timings(rows, timing, timeframe)
     selection = select_closed(rows, timings, timeframe=timeframe, cutoff_ms=cutoff_ms,
                               rule=RULE_HYPERLIQUID_NATIVE, keep=need, min_rows=need)
+    return verify_selection(selection, timeframe)
+
+
+def verify_selection(selection: ClosedSelection, timeframe: str) -> ClosedSelection:
     interval = interval_ms_for(timeframe)
     opens = [t.open_ms for t in selection.timings]
     for i in range(1, len(opens)):
@@ -81,6 +88,11 @@ def compute(rows: list, timing, timeframe: str, period, cutoff_ms) -> dict:
         raise ClosedBarHold(
             f"the newest closed bar ends at {selection.boundary_ms}, expected {expected_boundary} for cutoff "
             f"{selection.cutoff_ms}; the frame is stale")
+    return selection
+
+
+def compute_selected(selection: ClosedSelection, period) -> dict:
+    p = _period(period)
     frame = pd.DataFrame(selection.rows, columns=["ts", "open", "high", "low", "close", "volume"])
     comps = _compute_adx_components(
         frame["high"].to_numpy(dtype=float),
@@ -91,7 +103,7 @@ def compute(rows: list, timing, timeframe: str, period, cutoff_ms) -> dict:
     adx = float(comps["adx"][-1])
     plus_di = float(comps["plus_di"][-1])
     minus_di = float(comps["minus_di"][-1])
-    atr_series = standard_atr(frame, period=ATR_PERIOD, method="simple")
+    atr_series = standard_atr(frame, period=ATR_PERIOD, method=ATR_METHOD)
     atr = float(atr_series.iloc[-1]) if len(atr_series) else float("nan")
     for name, value in (("adx", adx), ("plus_di", plus_di), ("minus_di", minus_di), ("atr", atr)):
         if not math.isfinite(value):
@@ -106,15 +118,22 @@ def compute(rows: list, timing, timeframe: str, period, cutoff_ms) -> dict:
         "plus_di": plus_di,
         "minus_di": minus_di,
         "atr": atr,
+        "close": float(selection.rows[-1][4]),
         "bar_open_ms": int(selection.bar_open_ms),
         "boundary_ms": int(selection.boundary_ms),
         "rows": len(selection.rows),
         "forming_rows_dropped": int(selection.forming_rows_dropped),
         "input_sha256": selection.input_sha256,
         "calc_version": CALC_VERSION,
+        "closure_rule": selection.rule,
         "period": p,
         "atr_period": ATR_PERIOD,
+        "atr_method": ATR_METHOD,
     }
+
+
+def compute(rows: list, timing, timeframe: str, period, cutoff_ms) -> dict:
+    return compute_selected(select_hyperliquid(rows, timing, timeframe, period, cutoff_ms), period)
 
 
 def classify(adx: float, plus_di: float, minus_di: float, threshold: float) -> str:

@@ -285,6 +285,59 @@
     return { lines: lines, reason: "" };
   }
 
+  const REACH_IDENTITY_FIELDS = ["venue", "network", "instrument_class", "symbol", "timeframe"];
+
+  function reachPriceLines(strategy, status, candles) {
+    function none(reason) {
+      return { lines: [], reason: reason };
+    }
+    if (!strategy || !status || !candles) return none("missing_input");
+    if (status.id !== strategy.id || candles.strategy_id !== strategy.id) return none("strategy_mismatch");
+    if (candles.source_class !== "market") return none("not_market_bars");
+    const identity = candles.identity;
+    if (!identity || typeof identity !== "object") return none("no_identity");
+    if (REACH_IDENTITY_FIELDS.some(function (f) { return typeof identity[f] !== "string" || identity[f] === ""; })) return none("no_identity");
+    const views = Array.isArray(status.di_momentum) ? status.di_momentum : [];
+    const matches = views.filter(function (view) {
+      const reach = view && view.reach;
+      if (!reach || !reach.identity || !Array.isArray(reach.levels)) return false;
+      return REACH_IDENTITY_FIELDS.every(function (f) { return reach.identity[f] === identity[f]; });
+    });
+    if (matches.length === 0) return none("no_matching_reach");
+    if (matches.length !== 1) return none("ambiguous_reach");
+    const reach = matches[0].reach;
+    const lines = [];
+    reach.levels.forEach(function (level) {
+      if (!positiveFinite(level.price) || typeof level.distance_atr !== "number") return;
+      lines.push({
+        price: level.price,
+        color: "#8b5cf6",
+        title: "Past reach " + level.rate_pct + "% (" + level.distance_atr.toFixed(2) + " ATR)",
+        style: "dotted",
+      });
+    });
+    return { lines: lines, reason: "" };
+  }
+
+  function diMomentumReachText(reach) {
+    if (!reach || !Array.isArray(reach.levels) || reach.levels.length === 0) return "";
+    const against = reach.direction === "up" ? "up" : "down";
+    const parts = reach.levels.map(function (level) {
+      return level.rate_pct + "%: " + Number(level.distance_atr).toFixed(2) + " ATR " + against + " at " + level.price +
+        " (" + level.count + " of " + reach.determinate + ")";
+    });
+    const stop = reach.stop || {};
+    if (stop.share_pct != null && stop.distance_atr != null) {
+      parts.push("stop recorded at the warning " + stop.trigger_px + ": " + Number(stop.distance_atr).toFixed(2) + " ATR, " +
+        stop.count + " of " + reach.determinate);
+    } else if (stop.omitted && stop.omitted !== "no_recorded_stop") {
+      parts.push("stop recorded at the warning " + stop.trigger_px + ": no past share (" + stop.omitted.replace(/_/g, " ") + ")");
+    }
+    const bar = reach.bar_close_ms ? new Date(reach.bar_close_ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "";
+    return "past reach (artifact " + String(reach.artifact_sha256 || "").slice(0, 12) + ", bar " + bar + "): " + parts.join("; ") +
+      "; past observations only, no forecast or stop advice";
+  }
+
   function bearerHeaders(token) {
     if (!token || !/^[\t\x20-\x7e\x80-\xff]+$/.test(token)) return {};
     return { Authorization: "Bearer " + token };
@@ -455,6 +508,8 @@
     typedChangeRows: tuningTypedChangeRows,
     blockedStorage: blockedStorage,
     bookPositionLines: bookPositionLines,
+    reachPriceLines: reachPriceLines,
+    diMomentumReachText: diMomentumReachText,
     createTokenState: createTokenState,
     bearerHeaders: bearerHeaders,
     driftResultLabel: driftResultLabel,
@@ -3363,10 +3418,13 @@
     const chart = state.chart;
     if (!chart) return true;
     let lines = [];
+    let reachLines = [];
     if (currentInput(state.chartData) && currentInput(state.statusData)) {
       lines = bookPositionLines(activeStrategy(), state.statusData.resp, state.chartData.resp).lines;
+      reachLines = reachPriceLines(activeStrategy(), state.statusData.resp, state.chartData.resp).lines;
     }
-    return chart.setPriceLines("position", lines);
+    const drew = chart.setPriceLines("position", lines);
+    return chart.setPriceLines("reach", reachLines) && drew;
   }
 
   function newChartSeries(ticket, r) {
@@ -3781,6 +3839,10 @@
     }
     if (view.reason) {
       text += " | " + view.reason;
+    }
+    const reachText = diMomentumReachText(view.reach);
+    if (reachText) {
+      text += " | " + reachText;
     }
     return text;
   }

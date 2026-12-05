@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -28,6 +29,65 @@ type DIMomentumProfile struct {
 	Timeframe    string   `json:"timeframe"`
 	Period       int      `json:"period"`
 	ADXThreshold *float64 `json:"adx_threshold,omitempty"`
+}
+
+const diMomentumReachConfigKey = "di_momentum_reach"
+
+type DIMomentumReachConfig struct {
+	ArtifactPath string `json:"artifact_path"`
+}
+
+func (c *Config) diMomentumReachArtifactPath() string {
+	if c == nil || c.DIMomentumReach == nil {
+		return ""
+	}
+	return c.DIMomentumReach.ArtifactPath
+}
+
+func (c *DIMomentumReachConfig) describe() string {
+	if c == nil {
+		return "off"
+	}
+	return fmt.Sprintf("artifact_path=%q", c.ArtifactPath)
+}
+
+func validateDIMomentumReachJSON(rawData []byte) []string {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(rawData, &root); err != nil {
+		return nil
+	}
+	raw, ok := root[diMomentumReachConfigKey]
+	if !ok {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return []string{diMomentumReachConfigKey + ": must be an object; omit the block to show no historical reach"}
+	}
+	known := knownJSONKeys(reflect.TypeOf(DIMomentumReachConfig{}))
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var errs []string
+	for _, k := range keys {
+		if !known[k] {
+			errs = append(errs, fmt.Sprintf("%s: unknown field %q", diMomentumReachConfigKey, k))
+		}
+	}
+	pathRaw, ok := obj["artifact_path"]
+	if !ok {
+		return append(errs, diMomentumReachConfigKey+".artifact_path is required")
+	}
+	var path string
+	if err := json.Unmarshal(pathRaw, &path); err != nil {
+		return append(errs, diMomentumReachConfigKey+".artifact_path must be a string")
+	}
+	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		errs = append(errs, fmt.Sprintf("%s.artifact_path must be a clean absolute path, got %q", diMomentumReachConfigKey, path))
+	}
+	return errs
 }
 
 func diMomentumRequiredRows(period int) int {

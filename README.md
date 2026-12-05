@@ -245,6 +245,7 @@ Every file is locked before any migration or startup write, so a second schedule
 | `portfolio_risk.paper` | Optional override block with the same fields, applied to paper strategies only. Omitted or zero fields inherit the parent; `paper.max_notional_usd` is restart-required | absent |
 | `risk_free_rate` | Annualized rate for Sharpe calculations | 0.04 |
 | `status_port` | HTTP status port (+5 fallback on collision); override with `--status-port` | 8099 |
+| `di_momentum_reach.artifact_path` | Clean absolute path of a reach artifact from `backtest/di_momentum_reach_study.py`; adds frozen historical reach levels (past observations only) to momentum warnings, the authenticated status views and the dashboard chart. Restart-required (SKILL.md § Momentum Warning, Historical reach) | absent |
 | `dashboard_candles.archive_dir` | Read-only candle archive for the dashboard chart, the tuner preview and trade review (clean absolute path). Without it, trade review cannot save marks and charts show feed bars or trade-built bars only. Also `refresh_seconds` (30 to 86400) and `max_generation_bytes` (1 MiB to 16 GiB). Restart-required (SKILL.md § Dashboard Candle Sources) | absent |
 | `default_stop_loss_atr_mult` | Fleet-wide HL perps fallback when all five `stop_loss_*` / `trailing_stop_*` fields omitted; `0` opts out | 1.0 |
 

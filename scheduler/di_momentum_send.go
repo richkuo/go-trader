@@ -11,6 +11,30 @@ type diMomentumOnceSender interface {
 	diMomentumSendOnce(ctx context.Context, dest string, dm bool, content string) notifybroker.SendOnceResponse
 }
 
+const diMomentumDefaultContentLimit = 2000
+
+type diMomentumContentLimiter interface {
+	diMomentumContentLimit() int
+}
+
+func (d *DiscordNotifier) diMomentumContentLimit() int { return 2000 }
+
+func (t *TelegramNotifier) diMomentumContentLimit() int { return telegramMaxMessageLen }
+
+func diMomentumContentLimitFor(dests []diMomentumDestination) int {
+	limit := 0
+	for _, d := range dests {
+		n := diMomentumDefaultContentLimit
+		if l, ok := d.notifier.(diMomentumContentLimiter); ok && d.notifier != nil {
+			n = l.diMomentumContentLimit()
+		}
+		if limit == 0 || n < limit {
+			limit = n
+		}
+	}
+	return limit
+}
+
 func (d *DiscordNotifier) diMomentumSendOnce(ctx context.Context, dest string, dm bool, content string) notifybroker.SendOnceResponse {
 	if d.broker != nil {
 		if len(content) > 2000 {
