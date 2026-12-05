@@ -587,6 +587,9 @@ func (a *tuningActivator) readExposure(d tuningBoundaryDeps, sid string) (string
 	if len(queued) > 0 {
 		return "", rows, queued, tuningNotFlat("strategy %q has queued rows that can still open or protect a position (%s)", sid, strings.Join(queued, ", "))
 	}
+	if why := regimeOverrideTuningRefusal(db, d.Cfg, sid); why != "" {
+		return "", rows, nil, refuseTyped(tuningReasonManualReview, "%s", why)
+	}
 	return "flat", rows, nil, nil
 }
 

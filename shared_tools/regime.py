@@ -705,6 +705,49 @@ def prepare_check_regime(
     return legacy, label, legacy
 
 
+def _override_ready(snap) -> bool:
+    return (isinstance(snap, dict) and snap.get("ready") is True
+            and isinstance(snap.get("regime"), str) and bool(snap.get("regime")))
+
+
+def apply_regime_override(
+    measured_payload,
+    live_atr: str,
+    strategy_payload,
+    override: dict | None,
+    *,
+    atr_window: str = "",
+) -> tuple[str, Any, dict | None]:
+    if not override:
+        return live_atr, strategy_payload, None
+    label = override["label"]
+    windows = set(override["windows"])
+    echo = {"revision": override["revision"], "label": label, "applied": {}}
+    if not isinstance(measured_payload, dict) or not measured_payload:
+        return live_atr, strategy_payload, echo
+    if isinstance(measured_payload.get("regime"), str):
+        if "default" in windows and _override_ready(measured_payload):
+            echo["applied"]["default"] = measured_payload["regime"]
+            strategy_payload = {**strategy_payload, "regime": label} if isinstance(strategy_payload, dict) else strategy_payload
+            live_atr = label
+        return live_atr, strategy_payload, echo
+    primary_key = (
+        REGIME_PRIMARY_WINDOW_KEY
+        if REGIME_PRIMARY_WINDOW_KEY in measured_payload
+        else sorted(measured_payload.keys())[0]
+    )
+    atr_key = (atr_window or primary_key).strip() or primary_key
+    for key in sorted(windows):
+        snap = measured_payload.get(key)
+        if _override_ready(snap):
+            echo["applied"][key] = snap["regime"]
+    if primary_key in echo["applied"] and isinstance(strategy_payload, dict):
+        strategy_payload = {**strategy_payload, "regime": label}
+    if atr_key in echo["applied"]:
+        live_atr = label
+    return live_atr, strategy_payload, echo
+
+
 _SPAN_UNIT_MINUTES = {"m": 1, "h": 60, "d": 24 * 60, "w": 7 * 24 * 60}
 _SPAN_WINDOW_KEYS = frozenset({"classifier", "period", "span", "adx_threshold", "thresholds"})
 _INT64_MAX = (1 << 63) - 1
