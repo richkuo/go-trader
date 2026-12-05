@@ -101,6 +101,21 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 	lane := newLane(r.h.store)
 	var dropOpen int64
 	dropEvent := ""
+	withDrop := func(evidence *marketSnapshot) *marketSnapshot {
+		if dropOpen == 0 {
+			return evidence
+		}
+		k := evidence.keys[feedKeyFor("ETH", "5m")]
+		cp := *k
+		cp.Bars = nil
+		for _, b := range k.Bars {
+			if b.OpenMs != dropOpen {
+				cp.Bars = append(cp.Bars, b)
+			}
+		}
+		evidence.keys[feedKeyFor("ETH", "5m")] = &cp
+		return evidence
+	}
 	cycle := func(i int, mutate func(*marketSnapshot)) {
 		cut := diMomCutoff(bars, i)
 		r.setStops(i)
@@ -114,18 +129,7 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 		if mutate != nil {
 			mutate(evidence)
 		}
-		if dropOpen != 0 {
-			k := evidence.keys[feedKeyFor("ETH", "5m")]
-			cp := *k
-			cp.Bars = nil
-			for _, b := range k.Bars {
-				if b.OpenMs != dropOpen {
-					cp.Bars = append(cp.Bars, b)
-				}
-			}
-			evidence.keys[feedKeyFor("ETH", "5m")] = &cp
-		}
-		lane.ev.observe(diMomentumPublication{Snapshot: evidence})
+		lane.ev.observe(diMomentumPublication{Snapshot: withDrop(evidence)})
 		frames, c := buildDIMomentumFrames(items, diMomentumFrameSource{Snapshot: snap}, time.Now)
 		r.h.worker.process(context.Background(), diMomentumJob{CutoffMs: c, Items: items, Frames: frames})
 		r.h.waitSettled()
@@ -135,36 +139,56 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 	r.h.now = time.UnixMilli(diMomCutoff(bars, 30) + 1000).UTC()
 	r.open("hl-long", "long", 11, 31)
 	r.open("hl-short", "short", 0, 31)
-	longFlat, restarted, deferredChecked, repeatChecked := false, false, false, false
+	pendingRows := func() int {
+		n := 0
+		for _, path := range []string{r.h.cfg.DBFile, r.h.cfg.PaperDBFile} {
+			for _, row := range diMomOutcomeRows(t, path) {
+				if row.status == diMomentumOutcomePending {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	longFlat, restarted, deferredChecked, repeatChecked, outOfOrderChecked := false, false, false, false, false
+	var lateOpen int64
+	lateEvent, latePath := "", ""
+	restartPending, deferredPending, repeatPending := 0, 0, 0
+	last := len(bars) - 1
 	for i := 31; i < len(bars); i++ {
 		switch {
-		case i == 90 && !restarted:
+		case i == 40 && !restarted:
+			restartPending = pendingRows()
 			st2 := openSplitStore(t, r.h.cfg)
 			lane = newLane(st2)
 			restarted = true
 			if s := lane.pass(context.Background()); s.Finalized != 0 {
 				t.Fatalf("an unchecked cache after restart must not finalize, got %+v", s)
 			}
-		case i == 140:
-			before := diMomOutcomeRows(t, r.h.cfg.DBFile)
-			snap := r.h.fx.snapshot(diMomCutoff(bars, i-1), "ETH")
-			lane.ev.observe(diMomentumPublication{Snapshot: snap})
-			lane.pass(context.Background())
-			lane.ev.observe(diMomentumPublication{Snapshot: snap})
-			lane.pass(context.Background())
-			after := diMomOutcomeRows(t, r.h.cfg.DBFile)
-			for k := range before {
-				if k < len(after) && before[k].revision != after[k].revision {
-					t.Fatalf("a repeated publication must be a no-op: %+v -> %+v", before[k], after[k])
+		case i == 60:
+			repeatPending = pendingRows()
+			snap := withDrop(r.h.fx.snapshot(diMomCutoff(bars, i-1), "ETH"))
+			for _, path := range []string{r.h.cfg.DBFile, r.h.cfg.PaperDBFile} {
+				before := diMomOutcomeRows(t, path)
+				lane.ev.observe(diMomentumPublication{Snapshot: snap})
+				lane.pass(context.Background())
+				lane.ev.observe(diMomentumPublication{Snapshot: snap})
+				lane.pass(context.Background())
+				after := diMomOutcomeRows(t, path)
+				for k := range before {
+					if k >= len(after) || before[k].revision != after[k].revision {
+						t.Fatalf("a repeated publication must be a no-op: %+v", before[k])
+					}
 				}
 			}
 			repeatChecked = true
 		}
-		if i == 100 {
+		if i == 42 {
+			deferredPending = pendingRows()
 			lane.passBudget = 0
 			cut := diMomCutoff(bars, i)
 			r.h.now = time.UnixMilli(cut + 1000).UTC()
-			lane.ev.observe(diMomentumPublication{Snapshot: r.h.fx.snapshot(cut, "ETH")})
+			lane.ev.observe(diMomentumPublication{Snapshot: withDrop(r.h.fx.snapshot(cut, "ETH"))})
 			before := diMomOutcomeRows(t, r.h.cfg.DBFile)
 			s := lane.pass(context.Background())
 			after := diMomOutcomeRows(t, r.h.cfg.DBFile)
@@ -173,20 +197,44 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 					t.Fatal("a budget-deferred pass must not write or finalize")
 				}
 			}
-			deferredChecked = s.Deferred > 0 || s.Scanned == 0
+			deferredChecked = s.Deferred > 0
 			lane.passBudget = diMomentumOutcomePassBudget
 		}
+		if i == 60 {
+			for _, path := range []string{r.h.cfg.DBFile, r.h.cfg.PaperDBFile} {
+				for _, row := range diMomOutcomeRows(t, path) {
+					if lateEvent == "" && row.status == diMomentumOutcomePending && row.bars == 0 && row.eventID != dropEvent {
+						lateEvent, lateOpen, latePath = row.eventID, row.anchorOpen+300000, path
+					}
+				}
+			}
+			if lateEvent == "" {
+				t.Fatal("no pending row was available for the out-of-order case")
+			}
+		}
 		var mutate func(*marketSnapshot)
-		if i == 70 {
+		if i == 60 || i == 61 {
 			mutate = func(s *marketSnapshot) {
 				k := s.keys[feedKeyFor("ETH", "5m")]
 				cp := *k
-				cp.Bars = append([]feedBar(nil), k.Bars[:len(k.Bars)-3]...)
-				cp.Bars = append(cp.Bars, k.Bars[len(k.Bars)-2:]...)
+				cp.Bars = nil
+				for _, b := range k.Bars {
+					if b.OpenMs != lateOpen {
+						cp.Bars = append(cp.Bars, b)
+					}
+				}
 				s.keys[feedKeyFor("ETH", "5m")] = &cp
 			}
 		}
 		cycle(i, mutate)
+		if i == 61 {
+			for _, row := range diMomOutcomeRows(t, latePath) {
+				if row.eventID == lateEvent && (row.status != diMomentumOutcomePending || row.bars != 0) {
+					t.Fatalf("a later bar published before the next one must not move the row: %+v", row)
+				}
+			}
+			outOfOrderChecked = true
+		}
 		if dropEvent == "" {
 			for _, row := range diMomOutcomeRows(t, r.h.cfg.PaperDBFile) {
 				if row.status == diMomentumOutcomePending && row.bars == 0 {
@@ -199,12 +247,19 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 			r.h.setPosition("hl-long", nil)
 			longFlat = true
 		}
+		if outOfOrderChecked && restarted && deferredChecked && repeatChecked && pendingRows() == 0 {
+			last = i
+			break
+		}
 	}
-	if !longFlat || !restarted || !deferredChecked || !repeatChecked {
-		t.Fatalf("scenario incomplete: flat=%v restart=%v deferred=%v repeat=%v", longFlat, restarted, deferredChecked, repeatChecked)
+	if !longFlat || !restarted || !deferredChecked || !repeatChecked || !outOfOrderChecked {
+		t.Fatalf("scenario incomplete: flat=%v restart=%v deferred=%v repeat=%v out-of-order=%v", longFlat, restarted, deferredChecked, repeatChecked, outOfOrderChecked)
+	}
+	if restartPending == 0 || deferredPending == 0 || repeatPending == 0 {
+		t.Fatalf("the restart, budget and repeat checks must each run with a pending row: %d %d %d", restartPending, deferredPending, repeatPending)
 	}
 
-	lastCut := diMomCutoff(bars, len(bars)-1)
+	lastCut := diMomCutoff(bars, last)
 	seen := map[string]int{}
 	dirs := map[string]bool{}
 	compared := 0
@@ -266,9 +321,18 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 			compared++
 		}
 	}
-	t.Logf("outcome statuses %v, directions %v, compared %d", seen, dirs, compared)
+	t.Logf("outcome statuses %v, directions %v, compared %d, replayed bars 31..%d", seen, dirs, compared, last)
 	if dropEvent == "" {
 		t.Fatal("no row was available for the terminal gap case")
+	}
+	lateFinal := false
+	for _, row := range diMomOutcomeRows(t, latePath) {
+		if row.eventID == lateEvent && row.status != diMomentumOutcomePending && row.status != diMomentumOutcomeIncomplete && row.status != diMomentumOutcomeUnavailable {
+			lateFinal = true
+		}
+	}
+	if !lateFinal {
+		t.Fatal("the out-of-order row must finalize from its bars once the missing bar arrives")
 	}
 	if compared == 0 || !dirs["down"] || !dirs["up"] || seen[diMomentumOutcomeResolved]+seen[diMomentumOutcomeExpired] == 0 || seen[diMomentumOutcomeIncomplete] == 0 {
 		t.Fatalf("the recorded candles must resolve outcomes in both directions and leave one terminal gap incomplete: %v %v", seen, dirs)
