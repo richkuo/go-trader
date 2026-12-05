@@ -4100,6 +4100,18 @@
     }
   }
 
+  function regimeTransitionAlertStatusText(status) {
+    switch (status) {
+      case "pending": return "pending";
+      case "sent": return "alert sent";
+      case "absorbed": return "no net change, not sent";
+      case "suppressed": return "alerts off, not sent";
+      case "expired": return "expired, not sent";
+      case "baseline": return "baseline, not sent";
+      default: return "delivery unknown";
+    }
+  }
+
   async function refreshTransitionsPanel() {
     if (!els.transitionsContent) return;
     try {
@@ -4119,7 +4131,7 @@
         return '<div class="panel-row"><span class="panel-muted">' + escapeHTML(when) + "</span> " +
           escapeHTML(scope) + ": " + escapeHTML(humanizeRegimeLabel(row.old_label || "-")) +
           " → <strong>" + escapeHTML(humanizeRegimeLabel(row.new_label || "-")) + "</strong>" +
-          (row.alerted_at ? " 🔔" : "") + "</div>";
+          ' <span class="panel-muted">(' + escapeHTML(regimeTransitionAlertStatusText(row.alert_status)) + ")</span></div>";
       }).join("");
     } catch (_err) {
       panelFallback(els.transitionsContent, "-");

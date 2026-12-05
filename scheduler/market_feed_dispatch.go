@@ -249,7 +249,7 @@ func (c *marketFeedContext) batchPayload(key hlBatchKey, members []StrategyConfi
 
 func (c *marketFeedContext) regimeBundlePayload(req regimeBundleRequest) ([]byte, error) {
 	key := feedKeyFor(req.Key.Symbol, req.Key.Timeframe)
-	specs := []marketPayloadFrameSpec{{Key: key, Required: req.OhlcvLimit}}
+	specs := []marketPayloadFrameSpec{{Key: key, Required: req.OhlcvLimit, Timing: req.ClosedHistory}}
 	payload, err := marketPayloadFor(c.Snapshot, specs, nil)
 	if err != nil {
 		return nil, err

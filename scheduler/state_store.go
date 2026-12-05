@@ -55,7 +55,7 @@ func newStateStore(layout storageLayout, ident storageIdentityMap) *StateStore {
 }
 
 func OpenStateStore(layout storageLayout, ident storageIdentityMap) (*StateStore, error) {
-	return openStateStoreWith(layout, ident, OpenStateDB)
+	return openStateStoreWithRoles(layout, ident, openStateDBForRole)
 }
 
 // OpenStateStoreReadOnly opens every file with no schema DDL and no migration,
@@ -65,9 +65,13 @@ func OpenStateStoreReadOnly(layout storageLayout, ident storageIdentityMap) (*St
 }
 
 func openStateStoreWith(layout storageLayout, ident storageIdentityMap, open func(string) (*StateDB, error)) (*StateStore, error) {
+	return openStateStoreWithRoles(layout, ident, func(path string, _ storageRole) (*StateDB, error) { return open(path) })
+}
+
+func openStateStoreWithRoles(layout storageLayout, ident storageIdentityMap, open func(string, storageRole) (*StateDB, error)) (*StateStore, error) {
 	st := newStateStore(layout, ident)
 	for _, spec := range layout.Files {
-		db, err := open(spec.Path)
+		db, err := open(spec.Path, spec.Role)
 		if err != nil {
 			st.Close()
 			return nil, fmt.Errorf("open %s state file %q: %w", spec.Role, spec.Path, err)

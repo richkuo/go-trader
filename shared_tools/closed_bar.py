@@ -330,6 +330,33 @@ def select_closed(rows: list, timings: list, *, timeframe: str, cutoff_ms: int, 
     )
 
 
+YAHOO_SETTLE_MS = 20_000
+
+
+def _format_ms(ms) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def require_yahoo_newest_closed(selection: ClosedSelection, timeframe: str, at_ms: int, cutoff_ms: int,
+                                settle_ms: int = YAHOO_SETTLE_MS) -> ClosedSelection:
+    newest = int(at_ms) - int(at_ms) % int(selection.interval_ms)
+    if selection.boundary_ms != newest:
+        raise ClosedBarHold(
+            f"the newest completed {timeframe} bar (closed {_format_ms(newest)}) is missing from the Yahoo rows; "
+            f"the newest closed row ends {_format_ms(selection.boundary_ms)}")
+    if selection.forming_rows_dropped < 1:
+        raise ClosedBarHold(
+            f"Yahoo has not started the {timeframe} bar that opens {_format_ms(newest)}, "
+            f"so the {timeframe} bar that closed then can still change")
+    if settle_ms > 0 and newest + settle_ms > int(cutoff_ms):
+        raise ClosedBarHold(
+            f"the newest {timeframe} bar closed {_format_ms(newest)} is inside the {settle_ms // 1000}s "
+            f"Yahoo settle window at the cutoff {_format_ms(cutoff_ms)}")
+    return selection
+
+
 def filter_records_to_boundary(records: Optional[list], boundary_ms: int) -> list:
     out = []
     for record in records or []:

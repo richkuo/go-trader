@@ -168,6 +168,7 @@ type RegimeConfig struct {
 	Windows            RegimeWindowsMap              `json:"windows,omitempty"`
 	DisplayWindows     []string                      `json:"display_windows,omitempty"`
 	Transitions        *RegimeTransitionAlertsConfig `json:"transitions,omitempty"`
+	HistoryRetention   *int                          `json:"history_retention_days,omitempty"`
 	GateOnFailure      string                        `json:"gate_on_failure,omitempty"`
 	HurstGateOnFailure string                        `json:"hurst_gate_on_failure,omitempty"`
 }

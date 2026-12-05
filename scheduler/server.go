@@ -279,6 +279,19 @@ func statusBearerAuthorized(r *http.Request, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
+func listenerIsLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP != nil && tcp.IP.IsLoopback()
+}
+
+func (ss *StatusServer) registerLoopbackOnlyRoutes(mux *http.ServeMux, addr net.Addr) bool {
+	if !listenerIsLoopback(addr) {
+		return false
+	}
+	mux.HandleFunc(regimeHistoryRoute, ss.handleAPIRegimeHistory)
+	return true
+}
+
 func bindWithFallback(port, maxAttempts int) (net.Listener, int, error) {
 	return bindHostWithFallback(defaultStatusBindHost, port, maxAttempts)
 }
@@ -355,6 +368,9 @@ func (ss *StatusServer) Start(host string, port int) {
 	}
 	if !isLoopbackBindHost(host) {
 		fmt.Printf("[server] Listening on %s (container network; every API request needs the status token)\n", statusListenAddr(host, boundPort))
+	}
+	if !ss.registerLoopbackOnlyRoutes(mux, listener.Addr()) {
+		fmt.Printf("[server] %s is not served: the listener %s is not loopback-bound\n", regimeHistoryRoute, listener.Addr())
 	}
 	fmt.Printf("[server] Status endpoint at http://localhost:%d/status\n", boundPort)
 	fmt.Printf("[server] Dashboard at http://localhost:%d/dashboard\n", boundPort)

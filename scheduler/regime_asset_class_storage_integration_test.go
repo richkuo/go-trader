@@ -161,6 +161,30 @@ func regimeClassBundle(class, label, barTime string) *RegimeBundle {
 	}
 }
 
+func regimeStreamRowCount(t *testing.T, db *sql.DB, table string, key regimeBundleKey, window, extra string) int {
+	t.Helper()
+	var n int
+	args := regimeStreamArgs(key, window)
+	if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE "+regimeStreamWhere+extra, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func resetRegimeAlertRuntime(t *testing.T) {
+	t.Helper()
+	prevSend := regimeAlertSendFn
+	regimeAlertPeriodCurrent = regimeAlertPeriodState{}
+	resetRegimeReversalState()
+	lastRegimeTransitionPrune = time.Time{}
+	t.Cleanup(func() {
+		regimeAlertSendFn = prevSend
+		regimeAlertPeriodCurrent = regimeAlertPeriodState{}
+		resetRegimeReversalState()
+		lastRegimeTransitionPrune = time.Time{}
+	})
+}
+
 func TestRegimeAssetClassStorageMigratesAndSeparatesClasses(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.db")
@@ -196,8 +220,16 @@ func TestRegimeAssetClassStorageMigratesAndSeparatesClasses(t *testing.T) {
 		if got := regimeTableDump(t, sdb.db); fmt.Sprint(got) != fmt.Sprint(before) {
 			t.Fatalf("open %d changed legacy rows:\nbefore %v\nafter  %v", open, before, got)
 		}
-		if got := strings.Join(regimeIndexNames(t, sdb.db), ","); got != "idx_regime_hist_class_key,idx_regime_hist_ts,idx_regime_trans_class_key,idx_regime_trans_ts" {
+		if got := strings.Join(regimeIndexNames(t, sdb.db), ","); got != "idx_regime_hist_class_key,idx_regime_hist_stream_bar,idx_regime_hist_symbol_bar,idx_regime_hist_ts,idx_regime_trans_class_key,idx_regime_trans_status,idx_regime_trans_stream_bar,idx_regime_trans_ts" {
 			t.Fatalf("open %d indexes = %s", open, got)
+		}
+		var legacyBasis, legacyMetrics string
+		var legacyScore, legacyBar sql.NullFloat64
+		if err := sdb.db.QueryRow(`SELECT COUNT(*), MIN(observation_basis), MAX(metrics_json), MAX(score), MAX(bar_ms) FROM regime_window_history`).Scan(new(int), &legacyBasis, &legacyMetrics, &legacyScore, &legacyBar); err != nil {
+			t.Fatal(err)
+		}
+		if legacyBasis != regimeBasisUnverified || legacyMetrics != "{}" || legacyScore.Valid || legacyBar.Valid {
+			t.Fatalf("open %d legacy history = basis %q metrics %q score %v bar %v, want unverified, empty metrics and no score", open, legacyBasis, legacyMetrics, legacyScore, legacyBar)
 		}
 		for _, table := range []string{"regime_window_history", "regime_window_transitions", "regime_reversal_alerts"} {
 			if got := regimeClassCounts(t, sdb.db, table); got["robinhood/"] == 0 || got["hyperliquid/"] == 0 || len(got) != 2 {
@@ -215,15 +247,15 @@ func TestRegimeAssetClassStorageMigratesAndSeparatesClasses(t *testing.T) {
 	stock := regimeClassBundle(robinhoodAssetClassStock, "", "").Key
 	legacy := crypto
 	legacy.AssetClass = ""
-	if trail, _ := sdb.RegimeWindowTrailing(legacy, "default", 10); len(trail) != 3 {
-		t.Fatalf("legacy history must stay readable as unclassified rows, got %d", len(trail))
+	if n := regimeStreamRowCount(t, sdb.db, "regime_window_history", legacy, "default", ""); n != 3 {
+		t.Fatalf("legacy history must stay readable as unclassified rows, got %d", n)
 	}
 	for _, key := range []regimeBundleKey{crypto, stock} {
-		if trail, _ := sdb.RegimeWindowTrailing(key, "default", 10); len(trail) != 0 {
-			t.Fatalf("legacy Robinhood history seeded %s: %+v", key, trail)
+		if n := regimeStreamRowCount(t, sdb.db, "regime_window_history", key, "default", ""); n != 0 {
+			t.Fatalf("legacy Robinhood history seeded %s: %d rows", key, n)
 		}
-		if pending, _ := sdb.UnalertedRegimeWindowTransitions(key, "default"); len(pending) != 0 {
-			t.Fatalf("legacy Robinhood transition seeded %s: %+v", key, pending)
+		if n := regimeStreamRowCount(t, sdb.db, "regime_window_transitions", key, "default", ""); n != 0 {
+			t.Fatalf("legacy Robinhood transition seeded %s: %d rows", key, n)
 		}
 		if sig, _ := sdb.RegimeReversalSignature(key); sig != "" {
 			t.Fatalf("legacy Robinhood signature seeded %s: %q", key, sig)
@@ -231,19 +263,22 @@ func TestRegimeAssetClassStorageMigratesAndSeparatesClasses(t *testing.T) {
 	}
 
 	var sent []string
-	prevSend := regimeAlertSendFn
+	resetRegimeAlertRuntime(t)
 	regimeAlertSendFn = func(_ *MultiNotifier, msg string) { sent = append(sent, msg) }
-	t.Cleanup(func() {
-		regimeAlertSendFn = prevSend
-		regimeReversalPendingState = map[regimeBundleKey]*regimeReversalPending{}
-	})
 	rc := &RegimeConfig{Enabled: true, Timeframe: "4h", Period: 14, ADXThreshold: 20, Transitions: &RegimeTransitionAlertsConfig{Enabled: true, DebounceCycles: 1}}
 	cycle := func(db *StateDB, i int, cryptoLabel, stockLabel string) {
 		store := &RegimeStore{}
 		gen := store.resetForCycle(time.Now())
-		store.set(regimeClassBundle(robinhoodAssetClassCrypto, cryptoLabel, fmt.Sprintf("c-%d", i)), gen)
-		store.set(regimeClassBundle(robinhoodAssetClassStock, stockLabel, fmt.Sprintf("s-%d", i)), gen)
-		processRegimeTransitionAlerts(db, store, rc, nil, time.Date(2026, 11, 4, i, 0, 0, 0, time.UTC))
+		at := time.Date(2026, 11, 4, i, 0, 0, 0, time.UTC)
+		barTime := at.Add(-4 * time.Hour).Format(time.RFC3339)
+		for _, b := range []*RegimeBundle{
+			regimeClassBundle(robinhoodAssetClassCrypto, cryptoLabel, barTime),
+			regimeClassBundle(robinhoodAssetClassStock, stockLabel, barTime),
+		} {
+			b.History = &regimeBundleHistory{Source: "robinhood", CutoffMs: at.UnixMilli()}
+			store.set(b, gen)
+		}
+		processRegimeTransitionAlerts(singleFileStore(db), store, rc, nil, at)
 	}
 	cycle(sdb, 1, "trending_up", "ranging")
 	cycle(sdb, 2, "trending_down", "ranging")
@@ -265,9 +300,14 @@ func TestRegimeAssetClassStorageMigratesAndSeparatesClasses(t *testing.T) {
 	if got := regimeClassCounts(t, sdb.db, "regime_window_transitions"); got["robinhood/crypto"] != 1 || got["robinhood/stock"] != 1 || got["robinhood/"] != 1 {
 		t.Fatalf("transitions by class = %v", got)
 	}
-	var legacyAlerted string
-	if err := sdb.db.QueryRow(`SELECT alerted_at FROM regime_window_transitions WHERE platform = 'robinhood' AND asset_class = ''`).Scan(&legacyAlerted); err != nil || legacyAlerted != "" {
-		t.Fatalf("a class alert acknowledged the legacy row: %q %v", legacyAlerted, err)
+	var legacyStatus string
+	if err := sdb.db.QueryRow(`SELECT alert_status FROM regime_window_transitions WHERE platform = 'robinhood' AND asset_class = ''`).Scan(&legacyStatus); err != nil || legacyStatus != regimeAlertStatusExpired {
+		t.Fatalf("the unalerted legacy row must expire at the alert period start, got %q %v", legacyStatus, err)
+	}
+	for _, msg := range sent {
+		if strings.Contains(msg, "robinhood:unclassified") || strings.Contains(msg, "ranging → trending_up (bar bar-0)") {
+			t.Fatalf("a legacy row was alerted: %q", msg)
+		}
 	}
 
 	if err := sdb.SetRegimeReversalSignature(crypto, "crypto-sig", "2026-11-04T00:00:00Z"); err != nil {
@@ -303,12 +343,17 @@ func TestRegimeAssetClassStorageMigratesAndSeparatesClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	classes := map[string]bool{}
+	statuses := map[string]string{}
 	for _, row := range body.Transitions {
 		class, ok := row["asset_class"].(string)
 		if !ok {
 			t.Fatalf("transition record lacks asset_class: %v", row)
 		}
 		classes[fmt.Sprint(row["platform"])+"/"+class] = true
+		statuses[fmt.Sprint(row["platform"])+"/"+class] = fmt.Sprint(row["alert_status"])
+	}
+	if statuses["robinhood/crypto"] != regimeAlertStatusSent || statuses["robinhood/"] != regimeAlertStatusExpired || statuses["hyperliquid/"] != regimeAlertStatusUnknown {
+		t.Fatalf("transition API statuses = %v", statuses)
 	}
 	if !classes["robinhood/crypto"] || !classes["robinhood/stock"] || !classes["robinhood/"] || !classes["hyperliquid/"] {
 		t.Fatalf("transition API classes = %v", classes)

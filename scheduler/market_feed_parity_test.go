@@ -151,6 +151,22 @@ func TestSharedFeedParity(t *testing.T) {
 	if !bytes.Equal(regimeA, regimeB) {
 		t.Fatalf("one seal produced different regime payloads for equal specs")
 	}
+	timedRegime := regime
+	timedRegime.ClosedHistory = true
+	timedB, err := ctxB.regimeBundlePayload(timedRegime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timedA, err := ctxA2.regimeBundlePayload(timedRegime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(timedA, timedB) {
+		t.Fatalf("one seal produced different timed regime payloads for equal specs")
+	}
+	if bytes.Equal(timedA, regimeA) || !bytes.Contains(timedA, []byte(`"decision_cutoff_ms"`)) {
+		t.Fatalf("a closed-history regime payload must carry the decision cutoff and timing sidecar")
+	}
 
 	later := key + 60
 	h := sealer.lookup(later)
@@ -255,6 +271,19 @@ func TestSharedFeedParityKeyFill(t *testing.T) {
 	}
 	if !bytes.Equal(regimeA, regimeB) {
 		t.Fatal("equal lookbacks produced different regime payloads")
+	}
+	timedRegime := regime
+	timedRegime.ClosedHistory = true
+	timedA, err := ctxNarrow.regimeBundlePayload(timedRegime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timedB, err := ctxPaper.regimeBundlePayload(timedRegime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(timedA, timedB) {
+		t.Fatal("equal lookbacks produced different timed regime payloads")
 	}
 
 	only := newSharedFeedClientWithEndpoints([]sharedFeedEndpoint{{Name: "primary", Socket: bSock}})
