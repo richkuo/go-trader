@@ -1135,8 +1135,11 @@ func TestStrategyImprovementRetentionHold(t *testing.T) {
 	runID := <-e.runner.started
 	root := siaTuningRoot(t, e.configPath)
 	e.tuning.mu.Lock()
-	for i, rid := range []string{"20261201T000000000000000Z-plainbbb", "20261202T000000000000000Z-plainccc"} {
-		seedTuningTerminalRun(t, root, rid, tuningRunCompleted, time.Date(2026, 12, 1+i, 0, 0, 0, 0, time.UTC))
+	newer := time.Now().UTC().Truncate(time.Second)
+	for i, suffix := range []string{"plainbbb", "plainccc"} {
+		at := newer.AddDate(0, 0, 1+i)
+		rid := at.Format("20060102T150405") + "000000000Z-" + suffix
+		seedTuningTerminalRun(t, root, rid, tuningRunCompleted, at)
 		var rec tuningRunRecord
 		if err := readTuningJSON(filepath.Join(root, rid, tuningRunRecordFile), &rec); err != nil {
 			t.Fatal(err)
