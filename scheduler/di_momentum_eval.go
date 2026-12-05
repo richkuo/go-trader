@@ -175,14 +175,17 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 	msgIn := diMomentumMessageInput{StrategyID: it.StrategyID, Symbol: it.Symbol, Side: it.Position.Side, Quantity: it.Position.Quantity,
 		Live: it.Live, Profile: p.Profile, Obs: obs, Mark: it.Mark, Stop: view.Stop}
 	var draft *diMomentumReachSnapshot
+	var outcome *diMomentumOutcomeDraft
 	if state == diMomentumStateAgainst && (tr.activation == nil || tr.activation.LastState != diMomentumStateAgainst) {
 		draft = w.reachDraft(it, p, calc, view.Stop, now, msgIn, routes.Destinations)
+		outcome = buildDIMomentumOutcomeDraft(w.deps.Outcome, w.deps.Reach.loaded(), calc, p.Profile, it.Position, view.Stop, now)
 	}
 	res, err := w.deps.Store.commit(diMomentumCommitRequest{
 		ProcID: it.StrategyID, Part: it.Part, PositionID: posID, Profile: p.Profile, Digest: p.Digest,
 		Current: tr.activation, TryResume: tr.firstSeen, NewMode: mode, Obs: obs,
 		Message:      func(kind string) string { return formatDIMomentumMessage(kind, msgIn) },
 		Destinations: routes.Destinations, RouteReasons: routes.Reasons, Admitted: admitted, Reach: draft,
+		Outcome: outcome,
 	})
 	if err != nil {
 		reason := err.Error()
@@ -209,6 +212,14 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 		tr.reach, tr.reachActivation = res.Event.Reach, act.ID
 		if res.Event.ReachReason != "" {
 			w.deps.Logf("[di-momentum] %s profile=%s event=%s base warning only: %s", it.StrategyID, p.Profile.Name, res.Event.ID[:12], res.Event.ReachReason)
+		}
+		switch {
+		case res.Event.OutcomeReason != "":
+			w.deps.Logf("[di-momentum] %s profile=%s event=%s no outcome record: %s (warning unaffected)", it.StrategyID, p.Profile.Name, res.Event.ID[:12], res.Event.OutcomeReason)
+		case res.Event.OutcomeUnavailable != "":
+			w.deps.Logf("[di-momentum] %s profile=%s event=%s outcome unavailable: %s", it.StrategyID, p.Profile.Name, res.Event.ID[:12], res.Event.OutcomeUnavailable)
+		case res.Event.OutcomeRecorded:
+			w.deps.Logf("[di-momentum] %s profile=%s event=%s outcome reserved (pending)", it.StrategyID, p.Profile.Name, res.Event.ID[:12])
 		}
 	}
 	if act.LastState != diMomentumStateAgainst || tr.reachActivation != act.ID {

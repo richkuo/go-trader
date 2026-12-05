@@ -53,6 +53,9 @@ type diMomentumCalc struct {
 	Provenance  string
 	FeedKey     marketFeedKey
 	ReachReason string
+
+	SourceClass  string
+	SourceDetail string
 }
 
 type diMomentumDeps struct {
@@ -64,6 +67,7 @@ type diMomentumDeps struct {
 	Registry  *diMomentumRegistry
 	Views     *diMomentumViewStore
 	Reach     *diMomentumReachHolder
+	Outcome   *DIMomentumOutcomeConfig
 	RunPython func(ctx context.Context, stdin []byte) ([]byte, error)
 	Now       func() time.Time
 	Hook      func(stage string, key diMomentumProfileKey)
@@ -284,13 +288,14 @@ func (w *diMomentumWorker) calculate(ctx context.Context, job diMomentumJob) map
 			out[ck] = diMomentumCalc{Reason: "invalid result: " + why, Provenance: prev.Provenance}
 			continue
 		}
-		reachWhy := ""
+		reachWhy, class, detail := "", "", ""
 		if ref := job.Frames[ck.Key]; ref != nil {
 			reachWhy = diMomentumReachInputReason(r, ref.Frame)
+			class, detail = ref.SourceClass, ref.SourceDetail
 		} else {
 			reachWhy = "no frame to verify the close"
 		}
-		out[ck] = diMomentumCalc{Result: r, Provenance: prev.Provenance, FeedKey: ck.Key, ReachReason: reachWhy}
+		out[ck] = diMomentumCalc{Result: r, Provenance: prev.Provenance, FeedKey: ck.Key, ReachReason: reachWhy, SourceClass: class, SourceDetail: detail}
 	}
 	for id, ck := range expected {
 		if !seen[id] {

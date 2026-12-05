@@ -192,3 +192,127 @@ def test_protocol_refuses_an_unimplemented_rule(tmp_path):
                   "--out-dir", str(tmp_path / "out"))
     assert res.returncode == 1 and "same_bar_rule" in json.loads(res.stdout)["error"]
     assert not os.path.exists(tmp_path / "out")
+
+
+def _expected_status(exc):
+    if exc.outcome == "ambiguous":
+        return "ambiguous"
+    if exc.outcome == "incomplete":
+        return "incomplete"
+    return "expired" if exc.reason == "horizon reached" else "resolved"
+
+
+def _fold(anchor_close, atr, direction, forward, anchor_open_ms, interval, horizon, pullback, chunk, stop_atr):
+    state = reach.outcome_initial_state()
+    pairs = [(b, b.open_ms + interval - 1) for b in forward]
+    seen = []
+    for start in range(0, len(pairs), chunk):
+        seen = pairs[max(0, start - chunk):start + chunk]
+        for _ in range(2):
+            state, done, _ = reach.advance_outcome(state, seen, anchor_close, atr, direction, anchor_open_ms, interval,
+                                                   horizon, pullback, stop_atr)
+            if done is not None:
+                return done
+    return reach.incomplete_terminal(state, stop_atr, "evidence ended")
+
+
+def test_outcome_fold_matches_measure_excursion_for_every_fixture_anchor():
+    import di_momentum_reach_study as study
+    inputs = study.load_inputs(str(FIXTURES / "inputs_manifest.json"))
+    protocol = json.loads((FIXTURES / "protocol.json").read_text())
+    horizon = protocol["measurement"]["horizon_bars"]
+    pullback = protocol["measurement"]["pullback_atr"]
+    checked = {"resolved": 0, "expired": 0, "ambiguous": 0, "incomplete": 0}
+    for ds in inputs["datasets"].values():
+        interval = ds["interval_ms"]
+        bars = ds["bars"]
+        for i in range(len(bars)):
+            sig = study._signal_at(ds, i, 5)
+            if sig is None:
+                continue
+            fwd = [b["bar"] for b in bars[i + 1:i + 1 + horizon]]
+            for direction in reach.DIRECTIONS:
+                exc = reach.measure_excursion(sig["close"], sig["atr"], direction, fwd, bars[i]["open_ms"], interval,
+                                              horizon, pullback)
+                whole = reach.measure_outcome(sig["close"], sig["atr"], direction, fwd, bars[i]["open_ms"], interval,
+                                              horizon, pullback)
+                status = _expected_status(exc)
+                checked[status] += 1
+                assert (whole["status"], whole["move_atr"], whole["bars"]) == (status, exc.value, exc.bars)
+                assert whole["stop_result"] == "unknown" and whole["stop_reason"] == "no_recorded_stop"
+                for chunk in (1, 2, 5, horizon):
+                    for stop_atr in (None, 0.5):
+                        folded = _fold(sig["close"], sig["atr"], direction, fwd, bars[i]["open_ms"], interval, horizon,
+                                       pullback, chunk, stop_atr)
+                        direct = reach.measure_outcome(sig["close"], sig["atr"], direction, fwd, bars[i]["open_ms"],
+                                                       interval, horizon, pullback, stop_atr)
+                        assert (folded["status"], folded["move_atr"], folded["bars"]) == (status, exc.value, exc.bars)
+                        assert (folded["stop_result"], folded["stop_reason"]) == (direct["stop_result"],
+                                                                                  direct["stop_reason"])
+    assert all(n > 0 for n in checked.values()), checked
+
+
+@pytest.mark.parametrize("direction", ["down", "up"])
+def test_stop_touch_in_both_intrabar_orders(direction):
+    def d(bars):
+        return bars if direction == "down" else mirror(bars)
+
+    def outcome(bars, stop_atr, horizon=5):
+        return reach.measure_outcome(100.0, 10.0, direction, d(bars), T0, STEP, horizon, 1.0, stop_atr)
+
+    reached = outcome([bar(1, 99, 100, 94, 95), bar(2, 96, 97, 93, 94)], 0.5, horizon=2)
+    assert (reached["status"], reached["stop_result"]) == ("expired", "reached")
+    missed = outcome([bar(1, 99, 100, 97, 98), bar(2, 98, 99, 97, 98)], 0.5, horizon=2)
+    assert (missed["status"], missed["stop_result"]) == ("expired", "not_reached")
+    at_open = outcome([bar(1, 94, 95, 93, 95)], 0.5, horizon=1)
+    assert at_open["stop_result"] == "reached"
+    order = outcome([bar(1, 100, 104, 85, 96)], 1.2)
+    assert order["status"] == "resolved" and order["stop_result"] == "reached"
+    pullback_only = outcome([bar(1, 99, 100, 98, 99), bar(2, 99, 112, 98, 110)], 0.45)
+    assert pullback_only["status"] == "resolved" and pullback_only["stop_result"] == "not_reached"
+    amb = outcome([bar(1, 100, 110, 85, 88)], 2.0)
+    assert amb["status"] == "ambiguous" and (amb["stop_result"], amb["stop_reason"]) == ("unknown", "order_ambiguous")
+    gap = outcome([bar(1, 99, 100, 97, 98), bar(3, 98, 99, 97, 98)], 0.5)
+    assert gap["status"] == "incomplete" and (gap["stop_result"], gap["stop_reason"]) == ("unknown", "path_incomplete")
+    sticky = outcome([bar(1, 99, 100, 94, 95), bar(3, 98, 99, 97, 98)], 0.5)
+    assert sticky["status"] == "incomplete" and sticky["stop_result"] == "reached"
+
+
+def test_advance_holds_on_conflicting_and_missing_bars():
+    state = reach.outcome_initial_state()
+    b1 = (bar(1, 99, 100, 98, 99), T0 + 2 * STEP - 1)
+    b2 = (bar(2, 99, 100, 98, 99), T0 + 3 * STEP - 1)
+    changed = (bar(1, 99, 100, 97, 99), T0 + 2 * STEP - 1)
+    state, done, hold = reach.advance_outcome(state, [b2], 100.0, 10.0, "down", T0, STEP, 5, 1.0)
+    assert done is None and state["bars_done"] == 0 and "no verified closed bar" in hold
+    state, done, hold = reach.advance_outcome(state, [b1, b2, b2], 100.0, 10.0, "down", T0, STEP, 5, 1.0)
+    assert done is None and state["bars_done"] == 2
+    again, _, _ = reach.advance_outcome(dict(state), [b2], 100.0, 10.0, "down", T0, STEP, 5, 1.0)
+    assert again == state
+    held, _, hold = reach.advance_outcome(dict(state), [b1, changed], 100.0, 10.0, "down", T0, STEP, 5, 1.0)
+    assert held == state and "conflicting" in hold
+    last = (bar(2, 99, 101, 98, 99), T0 + 3 * STEP - 1)
+    held, _, hold = reach.advance_outcome(dict(state), [last], 100.0, 10.0, "down", T0, STEP, 5, 1.0)
+    assert held == state and "changed" in hold
+
+
+def test_outcome_subcommand_measures_one_pinned_anchor():
+    import di_momentum_reach_study as study
+    inputs = study.load_inputs(str(FIXTURES / "inputs_manifest.json"))
+    ds = inputs["datasets"]["hl_eth_5m"]
+    i = next(k for k in range(len(ds["bars"])) if study._signal_at(ds, k, 5) is not None)
+    anchor = ds["bars"][i]["open_ms"]
+    res = run_cli("outcome", "--manifest", str(FIXTURES / "inputs_manifest.json"), "--dataset", "hl_eth_5m",
+                  "--period", "5", "--anchor-open-ms", str(anchor), "--direction", "down", "--horizon-bars", "12",
+                  "--pullback-atr", "1.0", "--stop-atr", "0.5")
+    assert res.returncode == 0, res.stdout + res.stderr
+    out = json.loads(res.stdout)
+    sig = study._signal_at(ds, i, 5)
+    fwd = [b["bar"] for b in ds["bars"][i + 1:i + 13]]
+    assert out["outcome"] == reach.measure_outcome(sig["close"], sig["atr"], "down", fwd, anchor, ds["interval_ms"], 12,
+                                                   1.0, 0.5)
+    assert out["anchor_close"] == sig["close"] and out["atr"] == sig["atr"]
+    bad = run_cli("outcome", "--manifest", str(FIXTURES / "inputs_manifest.json"), "--dataset", "okx_eth_5m",
+                  "--period", "5", "--anchor-open-ms", str(anchor), "--direction", "down", "--horizon-bars", "12",
+                  "--pullback-atr", "1.0")
+    assert bad.returncode == 1 and "Hyperliquid" in json.loads(bad.stdout)["error"]

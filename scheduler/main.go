@@ -1357,12 +1357,16 @@ func main() {
 		var cycleFeedReqs cycleMarketRequirements
 		diMomentumEvaluated := make(map[string]bool)
 		sharedFetchStatus := ""
+		var sharedFetchReport sharedFeedFetchReport
 		if sharedFeed && sharedClient != nil && len(evaluationMarks) > 0 {
 			cycleFeedReqs = cycleRequirementsForDue(dueStrategies, feedReq)
 			sharedKey := sharedDeadline.Unix()
 			snap, report := sharedClient.Fetch(shutdownReadOnlyCtx, sharedKey, cycleFeedReqs)
 			sharedFetchStatus = report.Status
+			sharedFetchReport = report
 			feedCtx.Snapshot = snap
+			diMomentum.observePublication(diMomentumPublication{Snapshot: snap, Shared: true, SharedStatus: report.Status, SharedEndpoint: report.Endpoint,
+				SharedPrimary: sharedClient.primaryEndpointName(), SharedSource: report.Source, SharedInstance: report.Instance, SharedGen: report.Generation, SharedHash: report.Hash})
 			server.PublishMarketSnapshot(snap, cycleFeedReqs, true)
 			feedCtx.SharedKey = sharedKey
 			globalMarketFeedStatus.setSnapshotID(snap.EvaluationID)
@@ -1379,6 +1383,7 @@ func main() {
 			cycleFeedReqs = cycleRequirementsForDue(dueStrategies, feedReq)
 			evalID := cycleEvaluationID(evaluationMarks, cycle)
 			feedCtx.Snapshot = sealCycleMarketSnapshot(feedOwnerCtx, feedOwner, cycleFeedReqs, evalID, time.Now().UTC())
+			diMomentum.observePublication(diMomentumPublication{Snapshot: feedCtx.Snapshot, Owner: feedOwner})
 			server.PublishMarketSnapshot(feedCtx.Snapshot, cycleFeedReqs, false)
 			for _, ev := range feedLedger.rateLimitReport(feedRateLimitOutstanding(feedOwner)) {
 				fmt.Printf("[feed-ratelimit] evaluation=%s %s\n", evalID, ev.logLine())
@@ -3247,7 +3252,9 @@ func main() {
 			}
 		}
 		mu.Unlock()
-		diMomentum.dispatch(cycle, diMomentumItems, diMomentumFrameSource{Snapshot: feedCtx.Snapshot, Shared: sharedFeed, SharedStatus: sharedFetchStatus, Owner: feedOwner})
+		diMomentum.dispatch(cycle, diMomentumItems, diMomentumFrameSource{Snapshot: feedCtx.Snapshot, Shared: sharedFeed, SharedStatus: sharedFetchStatus, Owner: feedOwner,
+			SharedEndpoint: sharedFetchReport.Endpoint, SharedPrimary: sharedClient.primaryEndpointName(), SharedSource: sharedFetchReport.Source,
+			SharedInstance: sharedFetchReport.Instance, SharedGen: sharedFetchReport.Generation, SharedHash: sharedFetchReport.Hash})
 		journalPlan.finish(saveOutcomes)
 		settingsJournalRun.captureRuntime(cfg, "runtime_change")
 

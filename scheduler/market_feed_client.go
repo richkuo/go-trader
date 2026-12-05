@@ -1133,3 +1133,10 @@ func sharedFeedMarkFallbackLine(key int64, missing []string, prices map[string]f
 	return fmt.Sprintf("[feed-audit] key=%d mark_fallback=%s absent=%s: REST marks outside the seal feed check prices, degraded results and valuation this cycle",
 		key, strings.Join(supplied, ","), strings.Join(absent, ","))
 }
+
+func (c *sharedFeedClient) primaryEndpointName() string {
+	if c == nil || len(c.endpoints) == 0 {
+		return ""
+	}
+	return c.endpoints[0].Name
+}

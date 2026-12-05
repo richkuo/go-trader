@@ -333,6 +333,7 @@ type Config struct {
 	TradeFeedbackAnalysis    *TradeFeedbackAnalysisConfig `json:"trade_feedback_analysis,omitempty"`
 	DashboardCandles         *DashboardCandlesConfig      `json:"dashboard_candles,omitempty"`
 	DIMomentumReach          *DIMomentumReachConfig       `json:"di_momentum_reach,omitempty"`
+	DIMomentumOutcome        *DIMomentumOutcomeConfig     `json:"di_momentum_outcome,omitempty"`
 	MarketFeed               string                       `json:"market_feed,omitempty"`
 	SharedMarketFeed         *SharedMarketFeedConfig      `json:"shared_market_feed,omitempty"`
 	MarketFeedWeightBudget   *feedWeightBudgetConfig      `json:"market_feed_weight_budget,omitempty"`
@@ -1264,6 +1265,9 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateDIMomentumReachJSON(data); len(rawErrs) > 0 {
+		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
+	}
+	if rawErrs := validateDIMomentumOutcomeJSON(data); len(rawErrs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateBacktestDriftJSON(data); len(rawErrs) > 0 {
