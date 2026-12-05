@@ -90,6 +90,7 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 		tr.activation = nil
 		tr.firstSeen = false
 		tr.lastPositionID = ""
+		tr.reach = nil
 		w.deps.Views.clear(key)
 		return
 	}
@@ -108,10 +109,12 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 		tr.observedOther = true
 		tr.activation = nil
 		tr.firstSeen = false
+		tr.reach = nil
 	}
 	tr.lastPositionID = posID
 	if tr.activation != nil && tr.activation.PositionID != posID {
 		tr.activation = nil
+		tr.reach = nil
 	}
 	calc := calcs[diMomentumCalcKey{Key: feedKeyFor(it.FeedSymbol, p.Profile.Timeframe), Period: p.Profile.Period}]
 	view.Provenance = calc.Provenance
@@ -139,7 +142,7 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 	view.Direction = direction
 	view.State = state
 	if tr.activation != nil && r.BarOpenMs <= tr.activation.LastBarOpenMs {
-		w.deps.Views.publish(key.StrategyID, view)
+		w.publishView(key, it, p, tr, view)
 		return
 	}
 	interval, _ := hlCandleIntervalMs(p.Profile.Timeframe)
@@ -171,11 +174,15 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 	}
 	msgIn := diMomentumMessageInput{StrategyID: it.StrategyID, Symbol: it.Symbol, Side: it.Position.Side, Quantity: it.Position.Quantity,
 		Live: it.Live, Profile: p.Profile, Obs: obs, Mark: it.Mark, Stop: view.Stop}
+	var draft *diMomentumReachSnapshot
+	if state == diMomentumStateAgainst && (tr.activation == nil || tr.activation.LastState != diMomentumStateAgainst) {
+		draft = w.reachDraft(it, p, calc, view.Stop, now, msgIn, routes.Destinations)
+	}
 	res, err := w.deps.Store.commit(diMomentumCommitRequest{
 		ProcID: it.StrategyID, Part: it.Part, PositionID: posID, Profile: p.Profile, Digest: p.Digest,
 		Current: tr.activation, TryResume: tr.firstSeen, NewMode: mode, Obs: obs,
 		Message:      func(kind string) string { return formatDIMomentumMessage(kind, msgIn) },
-		Destinations: routes.Destinations, RouteReasons: routes.Reasons, Admitted: admitted,
+		Destinations: routes.Destinations, RouteReasons: routes.Reasons, Admitted: admitted, Reach: draft,
 	})
 	if err != nil {
 		reason := err.Error()
@@ -184,14 +191,31 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 		}
 		w.deps.Logf("[di-momentum] %s profile=%s bar=%d not recorded: %s (trading unaffected)", it.StrategyID, p.Profile.Name, r.BarOpenMs, reason)
 		view.Reason = "not recorded: " + reason
-		w.deps.Views.publish(key.StrategyID, view)
+		w.publishView(key, it, p, tr, view)
 		return
 	}
 	tr.firstSeen = false
 	act := res.Activation
 	tr.activation = &act
+	if res.Resumed {
+		tr.reach, tr.reachActivation = res.Restored, act.ID
+		if res.Restored != nil {
+			w.deps.Logf("[di-momentum] %s profile=%s reach snapshot restored for event %s (display only; nothing is resent)", it.StrategyID, p.Profile.Name, res.Restored.EventID[:12])
+		} else if res.RestoreReason != "" {
+			w.deps.Logf("[di-momentum] %s profile=%s no reach snapshot restored: %s", it.StrategyID, p.Profile.Name, res.RestoreReason)
+		}
+	}
+	if res.Event != nil && res.Event.Kind == diMomentumEventAdverse {
+		tr.reach, tr.reachActivation = res.Event.Reach, act.ID
+		if res.Event.ReachReason != "" {
+			w.deps.Logf("[di-momentum] %s profile=%s event=%s base warning only: %s", it.StrategyID, p.Profile.Name, res.Event.ID[:12], res.Event.ReachReason)
+		}
+	}
+	if act.LastState != diMomentumStateAgainst || tr.reachActivation != act.ID {
+		tr.reach = nil
+	}
 	view.State = act.LastState
-	w.deps.Views.publish(key.StrategyID, view)
+	w.publishView(key, it, p, tr, view)
 	if res.Created || res.Resumed {
 		how := "created " + act.Mode
 		if res.Resumed {
@@ -215,6 +239,10 @@ func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, e
 		w.deps.Hook("before_handoff", key)
 	}
 	reason := ""
+	content, note := ev.Message, ""
+	if ev.Reach != nil && w.deps.Now().UTC().UnixMilli() >= ev.Reach.ArtifactExpiresAtMs {
+		content, note = ev.BaseMessage, "the reach rows expired before handoff; the base warning text was sent"
+	}
 	w.deps.Mu.RLock()
 	if stale := w.currentLocked(it, p); stale != "" {
 		reason = stale
@@ -226,7 +254,7 @@ func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, e
 			reason = "the route changed"
 		} else {
 			select {
-			case w.senderFor(at.Backend) <- diMomentumSendTask{ProcID: it.StrategyID, AttemptID: at.ID, EventID: ev.ID, Dest: at.dest, Content: ev.Message}:
+			case w.senderFor(at.Backend) <- diMomentumSendTask{ProcID: it.StrategyID, AttemptID: at.ID, EventID: ev.ID, Dest: at.dest, Content: content, Note: note}:
 			default:
 				reason = "the sender queue is full"
 			}
@@ -240,4 +268,50 @@ func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, e
 	if err := w.deps.Store.recordAttempt(it.StrategyID, w.admittedRoles(), at.ID, diMomentumOutcomeSkipped, reason); err != nil {
 		w.deps.Logf("[di-momentum] %s event=%s skip not recorded (%v); the attempt stays reserved and reads as unknown after restart", it.StrategyID, ev.ID[:12], err)
 	}
+}
+
+func (w *diMomentumWorker) reachDraft(it diMomentumItem, p diMomentumItemProfile, calc diMomentumCalc, stop *diMomentumStopView, now time.Time,
+	msgIn diMomentumMessageInput, dests []diMomentumDestination) *diMomentumReachSnapshot {
+	table := w.deps.Reach.loaded()
+	if table == nil {
+		return nil
+	}
+	draft, why := buildDIMomentumReachDraft(table, calc, p.Profile, it.Position, stop, now)
+	if draft == nil {
+		w.deps.Logf("[di-momentum] %s profile=%s no reach rows: %s", it.StrategyID, p.Profile.Name, why)
+		return nil
+	}
+	text := diMomentumEnrichedMessage(formatDIMomentumMessage(diMomentumEventAdverse, msgIn), draft)
+	if limit := diMomentumContentLimitFor(dests); limit > 0 && len(text) > limit {
+		w.deps.Logf("[di-momentum] %s profile=%s no reach rows: the enriched text (%d bytes) does not fit the %d byte limit of an approved destination", it.StrategyID, p.Profile.Name, len(text), limit)
+		return nil
+	}
+	return draft
+}
+
+func (w *diMomentumWorker) reachFor(tr *diMomentumTrack, state string) *diMomentumReachSnapshot {
+	if tr == nil || tr.reach == nil || state != diMomentumStateAgainst || tr.activation == nil || tr.reachActivation != tr.activation.ID {
+		return nil
+	}
+	table := w.deps.Reach.loaded()
+	if table == nil || table.SHA256 != tr.reach.ArtifactSHA256 || w.deps.Now().UTC().UnixMilli() >= tr.reach.ArtifactExpiresAtMs {
+		return nil
+	}
+	return tr.reach
+}
+
+func (w *diMomentumWorker) publishView(key diMomentumProfileKey, it diMomentumItem, p diMomentumItemProfile, tr *diMomentumTrack, view diMomentumProfileView) {
+	snap := w.reachFor(tr, view.State)
+	if snap == nil {
+		w.deps.Views.publish(key.StrategyID, view)
+		return
+	}
+	w.deps.Mu.RLock()
+	defer w.deps.Mu.RUnlock()
+	if w.currentLocked(it, p) == "" {
+		view.Reach = snap.clone()
+		view.binding = &diMomentumReachViewBinding{PositionID: it.Position.PositionID, Side: it.Position.Side, Epoch: p.Epoch, Digest: p.Digest,
+			ExpiresAtMs: snap.ArtifactExpiresAtMs}
+	}
+	w.deps.Views.publish(key.StrategyID, view)
 }

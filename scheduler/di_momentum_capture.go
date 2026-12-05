@@ -26,6 +26,7 @@ type diMomentumPositionCopy struct {
 	OpenedAt          time.Time
 	StopLossOID       int64
 	StopLossTriggerPx float64
+	CopiedAt          time.Time
 }
 
 type diMomentumItemProfile struct {
@@ -73,6 +74,7 @@ func captureDIMomentumItems(cfg *Config, state *AppState, evaluated map[string]b
 		return nil
 	}
 	var items []diMomentumItem
+	copiedAt := time.Now().UTC()
 	for _, sc := range cfg.Strategies {
 		if !evaluated[sc.ID] || !diMomentumEnabled(sc) {
 			continue
@@ -93,7 +95,7 @@ func captureDIMomentumItems(cfg *Config, state *AppState, evaluated map[string]b
 		if pos, ok := strategyOwnPrimaryPosition(sc, state.Strategies[sc.ID]); ok {
 			item.Position = diMomentumPositionCopy{
 				PositionID: pos.TradePositionID, Side: pos.Side, Quantity: pos.Quantity, AvgCost: pos.AvgCost, OpenedAt: pos.OpenedAt,
-				StopLossOID: pos.StopLossOID, StopLossTriggerPx: pos.StopLossTriggerPx,
+				StopLossOID: pos.StopLossOID, StopLossTriggerPx: pos.StopLossTriggerPx, CopiedAt: copiedAt,
 			}
 		} else {
 			item.Flat = true

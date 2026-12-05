@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2218: optional historical reach rows for the momentum warning
+
+Opt-in; restart-required; new optional root key `di_momentum_reach`; SQLite table `di_momentum_reach_snapshots` and meta key `reach_schema_version` created only on first use; no runtime default change.
+Before this change the momentum warning and its status views showed no measure of how far price moved against comparable positions in the past.
+Now `backtest/di_momentum_reach_study.py` runs a pinned offline study and writes a versioned, hash-identified artifact. A scheduler that names it loads it once at startup, freezes the matching 50%, 25% and 10% levels and the recorded stop's share with each adverse warning, and shows the same committed rows in the message, both authenticated status views and the dashboard chart. A pending, failed, stale or unmatched artifact leaves the base warning.
+Operator action: none to stay as before. No production artifact ships. To opt in, produce a `venue` artifact from pinned Hyperliquid inputs, set `status_token`, add `di_momentum_reach.artifact_path` and deploy with `bash scripts/update.sh --restart`. Rollback: remove the key and restart.
+
 ### Issue 2212: regime history is recorded with transition alerts off
 
 Runtime default; restart-required; primary-only idempotent SQLite migration (history columns `observation_basis`, `bar_ms`, `score`, `metrics_json`, `data_source`, `period_id`; transition columns `alert_status`, `alert_period`, `decided_at`, `bar_ms`; tables `regime_history_cursors` and `regime_alert_period`); optional key `regime.history_retention_days`; worker flag `--closed-history`.

@@ -526,6 +526,9 @@ func validateHotReloadCompatible(cfg, next *Config) error {
 	if cur, nxt := cfg.DashboardCandles.describe(), next.DashboardCandles.describe(); cur != nxt {
 		errs = append(errs, fmt.Sprintf("dashboard_candles changed (%s -> %s; restart required)", cur, nxt))
 	}
+	if cur, nxt := cfg.DIMomentumReach.describe(), next.DIMomentumReach.describe(); cur != nxt {
+		errs = append(errs, fmt.Sprintf("di_momentum_reach changed (%s -> %s; restart required)", cur, nxt))
+	}
 	if cfg.ReplayLogPath != next.ReplayLogPath {
 		errs = append(errs, fmt.Sprintf("replay_log_path changed (%q -> %q; restart required)", cfg.ReplayLogPath, next.ReplayLogPath))
 	}

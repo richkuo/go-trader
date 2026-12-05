@@ -36,6 +36,10 @@ type diMomentumCalcResult struct {
 	InputSHA256        string  `json:"input_sha256"`
 	CalcVersion        string  `json:"calc_version"`
 	Period             int     `json:"period"`
+	Close              float64 `json:"close"`
+	ClosureRule        string  `json:"closure_rule"`
+	ATRPeriod          int     `json:"atr_period"`
+	ATRMethod          string  `json:"atr_method"`
 }
 
 type diMomentumCalcKey struct {
@@ -44,9 +48,11 @@ type diMomentumCalcKey struct {
 }
 
 type diMomentumCalc struct {
-	Result     diMomentumCalcResult
-	Reason     string
-	Provenance string
+	Result      diMomentumCalcResult
+	Reason      string
+	Provenance  string
+	FeedKey     marketFeedKey
+	ReachReason string
 }
 
 type diMomentumDeps struct {
@@ -57,6 +63,7 @@ type diMomentumDeps struct {
 	Notifier  *MultiNotifier
 	Registry  *diMomentumRegistry
 	Views     *diMomentumViewStore
+	Reach     *diMomentumReachHolder
 	RunPython func(ctx context.Context, stdin []byte) ([]byte, error)
 	Now       func() time.Time
 	Hook      func(stage string, key diMomentumProfileKey)
@@ -64,12 +71,14 @@ type diMomentumDeps struct {
 }
 
 type diMomentumTrack struct {
-	epoch          uint64
-	observedOther  bool
-	firstSeen      bool
-	activation     *diMomentumActivation
-	failing        bool
-	lastPositionID string
+	epoch           uint64
+	observedOther   bool
+	firstSeen       bool
+	activation      *diMomentumActivation
+	failing         bool
+	lastPositionID  string
+	reach           *diMomentumReachSnapshot
+	reachActivation string
 }
 
 type diMomentumSendTask struct {
@@ -78,6 +87,7 @@ type diMomentumSendTask struct {
 	EventID   string
 	Dest      diMomentumDestination
 	Content   string
+	Note      string
 }
 
 type diMomentumWorker struct {
@@ -274,7 +284,13 @@ func (w *diMomentumWorker) calculate(ctx context.Context, job diMomentumJob) map
 			out[ck] = diMomentumCalc{Reason: "invalid result: " + why, Provenance: prev.Provenance}
 			continue
 		}
-		out[ck] = diMomentumCalc{Result: r, Provenance: prev.Provenance}
+		reachWhy := ""
+		if ref := job.Frames[ck.Key]; ref != nil {
+			reachWhy = diMomentumReachInputReason(r, ref.Frame)
+		} else {
+			reachWhy = "no frame to verify the close"
+		}
+		out[ck] = diMomentumCalc{Result: r, Provenance: prev.Provenance, FeedKey: ck.Key, ReachReason: reachWhy}
 	}
 	for id, ck := range expected {
 		if !seen[id] {
@@ -363,6 +379,13 @@ func (w *diMomentumWorker) deliver(task diMomentumSendTask) {
 	ctx, cancel := context.WithTimeout(w.ctx, diMomentumSendTimeout)
 	res := diMomentumDeliver(ctx, task.Dest, task.Content)
 	cancel()
+	if task.Note != "" {
+		if res.Detail == "" {
+			res.Detail = task.Note
+		} else {
+			res.Detail += "; " + task.Note
+		}
+	}
 	w.deps.Logf("[di-momentum] %s event=%s backend=%s outcome=%s %s", task.ProcID, task.EventID[:12], task.Dest.Backend, res.Outcome, res.Detail)
 	if err := w.deps.Store.recordAttempt(task.ProcID, w.admittedRoles(), task.AttemptID, res.Outcome, res.Detail); err != nil {
 		w.deps.Logf("[di-momentum] %s event=%s backend=%s result not recorded (%v); the attempt stays reserved and reads as unknown after restart", task.ProcID, task.EventID[:12], task.Dest.Backend, err)

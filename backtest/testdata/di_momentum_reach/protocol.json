@@ -1,0 +1,72 @@
+{
+  "expires_at_ms": 4102444800000,
+  "measurement": {
+    "barrier_atr": 1.0,
+    "censoring_rule": "incomplete_at_data_end",
+    "continuity_rule": "fixed_interval_contiguous",
+    "gap_rule": "incomplete",
+    "half_rule": "anchor_half_forward_unbounded",
+    "horizon_bars": 12,
+    "matches_per_signal": 6,
+    "max_table_entries": 512,
+    "min_coverage_pct": 30,
+    "min_determinate": 5,
+    "opening_gap_rule": "open_decides",
+    "percentile_rule": "nearest_rank",
+    "pullback_atr": 1.0,
+    "random_rule": "sha256_rank_same_stratum_excluding_signals",
+    "reach_rates": [
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        4
+      ],
+      [
+        1,
+        10
+      ]
+    ],
+    "require_each_half": true,
+    "same_bar_rule": "both_orders_else_ambiguous",
+    "seed": "fixture-seed-1",
+    "signal_rule": "classified_after_other_contiguous_eligible_bar",
+    "stratum_ms": 14400000,
+    "supported_max_atr": 3.0,
+    "version": "di_momentum_reach.v1"
+  },
+  "provenance": {
+    "kind": "fixture",
+    "label": "recorded ETH test candles with an injected gap and invalid bar"
+  },
+  "published_at_ms": 1796000000000,
+  "schema": "di_momentum_reach_protocol/v1",
+  "settings": [
+    {
+      "adx_threshold": 20.0,
+      "dataset": "hl_eth_5m",
+      "period": 5,
+      "sample_end_ms": 1796429400000,
+      "sample_start_ms": 1796378400000,
+      "split_ms": 1796402400000
+    },
+    {
+      "adx_threshold": 20.0,
+      "dataset": "okx_eth_5m",
+      "period": 5,
+      "sample_end_ms": 1796429400000,
+      "sample_start_ms": 1796378400000,
+      "split_ms": 1796402400000
+    },
+    {
+      "adx_threshold": 20.0,
+      "dataset": "hl_eth_30m",
+      "period": 5,
+      "sample_end_ms": 1796167800000,
+      "sample_start_ms": 1796104800000,
+      "split_ms": 1796140800000
+    }
+  ]
+}

@@ -270,6 +270,15 @@ func resolveStatusPort(cliFlag, cfgPort int) int {
 	return DefaultStatusPort
 }
 
+func (ss *StatusServer) diMomentumReachAllowed(r *http.Request) bool {
+	return strings.TrimSpace(ss.statusToken) != "" && statusBearerAuthorized(r, ss.statusToken)
+}
+
+func (ss *StatusServer) diMomentumViews(r *http.Request, id string, sc StrategyConfig, s *StrategyState) []diMomentumProfileView {
+	pos, _ := strategyOwnPrimaryPosition(sc, s)
+	return globalDIMomentumViews.strategyViewsAt(id, pos, time.Now(), ss.diMomentumReachAllowed(r))
+}
+
 func statusBearerAuthorized(r *http.Request, token string) bool {
 	if token == "" {
 		return true
@@ -655,7 +664,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			st := resp.Strategies[id]
 			st.EngineHold = engineHoldViewFor(sc)
 			st.SettingsJournal = ss.settingsJournal.strategyView(id)
-			st.DIMomentum = globalDIMomentumViews.strategyViews(id)
+			st.DIMomentum = ss.diMomentumViews(r, id, sc, s)
 			resp.Strategies[id] = st
 		}
 	}

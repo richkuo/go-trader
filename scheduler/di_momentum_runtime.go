@@ -12,19 +12,24 @@ type diMomentumRuntime struct {
 	registry *diMomentumRegistry
 	worker   *diMomentumWorker
 	views    *diMomentumViewStore
+	reach    *diMomentumReachHolder
 	disabled atomic.Bool
 	panicked sync.Once
 }
 
 func startDIMomentumRuntime(ctx context.Context, cfg *Config, state *AppState, mu *sync.RWMutex, store *StateStore, notifier *MultiNotifier) *diMomentumRuntime {
-	rt := &diMomentumRuntime{registry: newDIMomentumRegistry(cfg), views: globalDIMomentumViews}
+	rt := &diMomentumRuntime{registry: newDIMomentumRegistry(cfg), views: globalDIMomentumViews, reach: newDIMomentumReachHolder()}
+	rt.views.bindRegistry(rt.registry)
 	rt.worker = newDIMomentumWorker(diMomentumDeps{
 		Mu: mu, State: state, Config: cfg, Store: newDIMomentumStore(store), Notifier: notifier,
-		Registry: rt.registry, Views: rt.views,
+		Registry: rt.registry, Views: rt.views, Reach: rt.reach,
 	})
 	go rt.worker.run(ctx)
 	if anyStrategyUsesDIMomentum(cfg) {
 		fmt.Println("[di-momentum] advisory momentum warnings enabled (no order, stop or size is ever changed)")
+	}
+	if path := cfg.diMomentumReachArtifactPath(); path != "" {
+		rt.reach.start(path, diMomentumReachLoadTimeout, func(format string, a ...any) { fmt.Printf(format+"\n", a...) })
 	}
 	return rt
 }

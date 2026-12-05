@@ -697,7 +697,7 @@ func (ss *StatusServer) handleAPIStrategyStatus(w http.ResponseWriter, r *http.R
 		Paused:                sc.Paused,
 		CashReconcileRequired: snapshot.CashReconcileRequired,
 		RegimeProfile:         snapshot.RegimeProfile,
-		DIMomentum:            globalDIMomentumViews.strategyViews(id),
+		DIMomentum:            ss.diMomentumViews(r, id, sc, &snapshot),
 	}
 	dirView := directionalStatusForStrategy(sc, &snapshot, ss.regime, time.Now().UTC())
 	resp.EffectiveDirection = dirView.EffectiveDirection
