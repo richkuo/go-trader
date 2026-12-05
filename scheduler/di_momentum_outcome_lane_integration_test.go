@@ -506,3 +506,87 @@ func TestDIMomentumOutcomeEvidenceBoundRotationAndModeChange(t *testing.T) {
 		}
 	})
 }
+
+func TestDIMomentumOutcomeAbsentSeriesEndsAfterGrace(t *testing.T) {
+	eth, sol := feedKeyFor("ETH", "5m"), feedKeyFor("SOL", "5m")
+	const absentReason = "no publication carried the series after the horizon"
+	sharedPub := func(snap *marketSnapshot, endpoint string) diMomentumPublication {
+		return diMomentumPublication{Snapshot: snap, Shared: true, SharedStatus: feedFetchSealed, SharedEndpoint: endpoint, SharedPrimary: "primary"}
+	}
+	publish := func(r *diMomOutcomeBoundRig, n int, pub func(cut int64) diMomentumPublication, cut int64) {
+		for i := 0; i < n; i++ {
+			r.evd.observe(pub(cut + int64(i)*300000))
+		}
+		r.lane.pass(context.Background())
+	}
+
+	t.Run("embedded owner answers untracked until past the bound", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		id := r.reserve(diMomentumSeriesKey{eth, diMomentumSourceEmbedded})
+		grace := diMomentumOutcomeAbsentGraceMs(300000)
+		untracked := func(cut int64) diMomentumPublication {
+			return diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(cut, []marketFeedKey{sol}, r.bar, 12, 0), Owner: &marketFeedOwner{}}
+		}
+		r.lane.pass(context.Background())
+		r.at(r.horizonEnd() + 1)
+		publish(r, 6, untracked, r.horizonEnd())
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("before the grace period ends the row stays pending, got %s", status)
+		}
+		if got := r.evd.view(diMomentumSeriesKey{eth, diMomentumSourceEmbedded}, 0, 0, r.horizonEnd(), 0); got.Absent != 6 || got.InspectedCutoffMs != 0 {
+			t.Fatalf("an untracked key must count as absent and record no inspection: %+v", got)
+		}
+		r.at(r.horizonEnd() + grace)
+		r.evd = newDIMomentumOutcomeEvidence(func(string, ...any) {})
+		r.lane.ev = r.evd
+		r.lane.pass(context.Background())
+		publish(r, diMomentumOutcomeAbsentPublications-1, untracked, r.horizonEnd()+grace)
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("after a restart the row needs %d absent publications in this process, got %s", diMomentumOutcomeAbsentPublications, status)
+		}
+		publish(r, 1, untracked, r.horizonEnd()+grace+300000)
+		if status, reason := r.row(id); status != diMomentumOutcomeIncomplete || !strings.Contains(reason, absentReason) {
+			t.Fatalf("the row must end incomplete within the bound: %s %q", status, reason)
+		}
+	})
+
+	t.Run("shared primary snapshots omit the key until past the bound", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		id := r.reserve(diMomentumSeriesKey{eth, diMomentumSourceSharedPrimary})
+		grace := diMomentumOutcomeAbsentGraceMs(300000)
+		r.lane.pass(context.Background())
+		r.at(r.horizonEnd() + grace)
+		publish(r, 5, func(cut int64) diMomentumPublication {
+			return sharedPub(diMomOutcomeEvidenceSnap(cut, []marketFeedKey{sol}, r.bar, 12, 0), "backup")
+		}, r.horizonEnd()+grace)
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("a full failover never counts as an omission, got %s", status)
+		}
+		publish(r, diMomentumOutcomeAbsentPublications, func(cut int64) diMomentumPublication {
+			return sharedPub(diMomOutcomeEvidenceSnap(cut, []marketFeedKey{sol}, r.bar, 12, 0), "primary")
+		}, r.horizonEnd()+grace)
+		if status, reason := r.row(id); status != diMomentumOutcomeIncomplete || !strings.Contains(reason, absentReason) {
+			t.Fatalf("the row must end incomplete within the bound: %s %q", status, reason)
+		}
+	})
+
+	t.Run("shared key present only on due cycles resolves from its bars", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		id := r.reserve(diMomentumSeriesKey{eth, diMomentumSourceSharedPrimary})
+		r.lane.pass(context.Background())
+		r.at(r.horizonEnd() + 60_000)
+		publish(r, 2*diMomentumOutcomeAbsentPublications, func(cut int64) diMomentumPublication {
+			return sharedPub(diMomOutcomeEvidenceSnap(cut, []marketFeedKey{sol}, r.bar, 12, 0), "primary")
+		}, r.horizonEnd())
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("non-due publications after the horizon must not end the row, got %s", status)
+		}
+		r.evd.observe(sharedPub(diMomOutcomeEvidenceSnap(r.horizonEnd(), []marketFeedKey{eth, sol}, r.bar, 12, 0), "primary"))
+		for i := 0; i < 2; i++ {
+			r.lane.pass(context.Background())
+		}
+		if status, reason := r.row(id); status != diMomentumOutcomeExpired {
+			t.Fatalf("the due publication that carries the last bar must resolve the row from its bars: %s %q", status, reason)
+		}
+	})
+}

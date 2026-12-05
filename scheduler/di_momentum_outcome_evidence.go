@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,7 @@ type diMomentumSeriesCache struct {
 	inspectedCutoffMs int64
 	sourceDetail      string
 	unserved          string
+	absent            int
 }
 
 type diMomentumPublication struct {
@@ -225,8 +227,10 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 			}
 			entry := pub.Snapshot.keys[sk.Key]
 			if entry == nil {
+				e.markAbsentLocked(sk)
 				continue
 			}
+			e.markCarriedLocked(sk)
 			if entry.FilledFrom != "" {
 				e.refused.Add(1)
 				continue
@@ -243,6 +247,7 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 				continue
 			}
 			if entry, present := pub.Snapshot.keys[sk.Key]; present {
+				e.markCarriedLocked(sk)
 				if entry == nil || !entry.Readiness.Ready || entry.Readiness.Stale || entry.IntervalMs != want {
 					continue
 				}
@@ -250,6 +255,13 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 				detail = fmt.Sprintf("embedded snapshot generation=%d", pub.Snapshot.ConfigGeneration)
 			} else {
 				bars, interval, why := pub.Owner.advisoryClosedTail(sk.Key, e.copyBars, cutoff, pub.Snapshot.ConfigGeneration)
+				if strings.HasPrefix(why, "untracked:") {
+					e.markAbsentLocked(sk)
+					continue
+				}
+				if strings.HasPrefix(why, "coverage not ready") {
+					e.markCarriedLocked(sk)
+				}
 				if why != "" || interval != want {
 					continue
 				}
@@ -277,6 +289,7 @@ func (e *diMomentumOutcomeEvidence) mergeLocked(sk diMomentumSeriesKey, interval
 		c = &diMomentumSeriesCache{intervalMs: intervalMs}
 		e.series[sk] = c
 	}
+	c.absent = 0
 	if c.bars == nil && e.slots < e.maxKeys {
 		c.bars, c.conflicts = make(map[int64]diMomentumEvidenceBar), make(map[int64]bool)
 		e.slots++
@@ -315,6 +328,21 @@ func (e *diMomentumOutcomeEvidence) mergeLocked(sk diMomentumSeriesKey, interval
 	}
 }
 
+func (e *diMomentumOutcomeEvidence) markAbsentLocked(sk diMomentumSeriesKey) {
+	c := e.series[sk]
+	if c == nil {
+		c = &diMomentumSeriesCache{}
+		e.series[sk] = c
+	}
+	c.absent++
+}
+
+func (e *diMomentumOutcomeEvidence) markCarriedLocked(sk diMomentumSeriesKey) {
+	if c := e.series[sk]; c != nil {
+		c.absent = 0
+	}
+}
+
 func (e *diMomentumOutcomeEvidence) markUnservedLocked(sk diMomentumSeriesKey, cutoffMs int64, reason string) {
 	c := e.series[sk]
 	if c == nil {
@@ -334,6 +362,7 @@ type diMomentumEvidenceView struct {
 	ConflictAt        int64
 	SourceDetail      string
 	Unserved          string
+	Absent            int
 }
 
 func (e *diMomentumOutcomeEvidence) view(sk diMomentumSeriesKey, conflictFromMs, fromOpenMs, toOpenMs int64, limit int) diMomentumEvidenceView {
@@ -349,6 +378,7 @@ func (e *diMomentumOutcomeEvidence) view(sk diMomentumSeriesKey, conflictFromMs,
 	}
 	out.InspectedCutoffMs = c.inspectedCutoffMs
 	out.SourceDetail = c.sourceDetail
+	out.Absent = c.absent
 	switch {
 	case c.unserved != "":
 		out.Unserved = c.unserved

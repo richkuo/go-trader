@@ -21,7 +21,15 @@ const (
 	diMomentumOutcomeDayMs       = int64(24 * time.Hour / time.Millisecond)
 	diMomentumOutcomeHoldNoBars  = "no verified closed bars after the cursor"
 	diMomentumOutcomeHoldChanged = "a consumed bar changed in a later publication"
+
+	diMomentumOutcomeAbsentPublications = 3
+	diMomentumOutcomeAbsentGraceFloor   = 24 * time.Hour
+	diMomentumOutcomeAbsentGraceBars    = 4
 )
+
+func diMomentumOutcomeAbsentGraceMs(intervalMs int64) int64 {
+	return max(int64(diMomentumOutcomeAbsentGraceFloor/time.Millisecond), int64(diMomentumOutcomeAbsentGraceBars)*intervalMs)
+}
 
 type diMomentumOutcomeGateEntry struct {
 	Enabled bool
@@ -571,12 +579,17 @@ func (l *diMomentumOutcomeLane) decide(w *diMomentumOutcomeWork) (diMomentumOutc
 	}
 	if u.Terminal == nil && !w.truncated {
 		end := r.horizonEndMs()
-		if l.now().UTC().UnixMilli() >= end && w.view.InspectedCutoffMs >= end {
+		now := l.now().UTC().UnixMilli()
+		switch {
+		case now >= end && w.view.InspectedCutoffMs >= end:
 			reason := u.Hold
 			if reason == "" {
 				reason = diMomentumOutcomeHoldNoBars
 			}
 			u.Terminal = diMomentumOutcomeIncompleteTerminal(r, u.Cursor, "no contiguous verified path at the horizon: "+reason)
+		case now >= end+diMomentumOutcomeAbsentGraceMs(r.IntervalMs) && w.view.Absent >= diMomentumOutcomeAbsentPublications:
+			u.Terminal = diMomentumOutcomeIncompleteTerminal(r, u.Cursor, fmt.Sprintf(
+				"no publication carried the series after the horizon: the last %d accepted publications in this process omitted it", w.view.Absent))
 		}
 	}
 	key := diMomentumOutcomeRowKey(r)
