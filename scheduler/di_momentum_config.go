@@ -90,6 +90,96 @@ func validateDIMomentumReachJSON(rawData []byte) []string {
 	return errs
 }
 
+const (
+	diMomentumOutcomeConfigKey  = "di_momentum_outcome"
+	diMomentumOutcomeMaxHorizon = 10000
+)
+
+type DIMomentumOutcomeConfig struct {
+	HorizonBars   int     `json:"horizon_bars"`
+	PullbackATR   float64 `json:"pullback_atr"`
+	RetentionDays int     `json:"retention_days"`
+}
+
+func (c *Config) diMomentumOutcomePolicy() *DIMomentumOutcomeConfig {
+	if c == nil || c.DIMomentumOutcome == nil {
+		return nil
+	}
+	cp := *c.DIMomentumOutcome
+	return &cp
+}
+
+func (c *DIMomentumOutcomeConfig) describe() string {
+	if c == nil {
+		return "off"
+	}
+	return fmt.Sprintf("horizon_bars=%d pullback_atr=%s retention_days=%d", c.HorizonBars, strconv.FormatFloat(c.PullbackATR, 'g', -1, 64), c.RetentionDays)
+}
+
+func validateDIMomentumOutcomeJSON(rawData []byte) []string {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(rawData, &root); err != nil {
+		return nil
+	}
+	raw, ok := root[diMomentumOutcomeConfigKey]
+	if !ok {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return []string{diMomentumOutcomeConfigKey + ": must be an object; omit the block to record no outcomes"}
+	}
+	known := knownJSONKeys(reflect.TypeOf(DIMomentumOutcomeConfig{}))
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var errs []string
+	for _, k := range keys {
+		if !known[k] {
+			errs = append(errs, fmt.Sprintf("%s: unknown field %q", diMomentumOutcomeConfigKey, k))
+		}
+	}
+	whole := func(name string, lo, hi int64) {
+		v, ok := obj[name]
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s.%s is required", diMomentumOutcomeConfigKey, name))
+			return
+		}
+		var n json.Number
+		dec := json.NewDecoder(strings.NewReader(string(v)))
+		dec.UseNumber()
+		if err := dec.Decode(&n); err != nil {
+			errs = append(errs, fmt.Sprintf("%s.%s must be an integer", diMomentumOutcomeConfigKey, name))
+			return
+		}
+		i, err := strconv.ParseInt(n.String(), 10, 64)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s.%s must be an integer, got %s", diMomentumOutcomeConfigKey, name, n.String()))
+			return
+		}
+		if i < lo || (hi > 0 && i > hi) {
+			if hi > 0 {
+				errs = append(errs, fmt.Sprintf("%s.%s must be in [%d, %d], got %d", diMomentumOutcomeConfigKey, name, lo, hi, i))
+			} else {
+				errs = append(errs, fmt.Sprintf("%s.%s must be at least %d, got %d", diMomentumOutcomeConfigKey, name, lo, i))
+			}
+		}
+	}
+	whole("horizon_bars", 1, diMomentumOutcomeMaxHorizon)
+	whole("retention_days", 1, 36500)
+	if v, ok := obj["pullback_atr"]; !ok {
+		errs = append(errs, diMomentumOutcomeConfigKey+".pullback_atr is required")
+	} else {
+		var f float64
+		if err := json.Unmarshal(v, &f); err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+			errs = append(errs, fmt.Sprintf("%s.pullback_atr must be a finite positive number, got %s", diMomentumOutcomeConfigKey, strings.TrimSpace(string(v))))
+		}
+	}
+	return errs
+}
+
 func diMomentumRequiredRows(period int) int {
 	n := 2*period + 1
 	if n < diMomentumMinRows {

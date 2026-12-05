@@ -44,6 +44,18 @@ TOUCH_TIE = "tie"
 TOUCH_NEITHER = "neither"
 TOUCH_INCOMPLETE = "incomplete"
 
+OUTCOME_STATUS_RESOLVED = "resolved"
+OUTCOME_STATUS_EXPIRED = "expired"
+OUTCOME_STATUS_AMBIGUOUS = "ambiguous"
+OUTCOME_STATUS_INCOMPLETE = "incomplete"
+
+STOP_REACHED = "reached"
+STOP_NOT_REACHED = "not_reached"
+STOP_UNKNOWN = "unknown"
+STOP_REASON_NO_STOP = "no_recorded_stop"
+STOP_REASON_ORDER = "order_ambiguous"
+STOP_REASON_PATH = "path_incomplete"
+
 
 @dataclass(frozen=True)
 class Bar:
@@ -103,9 +115,33 @@ def _forward_step(forward: list, k: int, anchor_open_ms: int, interval_ms: int):
     return bar, ""
 
 
+def _anchor_valid(anchor_close: float, atr: float) -> bool:
+    return math.isfinite(anchor_close) and anchor_close > 0 and math.isfinite(atr) and atr > 0
+
+
+def excursion_step(running: float, k: int, bar: Bar, x, direction: str, pullback_atr: float):
+    adv_px, fav_px = _extremes(direction, bar)
+    x_open, x_adv, x_fav, x_close = x(bar.open), x(adv_px), x(fav_px), x(bar.close)
+    if x_open <= running - pullback_atr:
+        return running, Excursion(OUTCOME_DETERMINATE, running, k + 1, "pullback at the open")
+    m_a = max(running, x_open, x_adv)
+    end_a = x_fav <= m_a - pullback_atr
+    m_b = max(running, x_open)
+    end_b = x_fav <= m_b - pullback_atr
+    if not end_b:
+        m_b = max(m_b, x_adv)
+        end_b = x_close <= m_b - pullback_atr
+    if end_a != end_b or m_a != m_b:
+        return running, Excursion(OUTCOME_AMBIGUOUS, None, k + 1, "the intrabar order changes the result")
+    running = m_a
+    if end_a:
+        return running, Excursion(OUTCOME_DETERMINATE, running, k + 1, "pullback inside the bar")
+    return running, None
+
+
 def measure_excursion(anchor_close: float, atr: float, direction: str, forward: list, anchor_open_ms: int,
                       interval_ms: int, horizon_bars: int, pullback_atr: float) -> Excursion:
-    if not (math.isfinite(anchor_close) and anchor_close > 0 and math.isfinite(atr) and atr > 0):
+    if not _anchor_valid(anchor_close, atr):
         return Excursion(OUTCOME_INCOMPLETE, None, 0, "the anchor close or ATR is not finite and positive")
     x = _units(direction, anchor_close, atr)
     running = 0.0
@@ -113,23 +149,127 @@ def measure_excursion(anchor_close: float, atr: float, direction: str, forward: 
         bar, why = _forward_step(forward, k, anchor_open_ms, interval_ms)
         if bar is None:
             return Excursion(OUTCOME_INCOMPLETE, None, k, why)
-        adv_px, fav_px = _extremes(direction, bar)
-        x_open, x_adv, x_fav, x_close = x(bar.open), x(adv_px), x(fav_px), x(bar.close)
-        if x_open <= running - pullback_atr:
-            return Excursion(OUTCOME_DETERMINATE, running, k + 1, "pullback at the open")
-        m_a = max(running, x_open, x_adv)
-        end_a = x_fav <= m_a - pullback_atr
-        m_b = max(running, x_open)
-        end_b = x_fav <= m_b - pullback_atr
-        if not end_b:
-            m_b = max(m_b, x_adv)
-            end_b = x_close <= m_b - pullback_atr
-        if end_a != end_b or m_a != m_b:
-            return Excursion(OUTCOME_AMBIGUOUS, None, k + 1, "the intrabar order changes the result")
-        running = m_a
-        if end_a:
-            return Excursion(OUTCOME_DETERMINATE, running, k + 1, "pullback inside the bar")
+        running, done = excursion_step(running, k, bar, x, direction, pullback_atr)
+        if done is not None:
+            return done
     return Excursion(OUTCOME_DETERMINATE, running, horizon_bars, "horizon reached")
+
+
+def stop_orders(running: float, bar: Bar, x, direction: str, pullback_atr: float, stop_atr: float) -> tuple:
+    adv_px, fav_px = _extremes(direction, bar)
+    x_open, x_adv, x_fav = x(bar.open), x(adv_px), x(fav_px)
+    at_open = x_open >= stop_atr
+    if x_open <= running - pullback_atr:
+        return at_open, at_open
+    reached_a = at_open or x_adv >= stop_atr
+    if x_fav <= max(running, x_open) - pullback_atr:
+        return reached_a, at_open
+    return reached_a, at_open or x_adv >= stop_atr
+
+
+def outcome_initial_state() -> dict:
+    return {"bars_done": 0, "running": 0.0, "stop_reached": False, "last_open_ms": 0, "last_bar_sha": "",
+            "evidence_sha": ""}
+
+
+def bar_sha(bar: Bar, close_ms: int) -> str:
+    return sha256_hex(canonical_bytes([bar.open_ms, close_ms, bar.open, bar.high, bar.low, bar.close]))
+
+
+def _stop_terminal(state: dict, stop_atr, both: bool, disagree: bool, open_path: bool, no_stop_reason: str):
+    if stop_atr is None:
+        return STOP_UNKNOWN, no_stop_reason or STOP_REASON_NO_STOP
+    if state["stop_reached"] or both:
+        return STOP_REACHED, ""
+    if disagree:
+        return STOP_UNKNOWN, STOP_REASON_ORDER
+    if open_path:
+        return STOP_UNKNOWN, STOP_REASON_PATH
+    return STOP_NOT_REACHED, ""
+
+
+def _terminal(status: str, move, bars: int, reason: str, stop: tuple) -> dict:
+    return {"status": status, "move_atr": move, "bars": bars, "reason": reason, "stop_result": stop[0],
+            "stop_reason": stop[1]}
+
+
+def outcome_step(state: dict, bar: Bar, close_ms: int, x, direction: str, horizon_bars: int, pullback_atr: float,
+                 stop_atr, no_stop_reason: str = ""):
+    k = state["bars_done"]
+    both, disagree = False, False
+    if stop_atr is not None:
+        ra, rb = stop_orders(state["running"], bar, x, direction, pullback_atr, stop_atr)
+        both, disagree = ra and rb, ra != rb
+    running, done = excursion_step(state["running"], k, bar, x, direction, pullback_atr)
+    sha = bar_sha(bar, close_ms)
+    nxt = {"bars_done": k + 1, "running": running, "stop_reached": state["stop_reached"] or both,
+           "last_open_ms": bar.open_ms, "last_bar_sha": sha,
+           "evidence_sha": sha256_hex((state["evidence_sha"] + "|" + sha).encode("utf-8"))}
+    if done is not None:
+        if done.outcome == OUTCOME_AMBIGUOUS:
+            stop = _stop_terminal(state, stop_atr, both, True, True, no_stop_reason)
+            return nxt, _terminal(OUTCOME_STATUS_AMBIGUOUS, None, done.bars, done.reason, stop)
+        stop = _stop_terminal(state, stop_atr, both, disagree, False, no_stop_reason)
+        return nxt, _terminal(OUTCOME_STATUS_RESOLVED, done.value, done.bars, done.reason, stop)
+    if k + 1 >= horizon_bars:
+        stop = _stop_terminal(nxt, stop_atr, both, False, False, no_stop_reason)
+        return nxt, _terminal(OUTCOME_STATUS_EXPIRED, running, horizon_bars, "horizon reached", stop)
+    return nxt, None
+
+
+def incomplete_terminal(state: dict, stop_atr, reason: str, no_stop_reason: str = "") -> dict:
+    stop = _stop_terminal(state, stop_atr, False, False, True, no_stop_reason)
+    return _terminal(OUTCOME_STATUS_INCOMPLETE, None, state["bars_done"], reason, stop)
+
+
+def measure_outcome(anchor_close: float, atr: float, direction: str, forward: list, anchor_open_ms: int,
+                    interval_ms: int, horizon_bars: int, pullback_atr: float, stop_atr=None,
+                    no_stop_reason: str = "") -> dict:
+    state = outcome_initial_state()
+    if not _anchor_valid(anchor_close, atr):
+        return incomplete_terminal(state, stop_atr, "the anchor close or ATR is not finite and positive", no_stop_reason)
+    x = _units(direction, anchor_close, atr)
+    for k in range(horizon_bars):
+        bar, why = _forward_step(forward, k, anchor_open_ms, interval_ms)
+        if bar is None:
+            return incomplete_terminal(state, stop_atr, why, no_stop_reason)
+        state, done = outcome_step(state, bar, bar.open_ms + interval_ms - 1, x, direction, horizon_bars,
+                                   pullback_atr, stop_atr, no_stop_reason)
+        if done is not None:
+            return done
+    return incomplete_terminal(state, stop_atr, "the horizon is not positive", no_stop_reason)
+
+
+def advance_outcome(state: dict, bars: list, anchor_close: float, atr: float, direction: str, anchor_open_ms: int,
+                    interval_ms: int, horizon_bars: int, pullback_atr: float, stop_atr=None,
+                    no_stop_reason: str = ""):
+    if not _anchor_valid(anchor_close, atr):
+        return state, None, "the anchor close or ATR is not finite and positive"
+    by_open: dict = {}
+    for bar, close_ms in bars:
+        sha = bar_sha(bar, close_ms)
+        prev = by_open.get(bar.open_ms)
+        if prev is not None and prev[2] != sha:
+            return state, None, f"conflicting copies of the bar opening at {bar.open_ms}"
+        by_open[bar.open_ms] = (bar, close_ms, sha)
+    if state["bars_done"] > 0:
+        seen = by_open.get(state["last_open_ms"])
+        if seen is not None and seen[2] != state["last_bar_sha"]:
+            return state, None, f"the consumed bar opening at {state['last_open_ms']} changed"
+    x = _units(direction, anchor_close, atr)
+    while state["bars_done"] < horizon_bars:
+        want = anchor_open_ms + (state["bars_done"] + 1) * interval_ms
+        entry = by_open.get(want)
+        if entry is None:
+            return state, None, f"no verified closed bar opening at {want}"
+        bar, close_ms, _ = entry
+        if not bar.valid():
+            return state, None, f"the bar opening at {want} is invalid"
+        state, done = outcome_step(state, bar, close_ms, x, direction, horizon_bars, pullback_atr, stop_atr,
+                                   no_stop_reason)
+        if done is not None:
+            return state, done, ""
+    return state, None, "the cursor is already at the horizon"
 
 
 def first_touch(anchor_close: float, atr: float, direction: str, forward: list, anchor_open_ms: int,

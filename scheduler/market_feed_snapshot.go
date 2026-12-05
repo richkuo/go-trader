@@ -695,3 +695,40 @@ func (o *marketFeedOwner) advisoryFrame(key marketFeedKey, need int, cutoff time
 		Timing:      timing,
 	}, ""
 }
+
+func (o *marketFeedOwner) advisoryClosedTail(key marketFeedKey, maxBars int, cutoff time.Time, gen uint64) ([]feedBar, int64, string) {
+	if o == nil {
+		return nil, 0, "no embedded feed owner"
+	}
+	if maxBars <= 0 || cutoff.IsZero() {
+		return nil, 0, "no bar limit or cutoff"
+	}
+	if !o.feedMu.TryLock() {
+		return nil, 0, "feed_busy"
+	}
+	defer o.feedMu.Unlock()
+	if o.gen != gen {
+		return nil, 0, "generation_changed"
+	}
+	st := o.keys[key]
+	if st == nil || !o.published[key] {
+		return nil, 0, "untracked: no independently maintained coverage for " + key.PayloadID()
+	}
+	now := o.now()
+	readiness := keyReadiness(st, now, o.connectedForReadinessLocked(now))
+	if !readiness.Ready || readiness.Stale {
+		return nil, 0, "coverage not ready for " + key.PayloadID()
+	}
+	cutoffMs := cutoff.UTC().UnixMilli()
+	end := 0
+	for i, b := range st.Bars {
+		if b.HasClose && b.OpenMs+st.IntervalMs <= cutoffMs {
+			end = i + 1
+		}
+	}
+	start := end - maxBars
+	if start < 0 {
+		start = 0
+	}
+	return append([]feedBar(nil), st.Bars[start:end]...), st.IntervalMs, ""
+}

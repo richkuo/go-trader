@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2219: optional outcome records for the momentum warning
+
+Opt-in; restart-required; new optional root key `di_momentum_outcome`; new endpoint `GET /api/di-momentum/outcomes`; SQLite table `di_momentum_outcomes` and meta key `outcome_schema_version` created only on first use; no runtime default change.
+Before this change nothing recorded what price did after a momentum warning, and no report compared live warnings with the historical reach study.
+Now, with `di_momentum_outcome` set, each adverse warning reserves an outcome row in its own transaction. A background lane resolves it from verified closed candles that the scheduler already publishes (primary shared seal or embedded feed only), also after the position closes or the process restarts, and records the further adverse move in ATR and whether price touched the recorded stop. A token-protected report groups the results per partition and frozen definition, and compares them with frozen historical rates when a matching artifact was loaded at reservation.
+Operator action: none to stay as before. No policy value ships. To opt in, choose `horizon_bars`, `pullback_atr` and `retention_days`, set `status_token`, add `di_momentum_outcome` and deploy with `bash scripts/update.sh --restart`. A historical comparison also needs a `venue` reach artifact whose horizon and pullback equal the policy. Rollback: remove the key and restart; existing rows stay in the state file.
+
 ### Issue 2218: optional historical reach rows for the momentum warning
 
 Opt-in; restart-required; new optional root key `di_momentum_reach`; SQLite table `di_momentum_reach_snapshots` and meta key `reach_schema_version` created only on first use; no runtime default change.

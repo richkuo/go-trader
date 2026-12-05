@@ -58,6 +58,9 @@ type diMomentumFrameRef struct {
 	Provenance string
 	Frame      marketFrame
 	Reason     string
+
+	SourceClass  string
+	SourceDetail string
 }
 
 type diMomentumJob struct {
@@ -118,6 +121,21 @@ type diMomentumFrameSource struct {
 	Shared       bool
 	SharedStatus string
 	Owner        *marketFeedOwner
+
+	SharedEndpoint string
+	SharedPrimary  string
+	SharedSource   string
+	SharedInstance string
+	SharedGen      uint64
+	SharedHash     string
+}
+
+func (src diMomentumFrameSource) sharedClass() (string, string) {
+	detail := fmt.Sprintf("shared endpoint=%s source=%s instance=%s generation=%d hash=%s", src.SharedEndpoint, src.SharedSource, src.SharedInstance, src.SharedGen, src.SharedHash)
+	if src.SharedPrimary != "" && src.SharedEndpoint == src.SharedPrimary {
+		return diMomentumSourceSharedPrimary, detail
+	}
+	return diMomentumSourceSharedBackup, detail
 }
 
 func buildDIMomentumFrames(items []diMomentumItem, src diMomentumFrameSource, now func() time.Time) (map[marketFeedKey]*diMomentumFrameRef, int64) {
@@ -180,6 +198,7 @@ func buildDIMomentumFrames(items []diMomentumItem, src diMomentumFrameSource, no
 				continue
 			}
 			ref.Frame, ref.Provenance = frame, diMomentumProvenanceShared
+			ref.SourceClass, ref.SourceDetail = src.sharedClass()
 			continue
 		}
 		if _, present := src.Snapshot.keys[k]; present {
@@ -189,6 +208,7 @@ func buildDIMomentumFrames(items []diMomentumItem, src diMomentumFrameSource, no
 				continue
 			}
 			ref.Frame, ref.Provenance = frame, diMomentumProvenanceSnapshot
+			ref.SourceClass, ref.SourceDetail = diMomentumSourceEmbedded, fmt.Sprintf("embedded snapshot generation=%d", src.Snapshot.ConfigGeneration)
 			continue
 		}
 		if copies >= diMomentumMaxOwnerCopiesPerCyle {
@@ -202,6 +222,7 @@ func buildDIMomentumFrames(items []diMomentumItem, src diMomentumFrameSource, no
 			continue
 		}
 		ref.Frame, ref.Provenance = frame, diMomentumProvenanceOwnerCopy
+		ref.SourceClass, ref.SourceDetail = diMomentumSourceEmbedded, fmt.Sprintf("embedded owner copy generation=%d", src.Snapshot.ConfigGeneration)
 	}
 	return frames, cutoff.UTC().UnixMilli()
 }

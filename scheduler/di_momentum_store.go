@@ -109,6 +109,9 @@ type diMomentumFileState struct {
 	latched        bool
 	reason         string
 	reachOff       bool
+
+	outcomeSchemaReady bool
+	outcomeOff         bool
 }
 
 type diMomentumStore struct {
@@ -339,6 +342,10 @@ type diMomentumEventRecord struct {
 	Attempts    []diMomentumAttemptRecord
 	Reach       *diMomentumReachSnapshot
 	ReachReason string
+
+	OutcomeRecorded    bool
+	OutcomeUnavailable string
+	OutcomeReason      string
 }
 
 type diMomentumCommitRequest struct {
@@ -356,6 +363,7 @@ type diMomentumCommitRequest struct {
 	RouteReasons []string
 	Admitted     map[storageRole]bool
 	Reach        *diMomentumReachSnapshot
+	Outcome      *diMomentumOutcomeDraft
 }
 
 type diMomentumCommitResult struct {
@@ -394,7 +402,25 @@ func diMomentumEventID(activationID, kind string, barOpenMs int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func diMomentumDefinitionJSON(p DIMomentumProfile) string {
+	return fmt.Sprintf(`{"name":%q,"timeframe":%q,"period":%d,"adx_threshold":%v,"calc_version":%q}`,
+		p.Name, p.Timeframe, p.Period, p.threshold(), diMomentumCalcVersion)
+}
+
 func (s *diMomentumStore) commit(req diMomentumCommitRequest) (diMomentumCommitResult, error) {
+	res, err := s.commitOnce(req)
+	if err != nil && errors.Is(err, errDIMomentumOutcomeTxBroken) && req.Outcome != nil {
+		reason := err.Error()
+		req.Outcome = nil
+		res, err = s.commitOnce(req)
+		if err == nil && res.Event != nil {
+			res.Event.OutcomeReason = "the outcome companion was not stored: " + reason
+		}
+	}
+	return res, err
+}
+
+func (s *diMomentumStore) commitOnce(req diMomentumCommitRequest) (diMomentumCommitResult, error) {
 	var res diMomentumCommitResult
 	err := s.withTx(req.ProcID, req.Admitted, func(ctx context.Context, tx *sql.Tx, db *StateDB, role storageRole, fs *diMomentumFileState) error {
 		res = diMomentumCommitResult{}
@@ -443,8 +469,7 @@ WHERE scope = ? AND source = ? AND strategy_id = ? AND position_id = ? AND profi
 WHERE scope = ? AND source = ? AND strategy_id = ? AND profile = ? AND active = 1`, now, scope, source, sid, req.Profile.Name); err != nil {
 				return err
 			}
-			defJSON := fmt.Sprintf(`{"name":%q,"timeframe":%q,"period":%d,"adx_threshold":%v,"calc_version":%q}`,
-				req.Profile.Name, req.Profile.Timeframe, req.Profile.Period, req.Profile.threshold(), diMomentumCalcVersion)
+			defJSON := diMomentumDefinitionJSON(req.Profile)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO di_momentum_activations
 (activation_id, scope, source, strategy_id, position_id, profile, definition_digest, definition_json, mode, run_id, created_at, active, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
@@ -510,6 +535,15 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, at.ID, ev.ID, at.Backend, at.Destination, diMomen
 				ev.ReachReason = "the reach snapshot was not stored: " + err.Error()
 			}
 		}
+		if kind == diMomentumEventAdverse && req.Outcome != nil {
+			if err := s.saveOutcomeCompanion(ctx, tx, role, fs, diMomentumReachBinding{ActivationID: next.ID, Scope: scope, Source: source,
+				StrategyID: sid, PositionID: req.PositionID, Profile: req.Profile.Name, Digest: req.Digest}, diMomentumDefinitionJSON(req.Profile), ev, req.Outcome); err != nil {
+				if errors.Is(err, errDIMomentumOutcomeTxBroken) {
+					return err
+				}
+				ev.OutcomeReason = "the outcome companion was not stored: " + err.Error()
+			}
+		}
 		res.Event = ev
 		return nil
 	})
@@ -530,6 +564,7 @@ type diMomentumInspection struct {
 	Events            map[string]int64 `json:"events_by_outcome,omitempty"`
 	Attempts          map[string]int64 `json:"attempts_by_outcome,omitempty"`
 	ReachSnapshots    *int64           `json:"reach_snapshots,omitempty"`
+	Outcomes          map[string]int64 `json:"outcomes_by_status,omitempty"`
 	Error             string           `json:"error,omitempty"`
 }
 
@@ -566,6 +601,13 @@ func inspectDIMomentumRows(db *StateDB) (*diMomentumInspection, error) {
 	}
 	if present {
 		out.ReachSnapshots = &n
+	}
+	outcomes, present, err := countDIMomentumOutcomes(db)
+	if err != nil {
+		return out, err
+	}
+	if present {
+		out.Outcomes = outcomes
 	}
 	return out, nil
 }
@@ -606,6 +648,9 @@ func formatDIMomentumInspection(di *diMomentumInspection) []string {
 	reach := ""
 	if di.ReachSnapshots != nil {
 		reach = fmt.Sprintf(", reach snapshots %d", *di.ReachSnapshots)
+	}
+	if di.Outcomes != nil {
+		reach += ", outcomes " + formatDIMomentumCounts(di.Outcomes)
 	}
 	return []string{fmt.Sprintf("  momentum advisory rows: %d activations (%d active), events %s, attempts %s%s (report only)",
 		di.Activations, di.ActiveActivations, formatDIMomentumCounts(di.Events), formatDIMomentumCounts(di.Attempts), reach)}

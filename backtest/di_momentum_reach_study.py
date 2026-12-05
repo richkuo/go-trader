@@ -454,6 +454,36 @@ def run(manifest_path: str, protocol_path: str, out_dir: str) -> dict:
             "unpublished": unpublished, "out_dir": os.path.abspath(out_dir)}
 
 
+def measure_anchor(manifest_path: str, dataset: str, period: int, anchor_open_ms: int, direction: str,
+                   horizon_bars: int, pullback_atr: float, stop_atr=None, stop_omitted: str = "") -> dict:
+    inputs = load_inputs(manifest_path)
+    ds = inputs["datasets"].get(dataset)
+    if ds is None:
+        raise ReachStudyError(f"unknown dataset {dataset!r}")
+    if ds["venue"] != "hyperliquid":
+        raise ReachStudyError("the outcome measurement uses Hyperliquid native close times only")
+    _int(period, "period", 2, di_momentum.MAX_PERIOD)
+    _int(horizon_bars, "horizon_bars", 1, MAX_HORIZON_BARS)
+    pullback_atr = _float(pullback_atr, "pullback_atr")
+    if direction not in reach.DIRECTIONS:
+        raise ReachStudyError(f"direction must be one of {reach.DIRECTIONS}")
+    if stop_atr is not None:
+        stop_atr = _float(stop_atr, "stop_atr")
+    idx = next((i for i, b in enumerate(ds["bars"]) if b["open_ms"] == anchor_open_ms), None)
+    if idx is None:
+        raise ReachStudyError(f"dataset {dataset} has no bar opening at {anchor_open_ms}")
+    sig = _signal_at(ds, idx, period)
+    if sig is None:
+        raise ReachStudyError(f"the bar opening at {anchor_open_ms} is not an eligible anchor")
+    fwd = [b["bar"] for b in ds["bars"][idx + 1:idx + 1 + horizon_bars]]
+    out = reach.measure_outcome(sig["close"], sig["atr"], direction, fwd, anchor_open_ms, ds["interval_ms"],
+                                horizon_bars, pullback_atr, stop_atr, stop_omitted)
+    return {"ok": True, "rule_version": reach.MEASUREMENT_VERSION, "dataset": dataset,
+            "inputs_manifest_sha256": inputs["sha256"], "anchor_open_ms": anchor_open_ms, "anchor_close": sig["close"],
+            "atr": sig["atr"], "direction": direction, "horizon_bars": horizon_bars, "pullback_atr": pullback_atr,
+            "stop_atr": stop_atr, "outcome": out}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Offline historical reach study for the momentum warning (suggest-only).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -463,9 +493,22 @@ def main(argv=None) -> int:
     r.add_argument("--manifest", required=True)
     r.add_argument("--protocol", required=True)
     r.add_argument("--out-dir", required=True)
+    o = sub.add_parser("outcome")
+    o.add_argument("--manifest", required=True)
+    o.add_argument("--dataset", required=True)
+    o.add_argument("--period", type=int, required=True)
+    o.add_argument("--anchor-open-ms", type=int, required=True)
+    o.add_argument("--direction", required=True)
+    o.add_argument("--horizon-bars", type=int, required=True)
+    o.add_argument("--pullback-atr", type=float, required=True)
+    o.add_argument("--stop-atr", type=float)
+    o.add_argument("--stop-omitted", default="")
     args = ap.parse_args(argv)
     try:
-        if args.cmd == "verify":
+        if args.cmd == "outcome":
+            out = measure_anchor(args.manifest, args.dataset, args.period, args.anchor_open_ms, args.direction,
+                                 args.horizon_bars, args.pullback_atr, args.stop_atr, args.stop_omitted)
+        elif args.cmd == "verify":
             inputs = load_inputs(args.manifest)
             out = {"ok": True, "inputs_manifest_sha256": inputs["sha256"],
                    "datasets": [{"key": k, "rows": len(d["bars"])} for k, d in sorted(inputs["datasets"].items())]}

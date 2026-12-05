@@ -167,6 +167,8 @@ type diMomentumReachTable struct {
 	ExpiresAtMs       int64
 	MeasurementSHA256 string
 	ProvenanceKind    string
+	HorizonBars       int
+	PullbackATR       float64
 	cells             map[diMomentumReachCellKey]*diMomentumReachCell
 }
 
@@ -288,6 +290,7 @@ func parseDIMomentumReachArtifact(raw []byte, allowFixture bool) (*diMomentumRea
 	t := &diMomentumReachTable{
 		SHA256: top.ContentSHA256, PublishedAtMs: body.PublishedAtMs, ExpiresAtMs: body.ExpiresAtMs,
 		MeasurementSHA256: body.MeasurementSHA256, ProvenanceKind: body.Provenance.Kind,
+		HorizonBars: m.HorizonBars, PullbackATR: m.PullbackATR,
 		cells: make(map[diMomentumReachCellKey]*diMomentumReachCell, len(body.Cells)),
 	}
 	for i := range body.Cells {

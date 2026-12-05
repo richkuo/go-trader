@@ -90,6 +90,7 @@ func (ss *StatusServer) SetConfigContext(configPath string, cfg *Config) {
 	ss.feedbackAnalysisSettings = cfg.tradeFeedbackAnalysisSettings()
 	ss.feedbackAnalysisAPI = cfg.tradeFeedbackAPISettings()
 	ss.improvementSettings = cfg.strategyImprovementSettings()
+	ss.diMomentumOutcome = cfg.diMomentumOutcomePolicy()
 	ss.strategiesMu.Unlock()
 }
 

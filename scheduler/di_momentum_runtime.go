@@ -13,6 +13,9 @@ type diMomentumRuntime struct {
 	worker   *diMomentumWorker
 	views    *diMomentumViewStore
 	reach    *diMomentumReachHolder
+	outcome  *diMomentumOutcomeLane
+	evidence *diMomentumOutcomeEvidence
+	gate     *diMomentumOutcomeGate
 	disabled atomic.Bool
 	panicked sync.Once
 }
@@ -20,11 +23,21 @@ type diMomentumRuntime struct {
 func startDIMomentumRuntime(ctx context.Context, cfg *Config, state *AppState, mu *sync.RWMutex, store *StateStore, notifier *MultiNotifier) *diMomentumRuntime {
 	rt := &diMomentumRuntime{registry: newDIMomentumRegistry(cfg), views: globalDIMomentumViews, reach: newDIMomentumReachHolder()}
 	rt.views.bindRegistry(rt.registry)
+	advisoryStore := newDIMomentumStore(store)
+	policy := cfg.diMomentumOutcomePolicy()
 	rt.worker = newDIMomentumWorker(diMomentumDeps{
-		Mu: mu, State: state, Config: cfg, Store: newDIMomentumStore(store), Notifier: notifier,
-		Registry: rt.registry, Views: rt.views, Reach: rt.reach,
+		Mu: mu, State: state, Config: cfg, Store: advisoryStore, Notifier: notifier,
+		Registry: rt.registry, Views: rt.views, Reach: rt.reach, Outcome: policy,
 	})
 	go rt.worker.run(ctx)
+	if policy != nil {
+		logf := func(format string, a ...any) { fmt.Printf(format+"\n", a...) }
+		rt.gate = newDIMomentumOutcomeGate(cfg)
+		rt.evidence = newDIMomentumOutcomeEvidence(logf)
+		rt.outcome = newDIMomentumOutcomeLane(advisoryStore, rt.evidence, rt.gate, *policy, logf)
+		go rt.outcome.run(ctx)
+		fmt.Printf("[di-momentum] outcome records enabled (%s; advisory only, no feed demand added)\n", policy.describe())
+	}
 	if anyStrategyUsesDIMomentum(cfg) {
 		fmt.Println("[di-momentum] advisory momentum warnings enabled (no order, stop or size is ever changed)")
 	}
@@ -39,6 +52,14 @@ func (rt *diMomentumRuntime) reloadLocked(cfg *Config) {
 		return
 	}
 	rt.views.clearKeys(rt.registry.rebuild(cfg))
+	rt.gate.rebuild(cfg)
+}
+
+func (rt *diMomentumRuntime) observePublication(pub diMomentumPublication) {
+	if rt == nil || rt.evidence == nil || rt.disabled.Load() {
+		return
+	}
+	rt.evidence.observe(pub)
 }
 
 func (rt *diMomentumRuntime) off(where string, r any) {

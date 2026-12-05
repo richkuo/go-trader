@@ -246,6 +246,7 @@ Every file is locked before any migration or startup write, so a second schedule
 | `risk_free_rate` | Annualized rate for Sharpe calculations | 0.04 |
 | `status_port` | HTTP status port (+5 fallback on collision); override with `--status-port` | 8099 |
 | `di_momentum_reach.artifact_path` | Clean absolute path of a reach artifact from `backtest/di_momentum_reach_study.py`; adds frozen historical reach levels (past observations only) to momentum warnings, the authenticated status views and the dashboard chart. Restart-required (SKILL.md § Momentum Warning, Historical reach) | absent |
+| `di_momentum_outcome` | `{horizon_bars, pullback_atr, retention_days}`, all required, no shipped value; records the further move in ATR and the stop touch after each adverse momentum warning from verified closed candles and serves the token-protected `GET /api/di-momentum/outcomes?partition=<p>` report. Restart-required (SKILL.md § Momentum Warning, Outcome records) | absent |
 | `dashboard_candles.archive_dir` | Read-only candle archive for the dashboard chart, the tuner preview and trade review (clean absolute path). Without it, trade review cannot save marks and charts show feed bars or trade-built bars only. Also `refresh_seconds` (30 to 86400) and `max_generation_bytes` (1 MiB to 16 GiB). Restart-required (SKILL.md § Dashboard Candle Sources) | absent |
 | `default_stop_loss_atr_mult` | Fleet-wide HL perps fallback when all five `stop_loss_*` / `trailing_stop_*` fields omitted; `0` opts out | 1.0 |
 

@@ -66,6 +66,9 @@ type StatusServer struct {
 	confirmNonces map[string]confirmNonceEntry
 	tradeActionMu sync.Mutex
 
+	diMomentumOutcome        *DIMomentumOutcomeConfig
+	diMomentumOutcomeMaxRows int
+
 	removedMu         sync.Mutex
 	removedStrategies map[string]bool
 	tradeDepsHook     func(*manualCoreDeps)
@@ -362,6 +365,7 @@ func (ss *StatusServer) Start(host string, port int) {
 	mux.HandleFunc("/api/quotes/cancel", ss.handleAPIQuoteCancel)
 	mux.HandleFunc("/api/quotes/hold", ss.handleAPIQuoteHold)
 	mux.HandleFunc("/api/strategies/", ss.handleAPIStrategy)
+	mux.HandleFunc(diMomentumOutcomeRoute, ss.handleAPIDIMomentumOutcomes)
 
 	attempts := statusPortMaxAttempts
 	if inContainerRuntime() {
