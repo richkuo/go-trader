@@ -510,8 +510,11 @@ func TestDIMomentumOutcomeEvidenceBoundRotationAndModeChange(t *testing.T) {
 func TestDIMomentumOutcomeAbsentSeriesEndsAfterGrace(t *testing.T) {
 	eth, sol := feedKeyFor("ETH", "5m"), feedKeyFor("SOL", "5m")
 	const absentReason = "no publication carried the series after the horizon"
+	sharedPubGen := func(snap *marketSnapshot, endpoint string, gen uint64) diMomentumPublication {
+		return diMomentumPublication{Snapshot: snap, Shared: true, SharedStatus: feedFetchSealed, SharedEndpoint: endpoint, SharedPrimary: "primary", SharedGen: gen}
+	}
 	sharedPub := func(snap *marketSnapshot, endpoint string) diMomentumPublication {
-		return diMomentumPublication{Snapshot: snap, Shared: true, SharedStatus: feedFetchSealed, SharedEndpoint: endpoint, SharedPrimary: "primary"}
+		return sharedPubGen(snap, endpoint, 1)
 	}
 	embeddedPub := func(r *diMomOutcomeBoundRig, keys []marketFeedKey, snapGen, ownerGen uint64) func(cut int64) diMomentumPublication {
 		return func(cut int64) diMomentumPublication {
@@ -609,6 +612,31 @@ func TestDIMomentumOutcomeAbsentSeriesEndsAfterGrace(t *testing.T) {
 		}, r.horizonEnd()+grace)
 		if status, reason := r.row(id); status != diMomentumOutcomeIncomplete || !strings.Contains(reason, absentReason) {
 			t.Fatalf("the row must end incomplete within the bound: %s %q", status, reason)
+		}
+	})
+
+	t.Run("a shared feed server before its first generation never counts as omitting the key", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		sk := diMomentumSeriesKey{eth, diMomentumSourceSharedPrimary}
+		id := r.reserve(sk)
+		grace := diMomentumOutcomeAbsentGraceMs(300000)
+		r.lane.pass(context.Background())
+		r.at(r.horizonEnd() + grace)
+		publish(r, 5, func(cut int64) diMomentumPublication {
+			return sharedPubGen(diMomOutcomeEvidenceSnap(cut, nil, r.bar, 12, 0), "primary", 0)
+		}, r.horizonEnd()+grace)
+		if status, _ := r.row(id); status != diMomentumOutcomePending {
+			t.Fatalf("a generation-0 seal must not end the row, got %s", status)
+		}
+		if got := r.evd.view(sk, 0, 0, r.horizonEnd(), 0); got.Absent != 0 {
+			t.Fatalf("a generation-0 seal must not count as an omission: %+v", got)
+		}
+		publish(r, 1, func(cut int64) diMomentumPublication {
+			return sharedPub(diMomOutcomeEvidenceSnap(cut, []marketFeedKey{eth}, r.bar, 12, 0), "primary")
+		}, r.horizonEnd())
+		r.lane.pass(context.Background())
+		if status, reason := r.row(id); status != diMomentumOutcomeExpired {
+			t.Fatalf("once the server publishes a generation with the key the row resolves from its bars: %s %q", status, reason)
 		}
 	})
 

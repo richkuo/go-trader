@@ -227,7 +227,9 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 			}
 			entry := pub.Snapshot.keys[sk.Key]
 			if entry == nil {
-				e.markAbsentLocked(sk)
+				if pub.SharedGen > 0 {
+					e.markAbsentLocked(sk)
+				}
 				continue
 			}
 			e.markCarriedLocked(sk)
