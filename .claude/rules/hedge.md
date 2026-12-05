@@ -1,9 +1,7 @@
 ---
 paths:
   - "scheduler/hedge*.go"
-  - "scheduler/config.go"
-  - "scheduler/config_reload.go"
-  - "scheduler/config_unknown_keys.go"
+  - "scheduler/config*.go"
   - "scheduler/db.go"
   - "scheduler/discord_commands.go"
   - "scheduler/hl_perps_step.go"
@@ -19,9 +17,7 @@ paths:
   - "scheduler/kill_switch_close.go"
   - "scheduler/main.go"
   - "scheduler/tuning_apply_typed.go"
-  - "scheduler/manual.go"
-  - "scheduler/manual_core.go"
-  - "scheduler/manual_protection.go"
+  - "scheduler/manual*.go"
   - "scheduler/model_only_reconcile.go"
   - "scheduler/paper_close.go"
   - "scheduler/portfolio.go"

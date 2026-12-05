@@ -2054,3 +2054,20 @@ func stampOpenTradeFromPosition(s *StrategyState, db *StateDB, symbol string, po
 		return
 	}
 }
+
+func strategyOwnPrimaryPosition(sc StrategyConfig, s *StrategyState) (*Position, bool) {
+	if s == nil {
+		return nil, false
+	}
+	pos := s.Positions[sc.Symbol]
+	if pos == nil || pos.Quantity <= 0 {
+		return nil, false
+	}
+	if pos.HedgeFor != "" {
+		return nil, false
+	}
+	if pos.OwnerStrategyID != "" && pos.OwnerStrategyID != sc.ID {
+		return nil, false
+	}
+	return pos, true
+}

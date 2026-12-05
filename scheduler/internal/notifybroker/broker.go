@@ -414,7 +414,7 @@ func (b *Broker) handle(ctx context.Context, bc *brokerConn, f *Frame) (json.Raw
 			b.subs[bc] = append([]string(nil), req.Events...)
 			b.mu.Unlock()
 		}
-		resp := HelloResponse{Discord: b.discordEnabled(), Telegram: b.telegramEnabled(), GitHub: b.githubEnabled(), Capabilities: []string{CapabilityCommandPolicy, CapabilityCancel}}
+		resp := HelloResponse{Discord: b.discordEnabled(), Telegram: b.telegramEnabled(), GitHub: b.githubEnabled(), Capabilities: []string{CapabilityCommandPolicy, CapabilityCancel, CapabilitySendOnce}}
 		if resp.Discord {
 			resp.DiscordUserID = b.discordSelfID(ctx)
 		}
@@ -429,6 +429,8 @@ func (b *Broker) handle(ctx context.Context, bc *brokerConn, f *Frame) (json.Raw
 			return nil, errors.New("discord is not configured in the notification broker")
 		}
 		return b.handleDiscordCommand(ctx, b.cmd, f)
+	case OpDiscordSendOnce, OpTelegramSendOnce:
+		return b.handleSendOnce(ctx, f)
 	case OpTelegramCall:
 		if !b.telegramEnabled() {
 			return nil, errors.New("telegram is not configured in the notification broker")

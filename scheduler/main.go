@@ -775,6 +775,10 @@ func main() {
 	)
 	llmEntryAnalysisEnqueue = llmWorker.Enqueue
 	go llmWorker.run(shutdownReadOnlyCtx)
+	var diMomentum *diMomentumRuntime
+	if !*once && !readOnlyReport {
+		diMomentum = startDIMomentumRuntime(shutdownReadOnlyCtx, cfg, state, &mu, store, notifier)
+	}
 	if anyStrategyUsesLLMEntryAnalysis(cfg) && os.Getenv(llmEntryAnalysisAPIKeyEnv) == "" {
 		fmt.Printf("[WARN] llm_entry_analysis enabled but %s is not set — analyses will fail (advisory only, trading unaffected)\n", llmEntryAnalysisAPIKeyEnv)
 	}
@@ -1042,6 +1046,7 @@ func main() {
 		reloadCashBefore := snapshotStrategyCash(state)
 		prevStrategies := append([]StrategyConfig(nil), cfg.Strategies...)
 		changes, err := applyHotReloadConfig(cfg, nextCfg, state, notifier, server)
+		diMomentum.reloadLocked(cfg)
 		reloadCashAfter := snapshotStrategyCash(state)
 		if err != nil {
 			mu.Unlock()
@@ -1350,10 +1355,13 @@ func main() {
 
 		feedCtx := &marketFeedContext{Enabled: deadlineFeed, Requirements: feedReq, Interval: cfg.IntervalSeconds}
 		var cycleFeedReqs cycleMarketRequirements
+		diMomentumEvaluated := make(map[string]bool)
+		sharedFetchStatus := ""
 		if sharedFeed && sharedClient != nil && len(evaluationMarks) > 0 {
 			cycleFeedReqs = cycleRequirementsForDue(dueStrategies, feedReq)
 			sharedKey := sharedDeadline.Unix()
 			snap, report := sharedClient.Fetch(shutdownReadOnlyCtx, sharedKey, cycleFeedReqs)
+			sharedFetchStatus = report.Status
 			feedCtx.Snapshot = snap
 			server.PublishMarketSnapshot(snap, cycleFeedReqs, true)
 			feedCtx.SharedKey = sharedKey
@@ -2569,6 +2577,7 @@ func main() {
 						logger.Info("Circuit breaker latched — suppressing new entries but continuing trailing-SL/TP management for open position (#1046)")
 					} else {
 						logger.Close()
+						diMomentumEvaluated[sc.ID] = true
 						markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
 						continue
 					}
@@ -2577,6 +2586,7 @@ func main() {
 				if notionalCapSkipsStrategyCycle(sr.NotionalBlocked) {
 					logger.Warn("Notional cap exceeded — skipping strategy cycle")
 					logger.Close()
+					diMomentumEvaluated[sc.ID] = true
 					markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
 					continue
 				}
@@ -3079,6 +3089,7 @@ func main() {
 				logger.InfoOrDebug(trades > 0 || statusChanged, "%s", statusLine)
 
 				logger.Close()
+				diMomentumEvaluated[sc.ID] = true
 				markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
 			}
 			recordHeldStrategies(dueStrategies, cfg.Strategies, scopeRisk, store, time.Now())
@@ -3210,6 +3221,7 @@ func main() {
 
 		journalPlan := settingsJournalRun.prepareCycle(cfg, dueStrategies, state, int64(cycle))
 		saveOutcomes := store.SaveAllCycle(state, journalPlan.probe)
+		diMomentumItems := diMomentum.captureLocked(cfg, state, diMomentumEvaluated, prices, saveOutcomes)
 		savedAll := true
 		for _, out := range sortedPartitionErrors(saveOutcomes) {
 			if out.err == nil {
@@ -3235,6 +3247,7 @@ func main() {
 			}
 		}
 		mu.Unlock()
+		diMomentum.dispatch(cycle, diMomentumItems, diMomentumFrameSource{Snapshot: feedCtx.Snapshot, Shared: sharedFeed, SharedStatus: sharedFetchStatus, Owner: feedOwner})
 		journalPlan.finish(saveOutcomes)
 		settingsJournalRun.captureRuntime(cfg, "runtime_change")
 

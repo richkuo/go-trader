@@ -470,6 +470,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		PaperSource                    string                       `json:"paper_source,omitempty"`
 		EngineHold                     *engineHoldView              `json:"engine_hold,omitempty"`
 		SettingsJournal                *settingsJournalStrategyView `json:"settings_journal,omitempty"`
+		DIMomentum                     []diMomentumProfileView      `json:"di_momentum,omitempty"`
 	}
 
 	type PaperSourceStatus struct {
@@ -654,6 +655,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			st := resp.Strategies[id]
 			st.EngineHold = engineHoldViewFor(sc)
 			st.SettingsJournal = ss.settingsJournal.strategyView(id)
+			st.DIMomentum = globalDIMomentumViews.strategyViews(id)
 			resp.Strategies[id] = st
 		}
 	}

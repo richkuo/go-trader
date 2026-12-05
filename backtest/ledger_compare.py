@@ -197,6 +197,7 @@ INFORMATIONAL_FIELDS = {
     "allow_no_edge": "dispatch_acknowledgement",
     "notify_ratchet_triggers": "notification",
     "llm_entry_analysis": "advisory",
+    "di_momentum_alert": "advisory",
     "interval_seconds": "observation_cadence_within_time_tolerance",
 }
 

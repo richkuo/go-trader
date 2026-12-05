@@ -55,6 +55,7 @@ type storageFileInspection struct {
 	SettingsJournal *settingsJournalInspection `json:"settings_journal,omitempty"`
 
 	ImprovementEvents *improvementInspection `json:"strategy_improvement_events,omitempty"`
+	DIMomentum        *diMomentumInspection  `json:"di_momentum,omitempty"`
 }
 
 type storageInspection struct {
@@ -467,6 +468,9 @@ func formatStorageInspection(si storageInspection) string {
 		}
 		if ie := fi.ImprovementEvents; ie != nil {
 			fmt.Fprintf(&b, "  strategy improvement events: %d rows, %d in a partition this file does not own%s\n", ie.Rows, len(ie.WrongFile), ie.errorSuffix())
+		}
+		for _, line := range formatDIMomentumInspection(fi.DIMomentum) {
+			b.WriteString(line + "\n")
 		}
 	}
 	if len(si.Rejections) == 0 {

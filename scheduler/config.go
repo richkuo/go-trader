@@ -811,6 +811,7 @@ type StrategyConfig struct {
 	RegimeATRWindow             string                   `json:"regime_atr_window,omitempty"`
 	RegimeDirectionalWindow     string                   `json:"regime_directional_window,omitempty"`
 	HurstGate                   *HurstGateConfig         `json:"hurst_gate,omitempty"`
+	DIMomentumAlert             *DIMomentumAlertConfig   `json:"di_momentum_alert,omitempty"`
 	Capital                     float64                  `json:"capital"`
 	CapitalPct                  float64                  `json:"capital_pct,omitempty"`
 	InitialCapital              float64                  `json:"initial_capital,omitempty"`
@@ -2732,6 +2733,7 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	errs = append(errs, chartPatternHTFGateConfigErrors(cfg)...)
 	errs = append(errs, validateRegimeTransitionsConfig(cfg)...)
 	errs = append(errs, validateHurstGateConfigs(cfg)...)
+	errs = append(errs, validateDIMomentumAlertConfigs(cfg)...)
 
 	if cfg.Regime == nil || !cfg.Regime.Enabled {
 		for _, sc := range cfg.Strategies {
