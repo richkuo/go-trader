@@ -170,6 +170,7 @@ type hlBatchSlot struct {
 	PositionCtx     map[string]any  `json:"position_ctx,omitempty"`
 	ClosedBar       bool            `json:"closed_bar_decisions,omitempty"`
 	RestingTPRule   json.RawMessage `json:"resting_tp_rule,omitempty"`
+	StopATR         json.RawMessage `json:"stop_atr,omitempty"`
 }
 
 type hlBatchRequest struct {
@@ -222,6 +223,11 @@ func buildHyperliquidBatchSlotWithSide(sc StrategyConfig, posCtx PositionCtx, re
 		return hlBatchSlot{}, fmt.Errorf("marshal resting take-profit rule: %w", err)
 	}
 	slot.RestingTPRule = rule
+	stopATR, err := stopATRRequestJSON(posCtx.StopATR)
+	if err != nil {
+		return hlBatchSlot{}, fmt.Errorf("marshal live_atr_stop request: %w", err)
+	}
+	slot.StopATR = stopATR
 	if usesOpenCloseConfig(sc) {
 		ctx := map[string]any{}
 		if side := strings.TrimSpace(posCtx.Side); side != "" {

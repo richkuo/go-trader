@@ -67,6 +67,7 @@ type Position struct {
 	PaperSimProof                   string                    `json:"-"`
 	PaperWarningReceipts            []paperWarningReceipt     `json:"-"`
 	RegimeOverrideAtOpen            *regimeOverrideApplied    `json:"regime_override_at_open,omitempty"`
+	LiveATRStop                     *liveATRStopState         `json:"-"`
 }
 
 func (p *Position) isHedgeLeg() bool {

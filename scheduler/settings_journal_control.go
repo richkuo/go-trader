@@ -56,6 +56,7 @@ const (
 	controlBreakDecisionHold    = "unobserved_lane:closed_bar_decision_hold"
 	controlBreakRegimeReadiness = "unobserved_lane:regime_readiness_hold"
 	controlBreakRegimeOverride  = "unobserved_lane:regime_override"
+	controlBreakLiveATRStop     = "unobserved_lane:live_atr_stop"
 )
 
 const (

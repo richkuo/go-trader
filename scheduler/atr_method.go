@@ -48,6 +48,7 @@ func stampATRMethodAtOpenIfOpened(s *StrategyState, symbol string, opened bool, 
 		return
 	}
 	pos.ATRMethodAtOpen = resolveATRMethod(sc, cfg)
+	admitLiveATRStopAtOpen(sc, pos.ATRMethodAtOpen, pos)
 }
 
 func checkATRMethodDriftAtStartup(state *AppState, cfg *Config) []string {

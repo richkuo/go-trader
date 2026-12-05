@@ -1094,6 +1094,22 @@ def _write_private_json(path: str, payload: dict) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def live_atr_stop_promotion_reason(resolution, carried: bool) -> str:
+    raw = (resolution or {}).get("live_atr_stop")
+    if raw is None:
+        return ""
+    policy = str((raw or {}).get("policy") or "tighten_only").strip().lower() if isinstance(raw, dict) else ""
+    if policy == "frozen":
+        return ""
+    if not carried:
+        return ("live_atr_stop_unsupported: this tuning path does not carry the strategy's live_atr_stop "
+                "policy, so its evidence would omit the active stop policy")
+    if policy == "bounded_widen":
+        return ("live_atr_stop_unverified: bounded_widen widening depends on live-only liquidation and "
+                "venue gates the backtest does not model")
+    return ""
+
+
 def preflight_exit_stacks(snapshot, strategy_id, resolution, incumbent, stacks, run) -> tuple:
     from exit_policy_ab import _stops_from_kwargs
     raw, _, _ = run.projection()
@@ -1103,6 +1119,9 @@ def preflight_exit_stacks(snapshot, strategy_id, resolution, incumbent, stacks, 
     global_reasons = []
     if inc_err:
         global_reasons.append(f"incumbent_{inc_err}")
+    latr_reason = live_atr_stop_promotion_reason(resolution, carried=False)
+    if latr_reason:
+        global_reasons.append(latr_reason)
     validator, validator_error = run.validator()
     if validator_error:
         global_reasons.append(validator_error)
@@ -1505,6 +1524,9 @@ def preflight_gate_candidates(snapshot, strategy_id, resolution, rows, vocabular
     raw, _, _ = run.projection()
     global_reasons = []
     inc_report = None
+    latr_reason = live_atr_stop_promotion_reason(resolution, carried=True)
+    if latr_reason:
+        global_reasons.append(latr_reason)
     validator, validator_error = run.gate_validator()
     if validator_error:
         global_reasons.append(validator_error)
