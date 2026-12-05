@@ -334,12 +334,6 @@ func runManualLimitOpen(cfg *Config, sc StrategyConfig, stateDB *StateStore, in 
 	}
 	var limitOverride *regimeOverrideApplied
 	if sc.RegimeOverrideAllowed {
-		unlockOverride, lockErr := stateDB.manualActionLock(in.strategyID)
-		if lockErr != nil {
-			fmt.Fprintf(os.Stderr, "manual limit-open held: %v — refusing so the regime override revision cannot change between check and send\n", lockErr)
-			return 1
-		}
-		defer unlockOverride()
 		ovView, ovActive, ovHold := manualRegimeOverrideGate(stateDB, cfg, sc, time.Now().UTC())
 		if ovHold != "" {
 			fmt.Fprintf(os.Stderr, "manual limit-open held: %s\n", ovHold)

@@ -130,10 +130,6 @@ type regimeOverrideResult struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-func (r regimeOverrideResult) terminal() bool {
-	return r.State != regimeOverrideResultQueued
-}
-
 type regimeOverrideJob struct {
 	req  regimeOverrideRequest
 	done chan struct{}
@@ -209,7 +205,7 @@ func (o *regimeOverrideOperator) submit(req regimeOverrideRequest) (*regimeOverr
 		}
 		return job, nil
 	}
-	if prior, ok := o.results[req.RequestID]; ok && prior.terminal() {
+	if prior, ok := o.results[req.RequestID]; ok && (prior.State == regimeOverrideResultCommit || prior.State == regimeOverrideResultReplayed) {
 		if o.resultDigest[req.RequestID] != req.digest() {
 			o.mu.Unlock()
 			return nil, fmt.Errorf("request id %s was already used for a different override change", req.RequestID)
@@ -914,7 +910,18 @@ func (o *regimeOverrideOperator) influences(sc StrategyConfig, st *StrategyState
 			}
 		}
 	}
-	if o == nil || !sc.RegimeOverrideAllowed {
+	if st != nil {
+		for _, pos := range st.Positions {
+			if pos != nil && pos.Quantity > 0 && o.rowChangedDuring(sc, pos) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (o *regimeOverrideOperator) rowChangedDuring(sc StrategyConfig, pos *Position) bool {
+	if o == nil || pos == nil || !sc.RegimeOverrideAllowed {
 		return false
 	}
 	o.mu.Lock()
@@ -923,12 +930,5 @@ func (o *regimeOverrideOperator) influences(sc StrategyConfig, st *StrategyState
 	if !ok {
 		return false
 	}
-	if st != nil {
-		for _, pos := range st.Positions {
-			if pos != nil && pos.Quantity > 0 && (pos.OpenedAt.IsZero() || !pos.OpenedAt.After(row.UpdatedAt)) {
-				return true
-			}
-		}
-	}
-	return false
+	return pos.OpenedAt.IsZero() || !pos.OpenedAt.After(row.UpdatedAt)
 }

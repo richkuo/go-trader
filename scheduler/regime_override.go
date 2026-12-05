@@ -615,8 +615,16 @@ func regimeOverrideStatusText(v regimeOverrideView, now time.Time) string {
 	return ""
 }
 
-func regimeOverrideFrozenProtectionLabel(sc StrategyConfig) (string, bool) {
+func regimeOverrideFrozenProtectionLabel(sc StrategyConfig, pos *Position) (string, bool) {
 	if strategyUsesDynamicRegimeClose(sc) || !regimeOverrideProtectionConsumer(sc) {
+		return "", false
+	}
+	if strategyUsesRegimeTieredTP(sc) {
+		if pos != nil && pos.RegimeOverrideAtOpen != nil {
+			if label := strings.TrimSpace(pos.RegimeOverrideAtOpen.Label); label != "" {
+				return label, true
+			}
+		}
 		return "", false
 	}
 	label, _, ok := regimeOverrideProtectionLabel(sc)
@@ -624,7 +632,21 @@ func regimeOverrideFrozenProtectionLabel(sc StrategyConfig) (string, bool) {
 }
 
 func regimeOverrideTighterOnlyStop(sc StrategyConfig, pos *Position) bool {
-	return sc.RegimeOverrideAllowed && pos != nil && !pos.SLAfterMoved && pos.StopLossOID > 0 && finitePositive(pos.StopLossTriggerPx)
+	return sc.RegimeOverrideAllowed && pos != nil && !pos.SLAfterMoved && pos.StopLossOID > 0 && finitePositive(pos.StopLossTriggerPx) &&
+		regimeOverrideInfluencesPosition(sc, pos)
+}
+
+func regimeOverrideInfluencesPosition(sc StrategyConfig, pos *Position) bool {
+	if pos == nil {
+		return false
+	}
+	if _, ok := globalRegimeOverrides.view(sc.ID); ok {
+		return true
+	}
+	if pos.RegimeOverrideAtOpen != nil {
+		return true
+	}
+	return globalRegimeOverrideOperator.rowChangedDuring(sc, pos)
 }
 
 func marshalRegimeOverrideApplied(a *regimeOverrideApplied) string {

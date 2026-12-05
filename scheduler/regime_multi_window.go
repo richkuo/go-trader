@@ -501,7 +501,7 @@ func positionFeatureRegimeLabel(pos *Position, sc StrategyConfig, feature string
 		return ""
 	}
 	if feature == "atr" {
-		if label, ok := regimeOverrideFrozenProtectionLabel(sc); ok {
+		if label, ok := regimeOverrideFrozenProtectionLabel(sc, pos); ok {
 			return label
 		}
 	}

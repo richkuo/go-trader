@@ -1150,6 +1150,9 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 		if err := d.tuningActivationRefusal("manual-add", strategyID); err != nil {
 			return res, err
 		}
+		if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+			return res, manualFailf("manual-add held: %s", hold)
+		}
 		pendingActionsQueued := func() error {
 			return refuseIfPendingManualPositionAction(d.stateDB, "manual-add", strategyID, sc.Symbol)
 		}
@@ -1195,6 +1198,12 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 	if in.DryRun && regimeAdmitted {
 		if err := manualConfirmRegimeAdmission(d, "manual-add"); err != nil {
 			return res, err
+		}
+	}
+
+	if in.DryRun && !in.RecordOnly {
+		if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+			return res, manualFailf("manual-add held: %s", hold)
 		}
 	}
 
@@ -2293,6 +2302,9 @@ func manualRegimeAdmission(d manualCoreDeps, sc StrategyConfig, res *manualCoreR
 			return RegimePayload{}, fmt.Errorf("manual regime resolver unavailable")
 		}
 	}
+	if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
+		return RegimePayload{}, hold
+	}
 	payload, err := resolve(sc)
 	if err != nil {
 		if manualRegimeHardRefusal(err) {
@@ -2303,9 +2315,6 @@ func manualRegimeAdmission(d manualCoreDeps, sc StrategyConfig, res *manualCoreR
 		}
 		res.errf("regime stop window unavailable: %v; using the manual fallback protection policy", err)
 		return RegimePayload{Snapshot: &RegimeSnapshot{}}, ""
-	}
-	if _, _, hold := manualRegimeOverrideGate(d.stateDB, d.cfg, sc, time.Now().UTC()); hold != "" {
-		return payload, hold
 	}
 	return payload, regimeDependencyHold(sc, payload, payload, d.cfg.Regime, true)
 }

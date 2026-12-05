@@ -239,6 +239,31 @@ func TestRegimeOverrideLifecycleIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("RetryOfARefusedRequestIsTriedAgain", func(t *testing.T) {
+		cfg := roITLoad(t, t.TempDir(), roITStrategy("ro-a", true))
+		store := openSourceStore(t, cfg)
+		h := newROITHarness(t, cfg, store)
+		h.boundary()
+		req := regimeOverrideRequest{RequestID: newRegimeOverrideRequestID(), StrategyID: "ro-a", Action: regimeOverrideActionSet, Label: "ranging",
+			Reason: "operator review", Actor: "it-operator", ExpectedRevision: int64p(1)}
+		if first := h.send(req); first.State != regimeOverrideResultRefused {
+			t.Fatalf("a set at a revision that does not exist yet must be refused, got %+v", first)
+		}
+		if res := h.request("ro-a", regimeOverrideActionSet, "trending_up", 0, int64p(0)); res.State != regimeOverrideResultCommit || res.Revision != 1 {
+			t.Fatalf("set: %+v", res)
+		}
+		retry := h.send(req)
+		if retry.State != regimeOverrideResultCommit || retry.Revision != 2 || retry.Label != "ranging" {
+			t.Fatalf("a retry with the same request id after a refusal must be tried again, got %+v", retry)
+		}
+		if again := h.send(req); again.State != regimeOverrideResultCommit || again.Revision != 2 || again.EventID != retry.EventID {
+			t.Fatalf("a retry after the commit must replay it, got %+v", again)
+		}
+		if events, _ := h.counts("ro-a"); events != 2 {
+			t.Fatalf("want 2 events, got %d", events)
+		}
+	})
+
 	t.Run("ConcurrentWriterLosesTheRevisionRace", func(t *testing.T) {
 		cfg := roITLoad(t, t.TempDir(), roITStrategy("ro-a", true))
 		store := openSourceStore(t, cfg)
@@ -424,5 +449,304 @@ func TestRegimeOverrideLifecycleIntegration(t *testing.T) {
 		if why := regimeOverrideHold(sc); why == "" {
 			t.Fatal("the cycle must hold new exposure on an unverified override")
 		}
+	})
+}
+
+func roITCommitSet(t *testing.T, db *StateDB, sc StrategyConfig, label string, at time.Time, expires *time.Time) regimeOverrideCommit {
+	t.Helper()
+	commit, err := db.commitRegimeOverrideChange(regimeOverrideChange{Partition: partitionFor(sc), StrategyID: sc.ID, Fingerprint: regimeOverrideFingerprint(sc),
+		Action: regimeOverrideActionSet, Label: label, Actor: "it-operator", Reason: "operator review", At: at, ExpiresAt: expires, ExpectedRevision: 0})
+	if err != nil {
+		t.Fatalf("commit override row: %v", err)
+	}
+	return commit
+}
+
+func roITUseOperator(t *testing.T, op *regimeOverrideOperator) {
+	t.Helper()
+	prev := globalRegimeOverrideOperator
+	globalRegimeOverrideOperator = op
+	t.Cleanup(func() { globalRegimeOverrideOperator = prev })
+}
+
+func roITLimitPeer() StrategyConfig {
+	peer := limitHoldPeer("hl-manual-btc-ro", "BTC")
+	peer.RegimeOverrideAllowed = true
+	peer.AllowedRegimes = []string{"trending_up"}
+	return peer
+}
+
+func roITLimitHarness(t *testing.T) (*limitProofHarness, StrategyConfig) {
+	t.Helper()
+	peer := roITLimitPeer()
+	h := newLimitRecoveryHarness(t, 0.5, false, peer)
+	h.cfg.Regime = &RegimeConfig{Enabled: true}
+	if errs := regimeOverrideEligibilityErrors(peer, h.cfg.Regime); len(errs) > 0 {
+		t.Fatalf("the fixture strategy must be eligible: %v", errs)
+	}
+	return h, peer
+}
+
+func TestRegimeOverrideProtectionAndManualEntryIntegration(t *testing.T) {
+	t.Run("LimitOpenOnAnOptedInStrategyWithNoRowPlacesWithoutASecondLock", func(t *testing.T) {
+		h, peer := roITLimitHarness(t)
+		placed := 0
+		start := time.Now()
+		code, stderr := h.limitOpen(peer, &placed)
+		elapsed := time.Since(start)
+		if code != 0 || placed != 1 || strings.Contains(stderr, "another manual action is in progress") {
+			t.Fatalf("a limit open on an opted-in strategy must reach placement: code %d, placed %d, stderr %s", code, placed, stderr)
+		}
+		if elapsed >= manualActionLockMaxWait {
+			t.Fatalf("the limit open waited %s, which is the manual-action lock wait (%s): the lock was taken twice", elapsed, manualActionLockMaxWait)
+		}
+		t.Logf("case: opted-in limit open, no override row: code=0 placed=1 in %s", elapsed.Round(time.Millisecond))
+	})
+
+	t.Run("LimitOpenHoldsTheLockThroughSendAndStoresTheRevisionItRead", func(t *testing.T) {
+		h, peer := roITLimitHarness(t)
+		db, err := h.store.dbForStrategy(peer.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit := roITCommitSet(t, db, peer, "trending_up", time.Now().UTC().Add(-time.Minute), nil)
+		var daemonLockErr error
+		daemonTried := false
+		origOpen := runHyperliquidLimitOpenFn
+		runHyperliquidLimitOpenFn = func(_ hlWriteAuth, script, symbol, side string, size, limitPx float64, tif, marginMode string, leverage float64, snapshot hlExecuteSnapshot) (*HyperliquidLimitOpenResult, string, error) {
+			daemonTried = true
+			locks, lerr := lockRegimeOverrideFile(db, peer.ID)
+			if lerr == nil {
+				locks.unlock()
+			}
+			daemonLockErr = lerr
+			return &HyperliquidLimitOpenResult{Platform: "hyperliquid", Status: "resting", OrderOID: 9201, LimitPrice: limitPx, TIF: tif}, "", nil
+		}
+		code := runManualLimitOpen(h.cfg, peer, h.store, manualLimitOpenInputs{strategyID: peer.ID, side: "long", openSide: "buy", tif: "Alo", size: 0.1, limitPrice: 1900, atr: 50})
+		runHyperliquidLimitOpenFn = origOpen
+		if code != 0 || !daemonTried {
+			t.Fatalf("the limit open must reach placement: code %d, placed %v", code, daemonTried)
+		}
+		if daemonLockErr == nil || !strings.Contains(daemonLockErr.Error(), "manual-action lock is busy") {
+			t.Fatalf("a daemon override commit during the send must find the manual-action lock held, got %v", daemonLockErr)
+		}
+		var row *PendingLimitOrder
+		for _, r := range h.rows() {
+			if r.StrategyID == peer.ID {
+				r := r
+				row = &r
+			}
+		}
+		if row == nil || row.RegimeOverride == nil || row.RegimeOverride.Revision != commit.Row.Revision || row.RegimeOverride.Label != "trending_up" {
+			t.Fatalf("the queued limit row must store the revision read under the lock (%d trending_up), got %+v", commit.Row.Revision, row)
+		}
+		t.Logf("case: daemon commit during send refused (%v); row stores revision %d label %s", daemonLockErr, row.RegimeOverride.Revision, row.RegimeOverride.Label)
+	})
+
+	t.Run("TighterOnlyStopAppliesOnlyUnderOverrideInfluence", func(t *testing.T) {
+		cfg := roITLoad(t, t.TempDir(), roITStrategy("ro-a", true))
+		store := openSourceStore(t, cfg)
+		h := newROITHarness(t, cfg, store)
+		roITUseOperator(t, h.op)
+		h.boundary()
+		sc := dynamicCloseTestStrategy()
+		sc.ID, sc.Type, sc.Platform, sc.Symbol = "ro-a", "perps", "hyperliquid", "ETH"
+		sc.Args = []string{"sma", "ETH", "1h", "--mode=live"}
+		sc.RegimeOverrideAllowed = true
+		openedAt := h.now.Add(-time.Hour)
+		pos := func(opened time.Time) *Position {
+			return &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, EntryATR: 40, RegimeAppliedLabel: "trending_up",
+				StopLossOID: 7, StopLossTriggerPx: 1960, OpenedAt: opened}
+		}
+		measuredReplace := func(name string, p *Position) {
+			t.Helper()
+			plan, ok := buildHyperliquidProtectionPlan(sc, p, 0)
+			if !ok {
+				t.Fatalf("%s: plan did not build", name)
+			}
+			forceSL, _ := dynamicProtectionForceReplace(sc, p, plan, "trending_down", true)
+			if plan.PreserveMovedStop || plan.StopLossTriggerPx != 0 || plan.StopLossATRMult != 1.5 || !forceSL {
+				t.Fatalf("%s: the stop must be replaced at the measured 1.5 ATR row (trigger 1940), got preserve=%v trigger=%g mult=%g force=%v",
+					name, plan.PreserveMovedStop, plan.StopLossTriggerPx, plan.StopLossATRMult, forceSL)
+			}
+			notOpted := sc
+			notOpted.RegimeOverrideAllowed = false
+			base, _ := buildHyperliquidProtectionPlan(notOpted, p, 0)
+			if base.PreserveMovedStop != plan.PreserveMovedStop || base.StopLossTriggerPx != plan.StopLossTriggerPx || base.StopLossATRMult != plan.StopLossATRMult {
+				t.Fatalf("%s: an opted-in strategy with no override influence must plan the same stop as one that is not opted in: %+v vs %+v", name, plan, base)
+			}
+			t.Logf("case: %s: stop replaced at the 1.5 ATR row, same as a strategy that is not opted in", name)
+		}
+		keepTighter := func(name string, p *Position) {
+			t.Helper()
+			plan, ok := buildHyperliquidProtectionPlan(sc, p, 0)
+			if !ok {
+				t.Fatalf("%s: plan did not build", name)
+			}
+			if !plan.PreserveMovedStop || plan.StopLossTriggerPx != 1960 {
+				t.Fatalf("%s: the resting tighter stop at 1960 must stay, got preserve=%v trigger=%g", name, plan.PreserveMovedStop, plan.StopLossTriggerPx)
+			}
+			t.Logf("case: %s: the resting stop stays at 1960", name)
+		}
+		measuredReplace("no override row, measured label widens the stop", pos(openedAt))
+		if res := h.request("ro-a", regimeOverrideActionSet, "ranging", 0, nil); res.State != regimeOverrideResultCommit {
+			t.Fatalf("set: %+v", res)
+		}
+		keepTighter("override set after the open to a wider label", pos(openedAt))
+		h.now = h.now.Add(time.Minute)
+		if res := h.request("ro-a", regimeOverrideActionClear, "", 0, nil); res.State != regimeOverrideResultCommit {
+			t.Fatalf("clear: %+v", res)
+		}
+		if _, ok := globalRegimeOverrides.view("ro-a"); ok {
+			t.Fatal("a cleared override must leave no view")
+		}
+		keepTighter("override cleared while the position is open, measured stop wider", pos(openedAt))
+		measuredReplace("a position opened after the clear", pos(h.now.Add(time.Minute)))
+	})
+
+	t.Run("FrozenTakeProfitLadderKeepsTheOpeningLabel", func(t *testing.T) {
+		cfg := roITLoad(t, t.TempDir(), roITStrategy("ro-a", true))
+		store := openSourceStore(t, cfg)
+		h := newROITHarness(t, cfg, store)
+		roITUseOperator(t, h.op)
+		h.boundary()
+		sc := StrategyConfig{ID: "ro-a", Type: "perps", Platform: "hyperliquid", Symbol: "ETH", Args: []string{"sma", "ETH", "1h", "--mode=live"},
+			CloseStrategy: &StrategyRef{Name: "tiered_tp_atr_live_regime", Params: unifiedBlock()}, RegimeOverrideAllowed: true}
+		type posCase struct {
+			name  string
+			pos   func() *Position
+			tiers []float64
+		}
+		cases := []posCase{
+			{"three tiers opened under measured trending_down", func() *Position {
+				return &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, EntryATR: 40, Regime: "trending_down", OpenedAt: h.now.Add(-time.Hour),
+					StopLossOID: 7, StopLossTriggerPx: 1960, TPOIDs: []int64{11, 12, 13}, TPArmedTiers: []bool{true, true, true}}
+			}, []float64{1.5, 2.5, 3.5}},
+			{"two tiers opened under measured trending_up", func() *Position {
+				return &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, EntryATR: 40, Regime: "trending_up", OpenedAt: h.now.Add(-time.Hour),
+					StopLossOID: 7, StopLossTriggerPx: 1940, TPOIDs: []int64{21, 22}, TPArmedTiers: []bool{true, true}}
+			}, []float64{2.0, 4.0}},
+			{"opened under override ranging with measured trending_down", func() *Position {
+				return &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, EntryATR: 40, Regime: "trending_down", OpenedAt: h.now.Add(-time.Hour),
+					StopLossOID: 7, StopLossTriggerPx: 1968, TPOIDs: []int64{31, 32}, TPArmedTiers: []bool{true, true},
+					RegimeOverrideAtOpen: &regimeOverrideApplied{Revision: 1, Label: "ranging", Status: regimeOverrideViewActive}}
+			}, []float64{1.0, 2.0}},
+		}
+		check := func(phase string) {
+			t.Helper()
+			for _, c := range cases {
+				p := c.pos()
+				plan, ok := buildHyperliquidProtectionPlan(sc, p, 0)
+				if !ok {
+					t.Fatalf("%s / %s: plan did not build", phase, c.name)
+				}
+				if len(plan.Tiers) != len(c.tiers) || len(plan.TPOIDs) != len(p.TPOIDs) {
+					t.Fatalf("%s / %s: the ladder must keep %d tiers and every tracked order %v, got tiers %+v oids %v", phase, c.name, len(c.tiers), p.TPOIDs, plan.Tiers, plan.TPOIDs)
+				}
+				for i, m := range c.tiers {
+					if plan.Tiers[i].Multiple != m || plan.TPOIDs[i] != p.TPOIDs[i] {
+						t.Fatalf("%s / %s: tier %d must stay %.1f ATR on order %d, got %.1f on %d", phase, c.name, i+1, m, p.TPOIDs[i], plan.Tiers[i].Multiple, plan.TPOIDs[i])
+					}
+				}
+				if len(plan.CancelTPOIDs) != 0 || len(plan.ForceTPReplace) != 0 {
+					t.Fatalf("%s / %s: no take-profit may be cancelled or replaced, got cancel %v force %v", phase, c.name, plan.CancelTPOIDs, plan.ForceTPReplace)
+				}
+				if ctx := positionCtxForCheck(sc, p, cfg.Regime); len(strategyTPTiersForRegime(sc, ctx.Regime)) != len(c.tiers) {
+					t.Fatalf("%s / %s: the check script must read the same ladder, got regime %q", phase, c.name, ctx.Regime)
+				}
+			}
+			t.Logf("case: %s: every open position keeps its opening ladder and tracked take-profit orders", phase)
+		}
+		check("before any override")
+		if res := h.request("ro-a", regimeOverrideActionSet, "ranging", 0, nil); res.State != regimeOverrideResultCommit {
+			t.Fatalf("set: %+v", res)
+		}
+		check("override ranging set")
+		h.now = h.now.Add(time.Minute)
+		if res := h.request("ro-a", regimeOverrideActionClear, "", 0, nil); res.State != regimeOverrideResultCommit {
+			t.Fatalf("clear: %+v", res)
+		}
+		check("override cleared")
+	})
+
+	manualAddFixture := func(t *testing.T, mutate func(*StrategyConfig)) (*Config, *StateStore, *StatusServer, StrategyConfig, *int) {
+		t.Helper()
+		cfg, _ := limitAdmissionConfig(t)
+		cfg.Regime = &RegimeConfig{Enabled: true}
+		live := cfg.Strategies[0]
+		live.RegimeOverrideAllowed = true
+		mutate(&live)
+		cfg.Strategies[0] = live
+		store, err := openToolStateStore(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { store.Close() })
+		state := NewAppState()
+		for _, sc := range cfg.Strategies {
+			state.Strategies[sc.ID] = NewStrategyState(sc)
+		}
+		state.Strategies[live.ID].Positions["ETH"] = &Position{Symbol: "ETH", Quantity: 0.01, InitialQuantity: 0.01, AvgCost: 2000, Side: "long", Multiplier: 1, Leverage: 10,
+			OwnerStrategyID: live.ID, OpenedAt: time.Now().UTC().Add(-time.Hour), TradePositionID: "pos-ro-add"}
+		if err := SaveStateWithStore(state, store); err != nil {
+			t.Fatal(err)
+		}
+		sent := 0
+		return cfg, store, &StatusServer{state: state, stateDB: store, mu: &sync.RWMutex{}}, live, &sent
+	}
+	addDeps := func(ss *StatusServer, cfg *Config, sent *int) manualCoreDeps {
+		d := ss.daemonManualCoreDeps(cfg)
+		d.fetchMids = func([]string) (map[string]float64, error) { return map[string]float64{"ETH": 2000}, nil }
+		d.execute = func(hlWriteAuth, string, string, string, float64, float64, int64, float64, string, float64, hlCloseMode, hlExecuteSnapshot, ...int64) (*HyperliquidExecuteResult, string, error) {
+			*sent++
+			return nil, "", errors.New("must not send")
+		}
+		return d
+	}
+
+	t.Run("ManualAddHoldsOnAFingerprintMismatchWithNoRegimeStop", func(t *testing.T) {
+		cfg, store, ss, live, sent := manualAddFixture(t, func(sc *StrategyConfig) {
+			sc.CloseStrategy = &StrategyRef{Name: "tiered_tp_atr_regime", Params: map[string]interface{}{"use_defaults": true}}
+		})
+		if strategyRegimeStopDependent(live) || !regimeOverrideProtectionConsumer(live) {
+			t.Fatalf("the fixture must be an override consumer with no regime stop")
+		}
+		db, err := store.dbForStrategy(live.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roITCommitSet(t, db, live, "trending_up", time.Now().UTC().Add(-time.Minute), nil)
+		if _, err := db.db.Exec(`UPDATE regime_overrides SET fingerprint = 'other'`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = manualAddCore(addDeps(ss, cfg, sent), live, manualAddInputs{StrategyID: live.ID, Size: 0.01})
+		if err == nil || !strings.Contains(err.Error(), "manual-add held") || !strings.Contains(err.Error(), "unverified") || *sent != 0 {
+			t.Fatalf("manual-add must hold on an unverified row before any send, got err %v sends %d", err, *sent)
+		}
+		t.Logf("case: fingerprint mismatch, no regime stop: %v", err)
+	})
+
+	t.Run("ManualAddHoldsOnAnUncommittedExpiryWhenTheResolverFallsBack", func(t *testing.T) {
+		cfg, store, ss, live, sent := manualAddFixture(t, func(sc *StrategyConfig) {
+			sc.CloseStrategy = &StrategyRef{Name: trailingTPRatchetRegimeCloseName}
+			sc.TrailingStopATRMultRegime = &RegimeATRBlock{TrendRegime: map[string]RegimeATREntry{"trending_up": {ATR: 2}, "trending_down": {ATR: 2}, "ranging": {ATR: 1.5}}}
+		})
+		if !strategyUsesTrailingTPRatchetClose(live) || !live.TrailingStopATRMultRegime.IsConfigured() {
+			t.Fatal("the fixture must take the resolver fallback path")
+		}
+		db, err := store.dbForStrategy(live.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC().Add(-2 * time.Hour)
+		expires := at.Add(time.Hour)
+		roITCommitSet(t, db, live, "trending_up", at, &expires)
+		d := addDeps(ss, cfg, sent)
+		d.resolveRegime = func(StrategyConfig) (RegimePayload, error) { return RegimePayload{}, errors.New("regime feed unavailable") }
+		_, err = manualAddCore(d, live, manualAddInputs{StrategyID: live.ID, Size: 0.01})
+		if err == nil || !strings.Contains(err.Error(), "manual-add held") || !strings.Contains(err.Error(), "unverified") || *sent != 0 {
+			t.Fatalf("manual-add must hold on an uncommitted expiry before any send, got err %v sends %d", err, *sent)
+		}
+		t.Logf("case: resolver error and uncommitted expiry: %v", err)
 	})
 }
