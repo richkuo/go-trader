@@ -8,6 +8,7 @@ paths:
   - "scheduler/trade_review*.go"
   - "scheduler/candle_archive_cmd.go"
   - "scheduler/tuning_*.go"
+  - "scheduler/di_*_report.go"
 ---
 
 ## UI

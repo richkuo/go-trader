@@ -218,7 +218,7 @@ Source .claude/rules/robinhood.md. Scope: scheduler/robinhood*.go, platforms/rob
 
 ## UI
 
-Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, scheduler/static/**, scheduler/executor.go, scheduler/trade_feedback*.go, scheduler/trade_review*.go, scheduler/candle_archive_cmd.go, scheduler/tuning_*.go
+Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, scheduler/static/**, scheduler/executor.go, scheduler/trade_feedback*.go, scheduler/trade_review*.go, scheduler/candle_archive_cmd.go, scheduler/tuning_*.go, scheduler/di_*_report.go
 
 
 - `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion
