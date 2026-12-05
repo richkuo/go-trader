@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -242,4 +243,266 @@ func TestDIMomentumOutcomeReloadFenceAndWriterIsolation(t *testing.T) {
 	if fs := fresh.fileState(storageRolePrimary); fs.latched || fs.reachOff {
 		t.Fatal("the outcome latch never reaches the base or reach latch")
 	}
+}
+
+type diMomOutcomeBoundRig struct {
+	t      *testing.T
+	cfg    *Config
+	s      *diMomentumStore
+	evd    *diMomentumOutcomeEvidence
+	lane   *diMomentumOutcomeLane
+	child  *diMomOutcomeFakeChild
+	logs   []string
+	bar    int64
+	events map[string]diMomentumSeriesKey
+	n      int
+}
+
+func newDIMomOutcomeBoundRig(t *testing.T) *diMomOutcomeBoundRig {
+	cfg := diMomentumTestConfig(t)
+	st := openSplitStore(t, cfg)
+	r := &diMomOutcomeBoundRig{t: t, cfg: cfg, s: newDIMomentumStore(st), evd: newDIMomentumOutcomeEvidence(func(string, ...any) {}),
+		bar: int64(1_796_432_100_000), events: map[string]diMomentumSeriesKey{}}
+	r.lane = newDIMomentumOutcomeLane(r.s, r.evd, newDIMomentumOutcomeGate(cfg), *diMomOutcomePolicy, func(f string, a ...any) {
+		r.logs = append(r.logs, fmt.Sprintf(f, a...))
+	})
+	r.child = &diMomOutcomeFakeChild{reply: diMomOutcomeStepReply}
+	r.lane.childRun = r.child.run
+	r.at(r.bar + 300000)
+	return r
+}
+
+func (r *diMomOutcomeBoundRig) at(ms int64) {
+	now := time.UnixMilli(ms)
+	r.lane.now = func() time.Time { return now }
+}
+
+func (r *diMomOutcomeBoundRig) horizonEnd() int64 { return r.bar + 13*300000 }
+
+func (r *diMomOutcomeBoundRig) reserve(sk diMomentumSeriesKey) string {
+	r.t.Helper()
+	d := diMomOutcomeTestDraft(r.bar)
+	d.FeedKey, d.SourceClass = sk.Key, sk.Class
+	r.n++
+	res, err := r.s.commit(diMomOutcomeRequest(r.cfg, "hl-live", fmt.Sprintf("pos-%03d", r.n), r.bar, diMomentumAllRoles(r.s.st), d))
+	if err != nil || res.Event == nil || !res.Event.OutcomeRecorded {
+		r.t.Fatalf("reserve %+v: %+v %v", sk, res.Event, err)
+	}
+	r.events[res.Event.ID] = sk
+	return res.Event.ID
+}
+
+func (r *diMomOutcomeBoundRig) row(eventID string) (string, string) {
+	r.t.Helper()
+	var status, reason string
+	if err := diMomentumRawFile(r.t, r.cfg.DBFile).QueryRow(`SELECT status, terminal_reason FROM di_momentum_outcomes WHERE event_id = ?`, eventID).Scan(&status, &reason); err != nil {
+		r.t.Fatal(err)
+	}
+	return status, reason
+}
+
+func diMomOutcomeEvidenceSnap(cutoffMs int64, keys []marketFeedKey, anchor int64, n int, skipOpen int64) *marketSnapshot {
+	const interval = int64(300000)
+	snap := &marketSnapshot{SealedAt: time.UnixMilli(cutoffMs).UTC(), keys: make(map[marketFeedKey]*marketSnapshotKey, len(keys))}
+	for _, k := range keys {
+		var bars []feedBar
+		for i := 1; i <= n; i++ {
+			o := anchor + int64(i)*interval
+			if o == skipOpen || o+interval > cutoffMs {
+				continue
+			}
+			bars = append(bars, feedBar{OpenMs: o, CloseMs: o + interval - 1, HasClose: true, Open: 1500, High: 1501, Low: 1499, Close: 1500})
+		}
+		snap.keys[k] = &marketSnapshotKey{Key: k, IntervalMs: interval, Bars: bars, Readiness: feedKeyReadiness{Key: k, Ready: true}}
+	}
+	return snap
+}
+
+func diMomOutcomeSeriesKeys(prefix string, n int) []diMomentumSeriesKey {
+	out := make([]diMomentumSeriesKey, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, diMomentumSeriesKey{feedKeyFor(fmt.Sprintf("%s%03d", prefix, i), "5m"), diMomentumSourceEmbedded})
+	}
+	return out
+}
+
+func diMomOutcomeFeedKeys(sks []diMomentumSeriesKey) []marketFeedKey {
+	out := make([]marketFeedKey, 0, len(sks))
+	for _, sk := range sks {
+		out = append(out, sk.Key)
+	}
+	return out
+}
+
+func TestDIMomentumOutcomeEvidenceBoundRotationAndModeChange(t *testing.T) {
+	t.Run("64 finalized series free their slots for a 65th", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		first := diMomOutcomeSeriesKeys("A", diMomentumEvidenceMaxKeys)
+		for _, sk := range first {
+			r.reserve(sk)
+		}
+		r.at(r.horizonEnd())
+		pub := diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(r.horizonEnd(), diMomOutcomeFeedKeys(first), r.bar, 12, 0)}
+		for i := 0; i < 6; i++ {
+			r.lane.pass(context.Background())
+			r.evd.observe(pub)
+		}
+		for id := range r.events {
+			if status, reason := r.row(id); status != diMomentumOutcomeExpired {
+				t.Fatalf("the first 64 series must resolve from their bars: %s %q", status, reason)
+			}
+		}
+		r.lane.pass(context.Background())
+		if n := len(r.evd.series); n != 0 || r.evd.slots != 0 {
+			t.Fatalf("finalized series must leave the cache, %d entries and %d slots remain", n, r.evd.slots)
+		}
+		next := diMomentumSeriesKey{feedKeyFor("B000", "5m"), diMomentumSourceEmbedded}
+		id := r.reserve(next)
+		pub65 := diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(r.horizonEnd(), []marketFeedKey{next.Key}, r.bar, 12, 0)}
+		for i := 0; i < 3; i++ {
+			r.lane.pass(context.Background())
+			r.evd.observe(pub65)
+		}
+		if status, reason := r.row(id); status != diMomentumOutcomeExpired {
+			t.Fatalf("a 65th series after 64 finalized ones must resolve from its bars: %s %q", status, reason)
+		}
+	})
+
+	t.Run("70 pending series are each inspected within two publications and all finalize", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		all := diMomOutcomeSeriesKeys("C", 70)
+		for _, sk := range all {
+			r.reserve(sk)
+		}
+		r.at(r.horizonEnd())
+		pub := diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(r.horizonEnd(), diMomOutcomeFeedKeys(all), r.bar, 12, 0)}
+		r.lane.pass(context.Background())
+		inspected := func() int {
+			n := 0
+			for _, sk := range all {
+				if r.evd.view(sk, 0, 0, r.horizonEnd(), 0).InspectedCutoffMs >= r.horizonEnd() {
+					n++
+				}
+			}
+			return n
+		}
+		r.evd.observe(pub)
+		if n := inspected(); n != diMomentumEvidenceMaxKeys {
+			t.Fatalf("one publication inspects %d series, want %d", n, diMomentumEvidenceMaxKeys)
+		}
+		r.evd.observe(pub)
+		if n := inspected(); n != len(all) {
+			t.Fatalf("two publications must inspect every one of the 70 series, got %d", n)
+		}
+		const bound = 8
+		for i := 0; i < bound; i++ {
+			r.lane.pass(context.Background())
+			r.evd.observe(pub)
+		}
+		counts := map[string]int{}
+		for id := range r.events {
+			status, reason := r.row(id)
+			counts[status]++
+			if status == diMomentumOutcomePending {
+				t.Fatalf("a row is still pending %d passes after its horizon end", bound)
+			}
+			if status == diMomentumOutcomeIncomplete && reason == "" {
+				t.Fatal("an incomplete row must carry a reason")
+			}
+		}
+		if counts[diMomentumOutcomeExpired] < diMomentumEvidenceMaxKeys {
+			t.Fatalf("at least the 64 series with a cache slot resolve from their bars, got %v", counts)
+		}
+		t.Logf("70 series: %v", counts)
+	})
+
+	t.Run("a row from the other feed mode ends incomplete at its horizon and a full failover records nothing", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		eth := feedKeyFor("ETH", "5m")
+		sharedRow := r.reserve(diMomentumSeriesKey{eth, diMomentumSourceSharedPrimary})
+		embeddedRow := r.reserve(diMomentumSeriesKey{feedKeyFor("SOL", "5m"), diMomentumSourceEmbedded})
+		keys := []marketFeedKey{eth, feedKeyFor("SOL", "5m")}
+
+		early := r.horizonEnd() - 300000
+		r.at(early)
+		r.lane.pass(context.Background())
+		r.evd.observe(diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(early, keys, r.bar, 12, 0)})
+		r.lane.pass(context.Background())
+		if status, _ := r.row(sharedRow); status != diMomentumOutcomePending {
+			t.Fatalf("before its horizon end the row stays pending, got %s", status)
+		}
+
+		r.at(r.horizonEnd())
+		embeddedPub := diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(r.horizonEnd(), keys, r.bar, 12, 0)}
+		r.evd.observe(embeddedPub)
+		r.lane.pass(context.Background())
+		status, reason := r.row(sharedRow)
+		if status != diMomentumOutcomeIncomplete || !strings.Contains(reason, "shared primary feed and an embedded feed publication can never serve it") {
+			t.Fatalf("a shared_primary row after a restart in embedded mode must end incomplete with a reason: %s %q", status, reason)
+		}
+		if status, _ := r.row(embeddedRow); status != diMomentumOutcomeExpired {
+			t.Fatalf("the embedded row resolves from its bars: %s", status)
+		}
+
+		fr := newDIMomOutcomeBoundRig(t)
+		btc := feedKeyFor("BTC", "5m")
+		failoverRow := fr.reserve(diMomentumSeriesKey{btc, diMomentumSourceSharedPrimary})
+		fr.at(fr.horizonEnd())
+		failover := diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(fr.horizonEnd(), []marketFeedKey{btc}, fr.bar, 12, 0), Shared: true, SharedStatus: feedFetchSealed,
+			SharedEndpoint: "backup", SharedPrimary: "primary"}
+		for i := 0; i < 3; i++ {
+			fr.lane.pass(context.Background())
+			fr.evd.observe(failover)
+		}
+		fr.lane.pass(context.Background())
+		if status, _ := fr.row(failoverRow); status != diMomentumOutcomePending {
+			t.Fatalf("a full failover must record no inspection, so the row stays pending: %s", status)
+		}
+		fr.evd.observe(diMomentumPublication{Snapshot: failover.Snapshot, Shared: true, SharedStatus: feedFetchSealed, SharedEndpoint: "primary", SharedPrimary: "primary"})
+		fr.lane.pass(context.Background())
+		if status, _ := fr.row(failoverRow); status != diMomentumOutcomeExpired {
+			t.Fatalf("a later primary seal resolves the row: %s", status)
+		}
+
+		other := newDIMomOutcomeBoundRig(t)
+		embeddedInShared := other.reserve(diMomentumSeriesKey{eth, diMomentumSourceEmbedded})
+		other.at(other.horizonEnd())
+		other.lane.pass(context.Background())
+		other.evd.observe(diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(other.horizonEnd(), []marketFeedKey{eth}, other.bar, 12, 0), Shared: true,
+			SharedStatus: feedFetchSealed, SharedEndpoint: "primary", SharedPrimary: "primary"})
+		other.lane.pass(context.Background())
+		if status, reason := other.row(embeddedInShared); status != diMomentumOutcomeIncomplete || !strings.Contains(reason, "embedded feed and a shared feed publication can never serve it") {
+			t.Fatalf("an embedded row after a restart in shared mode must end incomplete with a reason: %s %q", status, reason)
+		}
+	})
+
+	t.Run("a missing next bar starts no child until the horizon ends the row", func(t *testing.T) {
+		r := newDIMomOutcomeBoundRig(t)
+		eth := feedKeyFor("ETH", "5m")
+		id := r.reserve(diMomentumSeriesKey{eth, diMomentumSourceEmbedded})
+		gap := r.bar + 300000
+		for k := int64(3); k <= 12; k++ {
+			cut := r.bar + (k+1)*300000
+			r.at(cut)
+			r.lane.pass(context.Background())
+			r.evd.observe(diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(cut, []marketFeedKey{eth}, r.bar, 12, gap)})
+		}
+		r.lane.pass(context.Background())
+		if r.child.calls != 0 {
+			t.Fatalf("a row whose next bar is missing must not start the child, got %d calls", r.child.calls)
+		}
+		status, reason := r.row(id)
+		if status != diMomentumOutcomeIncomplete || !strings.Contains(reason, fmt.Sprintf("no verified closed bar opening at %d", gap)) {
+			t.Fatalf("the row must end incomplete at its horizon naming the missing bar: %s %q", status, reason)
+		}
+		held := false
+		for _, l := range r.logs {
+			if strings.Contains(l, fmt.Sprintf("no verified closed bar opening at %d", gap)) {
+				held = true
+			}
+		}
+		if !held {
+			t.Fatal("the hold must be logged")
+		}
+	})
 }

@@ -43,6 +43,7 @@ type diMomentumSeriesCache struct {
 	conflicts         map[int64]bool
 	inspectedCutoffMs int64
 	sourceDetail      string
+	unserved          string
 }
 
 type diMomentumPublication struct {
@@ -62,6 +63,8 @@ type diMomentumOutcomeEvidence struct {
 	watch  atomic.Pointer[map[diMomentumSeriesKey]bool]
 	mu     sync.Mutex
 	series map[diMomentumSeriesKey]*diMomentumSeriesCache
+	slots  int
+	rot    int
 	wake   chan struct{}
 	off    atomic.Bool
 
@@ -102,7 +105,18 @@ func (e *diMomentumOutcomeEvidence) setWatch(keys map[diMomentumSeriesKey]bool) 
 	for k := range keys {
 		cp[k] = true
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.watch.Store(&cp)
+	for sk, c := range e.series {
+		if cp[sk] {
+			continue
+		}
+		if c.bars != nil {
+			e.slots--
+		}
+		delete(e.series, sk)
+	}
 }
 
 func (e *diMomentumOutcomeEvidence) watched() []diMomentumSeriesKey {
@@ -156,8 +170,7 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 			e.disable(fmt.Sprintf("panic: %v", r))
 		}
 	}()
-	keys := e.watched()
-	if len(keys) == 0 || pub.Snapshot == nil {
+	if len(e.watched()) == 0 || pub.Snapshot == nil {
 		return
 	}
 	cutoff := pub.Snapshot.decisionCutoff()
@@ -170,15 +183,31 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 		return
 	}
 	defer e.mu.Unlock()
+	keys := e.watched()
+	n := len(keys)
+	if n == 0 {
+		return
+	}
 	started := e.now()
 	sharedOK := pub.Shared && pub.SharedStatus == feedFetchSealed && pub.SharedPrimary != "" && pub.SharedEndpoint == pub.SharedPrimary
+	mode := "an embedded feed publication"
+	if pub.Shared {
+		mode = "a shared feed publication"
+	}
 	accepted := false
-	for i, sk := range keys {
-		if i >= e.maxKeys || e.now().Sub(started) > e.budget {
+	limit := min(n, e.maxKeys)
+	start := e.rot % n
+	visited := 0
+	for j := 0; j < limit; j++ {
+		if j > 0 && e.now().Sub(started) > e.budget {
 			break
 		}
+		visited++
+		sk := keys[(start+j)%n]
 		want, ok := hlCandleIntervalMs(sk.Key.Timeframe)
 		if !ok {
+			e.markUnservedLocked(sk, cutoffMs, fmt.Sprintf("the timeframe %q has no candle interval", sk.Key.Timeframe))
+			accepted = true
 			continue
 		}
 		var closed []diMomentumEvidenceBar
@@ -186,6 +215,8 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 		switch sk.Class {
 		case diMomentumSourceSharedPrimary:
 			if !pub.Shared {
+				e.markUnservedLocked(sk, cutoffMs, "the row was recorded from the shared primary feed and "+mode+" can never serve it")
+				accepted = true
 				continue
 			}
 			if !sharedOK {
@@ -207,6 +238,8 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 			detail = fmt.Sprintf("shared endpoint=%s source=%s instance=%s generation=%d hash=%s", pub.SharedEndpoint, pub.SharedSource, pub.SharedInstance, pub.SharedGen, pub.SharedHash)
 		case diMomentumSourceEmbedded:
 			if pub.Shared {
+				e.markUnservedLocked(sk, cutoffMs, "the row was recorded from the embedded feed and "+mode+" can never serve it")
+				accepted = true
 				continue
 			}
 			if entry, present := pub.Snapshot.keys[sk.Key]; present {
@@ -224,11 +257,14 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 				detail = fmt.Sprintf("embedded owner copy generation=%d", pub.Snapshot.ConfigGeneration)
 			}
 		default:
+			e.markUnservedLocked(sk, cutoffMs, fmt.Sprintf("the source class %q can never be served as outcome evidence", sk.Class))
+			accepted = true
 			continue
 		}
 		e.mergeLocked(sk, want, closed, cutoffMs, detail)
 		accepted = true
 	}
+	e.rot = (start + visited) % n
 	if accepted {
 		e.inspected.Add(1)
 		e.signal()
@@ -238,11 +274,19 @@ func (e *diMomentumOutcomeEvidence) observe(pub diMomentumPublication) {
 func (e *diMomentumOutcomeEvidence) mergeLocked(sk diMomentumSeriesKey, intervalMs int64, bars []diMomentumEvidenceBar, cutoffMs int64, detail string) {
 	c := e.series[sk]
 	if c == nil {
-		if len(e.series) >= e.maxKeys {
-			return
-		}
-		c = &diMomentumSeriesCache{intervalMs: intervalMs, bars: make(map[int64]diMomentumEvidenceBar), conflicts: make(map[int64]bool)}
+		c = &diMomentumSeriesCache{intervalMs: intervalMs}
 		e.series[sk] = c
+	}
+	if c.bars == nil && e.slots < e.maxKeys {
+		c.bars, c.conflicts = make(map[int64]diMomentumEvidenceBar), make(map[int64]bool)
+		e.slots++
+	}
+	if cutoffMs > c.inspectedCutoffMs {
+		c.inspectedCutoffMs = cutoffMs
+		c.sourceDetail = detail
+	}
+	if c.bars == nil {
+		return
 	}
 	for _, b := range bars {
 		if c.conflicts[b.OpenMs] {
@@ -269,9 +313,18 @@ func (e *diMomentumOutcomeEvidence) mergeLocked(sk diMomentumSeriesKey, interval
 			delete(c.bars, o)
 		}
 	}
+}
+
+func (e *diMomentumOutcomeEvidence) markUnservedLocked(sk diMomentumSeriesKey, cutoffMs int64, reason string) {
+	c := e.series[sk]
+	if c == nil {
+		c = &diMomentumSeriesCache{}
+		e.series[sk] = c
+	}
+	c.unserved = reason
 	if cutoffMs > c.inspectedCutoffMs {
 		c.inspectedCutoffMs = cutoffMs
-		c.sourceDetail = detail
+		c.sourceDetail = reason
 	}
 }
 
@@ -280,6 +333,7 @@ type diMomentumEvidenceView struct {
 	InspectedCutoffMs int64
 	ConflictAt        int64
 	SourceDetail      string
+	Unserved          string
 }
 
 func (e *diMomentumOutcomeEvidence) view(sk diMomentumSeriesKey, conflictFromMs, fromOpenMs, toOpenMs int64, limit int) diMomentumEvidenceView {
@@ -295,6 +349,12 @@ func (e *diMomentumOutcomeEvidence) view(sk diMomentumSeriesKey, conflictFromMs,
 	}
 	out.InspectedCutoffMs = c.inspectedCutoffMs
 	out.SourceDetail = c.sourceDetail
+	switch {
+	case c.unserved != "":
+		out.Unserved = c.unserved
+	case c.bars == nil:
+		out.Unserved = fmt.Sprintf("the evidence cache had no free slot for this series (limit %d series)", e.maxKeys)
+	}
 	for o := range c.conflicts {
 		if o >= conflictFromMs && o <= toOpenMs && (out.ConflictAt == 0 || o < out.ConflictAt) {
 			out.ConflictAt = o

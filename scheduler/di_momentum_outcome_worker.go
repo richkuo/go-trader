@@ -216,11 +216,12 @@ type diMomentumOutcomeChildResult struct {
 	Terminal    *diMomentumOutcomeTerminal `json:"terminal"`
 }
 
-func (l *diMomentumOutcomeLane) owned() map[storageRole]map[string]string {
+func (l *diMomentumOutcomeLane) owned() (map[storageRole]map[string]string, bool) {
 	out := make(map[storageRole]map[string]string)
+	complete := true
 	st := l.store.st
 	if st == nil {
-		return out
+		return out, complete
 	}
 	gate := l.gate.load()
 	ids := make([]string, 0, len(gate))
@@ -233,10 +234,12 @@ func (l *diMomentumOutcomeLane) owned() map[storageRole]map[string]string {
 	for _, id := range ids {
 		db, role, err := l.store.outcomeDB(id, nil)
 		if err != nil {
+			complete = false
 			continue
 		}
 		sid, err := db.toStorageID(id)
 		if err != nil {
+			complete = false
 			continue
 		}
 		if out[role] == nil {
@@ -244,7 +247,7 @@ func (l *diMomentumOutcomeLane) owned() map[storageRole]map[string]string {
 		}
 		out[role][sid] = id
 	}
-	return out
+	return out, complete
 }
 
 func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassStats {
@@ -252,7 +255,7 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 	l.passes.Add(1)
 	deadline := time.Now().Add(l.passBudget)
 	gate := l.gate.load()
-	owned := l.owned()
+	owned, complete := l.owned()
 	roles := make([]string, 0, len(owned))
 	for r := range owned {
 		roles = append(roles, string(r))
@@ -271,12 +274,14 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 		}
 		db, _, err := l.store.outcomeDB(anyID, nil)
 		if err != nil {
+			complete = false
 			stats.Errors = append(stats.Errors, err.Error())
 			continue
 		}
 		scan, err := l.store.scanPendingOutcomes(ctx, db, role, ids, l.cursors[role], l.pageSize)
 		if err != nil {
 			if !errors.Is(err, errDIMomentumOutcomeNoSchema) {
+				complete = false
 				stats.Errors = append(stats.Errors, fmt.Sprintf("%s scan: %v", role, err))
 			}
 			continue
@@ -289,6 +294,11 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 		for _, r := range scan.Rows {
 			stats.Scanned++
 			work = append(work, &diMomentumOutcomeWork{row: r, gen: gate[r.ProcID].Gen, db: db})
+		}
+	}
+	if !complete {
+		for _, sk := range l.ev.watched() {
+			watch[sk] = true
 		}
 	}
 	l.ev.setWatch(watch)
@@ -314,15 +324,23 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 			w.hold = diMomentumOutcomeHoldChanged
 			continue
 		}
+		next := r.AnchorOpenMs + int64(r.Cursor.BarsDone+1)*r.IntervalMs
 		fresh := false
 		for _, b := range w.view.Bars {
-			if b.OpenMs > r.Cursor.LastOpenMs {
+			if b.OpenMs == next {
 				fresh = true
 				break
 			}
 		}
 		if !fresh {
-			w.hold = diMomentumOutcomeHoldNoBars
+			switch {
+			case w.view.Unserved != "":
+				w.hold = w.view.Unserved
+			case len(w.view.Bars) > 0 && w.view.Bars[len(w.view.Bars)-1].OpenMs > next:
+				w.hold = fmt.Sprintf("no verified closed bar opening at %d", next)
+			default:
+				w.hold = diMomentumOutcomeHoldNoBars
+			}
 			continue
 		}
 		if err := l.gate.admit(r.ProcID, w.gen); err != nil {
