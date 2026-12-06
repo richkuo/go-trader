@@ -1477,7 +1477,7 @@ def _capture_promotion_baseline(cfg: dict, sc: dict) -> dict:
     open_present = "open_strategy" in sc
     ud_present = "user_defaults" in cfg
     ucd_present = "user_close_defaults" in cfg
-    return {
+    baseline = {
         "open_strategy": deepcopy(sc["open_strategy"]) if open_present else None,
         "open_strategy_present": open_present,
         "user_defaults": deepcopy(cfg["user_defaults"]) if ud_present else None,
@@ -1487,6 +1487,10 @@ def _capture_promotion_baseline(cfg: dict, sc: dict) -> dict:
         ),
         "user_close_defaults_present": ucd_present,
     }
+    if "live_atr_stop" in sc:
+        baseline["live_atr_stop"] = deepcopy(sc["live_atr_stop"])
+        baseline["live_atr_stop_present"] = True
+    return baseline
 
 
 _PLATFORM_ID_PREFIXES = (
@@ -1503,7 +1507,7 @@ _LIVE_DEFAULT_STOP_LOSS_ATR_MULT = 1.0
 
 
 LIVE_STOP_KWARG_KEYS = STOP_FIELD_KEYS + STOP_GEOMETRY_INPUT_KEYS + (
-    "stop_platform", "capability_context", "perps_sizing", "liquidation_model", "venue_margin")
+    "stop_platform", "capability_context", "perps_sizing", "liquidation_model", "venue_margin", "live_atr_stop")
 
 
 def live_stop_kwargs(loaded: dict) -> dict:
@@ -1513,7 +1517,7 @@ def live_stop_kwargs(loaded: dict) -> dict:
 def stop_context_to_json(loaded: dict) -> dict:
     out = {k: deepcopy(loaded[k]) for k in STOP_FIELD_KEYS + STOP_GEOMETRY_INPUT_KEYS
            + ("stop_platform", "strategy_type") if loaded.get(k) is not None}
-    for key in ("perps_sizing", "liquidation_model", "venue_margin"):
+    for key in ("perps_sizing", "liquidation_model", "venue_margin", "live_atr_stop"):
         if loaded.get(key) is not None:
             out[key] = deepcopy(loaded[key])
     context = loaded.get("capability_context")
@@ -1532,7 +1536,7 @@ def stop_kwargs_from_json(payload) -> dict:
             f"converted live percent units once), got {payload.get('stop_units')!r}")
     allowed = set(STOP_FIELD_KEYS + STOP_GEOMETRY_INPUT_KEYS) | {
         "stop_platform", "strategy_type", "capability_context", "stop_units",
-        "perps_sizing", "liquidation_model", "venue_margin"}
+        "perps_sizing", "liquidation_model", "venue_margin", "live_atr_stop"}
     unknown = sorted(set(payload) - allowed)
     if unknown:
         raise ValueError(f"stop_context has unknown key(s) {unknown}")
@@ -2371,6 +2375,8 @@ def load_strategy_config_data(raw_cfg: dict, config_path: str, strategy_id: str,
             "comparison_mode": close_validation.mode,
             "perps_sizing": perps_sizing,
         }
+        if sc.get("live_atr_stop") is not None:
+            out["live_atr_stop"] = deepcopy(sc.get("live_atr_stop"))
         if include_promotion_baseline:
             out["promotion_baseline"] = promotion_baseline
         return out
@@ -2439,6 +2445,7 @@ def run_single_backtest(
     allow_uncertified_regime_side: bool = False,
     regime_side_certification: Optional[dict] = None,
     okx_instrument: Optional[dict] = None,
+    live_atr_stop: Optional[dict] = None,
     okx_marks: Optional[dict] = None,
 ) -> Optional[dict]:
     if strategy_name in BOOK_INPUT_STRATEGIES:
@@ -2791,6 +2798,7 @@ def run_single_backtest(
         regime_side_certification=regime_side_certification if regime_side else None,
         htf_filter=bool(htf_filter and regime_side),
         okx_instrument=okx_instrument,
+        live_atr_stop=live_atr_stop,
         **(feature_label_kwargs(regime_label_plan) if label_columns else {}),
     )
     if regime_side:
@@ -3480,8 +3488,16 @@ def _main():
             "perps_sizing",
             "liquidation_model",
             "venue_margin",
+            "live_atr_stop",
         )
         live_stop_kwargs = {k: live_kwargs[k] for k in stop_keys if k in live_kwargs}
+        latr_cfg = live_kwargs.get("live_atr_stop")
+        latr_policy = (str(latr_cfg.get("policy") or "tighten_only").strip().lower()
+                       if isinstance(latr_cfg, dict) else ("" if latr_cfg is None else "invalid"))
+        if latr_policy not in ("", "frozen") and args.mode != "single":
+            print(f"--mode {args.mode} does not carry the strategy's live_atr_stop policy "
+                  f"({latr_policy}); backtest it with --mode single")
+            sys.exit(1)
         args.regime_enabled = live_kwargs.get("regime_enabled", args.regime_enabled)
         args.regime_period = live_kwargs.get("regime_period", args.regime_period)
         args.regime_adx_threshold = live_kwargs.get(

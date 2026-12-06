@@ -824,6 +824,9 @@ func (sdb *StateDB) migrateSchema() error {
 	if err := sdb.migrateOKXProtectionSchema(); err != nil {
 		return err
 	}
+	if err := sdb.migrateLiveATRStopSchema(); err != nil {
+		return err
+	}
 	if err := sdb.migrateQuoteSchema(); err != nil {
 		return err
 	}
@@ -1786,6 +1789,9 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 		if _, err := tx.Exec("DELETE FROM strategies"); err != nil {
 			return fmt.Errorf("delete strategies: %w", err)
 		}
+		if err := pruneLiveATRStopRowsTx(tx, storageIDs); err != nil {
+			return err
+		}
 	} else if len(storageIDs) > 0 {
 		marks := make([]string, len(storageIDs))
 		args := make([]interface{}, len(storageIDs))
@@ -2043,6 +2049,9 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 		if err := sdb.writeOKXProtectionTx(tx, s); err != nil {
 			return err
 		}
+		if err := sdb.writeLiveATRStopTx(tx, s, req.ScopeOf[s.ID]); err != nil {
+			return err
+		}
 	}
 
 	scopeFilter, scopeArgs := scopePlaceholders(req.Scopes)
@@ -2281,6 +2290,9 @@ func (sdb *StateDB) saveStrategyBookWithAcks(s *StrategyState, scope PortfolioSc
 		return err
 	}
 	if err := sdb.writeOKXProtectionTx(tx, s); err != nil {
+		return err
+	}
+	if err := sdb.writeLiveATRStopTx(tx, s, scope); err != nil {
 		return err
 	}
 
@@ -3761,6 +3773,9 @@ func (sdb *StateDB) commitLimitFillAdoption(books []*StrategyState, scope Portfo
 			return err
 		}
 		if err := sdb.writeOKXProtectionTx(tx, s); err != nil {
+			return err
+		}
+		if err := sdb.writeLiveATRStopTx(tx, s, scope); err != nil {
 			return err
 		}
 	}

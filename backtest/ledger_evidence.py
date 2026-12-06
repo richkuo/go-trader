@@ -261,6 +261,7 @@ def projection_segment(projection: dict, rev: dict, seg: dict, verified: bool) -
         if stops.get(key) is not None:
             strategy[key] = stops[key]
     _put(strategy, "atr_method", stops.get("atr_method"))
+    _put(strategy, "live_atr_stop", stops.get("live_atr_stop"))
     _put(strategy, "direction", opn.get("effective_direction"))
     _put(strategy, "invert_signal", opn.get("invert_signal"))
     _put(strategy, "htf_filter", opn.get("htf_filter"))

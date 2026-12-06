@@ -63,6 +63,8 @@ type tuningPromotionBaseline struct {
 	UserDefaultsPresent      bool            `json:"user_defaults_present"`
 	UserCloseDefaults        json.RawMessage `json:"user_close_defaults"`
 	UserCloseDefaultsPresent bool            `json:"user_close_defaults_present"`
+	LiveATRStop              json.RawMessage `json:"live_atr_stop,omitempty"`
+	LiveATRStopPresent       bool            `json:"live_atr_stop_present,omitempty"`
 }
 
 type tuningPromotionRecord struct {
@@ -463,6 +465,12 @@ func promotionBaselinesEqual(a, b tuningPromotionBaseline) bool {
 	if a.UserCloseDefaultsPresent && !baselineJSONEqual(a.UserCloseDefaults, b.UserCloseDefaults) {
 		return false
 	}
+	if a.LiveATRStopPresent != b.LiveATRStopPresent {
+		return false
+	}
+	if a.LiveATRStopPresent && !baselineJSONEqual(a.LiveATRStop, b.LiveATRStop) {
+		return false
+	}
 	return true
 }
 
@@ -517,6 +525,7 @@ func extractLivePromotionBaseline(root map[string]json.RawMessage, strategyID st
 	openRaw, openPresent := rawFieldPresence(item, "open_strategy")
 	udRaw, udPresent := rawFieldPresence(root, "user_defaults")
 	ucdRaw, ucdPresent := rawFieldPresence(root, "user_close_defaults")
+	latrRaw, latrPresent := rawFieldPresence(item, liveATRStopKey)
 	return tuningPromotionBaseline{
 		OpenStrategy:             openRaw,
 		OpenStrategyPresent:      openPresent,
@@ -524,6 +533,8 @@ func extractLivePromotionBaseline(root map[string]json.RawMessage, strategyID st
 		UserDefaultsPresent:      udPresent,
 		UserCloseDefaults:        ucdRaw,
 		UserCloseDefaultsPresent: ucdPresent,
+		LiveATRStop:              latrRaw,
+		LiveATRStopPresent:       latrPresent,
 	}, nil
 }
 

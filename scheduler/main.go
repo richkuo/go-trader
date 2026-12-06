@@ -537,6 +537,20 @@ func main() {
 			cleanupNotifier()
 			os.Exit(ExitStorageOwnership)
 		}
+		liveATRLines, err := store.LoadLiveATRStops(state, cfg)
+		if err != nil {
+			msg := fmt.Sprintf("live_atr_stop state: %v", err)
+			fmt.Fprintf(os.Stderr, "[storage] CRITICAL: refusing to start: %s (exit %d)\n", msg, ExitStorageOwnership)
+			sendStartupRefusalDM(notifier, "Storage layout", fmt.Sprintf("%s (exit %d)", msg, ExitStorageOwnership))
+			cleanupNotifier()
+			os.Exit(ExitStorageOwnership)
+		}
+		for _, line := range liveATRLines {
+			fmt.Println(line)
+			if strings.HasPrefix(line, "[WARN]") {
+				notifier.SendOwnerDM(strings.TrimPrefix(line, "[WARN] "))
+			}
+		}
 		if err := validateOKXStopStartup(state, cfg.Strategies); err != nil {
 			fmt.Fprintf(os.Stderr, "[okx-stop] CRITICAL: refusing to start: %v\n", err)
 			sendStartupRefusalDM(notifier, "OKX stop", err.Error())
@@ -596,6 +610,9 @@ func main() {
 
 	directionConfigWarnings := ValidatePerpsDirectionConfig(state, cfg)
 
+	for _, line := range liveATRStopStartupLines(cfg) {
+		fmt.Println(line)
+	}
 	atrMethodDriftWarnings := checkATRMethodDriftAtStartup(state, cfg)
 
 	hedgeStateWarnings := validateHedgeStateConsistency(state, cfg)
@@ -2901,6 +2918,7 @@ func main() {
 						logger.Error("manual position owner mismatch for %s/%s: owner_strategy_id=%q", sc.ID, sc.Symbol, pos.OwnerStrategyID)
 						break
 					}
+					manualATRIntentOpen := liveATRStopIntentOpen(stratState, sc.Symbol, &mu)
 					if pos != nil && hyperliquidIsLive(sc.Args) {
 						syncAt := hlStep.historyLen(&mu)
 						if _, fillPx := runHyperliquidProtectionSync(sc, stratState, stratDB, sc.Symbol, &mu, notifier, logger, "HL manual protection synced", hlReconcileFillHintsJSON, hlLiquidationPx, hlNetSideByCoin, hlProtectionGuardFull, hlCycle); fillPx > 0 {
@@ -2917,7 +2935,7 @@ func main() {
 						evalPos = &cp
 					}
 					mu.RUnlock()
-					manualEvalResult, closeFraction, manualEvalPrice, manualOK := runManualCloseEval(sc, stratState, cfg, notifier, logger, feedCtx)
+					manualEvalResult, closeFraction, manualEvalPrice, manualOK, manualStopATRSent := runManualCloseEval(sc, stratState, cfg, notifier, logger, feedCtx)
 					manualRegime := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 					if manualOK {
 						mu.Lock()
@@ -2940,6 +2958,47 @@ func main() {
 							}
 						}
 					}
+					var manualATRPlanned *liveATRStopPlanned
+					if pos != nil && hyperliquidIsLive(sc.Args) && (!manualOK || closeFraction <= 0) {
+						manualATRHold := ""
+						var manualATREcho *StopATREcho
+						manualATRMark := prices[sc.Symbol]
+						switch {
+						case !manualOK:
+							manualATRHold = "check_failed: the manual close evaluation returned no usable result"
+						case manualEvalResult == nil:
+						case manualEvalResult.Degraded != "":
+							manualATRHold = "check_degraded: " + manualEvalResult.Degraded
+						default:
+							manualATREcho = manualEvalResult.StopATR
+							if manualEvalPrice > 0 {
+								manualATRMark = manualEvalPrice
+							}
+						}
+						manualATRPlanned = runLiveATRStopStep(liveATRStopStepIn{
+							SC:           sc,
+							State:        stratState,
+							Store:        store,
+							Symbol:       sc.Symbol,
+							Mu:           &mu,
+							Sent:         manualStopATRSent,
+							Echo:         manualATREcho,
+							CheckHold:    manualATRHold,
+							Mark:         manualATRMark,
+							Live:         true,
+							LiqPx:        hlLiquidationPxForSide(hlLiquidationPx, hlNetSideByCoin, sc.Symbol, pos.Side),
+							StateFetched: hlStateFetched,
+							Notifier:     notifier,
+							Logger:       logger,
+							Journal:      settingsJournalRun,
+						})
+						if fixedPlan := liveATRStopFixedPlan(manualATRPlanned); fixedPlan != nil || (manualATRIntentOpen && !liveATRStopIntentOpen(stratState, sc.Symbol, &mu)) {
+							atrSyncAt := hlStep.historyLen(&mu)
+							if _, fillPx := runHyperliquidProtectionSyncPlanned(sc, stratState, stratDB, sc.Symbol, &mu, notifier, logger, "HL manual protection synced", hlReconcileFillHintsJSON, hlLiquidationPx, hlNetSideByCoin, hlProtectionGuardFull, hlCycle, fixedPlan); fillPx > 0 {
+								hlStep.bindWindow(&mu, atrSyncAt, fmt.Sprintf("[%s] LIVE PROTECTION SYNC SL %s @ $%.2f", sc.ID, sc.Symbol, fillPx))
+							}
+						}
+					}
 					if pos != nil && hyperliquidIsLive(sc.Args) {
 						postTPAt := hlStep.historyLen(&mu)
 						if _, slFills, slDetail := runPostTPStopLossAdjustment(sc, stratState, sc.Symbol, prices[sc.Symbol], cfg, &mu, notifier, logger, hlCycle, hlLiquidationPx, hlNetSideByCoin); slFills > 0 {
@@ -2954,7 +3013,7 @@ func main() {
 							manualRatchetTightened = manualRatchetAlert != nil
 						}
 						trailAt := hlStep.historyLen(&mu)
-						manualFills, manualDetail, manualStopEvidence := runManualTrailingStopUpdate(sc, stratState, state.Strategies, hlReconcileAll, hlCycle, hlLiquidationPx, hlNetSideByCoin, mark, manualRatchetTightened, &mu, notifier, logger)
+						manualFills, manualDetail, manualStopEvidence := runManualTrailingStopUpdate(sc, stratState, state.Strategies, hlReconcileAll, hlCycle, hlLiquidationPx, hlNetSideByCoin, mark, manualRatchetTightened, &mu, notifier, logger, liveATRStopTrailingPlan(manualATRPlanned))
 						if manualFills > 0 {
 							hlStep.bindWindow(&mu, trailAt, manualDetail)
 						}
@@ -3868,6 +3927,12 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		return nil, "", 0, false
 	}
 	args = withRule
+	withStopATR, stopATRErr := appendStopATRArg(args, posCtx)
+	if stopATRErr != nil {
+		logger.Error("live_atr_stop observation request could not be encoded: %v - the check runs without it and the ATR update holds (#2216)", stopATRErr)
+	} else {
+		args = withStopATR
+	}
 	if refsArgs, err := buildStrategyRefsArgWithSide(*sc, closeOwner, sentInvert, sentSide.sentSide()); err != nil {
 		if sc.RegimeSide {
 			logger.Error("Strategy refs with the regime_side request could not be encoded: %v - skipping this strategy this cycle", err)

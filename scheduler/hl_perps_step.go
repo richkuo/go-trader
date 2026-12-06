@@ -249,6 +249,14 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			x.journal.noteControlHold(sc.ID, controlNotional, "notional cap: "+signalStr+" signal suppressed")
 			result.Signal = 0
 		}
+		mu.RLock()
+		atrConflict := liveATRStopConflictHold(stratState, result.Symbol)
+		mu.RUnlock()
+		if atrConflict != "" && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
+			logger.Warn("live_atr_stop conflict: %s signal suppressed — %s; exits, stops and protection continue (#2216)", signalStr, atrConflict)
+			x.journal.noteControlLane(sc.ID, controlBreakLiveATRStop)
+			result.Signal = 0
+		}
 		if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
 			logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
 			x.journal.noteControlLane(sc.ID, controlBreakPersistenceHold)
@@ -281,6 +289,37 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		syncStrategyRegimeState(stratState, storeRegime, cfg.Regime)
 		updateStrategyDivergenceState(stratState, result.Divergence)
 		mu.Unlock()
+		var atrPlanned *liveATRStopPlanned
+		if result.Signal == 0 && hlPosQty > 0 {
+			atrCheckHold := ""
+			if result.Degraded != "" {
+				atrCheckHold = "check_degraded: " + result.Degraded
+			}
+			atrPlanned = runLiveATRStopStep(liveATRStopStepIn{
+				SC:           sc,
+				State:        stratState,
+				Store:        store,
+				Symbol:       result.Symbol,
+				Mu:           mu,
+				Sent:         hlPosCtx.StopATR,
+				Echo:         result.StopATR,
+				CheckHold:    atrCheckHold,
+				Mark:         price,
+				Live:         hyperliquidIsLive(sc.Args),
+				LiqPx:        hlLiquidationPxForSide(hlLiquidationPx, hlNetSideByCoin, result.Symbol, hlPosSide),
+				StateFetched: hlStateFetched,
+				Notifier:     notifier,
+				Logger:       logger,
+				Journal:      x.journal,
+			})
+			mu.RLock()
+			if pos, okPos := stratState.Positions[result.Symbol]; okPos && pos != nil {
+				hlPosSnapshot = hyperliquidProtectionPositionSnapshot(pos)
+				hlStopLossOID = pos.StopLossOID
+				hlStopLossTriggerPx = pos.StopLossTriggerPx
+			}
+			mu.RUnlock()
+		}
 		floorOutcome, floorRemainderUSD := hlSharedCloseFloorNone, 0.0
 		if hyperliquidIsLive(sc.Args) && result.Signal != 0 {
 			floorRefetch := func() (hlOnChainCoinView, error) {
@@ -314,7 +353,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			notifyTieredTPATRMissingEntryATROnce(sc, result.Symbol, notifier, logger)
 		}
 		if !hyperliquidIsLive(sc.Args) && result.Signal == 0 && hlPosQty > 0 && effectiveTrailingStopPct(sc, hlPosSnapshot) > 0 {
-			newHighWater, newTrigger, breach, breachPx := runHyperliquidTrailingStopPaper(sc, hlPosSide, hlPosSnapshot, price, hlStopLossHighWaterPx, hlStopLossTriggerPx, trailingReplacePolicy{ratchetTightened: manageRatchetTightened})
+			newHighWater, newTrigger, breach, breachPx := runHyperliquidTrailingStopPaper(sc, hlPosSide, hlPosSnapshot, price, hlStopLossHighWaterPx, hlStopLossTriggerPx, trailingReplacePolicy{ratchetTightened: manageRatchetTightened, atr: liveATRStopTrailingPlan(atrPlanned)})
 			manageStopEvidence = ratchetStopEvidence{Ran: true, Live: false}
 			mu.Lock()
 			if pos, ok3 := stratState.Positions[result.Symbol]; ok3 && pos.Quantity > 0 && pos.Side == hlPosSide {
@@ -336,6 +375,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 						pos.RatchetFallbackNormalizePending = false
 						logger.Info("Paper trailing SL trigger updated @ $%.4f (high_water=$%.4f)", newTrigger, newHighWater)
 					}
+					finishLiveATRStopTrailPaper(stratState, result.Symbol, liveATRStopTrailingPlan(atrPlanned), newTrigger > 0, logger)
 				}
 			}
 			mu.Unlock()
@@ -351,13 +391,14 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 					logger.Warn("trailing SL arm: virtual qty %.6f > chain share %.6f for %s; capping", hlPosQty, slEffectiveQty, result.Symbol)
 				}
 				forceResize := hlScaleInResizePending && !capped
-				newHighWater, slUpdate, updateConfirmed := runHyperliquidTrailingStopUpdate(sc, result.Symbol, hlPosSide, slEffectiveQty, hlPosSnapshot, price, hlStopLossHighWaterPx, hlStopLossTriggerPx, hlStopLossOID, trailingReplacePolicy{forceResize: forceResize, ratchetTightened: manageRatchetTightened, liquidationPx: hlLiquidationPxForSide(hlLiquidationPx, hlNetSideByCoin, result.Symbol, hlPosSide)}, notifier, logger)
+				newHighWater, slUpdate, updateConfirmed := runHyperliquidTrailingStopUpdate(sc, result.Symbol, hlPosSide, slEffectiveQty, hlPosSnapshot, price, hlStopLossHighWaterPx, hlStopLossTriggerPx, hlStopLossOID, trailingReplacePolicy{forceResize: forceResize, ratchetTightened: manageRatchetTightened, liquidationPx: hlLiquidationPxForSide(hlLiquidationPx, hlNetSideByCoin, result.Symbol, hlPosSide), atr: liveATRStopTrailingPlan(atrPlanned)}, notifier, logger)
 				manageStopEvidence = ratchetStopEvidence{Ran: true, Live: true, Confirmed: updateConfirmed, Result: slUpdate}
 				mu.Lock()
 				stopAt := hlStep.historyLenLocked()
 				if immediateFill, fillPx := applyTrailingStopUpdateResult(stratState, result.Symbol, hlPosSide, hlStopLossOID, newHighWater, updateConfirmed, slUpdate, "trailing_stop_loss_immediate", logger, slEffectiveQty); immediateFill {
 					hlStep.bindWindowLocked(stopAt, fmt.Sprintf("[%s] LIVE TRAILING SL %s @ $%.2f", sc.ID, result.Symbol, fillPx))
 				}
+				finishLiveATRStopTrailLive(stratState, result.Symbol, liveATRStopTrailingPlan(atrPlanned), updateConfirmed, slUpdate, logger)
 				if forceResize && updateConfirmed {
 					if p, ok := stratState.Positions[result.Symbol]; ok && p != nil {
 						p.ScaleInResizePending = false
@@ -381,11 +422,13 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 					if bookPx := paperStopBookPx(hlPosSide, breachPx); recordPerpsStopLossClose(stratState, result.Symbol, bookPx, stopReason, logger) {
 						hlStep.bindWindowLocked(stopAt, fmt.Sprintf("[%s] %s %s @ $%.2f", sc.ID, paperStopLossDetailLabel(stopReason), result.Symbol, bookPx))
 					}
+				} else if atrPlanned.fixed() {
+					applyLiveATRStopPaperFixedLocked(stratState, result.Symbol, hlPosSide, price, atrPlanned, logger)
 				}
 			}
 			mu.Unlock()
 		}
-		if hyperliquidIsLive(sc.Args) && result.Signal == 0 && hlPosQty > 0 && sc.StopLossATRMult != nil && *sc.StopLossATRMult > 0 && hlStopLossOID == 0 && hlStopLossTriggerPx == 0 && (hlPosSnapshot == nil || !hlPosSnapshot.SLAfterMoved) {
+		if hyperliquidIsLive(sc.Args) && result.Signal == 0 && hlPosQty > 0 && sc.StopLossATRMult != nil && *sc.StopLossATRMult > 0 && hlStopLossOID == 0 && hlStopLossTriggerPx == 0 && (hlPosSnapshot == nil || (!hlPosSnapshot.SLAfterMoved && (hlPosSnapshot.LiveATRStop == nil || hlPosSnapshot.LiveATRStop.IntentStatus == ""))) {
 			triggerPx := fixedStopLossATRTriggerPx(sc, hlPosSide, hlPosSnapshot)
 			clampOffendingPx := 0.0
 			clampedTriggerPx := 0.0
@@ -447,7 +490,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		}
 		if hyperliquidIsLive(sc.Args) && result.Signal == 0 && hlPosQty > 0 {
 			syncAt := hlStep.historyLen(mu)
-			if _, fillPx := runHyperliquidProtectionSync(sc, stratState, stratDB, result.Symbol, mu, notifier, logger, "HL protection synced", hlReconcileFillHintsJSON, hlLiquidationPx, hlNetSideByCoin, hlProtectionGuardFull, hlCycle); fillPx > 0 {
+			if _, fillPx := runHyperliquidProtectionSyncPlanned(sc, stratState, stratDB, result.Symbol, mu, notifier, logger, "HL protection synced", hlReconcileFillHintsJSON, hlLiquidationPx, hlNetSideByCoin, hlProtectionGuardFull, hlCycle, liveATRStopFixedPlan(atrPlanned)); fillPx > 0 {
 				hlStep.bindWindow(mu, syncAt, fmt.Sprintf("[%s] LIVE PROTECTION SYNC SL %s @ $%.2f", sc.ID, result.Symbol, fillPx))
 			}
 			postTPAt := hlStep.historyLen(mu)
@@ -707,6 +750,17 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			}, notifier, logger)
 		}
 		trades, detail = hlStep.finish(mu, notifier, cfg.Regime, logger)
+	} else if hlPosCtx.StopATR != nil {
+		mu.RLock()
+		var positionID string
+		if pos := stratState.Positions[hyperliquidSymbol(sc.Args)]; pos != nil {
+			positionID = pos.TradePositionID
+		}
+		mu.RUnlock()
+		if positionID != "" {
+			x.journal.noteControlLane(sc.ID, controlBreakLiveATRStop)
+			noteLiveATRStopObservationHold(sc, hyperliquidSymbol(sc.Args), positionID, "check_failed: the check returned no usable result", notifier, logger)
+		}
 	}
 	return hlPerpsStepOutcome{Ran: hlStep != nil, Trades: trades, Detail: detail, Step: hlStep}
 }

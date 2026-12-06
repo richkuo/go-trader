@@ -220,6 +220,7 @@ func hyperliquidProtectionPositionSnapshot(pos *Position) *Position {
 		SLAfterTriggerPx:                pos.SLAfterTriggerPx,
 		TPConsumptions:                  cloneTPConsumptions(pos.TPConsumptions),
 		RatchetFallbackNormalizePending: pos.RatchetFallbackNormalizePending,
+		LiveATRStop:                     pos.LiveATRStop,
 	}
 	if pos.PostTPTrailingATRMult != nil {
 		v := *pos.PostTPTrailingATRMult
@@ -241,6 +242,10 @@ func lockHyperliquidTrailingUpdate(symbol string) func() {
 }
 
 func effectiveTrailingStopPct(sc StrategyConfig, pos *Position) float64 {
+	return effectiveTrailingStopPctBasis(sc, pos, stopBasisATR(pos))
+}
+
+func effectiveTrailingStopPctBasis(sc StrategyConfig, pos *Position, basisATR float64) float64 {
 	if sc.Platform != "hyperliquid" {
 		return 0
 	}
@@ -270,24 +275,24 @@ func effectiveTrailingStopPct(sc StrategyConfig, pos *Position) float64 {
 		return 0
 	}
 	if sc.TrailingStopATRMult != nil && *sc.TrailingStopATRMult > 0 {
-		if pos == nil || pos.EntryATR <= 0 || pos.AvgCost <= 0 {
+		if pos == nil || basisATR <= 0 || pos.AvgCost <= 0 {
 			return 0
 		}
-		pct := *sc.TrailingStopATRMult * pos.EntryATR / pos.riskAnchorPrice() * 100.0
+		pct := *sc.TrailingStopATRMult * basisATR / pos.riskAnchorPrice() * 100.0
 		if pct > MaxAutoStopLossPct {
 			pct = MaxAutoStopLossPct
 		}
 		return pct
 	}
 	if sc.TrailingStopATRMultRegime != nil && !sc.TrailingStopATRMultRegime.IsZero() {
-		if pos == nil || pos.EntryATR <= 0 || pos.AvgCost <= 0 || positionATRRegimeLabel(pos, sc) == "" {
+		if pos == nil || basisATR <= 0 || pos.AvgCost <= 0 || positionATRRegimeLabel(pos, sc) == "" {
 			return 0
 		}
 		mult, ok := resolveRegimeATR(*sc.TrailingStopATRMultRegime, positionATRRegimeLabel(pos, sc))
 		if !ok {
 			return 0
 		}
-		pct := mult * pos.EntryATR / pos.riskAnchorPrice() * 100.0
+		pct := mult * basisATR / pos.riskAnchorPrice() * 100.0
 		if pct > MaxAutoStopLossPct {
 			pct = MaxAutoStopLossPct
 		}
@@ -338,10 +343,11 @@ func effectiveFixedStopLossATRPct(sc StrategyConfig, pos *Position) float64 {
 	if mult <= 0 {
 		return 0
 	}
-	if pos == nil || pos.EntryATR <= 0 || pos.AvgCost <= 0 {
+	basis := stopBasisATR(pos)
+	if pos == nil || basis <= 0 || pos.AvgCost <= 0 {
 		return 0
 	}
-	pct := mult * pos.EntryATR / pos.riskAnchorPrice() * 100.0
+	pct := mult * basis / pos.riskAnchorPrice() * 100.0
 	if pct > MaxAutoStopLossPct {
 		pct = MaxAutoStopLossPct
 	}
@@ -659,6 +665,26 @@ type trailingReplacePolicy struct {
 	ratchetTightened bool
 
 	liquidationPx float64
+
+	atr *liveATRStopPlanned
+}
+
+func trailingPolicyPct(sc StrategyConfig, pos *Position, policy trailingReplacePolicy) float64 {
+	if policy.atr.trailing() && finitePositive(policy.atr.BasisATR) {
+		return effectiveTrailingStopPctBasis(sc, pos, policy.atr.BasisATR)
+	}
+	return effectiveTrailingStopPct(sc, pos)
+}
+
+func trailingPolicyClamp(side string, newTrigger, currentTrigger float64, replace bool, policy trailingReplacePolicy) (float64, bool) {
+	if !replace || !policy.atr.widen() || !finitePositive(policy.atr.MaxAdversePx) {
+		return newTrigger, replace
+	}
+	clamped := liveATRStopClampInward(side, newTrigger, policy.atr.MaxAdversePx)
+	if currentTrigger > 0 && math.Abs(clamped-currentTrigger) <= 1e-9 {
+		return currentTrigger, false
+	}
+	return clamped, true
 }
 
 func computeTrailingStopUpdate(side string, mark, highWater, trailingPct, minMovePct, currentTrigger float64) (float64, float64, bool) {
@@ -736,7 +762,7 @@ func trailingStopBreached(side string, mark, currentTrigger float64) bool {
 }
 
 func runHyperliquidTrailingStopPaper(sc StrategyConfig, side string, pos *Position, mark, highWater, currentTrigger float64, policy trailingReplacePolicy) (newHighWater, newTrigger float64, breach bool, breachPx float64) {
-	trailingPct := effectiveTrailingStopPct(sc, pos)
+	trailingPct := trailingPolicyPct(sc, pos, policy)
 	if trailingPct <= 0 || mark <= 0 {
 		return highWater, 0, false, 0
 	}
@@ -750,8 +776,9 @@ func runHyperliquidTrailingStopPaper(sc StrategyConfig, side string, pos *Positi
 	if highWater <= 0 {
 		highWater = avgCost
 	}
-	allowOneShotWiden := pos != nil && pos.RatchetFallbackNormalizePending
+	allowOneShotWiden := (pos != nil && pos.RatchetFallbackNormalizePending) || policy.atr.widen()
 	nhw, nt, replace := computeTrailingStopUpdateInternal(side, mark, highWater, trailingPct, effectiveTrailingStopMinMovePct(sc), currentTrigger, allowOneShotWiden, policy.ratchetTightened)
+	nt, replace = trailingPolicyClamp(side, nt, currentTrigger, replace, policy)
 	if replace {
 		if trailingStopBreached(side, mark, nt) {
 			return nhw, nt, true, paperStopFillPx(side, mark, nt)
@@ -761,7 +788,11 @@ func runHyperliquidTrailingStopPaper(sc StrategyConfig, side string, pos *Positi
 	return nhw, 0, false, 0
 }
 
-func runManualTrailingStopUpdate(sc StrategyConfig, stratState *StrategyState, strategies map[string]*StrategyState, hlReconcileAll []StrategyConfig, hlCycle *hlCycleShare, liqPxByCoin map[string]float64, netSideByCoin map[string]string, mark float64, ratchetTightened bool, mu *sync.RWMutex, notifier *MultiNotifier, logger *StrategyLogger) (int, string, ratchetStopEvidence) {
+func runManualTrailingStopUpdate(sc StrategyConfig, stratState *StrategyState, strategies map[string]*StrategyState, hlReconcileAll []StrategyConfig, hlCycle *hlCycleShare, liqPxByCoin map[string]float64, netSideByCoin map[string]string, mark float64, ratchetTightened bool, mu *sync.RWMutex, notifier *MultiNotifier, logger *StrategyLogger, atrPlans ...*liveATRStopPlanned) (int, string, ratchetStopEvidence) {
+	var planned *liveATRStopPlanned
+	if len(atrPlans) > 0 {
+		planned = atrPlans[0]
+	}
 	mu.RLock()
 	pos := stratState.Positions[sc.Symbol]
 	mu.RUnlock()
@@ -787,7 +818,10 @@ func runManualTrailingStopUpdate(sc StrategyConfig, stratState *StrategyState, s
 	}
 	prevSLOID := pos.StopLossOID
 	forceResize := pos.ScaleInResizePending && !capped
-	newHighWater, slUpdate, updateConfirmed := runHyperliquidTrailingStopUpdate(sc, sc.Symbol, pos.Side, slEffectiveQty, pos, mark, pos.StopLossHighWaterPx, pos.StopLossTriggerPx, pos.StopLossOID, trailingReplacePolicy{forceResize: forceResize, ratchetTightened: ratchetTightened, liquidationPx: hlLiquidationPxForSide(liqPxByCoin, netSideByCoin, sc.Symbol, pos.Side)}, notifier, logger)
+	if !planned.trailing() {
+		planned = nil
+	}
+	newHighWater, slUpdate, updateConfirmed := runHyperliquidTrailingStopUpdate(sc, sc.Symbol, pos.Side, slEffectiveQty, pos, mark, pos.StopLossHighWaterPx, pos.StopLossTriggerPx, pos.StopLossOID, trailingReplacePolicy{forceResize: forceResize, ratchetTightened: ratchetTightened, liquidationPx: hlLiquidationPxForSide(liqPxByCoin, netSideByCoin, sc.Symbol, pos.Side), atr: planned}, notifier, logger)
 	ev := ratchetStopEvidence{Ran: true, Live: true, Confirmed: updateConfirmed, Result: slUpdate}
 	fills, detail := 0, ""
 	mu.Lock()
@@ -796,6 +830,7 @@ func runManualTrailingStopUpdate(sc StrategyConfig, stratState *StrategyState, s
 		fills = 1
 		detail = fmt.Sprintf("[%s] LIVE TRAILING SL %s @ $%.2f", sc.ID, sc.Symbol, fillPx)
 	}
+	finishLiveATRStopTrailLive(stratState, sc.Symbol, planned, updateConfirmed, slUpdate, logger)
 	if forceResize && updateConfirmed {
 		if p, ok := stratState.Positions[sc.Symbol]; ok && p != nil {
 			p.ScaleInResizePending = false
@@ -873,7 +908,7 @@ func applyTrailingStopUpdateResult(s *StrategyState, symbol, expectedSide string
 }
 
 func runHyperliquidTrailingStopUpdate(sc StrategyConfig, symbol, side string, qty float64, pos *Position, mark, highWater, currentTrigger float64, currentOID int64, policy trailingReplacePolicy, notifier *MultiNotifier, logger *StrategyLogger) (float64, *HyperliquidStopLossUpdateResult, bool) {
-	trailingPct := effectiveTrailingStopPct(sc, pos)
+	trailingPct := trailingPolicyPct(sc, pos, policy)
 	if trailingPct <= 0 || qty <= 0 || mark <= 0 {
 		return highWater, nil, true
 	}
@@ -884,8 +919,9 @@ func runHyperliquidTrailingStopUpdate(sc StrategyConfig, symbol, side string, qt
 	if highWater <= 0 {
 		highWater = avgCost
 	}
-	allowOneShotWiden := pos != nil && pos.RatchetFallbackNormalizePending
+	allowOneShotWiden := (pos != nil && pos.RatchetFallbackNormalizePending) || policy.atr.widen()
 	newHighWater, newTrigger, replace := computeTrailingStopUpdateInternal(side, mark, highWater, trailingPct, effectiveTrailingStopMinMovePct(sc), currentTrigger, allowOneShotWiden, policy.ratchetTightened)
+	newTrigger, replace = trailingPolicyClamp(side, newTrigger, currentTrigger, replace, policy)
 	if policy.forceResize && !replace {
 		replace = true
 		if currentTrigger > 0 {
@@ -941,6 +977,10 @@ func runHyperliquidTrailingStopUpdate(sc StrategyConfig, symbol, side string, qt
 		symbol, side, mark, newHighWater, newTrigger, currentOID)
 	unlock := lockHyperliquidTrailingUpdate(symbol)
 	defer unlock()
+	if policy.atr != nil && policy.atr.beforeWrite != nil && !policy.atr.beforeWrite(newTrigger, qty, currentOID, currentTrigger) {
+		logger.Warn("Trailing SL replace for %s held: the live_atr_stop replacement intent could not be saved before the venue write (#2216)", symbol)
+		return highWater, nil, false
+	}
 	result, stderr, err := runHyperliquidUpdateStopLossFunc(hlStrategyWriteAuth(sc, symbol, hlWriteStop), sc.Script, symbol, side, qty, newTrigger, currentOID)
 	if stderr != "" {
 		logger.Info("update stop-loss stderr: %s", stderr)

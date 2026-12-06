@@ -726,6 +726,7 @@ func applyLimitFillProgressInner(ss *StrategyState, sc StrategyConfig, o Pending
 		}
 		pos.Regime = pos.RegimeSnapshots[gateKey].Regime
 		pos.TradePositionID = newTradePositionID(o.StrategyID, o.Symbol, now)
+		admitLiveATRStopAtOpen(sc, atrMethod, pos)
 		ss.Positions[o.Symbol] = pos
 
 		trade := Trade{

@@ -29,6 +29,7 @@ type StrategyDecisionFields struct {
 	CloseRestingFill    json.RawMessage     `json:"close_resting_fill,omitempty"`
 	HTFFilter           *HTFFilterEcho      `json:"htf_filter,omitempty"`
 	RegimeOverride      *RegimeOverrideEcho `json:"regime_override,omitempty"`
+	StopATR             *StopATREcho        `json:"stop_atr,omitempty"`
 }
 
 type PositionCtx struct {
@@ -54,6 +55,7 @@ type PositionCtx struct {
 	RestingTPReachPx                float64
 	RestingTPStopTriggerPx          float64
 	RestingTP                       *restingTPRuleRequest
+	StopATR                         *stopATRRequest
 }
 
 func usesOpenCloseConfig(sc StrategyConfig) bool {

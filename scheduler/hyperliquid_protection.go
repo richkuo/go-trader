@@ -150,6 +150,7 @@ func buildHyperliquidProtectionPlan(sc StrategyConfig, pos *Position, liquidatio
 	if slMult <= 0 && len(tiers) == 0 {
 		return hlProtectionPlan{}, false
 	}
+	configuredSLMult := slMult
 	forceSLPastLiquidation := false
 	if liquidationPx > 0 {
 		if clampedMult, clamped := hlClampProtectionSLMult(pos.Side, pos.riskAnchorPrice(), pos.EntryATR, slMult, liquidationPx); clamped {
@@ -191,8 +192,33 @@ func buildHyperliquidProtectionPlan(sc StrategyConfig, pos *Position, liquidatio
 		plan.PreserveMovedStop = true
 		plan.StopLossTriggerPx = trigger
 		plan.ForceSLReplace = plan.ForceSLReplace || force || hlTriggerStrictlyTighter(pos.Side, trigger, pos.StopLossTriggerPx)
+	} else if slMult > 0 && pos.LiveATRStop != nil && pos.LiveATRStop.FrozenReason == "" {
+		trigger, force := liveATRStopPreservedFixedTrigger(pos, configuredSLMult, liquidationPx)
+		if finitePositive(trigger) {
+			plan.PreserveMovedStop = true
+			plan.StopLossTriggerPx = trigger
+			plan.ForceSLReplace = force
+		}
 	}
 	return plan, true
+}
+
+func liveATRStopPreservedFixedTrigger(pos *Position, slMult, liquidationPx float64) (float64, bool) {
+	trigger := 0.0
+	if pos.StopLossOID > 0 && finitePositive(pos.StopLossTriggerPx) {
+		trigger = pos.StopLossTriggerPx
+	} else {
+		trigger = liveATRStopFixedTrigger(pos.Side, pos.riskAnchorPrice(), slMult, stopBasisATR(pos))
+	}
+	if !finitePositive(trigger) {
+		return 0, false
+	}
+	force := false
+	if clamped, ok := clampStopInsideLiquidation(pos.Side, trigger, liquidationPx); ok {
+		force = pos.StopLossOID > 0 && hlTriggerStrictlyTighter(pos.Side, clamped, pos.StopLossTriggerPx)
+		trigger = clamped
+	}
+	return trigger, force
 }
 
 func hlMovedStopTrigger(pos *Position, slMult, liquidationPx float64) (float64, bool) {
@@ -718,6 +744,25 @@ func runHyperliquidProtectionSync(
 	guardMode hlProtectionGuardMode,
 	share *hlCycleShare,
 ) (bool, float64) {
+	return runHyperliquidProtectionSyncPlanned(sc, stratState, db, symbol, mu, notifier, logger, logTag, reconcileFillHintsJSON, liqPxByCoin, netSideByCoin, guardMode, share, nil)
+}
+
+func runHyperliquidProtectionSyncPlanned(
+	sc StrategyConfig,
+	stratState *StrategyState,
+	db *StateDB,
+	symbol string,
+	mu *sync.RWMutex,
+	notifier *MultiNotifier,
+	logger *StrategyLogger,
+	logTag string,
+	reconcileFillHintsJSON []byte,
+	liqPxByCoin map[string]float64,
+	netSideByCoin map[string]string,
+	guardMode hlProtectionGuardMode,
+	share *hlCycleShare,
+	planned *liveATRStopPlanned,
+) (bool, float64) {
 	if quoteOwnedStrategy(sc) || (stratState != nil && stratState.Quote != nil) {
 		return false, 0
 	}
@@ -748,7 +793,7 @@ func runHyperliquidProtectionSync(
 			}
 		}
 	}
-	synced, fillPx, _, _ := runHyperliquidProtectionSyncForRemainder(sc, stratState, db, symbol, mu, notifier, logger, logTag, reconcileFillHintsJSON, liqPxByCoin, netSideByCoin, guardMode, stopQty, false, 0, hlCloseUnconfirmed{})
+	synced, fillPx, _, _ := runHyperliquidProtectionSyncCore(sc, stratState, db, symbol, mu, notifier, logger, logTag, reconcileFillHintsJSON, liqPxByCoin, netSideByCoin, guardMode, stopQty, false, 0, hlCloseUnconfirmed{}, planned)
 	return synced, fillPx
 }
 
@@ -769,6 +814,28 @@ func runHyperliquidProtectionSyncForRemainder(
 	afterFill bool,
 	prevStopOID int64,
 	u hlCloseUnconfirmed,
+) (bool, float64, hlStopRearmResult, hlTPRearmResult) {
+	return runHyperliquidProtectionSyncCore(sc, stratState, db, symbol, mu, notifier, logger, logTag, reconcileFillHintsJSON, liqPxByCoin, netSideByCoin, guardMode, stopQty, afterFill, prevStopOID, u, nil)
+}
+
+func runHyperliquidProtectionSyncCore(
+	sc StrategyConfig,
+	stratState *StrategyState,
+	db *StateDB,
+	symbol string,
+	mu *sync.RWMutex,
+	notifier *MultiNotifier,
+	logger *StrategyLogger,
+	logTag string,
+	reconcileFillHintsJSON []byte,
+	liqPxByCoin map[string]float64,
+	netSideByCoin map[string]string,
+	guardMode hlProtectionGuardMode,
+	stopQty float64,
+	afterFill bool,
+	prevStopOID int64,
+	u hlCloseUnconfirmed,
+	planned *liveATRStopPlanned,
 ) (bool, float64, hlStopRearmResult, hlTPRearmResult) {
 	if stratState == nil || symbol == "" {
 		return false, 0, hlStopRearmResult{}, hlTPRearmResult{}
@@ -924,12 +991,75 @@ func runHyperliquidProtectionSyncForRemainder(
 	if movedTriggerLost && len(plan.Tiers) == 0 && len(plan.CancelTPOIDs) == 0 {
 		return false, 0, stopOutcome(nil), tpOutcome(nil)
 	}
+	if plan.StopLossATRMult > 0 && !afterFill && !sizedToRemainder && prevStopOID == 0 {
+		mu.RLock()
+		intentOpen := ""
+		if p := stratState.Positions[symbol]; p != nil && p.LiveATRStop != nil {
+			intentOpen = p.LiveATRStop.IntentStatus
+		}
+		mu.RUnlock()
+		if intentOpen != "" {
+			if logger != nil {
+				logger.InfoOnChange("live-atr-stop-intent-sync", symbol+"|"+intentOpen, "%s: the stop leg for %s holds while a live_atr_stop replacement outcome is %s; the reconcile resolves it before any stop write (#2216)", logTag, symbol, intentOpen)
+			}
+			plan.StopLossATRMult = 0
+			plan.StopLossTriggerPx = 0
+			plan.PreserveMovedStop = false
+			plan.ForceSLReplace = false
+			planned = nil
+			if len(plan.Tiers) == 0 && len(plan.CancelTPOIDs) == 0 {
+				return false, 0, hlStopRearmResult{}, tpOutcome(nil)
+			}
+		}
+	}
+	if !planned.fixed() || stopLegOnly || movedTriggerLost {
+		planned = nil
+	}
+	atrApplied := false
+	atrOldOID := plan.StopLossOID
+	if planned != nil && plan.StopLossATRMult > 0 && plan.PreserveMovedStop && plan.StopLossOID > 0 && finitePositive(planned.TriggerPx) {
+		target := planned.TriggerPx
+		if planned.widen() || hlTriggerStrictlyTighter(plan.Side, target, plan.StopLossTriggerPx) {
+			if clamped, c := clampStopInsideLiquidation(plan.Side, target, hlLiquidationPxForSide(liqPxByCoin, netSideByCoin, symbol, plan.Side)); c {
+				target = clamped
+			}
+			restingTrigger, restingForce := plan.StopLossTriggerPx, plan.ForceSLReplace
+			plan.StopLossTriggerPx = target
+			plan.ForceSLReplace = true
+			atrApplied = true
+			if planned.beforeWrite != nil && !planned.beforeWrite(target, plan.Size, plan.StopLossOID, restingTrigger) {
+				plan.StopLossTriggerPx = restingTrigger
+				plan.ForceSLReplace = restingForce
+				atrApplied = false
+				planned = nil
+			}
+		}
+	}
 	protection, ok := syncHyperliquidProtection(sc, plan, syncNotifier, logger, reconcileFillHintsJSON)
 	if !ok || protection == nil {
+		if atrApplied {
+			mu.Lock()
+			commitLiveATRStopOutcomeLocked(stratState, symbol, planned, classifyLiveATRStopSyncWrite(ok, protection), logger)
+			mu.Unlock()
+		}
 		return false, 0, stopOutcome(protection), tpOutcome(protection)
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if planned != nil {
+		defer func() {
+			switch {
+			case !atrApplied:
+				commitLiveATRStopNoWriteLocked(stratState, symbol, planned)
+			default:
+				outcome := classifyLiveATRStopSyncWrite(true, protection)
+				if outcome == liveATRStopWriteApplied && protection.StopLossOID == atrOldOID {
+					outcome = liveATRStopWriteNotApplied
+				}
+				commitLiveATRStopOutcomeLocked(stratState, symbol, planned, outcome, logger)
+			}
+		}()
+	}
 	pos, ok := stratState.Positions[symbol]
 	if !ok || pos == nil || pos.Quantity <= 0 || pos.Side != plan.Side {
 		return false, 0, stopOutcome(protection), tpOutcome(protection)

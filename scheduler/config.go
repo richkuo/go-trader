@@ -840,6 +840,7 @@ type StrategyConfig struct {
 	InvertSignal                bool                     `json:"invert_signal,omitempty"`
 	RegimeSide                  bool                     `json:"regime_side,omitempty"`
 	RegimeOverrideAllowed       bool                     `json:"regime_override_allowed,omitempty"`
+	LiveATRStop                 *LiveATRStopConfig       `json:"live_atr_stop,omitempty"`
 	AllowUncertifiedRegimeSide  bool                     `json:"allow_uncertified_regime_side,omitempty"`
 	AllowShorts                 bool                     `json:"allow_shorts,omitempty"`
 	Direction                   string                   `json:"direction,omitempty"`
@@ -2820,6 +2821,7 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	}
 
 	errs = append(errs, validateRegimeATRConfig(cfg)...)
+	errs = append(errs, validateLiveATRStopConfigs(cfg)...)
 	errs = append(errs, validateTPTierLadders(cfg)...)
 	errs = append(errs, validateCloseProfilePairs(cfg)...)
 

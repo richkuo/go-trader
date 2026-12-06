@@ -410,6 +410,24 @@ def _load_post_tp_sl():
     return mod
 
 
+_live_atr_stop_module = None
+
+
+def _load_live_atr_stop():
+    global _live_atr_stop_module
+    if _live_atr_stop_module is not None:
+        return _live_atr_stop_module
+    import importlib.util
+    name = "_go_trader_live_atr_stop"
+    path = os.path.abspath(os.path.join(os.path.dirname(__file__), "live_atr_stop.py"))
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    _live_atr_stop_module = mod
+    return mod
+
+
 def _load_trailing_ratchet():
     global _trailing_ratchet_module
     if _trailing_ratchet_module is not None:
@@ -2736,7 +2754,8 @@ class Backtester:
                  allow_uncertified_regime_side: bool = False,
                  regime_side_certification: Optional[dict] = None,
                  htf_filter: bool = False,
-                 okx_instrument: Optional[dict] = None):
+                 okx_instrument: Optional[dict] = None,
+                 live_atr_stop: Optional[dict] = None):
         # regime_label_windows is the loader's plan. Callers splat
         # load_strategy_config into this constructor; the columns themselves
         # arrive only through regime_label_columns.
@@ -3233,6 +3252,8 @@ class Backtester:
                 "the constant-dollar-risk invariant; the live daemon rejects "
                 "this config at startup)"
             )
+        self._live_atr_stop = self._validate_live_atr_stop(live_atr_stop, platform, strategy_type)
+        self._latr: Optional[dict] = None
         self._resting_tp_trade_through = _validate_resting_tp_trade_through(
             resting_tp_trade_through, platform=platform, strategy_type=strategy_type,
             execution=self._execution, close_names=self.close_strategies,
@@ -3752,6 +3773,21 @@ class Backtester:
             or self._stop_owner in STOP_OWNERS_NEEDING_ATR
         ):
             atr_series = standard_atr(history, method=self.atr_method)
+
+        latr_series = None
+        if self._live_atr_stop is not None:
+            latr_series = standard_atr(history, _load_live_atr_stop().ATR_PERIOD, method=self.atr_method)
+        self._latr = None
+
+        def _latr_maybe(side_now: str, mark_now: float, idx_now, bar_key) -> None:
+            nonlocal sl_trigger_px, sl_high_water_px
+            if latr_series is None or post_tp_trail_mult is not None or sl_tiers_processed > 0 \
+                    or sl_trigger_px <= 0 or avg_cost <= 0:
+                return
+            closed_atr = self._stamp_entry_atr(latr_series, idx_now, mark_now)
+            sl_trigger_px, sl_high_water_px = self._latr_bar_step(
+                side_now, scale.geom_cost(avg_cost), self._run_position_regime, mark_now, closed_atr,
+                sl_trigger_px, sl_high_water_px, bar_key, event_date=idx_now)
 
         def _initial_trail_trigger(side: str, mark: float, entry_atr: float,
                                     trail_mult: float) -> float:
@@ -4843,9 +4879,12 @@ class Backtester:
                     side_now = "long" if position > 0 else "short"
                     bar_open = float(row["open"]) if has_open else mark_price
                     self._refresh_liq(side_now, avg_cost, abs(position))
+                    unclamped_px = sl_trigger_px
                     sl_trigger_px = self._clamp_trigger(
                         side_now, sl_trigger_px, event_date=idx,
                     )
+                    if self._latr is not None and abs(sl_trigger_px - unclamped_px) > 1e-12:
+                        self._latr["no_widen"] = True
                     hi = float(row.get("high", mark_price) or mark_price)
                     lo = float(row.get("low", mark_price) or mark_price)
                     gap = self._open_past_liquidation(side_now, bar_open)
@@ -4882,6 +4921,7 @@ class Backtester:
                     and avg_cost > 0
                 ):
                     side_now = "long" if position > 0 else "short"
+                    _latr_maybe(side_now, float(row["open"]) if has_open else mark_price, idx, i)
                     raw_fill = self._intrabar_sl_fill(
                         side_now,
                         float(row["open"]) if has_open else mark_price,
@@ -5038,6 +5078,8 @@ class Backtester:
                     and avg_cost > 0
                 ):
                     side_now = "long" if position > 0 else "short"
+                    if not walk_mode:
+                        _latr_maybe(side_now, mark_price, idx, i)
                     sl_trigger_px, sl_high_water_px = self._hl_trail_step(
                         side_now, scale.geom_cost(avg_cost), entry_atr_value,
                         self._run_position_regime, mark_price, post_tp_trail_mult,
@@ -5427,9 +5469,12 @@ class Backtester:
                 side_now = "long" if position > 0 else "short"
                 bar_open = float(row["open"]) if has_open else mark_price
                 self._refresh_liq(side_now, avg_cost, abs(position))
+                unclamped_px = sl_trigger_px
                 sl_trigger_px = self._clamp_trigger(
                     side_now, sl_trigger_px, event_date=idx,
                 )
+                if self._latr is not None and abs(sl_trigger_px - unclamped_px) > 1e-12:
+                    self._latr["no_widen"] = True
                 hi = float(row.get("high", mark_price) or mark_price)
                 lo = float(row.get("low", mark_price) or mark_price)
                 gap = self._open_past_liquidation(side_now, bar_open)
@@ -5456,6 +5501,7 @@ class Backtester:
                 and sl_trigger_px > 0
             ):
                 side_now = "long" if position > 0 else "short"
+                _latr_maybe(side_now, float(row["open"]) if has_open else mark_price, idx, i)
                 raw_fill = self._intrabar_sl_fill(
                     side_now,
                     float(row["open"]) if has_open else mark_price,
@@ -5514,6 +5560,8 @@ class Backtester:
 
             if self._hl_stop_geometry and position != 0 and avg_cost > 0:
                 side_now = "long" if position > 0 else "short"
+                if not walk_mode:
+                    _latr_maybe(side_now, mark_price, idx, i)
                 sl_trigger_px, sl_high_water_px = self._hl_trail_step(
                     side_now, scale.geom_cost(avg_cost), entry_atr_value,
                     self._run_position_regime, mark_price, None,
@@ -6300,6 +6348,106 @@ class Backtester:
             self._okx_trigger_text = done["trigger"]
         return float(self._okx_trigger_text or 0), float(self._okx_high_text or 0)
 
+    def _validate_live_atr_stop(self, raw, platform, strategy_type) -> Optional[dict]:
+        mod = _load_live_atr_stop()
+        try:
+            cfg = mod.normalize_config(raw)
+        except mod.LiveATRStopConfigError as e:
+            raise ValueError(f"UNSUPPORTED_STOP_OWNER: {e}")
+        if not mod.active(cfg):
+            return None
+        if str(platform or "").strip().lower() != "hyperliquid" or strategy_type != "perps" \
+                or not self._hl_stop_geometry:
+            raise ValueError(
+                "UNSUPPORTED_STOP_OWNER: live_atr_stop is simulated only for Hyperliquid perps stop owners; "
+                f"got platform={platform!r} type={strategy_type!r}")
+        if self._stop_owner not in mod.SUPPORTED_OWNERS:
+            raise ValueError(
+                f"UNSUPPORTED_STOP_OWNER: live_atr_stop does not support stop owner {self._stop_owner!r}; "
+                f"supported owners are {list(mod.SUPPORTED_OWNERS)}")
+        if cfg["policy"] == mod.POLICY_BOUNDED:
+            names = [str(n).strip().lower() for n in (self.close_strategies or [])]
+            if any(n in ("trailing_tp_ratchet", "trailing_tp_ratchet_regime") for n in names):
+                raise ValueError("UNSUPPORTED_STOP_OWNER: live_atr_stop policy bounded_widen is refused with a "
+                                 "trailing_tp_ratchet close")
+            if self.risk_per_trade_pct is not None:
+                raise ValueError("UNSUPPORTED_STOP_OWNER: live_atr_stop policy bounded_widen is refused with "
+                                 "risk_per_trade_pct")
+        return cfg
+
+    def _latr_arm(self, side: str, anchor: float, entry_atr: float, trigger: float, clamped: bool) -> None:
+        if self._live_atr_stop is None:
+            self._latr = None
+            return
+        mod = _load_live_atr_stop()
+        dist = mod.adverse_distance(side, anchor, trigger)
+        self._latr = {
+            "entry_atr": entry_atr,
+            "basis": entry_atr,
+            "initial_distance": dist if dist > 0 else 0.0,
+            "no_widen": bool(clamped),
+            "last_bar": None,
+            "frozen": not (entry_atr > 0 and trigger > 0),
+        }
+
+    def _latr_basis(self, entry_atr: float) -> float:
+        st = self._latr
+        if st is None or st.get("frozen") or not (st.get("basis", 0) > 0):
+            return entry_atr
+        return st["basis"]
+
+    def _latr_bar_step(self, side: str, anchor: float, label: str, mark: float, closed_atr: float,
+                       trigger: float, high_water: float, bar_key, event_date=None) -> Tuple[float, float]:
+        st = self._latr
+        if st is None or st.get("frozen") or trigger <= 0 or st.get("last_bar") == bar_key:
+            return trigger, high_water
+        mod = _load_live_atr_stop()
+        if not (closed_atr > 0) or mod.breached(side, mark, trigger):
+            return trigger, high_water
+        owner = self._stop_owner
+        if owner in mod.FIXED_OWNERS:
+            mult = self._hl_fixed_atr_mult(label)
+
+            def fraction_at(basis):
+                return self._capped_atr_fraction(mult, basis, anchor)
+        else:
+            def fraction_at(basis):
+                return self._hl_trailing_fraction(anchor, basis, label, None)
+        cfg = self._live_atr_stop
+        dec = mod.decide(policy=cfg["policy"], ratio=cfg["max_widen_ratio"], owner=owner, side=side,
+                         anchor=anchor, mark=mark, high_water=high_water, entry_atr=st["entry_atr"],
+                         basis_atr=st["basis"], closed_atr=closed_atr, fraction_at=fraction_at,
+                         incumbent=trigger, initial_distance=st["initial_distance"], no_widen=st["no_widen"])
+        if dec["action"] == "hold":
+            return trigger, high_water
+        st["last_bar"] = bar_key
+        new_trigger, new_hw = trigger, high_water
+        if dec["action"] in ("tighten", "widen"):
+            if owner in mod.FIXED_OWNERS:
+                new_trigger = dec["trigger"]
+                st["basis"] = dec["basis"]
+            else:
+                wider = dec["action"] == "widen"
+                hw_in = high_water if high_water > 0 else anchor
+                nhw, cand, replaced = self._trailing_stop_update(
+                    side, mark, hw_in, fraction_at(dec["basis"]), self.trailing_stop_min_move_pct,
+                    trigger, allow_one_shot_widen=wider)
+                if replaced and wider:
+                    cand = mod.clamp_inward(side, cand, dec["max_adverse"])
+                    if abs(cand - trigger) <= 1e-9:
+                        replaced = False
+                new_hw = nhw
+                if replaced:
+                    new_trigger = cand
+                if not wider or replaced:
+                    st["basis"] = dec["basis"]
+        self._emit_stop_event(
+            "atr_update", date=str(event_date), side=side, anchor=anchor, mark=mark,
+            closed_atr=closed_atr, action=dec["action"], reason=dec.get("reason", ""),
+            basis_atr=st["basis"], trigger=new_trigger, high_water=new_hw,
+            replaced=new_trigger != trigger)
+        return new_trigger, new_hw
+
     def _hl_arm_stop(self, side: str, anchor: float, entry_atr: float, label: str,
                      mark: float, high_water: float = 0.0,
                      event_date=None) -> Tuple[float, float, bool]:
@@ -6324,9 +6472,11 @@ class Backtester:
                     trigger = 0.0
                 fraction = ff
                 pierce = trigger > 0
+        armed_trigger = trigger
         if self._liquidation_model == "venue_isolated" and self._sized_qty > 0:
             self._refresh_liq(side, anchor, self._sized_qty)
             trigger = self._clamp_trigger(side, trigger, event_date)
+        self._latr_arm(side, anchor, entry_atr, trigger, abs(trigger - armed_trigger) > 1e-12)
         self._emit_stop_event(
             "arm", date=str(event_date), side=side, geometry=kind, anchor=anchor,
             entry_atr=entry_atr, regime=label, fraction=fraction, mark=mark,
@@ -6337,7 +6487,8 @@ class Backtester:
                        mark: float, post_tp_trail_mult: Optional[float],
                        trigger: float, high_water: float, bypass_min_move: bool,
                        event_date=None, liq_anchor: float = 0.0) -> Tuple[float, float]:
-        tf = self._hl_trailing_fraction(anchor, entry_atr, label, post_tp_trail_mult)
+        trail_atr = entry_atr if post_tp_trail_mult is not None else self._latr_basis(entry_atr)
+        tf = self._hl_trailing_fraction(anchor, trail_atr, label, post_tp_trail_mult)
         if tf <= 0:
             return trigger, high_water
         new_hw, candidate, replaced = self._trailing_stop_update(
@@ -6347,7 +6498,10 @@ class Backtester:
         if self._liquidation_model == "venue_isolated" and self._sized_qty > 0:
             basis = liq_anchor if liq_anchor > 0 else anchor
             self._refresh_liq(side, basis, self._sized_qty)
+            unclamped = new_trigger
             new_trigger = self._clamp_trigger(side, new_trigger, event_date)
+            if self._latr is not None and abs(new_trigger - unclamped) > 1e-12:
+                self._latr["no_widen"] = True
         self._emit_stop_event(
             "trail", date=str(event_date), side=side, anchor=anchor, entry_atr=entry_atr,
             regime=label, fraction=tf, mark=mark, post_tp_trail_mult=post_tp_trail_mult,

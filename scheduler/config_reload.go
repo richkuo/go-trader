@@ -641,6 +641,7 @@ func validateHotReloadCompatible(cfg, next *Config) error {
 			errs = append(errs, fmt.Sprintf("strategy[%s] closed_bar_decisions changed (%t -> %t; restart required)", sc.ID, sc.ClosedBarDecisions, ns.ClosedBarDecisions))
 		}
 		errs = append(errs, restingTPTradeThroughReloadErrors(sc, ns)...)
+		errs = append(errs, liveATRStopReloadErrors(sc, ns)...)
 	}
 
 	errs = append(errs, engineHoldReloadErrors(cfg, next)...)
@@ -712,6 +713,7 @@ func validateHotReloadStateCompatible(cfg, next *Config, state *AppState) error 
 			}
 		}
 		errs = append(errs, restingTPTradeThroughStateReloadErrors(sc, ns, strategyHasOpenPositions(stateStrategy(state, sc.ID)))...)
+		errs = append(errs, liveATRStopStateReloadErrors(sc, ns, stateStrategy(state, sc.ID))...)
 		if !hedgeConfigEqual(sc.Hedge, ns.Hedge) && strategyHasOpenPositions(stateStrategy(state, sc.ID)) {
 			errs = append(errs, fmt.Sprintf("strategy[%s] hedge block changed with open positions (flatten both the primary and the hedge leg first, or restart after close)",
 				sc.ID))
