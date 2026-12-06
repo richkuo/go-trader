@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2226: momentum warning on Hyperliquid manual strategies
+
+Opt-in; hot-reloadable; existing strategy key `di_momentum_alert`; no new key, table or endpoint; no runtime default change.
+Before this change every loader (start, `probe`, `inspect`, SIGHUP, feed consumer) refused an enabled `di_momentum_alert` on a `type: manual` strategy, so a hand-managed Hyperliquid position could not get the momentum warning.
+Now a Hyperliquid `manual` strategy with the native script and the loader-filled or explicit args may enable it. The warning, recovery, status views, reach rows and outcome records work as for perps, on the strategy's own booked position. An enabled block whose effective args symbol differs from `symbol` is refused, so the warning never reads another asset's candles.
+Operator action: none to stay as before. To opt in, add a profile to the manual strategy's `di_momentum_alert` and send SIGHUP; check that each profile timeframe has ready coverage. Rollback: disable the block and send SIGHUP.
+
 ### Issue 2219: optional outcome records for the momentum warning
 
 Opt-in; restart-required; new optional root key `di_momentum_outcome`; new endpoint `GET /api/di-momentum/outcomes`; SQLite table `di_momentum_outcomes` and meta key `outcome_schema_version` created only on first use; no runtime default change.
