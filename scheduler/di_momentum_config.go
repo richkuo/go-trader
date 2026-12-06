@@ -310,6 +310,11 @@ func diMomentumEligibilityError(cfg *Config, sc StrategyConfig) string {
 		return fmt.Sprintf("market_feed must be %q or %q, got %q", marketFeedWebsocket, marketFeedShared, mode)
 	}
 	symbol, _ := strategyArgSymbolTimeframe(sc.Args)
+	if sc.Type == "perps" && symbol != "" {
+		if configured := strings.TrimSpace(sc.Symbol); configured != "" && configured != symbol {
+			return fmt.Sprintf("symbol %q differs from the args coin %q", configured, symbol)
+		}
+	}
 	if strings.TrimSpace(symbol) == "" {
 		return "the strategy has no symbol argument"
 	}

@@ -16,6 +16,13 @@ Before this change nothing recorded what price did after a momentum warning, and
 Now, with `di_momentum_outcome` set, each adverse warning reserves an outcome row in its own transaction. A background lane resolves it from verified closed candles that the scheduler already publishes (primary shared seal or embedded feed only), also after the position closes or the process restarts, and records the further adverse move in ATR and whether price touched the recorded stop. A token-protected report groups the results per partition and frozen definition, and compares them with frozen historical rates when a matching artifact was loaded at reservation.
 Operator action: none to stay as before. No policy value ships. To opt in, choose `horizon_bars`, `pullback_atr` and `retention_days`, set `status_token`, add `di_momentum_outcome` and deploy with `bash scripts/update.sh --restart`. A historical comparison also needs a `venue` reach artifact whose horizon and pullback equal the policy. Rollback: remove the key and restart; existing rows stay in the state file.
 
+### Issue 2228: momentum warnings see a perps position that has no symbol field
+
+Bugfix; restart-required; no config key, SQLite schema change or wire change.
+Before this change an enabled `di_momentum_alert` on a native Hyperliquid perps strategy read the position and the mark from the optional `symbol` field. A strategy that names its coin only in `args`, which is the normal shape, captured no position, sent no warning and showed no `/status` view, and inspect reported no error.
+Now capture, the pre-send recheck and `/status` use the same coin the trading cycle books. The warning text and the mark use that coin. An enabled block whose `symbol` differs from the args coin is refused, and the message names both values. A disabled or absent block does not add that check.
+Operator action: deploy with `bash scripts/update.sh --restart`. Operators who enabled the block on perps strategies without `symbol` received no warnings before this fix; no config change is needed after updating. A config that set `symbol` to a different coin than `args` fails to load until the two values match or `symbol` is removed.
+
 ### Issue 2218: optional historical reach rows for the momentum warning
 
 Opt-in; restart-required; new optional root key `di_momentum_reach`; SQLite table `di_momentum_reach_snapshots` and meta key `reach_schema_version` created only on first use; no runtime default change.

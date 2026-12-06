@@ -166,7 +166,7 @@ func diMomRepoRoot(t *testing.T) {
 func diMomThreshold(v float64) *float64 { return &v }
 
 func diMomStrategy(id, mode, source string, profiles ...DIMomentumProfile) StrategyConfig {
-	return StrategyConfig{ID: id, Type: "perps", Platform: "hyperliquid", Script: hyperliquidCheckScript, Symbol: "ETH",
+	return StrategyConfig{ID: id, Type: "perps", Platform: "hyperliquid", Script: hyperliquidCheckScript,
 		Args: []string{"sma", "ETH", "5m", "--mode=" + mode}, PaperSource: source,
 		DIMomentumAlert: &DIMomentumAlertConfig{Enabled: true, Profiles: profiles}}
 }
@@ -334,6 +334,9 @@ func TestDIMomentumRecordedFramesLongShortAndTransitions(t *testing.T) {
 	if !ok || long.State != diMomentumStateAgainst || long.Direction != "down" || long.ADX == nil || *long.ADX <= 20 {
 		t.Fatalf("long at bar 77: want against (down, ADX above 20), got %+v", long)
 	}
+	if long.Symbol != "ETH" || long.Mark != 1500 {
+		t.Fatalf("long view must name the args coin and its mark, got symbol %q mark %v", long.Symbol, long.Mark)
+	}
 	if long.Stop != nil {
 		t.Fatalf("a live stop with no exchange order id must be omitted, got %+v", long.Stop)
 	}
@@ -363,7 +366,7 @@ func TestDIMomentumRecordedFramesLongShortAndTransitions(t *testing.T) {
 	if !ds[0].DM || ds[0].Dest != "900000000000000001" || ts[0].Dest != "555" {
 		t.Fatalf("live alerts go only to each backend's owner direct message, got %+v %+v", ds[0], ts[0])
 	}
-	if !strings.Contains(ds[0].Content, "Momentum warning (LIVE): hl-long ETH LONG") || strings.Contains(ds[0].Content, "stop (") || !strings.Contains(ds[0].Content, "ADX ") {
+	if !strings.Contains(ds[0].Content, "Momentum warning (LIVE): hl-long ETH LONG") || strings.Contains(ds[0].Content, "stop (") || !strings.Contains(ds[0].Content, "ADX ") || !strings.Contains(ds[0].Content, "Mark: 1500") {
 		t.Fatalf("adverse message content: %q", ds[0].Content)
 	}
 
