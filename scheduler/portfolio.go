@@ -2060,7 +2060,7 @@ func strategyOwnPrimaryPosition(sc StrategyConfig, s *StrategyState) (*Position,
 	if s == nil {
 		return nil, false
 	}
-	pos := s.Positions[sc.Symbol]
+	pos := s.Positions[hyperliquidRawCoin(sc)]
 	if pos == nil || pos.Quantity <= 0 {
 		return nil, false
 	}

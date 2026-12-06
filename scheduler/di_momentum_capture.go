@@ -91,9 +91,10 @@ func captureDIMomentumItems(cfg *Config, state *AppState, evaluated map[string]b
 			continue
 		}
 		feedSymbol, _ := strategyArgSymbolTimeframe(sc.Args)
+		coin := hyperliquidRawCoin(sc)
 		item := diMomentumItem{
 			StrategyID: sc.ID, Platform: sc.Platform, Type: sc.Type, Args: append([]string(nil), sc.Args...), PaperSource: sc.PaperSource,
-			Symbol: sc.Symbol, FeedSymbol: feedSymbol, Live: isLiveArgs(sc.Args), Part: part, Mark: prices[sc.Symbol],
+			Symbol: coin, FeedSymbol: feedSymbol, Live: isLiveArgs(sc.Args), Part: part, Mark: prices[coin],
 		}
 		if pos, ok := strategyOwnPrimaryPosition(sc, state.Strategies[sc.ID]); ok {
 			item.Position = diMomentumPositionCopy{
