@@ -2918,6 +2918,7 @@ func main() {
 						logger.Error("manual position owner mismatch for %s/%s: owner_strategy_id=%q", sc.ID, sc.Symbol, pos.OwnerStrategyID)
 						break
 					}
+					manualATRIntentOpen := liveATRStopIntentOpen(stratState, sc.Symbol, &mu)
 					if pos != nil && hyperliquidIsLive(sc.Args) {
 						syncAt := hlStep.historyLen(&mu)
 						if _, fillPx := runHyperliquidProtectionSync(sc, stratState, stratDB, sc.Symbol, &mu, notifier, logger, "HL manual protection synced", hlReconcileFillHintsJSON, hlLiquidationPx, hlNetSideByCoin, hlProtectionGuardFull, hlCycle); fillPx > 0 {
@@ -2991,7 +2992,7 @@ func main() {
 							Logger:       logger,
 							Journal:      settingsJournalRun,
 						})
-						if fixedPlan := liveATRStopFixedPlan(manualATRPlanned); fixedPlan != nil {
+						if fixedPlan := liveATRStopFixedPlan(manualATRPlanned); fixedPlan != nil || (manualATRIntentOpen && !liveATRStopIntentOpen(stratState, sc.Symbol, &mu)) {
 							atrSyncAt := hlStep.historyLen(&mu)
 							if _, fillPx := runHyperliquidProtectionSyncPlanned(sc, stratState, stratDB, sc.Symbol, &mu, notifier, logger, "HL manual protection synced", hlReconcileFillHintsJSON, hlLiquidationPx, hlNetSideByCoin, hlProtectionGuardFull, hlCycle, fixedPlan); fillPx > 0 {
 								hlStep.bindWindow(&mu, atrSyncAt, fmt.Sprintf("[%s] LIVE PROTECTION SYNC SL %s @ $%.2f", sc.ID, sc.Symbol, fillPx))

@@ -2121,8 +2121,6 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 
 	errs = append(errs, restingTPTradeThroughConfigErrors(cfg)...)
 
-	errs = append(errs, validateLiveATRStopConfigs(cfg)...)
-
 	if !validATRMethodValue(cfg.ATRMethod) {
 		errs = append(errs, fmt.Sprintf("atr_method must be %q or %q, got %q", ATRMethodSimple, ATRMethodWilder, cfg.ATRMethod))
 	}
@@ -2823,6 +2821,7 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	}
 
 	errs = append(errs, validateRegimeATRConfig(cfg)...)
+	errs = append(errs, validateLiveATRStopConfigs(cfg)...)
 	errs = append(errs, validateTPTierLadders(cfg)...)
 	errs = append(errs, validateCloseProfilePairs(cfg)...)
 

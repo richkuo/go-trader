@@ -991,6 +991,27 @@ func runHyperliquidProtectionSyncCore(
 	if movedTriggerLost && len(plan.Tiers) == 0 && len(plan.CancelTPOIDs) == 0 {
 		return false, 0, stopOutcome(nil), tpOutcome(nil)
 	}
+	if plan.StopLossATRMult > 0 && !afterFill && !sizedToRemainder && prevStopOID == 0 {
+		mu.RLock()
+		intentOpen := ""
+		if p := stratState.Positions[symbol]; p != nil && p.LiveATRStop != nil {
+			intentOpen = p.LiveATRStop.IntentStatus
+		}
+		mu.RUnlock()
+		if intentOpen != "" {
+			if logger != nil {
+				logger.InfoOnChange("live-atr-stop-intent-sync", symbol+"|"+intentOpen, "%s: the stop leg for %s holds while a live_atr_stop replacement outcome is %s; the reconcile resolves it before any stop write (#2216)", logTag, symbol, intentOpen)
+			}
+			plan.StopLossATRMult = 0
+			plan.StopLossTriggerPx = 0
+			plan.PreserveMovedStop = false
+			plan.ForceSLReplace = false
+			planned = nil
+			if len(plan.Tiers) == 0 && len(plan.CancelTPOIDs) == 0 {
+				return false, 0, hlStopRearmResult{}, tpOutcome(nil)
+			}
+		}
+	}
 	if !planned.fixed() || stopLegOnly || movedTriggerLost {
 		planned = nil
 	}

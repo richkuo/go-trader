@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -271,6 +272,33 @@ func TestLiveATRStopConfigAdmissionAndReload(t *testing.T) {
 					t.Fatalf("an active policy must request the timed signal frame")
 				}
 			})
+		}
+	})
+
+	t.Run("RegimeOwnersLoadAfterTheirBlocksResolve", func(t *testing.T) {
+		for _, c := range []struct {
+			key   string
+			owner string
+		}{{"stop_loss_atr_mult_regime", liveATRStopOwnerFixedReg}, {"trailing_stop_atr_mult_regime", liveATRStopOwnerTrailReg}} {
+			dir := t.TempDir()
+			blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 3600,
+				"db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"), "market_feed": "websocket",
+				"regime":     map[string]any{"enabled": true, "timeframe": "1h", "windows": map[string]any{"short": map[string]any{"classifier": "adx", "period": 14}}},
+				"strategies": []any{latrITStrategy("hl-latr", "paper", map[string]any{c.key: mrpStopBlock(), "live_atr_stop": map[string]any{}})}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "config.json")
+			if err := os.WriteFile(path, blob, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfigReadOnly(path)
+			if err != nil {
+				t.Fatalf("%s: a resolved regime block must be an eligible owner, got %v", c.key, err)
+			}
+			if owner, why := resolveLiveATRStopOwner(cfg.Strategies[0]); owner != c.owner || why != "" {
+				t.Fatalf("%s: owner=%q why=%q, want %q", c.key, owner, why, c.owner)
+			}
 		}
 	})
 
@@ -1129,6 +1157,79 @@ func TestLiveATRStopLivePerpsAndRecovery(t *testing.T) {
 		}
 	})
 
+	t.Run("AMissingFixedStopIsArmedWhileTheProtectionSyncHolds", func(t *testing.T) {
+		unprotected := func(t *testing.T) (*latrITEnv, StrategyConfig, *latrVenue, *StateStore, *AppState, *sync.RWMutex) {
+			env, sc, venue, store, state, mu := latrITLiveSetup(t, map[string]any{"stop_loss_atr_mult": 2, "live_atr_stop": map[string]any{}}, "long", 4, 92)
+			p := state.Strategies[sc.ID].Positions["BTC"]
+			p.StopLossOID, p.StopLossTriggerPx = 0, 0
+			venue.set("orders", []any{})
+			latrITSaveAll(t, store, state)
+			return env, sc, venue, store, state, mu
+		}
+		armed := func(t *testing.T, env *latrITEnv, sc StrategyConfig, venue *latrVenue, state *AppState, mu *sync.RWMutex, hold string) {
+			t.Helper()
+			got := latrITPos(mu, state.Strategies[sc.ID])
+			v := venue.read()
+			if len(v.Placed) != 1 || !latrITNear(v.Placed[0]["trigger"].(float64), 92) || len(v.Orders) != 1 {
+				t.Fatalf("%s: the main-loop arm must place one stop at the basis geometry, got %+v\n%s", hold, v, env.log.String())
+			}
+			if got == nil || got.StopLossOID <= 0 || !latrITNear(got.StopLossTriggerPx, 92) || got.LiveATRStop == nil || got.LiveATRStop.FrozenReason != "" {
+				t.Fatalf("%s: the armed stop must be booked on an engaged position, got %+v", hold, got)
+			}
+			if !strings.Contains(env.log.String(), hold) {
+				t.Fatalf("the protection sync must hold with %q in this cycle:\n%s", hold, env.log.String())
+			}
+		}
+
+		t.Run("QueuedManualAction", func(t *testing.T) {
+			env, sc, venue, store, state, mu := unprotected(t)
+			if err := store.InsertPendingManualAction(PendingManualAction{StrategyID: sc.ID, Action: "update-sl", Symbol: "BTC", Side: "long", StopLossTriggerPx: 90, CreatedAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			latrITLiveStep(t, env, sc, state, store, mu, 0, false)
+			armed(t, env, sc, venue, state, mu, "a position-changing manual action is queued")
+		})
+
+		t.Run("UnreadableManualQueue", func(t *testing.T) {
+			env, sc, venue, store, state, mu := unprotected(t)
+			db, err := store.dbForStrategy(sc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.db.Exec(`ALTER TABLE pending_manual_actions RENAME TO pending_manual_actions_hidden`); err != nil {
+				t.Fatal(err)
+			}
+			latrITLiveStep(t, env, sc, state, store, mu, 0, false)
+			armed(t, env, sc, venue, state, mu, "the queued manual actions could not be read")
+		})
+
+		t.Run("UnresolvedIntentPlacesNoSecondStop", func(t *testing.T) {
+			env, sc, venue, store, state, mu := unprotected(t)
+			p := state.Strategies[sc.ID].Positions["BTC"]
+			st := *p.LiveATRStop
+			st.IntentStatus, st.IntentKind, st.IntentOldOID, st.IntentOldTriggerPx, st.IntentRequestedTriggerPx, st.IntentQty = liveATRStopIntentUnknown, liveATRStopActionTighten, 501, 92, 96, 1
+			p.LiveATRStop = &st
+			venue.set("unreadable", true)
+			latrITLiveStep(t, env, sc, state, store, mu, 0, false)
+			got := latrITPos(mu, state.Strategies[sc.ID])
+			if v := venue.read(); len(v.Placed) != 0 {
+				t.Fatalf("an unresolved replacement intent must block a second stop, got %+v\n%s", v, env.log.String())
+			}
+			if got == nil || got.LiveATRStop.IntentStatus != liveATRStopIntentUnknown || !strings.HasPrefix(got.LiveATRStop.HoldReason, "intent_reconcile_unreadable") {
+				t.Fatalf("the intent must stay open until the reconcile reads the book, got %+v", got.LiveATRStop)
+			}
+			venue.set("unreadable", nil)
+			latrITLiveStep(t, env, sc, state, store, mu, 0, false)
+			resolved := latrITPos(mu, state.Strategies[sc.ID])
+			if v := venue.read(); len(v.Placed) != 1 || len(v.Orders) != 1 {
+				t.Fatalf("once the reconcile resolves the intent exactly one stop may rest, got %+v\n%s", v, env.log.String())
+			}
+			if resolved == nil || resolved.StopLossOID <= 0 || resolved.LiveATRStop.IntentStatus != "" || !resolved.LiveATRStop.NoWiden {
+				t.Fatalf("the resolved intent must latch no-widen and book the re-placed stop, got %+v %+v", resolved, resolved.LiveATRStop)
+			}
+		})
+	})
+
 	t.Run("TrailingTightenModifiesTheStopInPlace", func(t *testing.T) {
 		env, sc, venue, store, state, mu := latrITLiveSetup(t, map[string]any{"trailing_stop_atr_mult": 2, "live_atr_stop": map[string]any{}}, "short", 4, 108)
 		latrITLiveStep(t, env, sc, state, store, mu, 0, false)
@@ -1144,4 +1245,180 @@ func TestLiveATRStopLivePerpsAndRecovery(t *testing.T) {
 			t.Fatalf("entry ATR must stay frozen, got %g", got.EntryATR)
 		}
 	})
+}
+
+type latrManualRow struct {
+	Initial float64
+	Frozen  string
+	Booked  float64
+	OID     int64
+}
+
+func latrManualStateRow(t *testing.T, cfgPath, strategyID string) (latrManualRow, bool) {
+	t.Helper()
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openToolStateStoreReadOnly(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	db, err := store.dbForStrategy(strategyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row latrManualRow
+	err = db.db.QueryRow(`SELECT initial_trigger_px, frozen_reason, booked_trigger_px, booked_oid FROM hl_atr_stop_state WHERE strategy_id = ?`, strategyID).Scan(&row.Initial, &row.Frozen, &row.Booked, &row.OID)
+	if err != nil {
+		return row, false
+	}
+	return row, true
+}
+
+func TestLiveATRStopLiveManualThroughTheScheduler(t *testing.T) {
+	e := newMRPEnv(t, 120)
+	venue := newLatrVenue(t, e.root, []map[string]any{})
+	pyPath := "PYTHONPATH=" + filepath.Dir(venue.state)
+	port := htfITFreePort(t)
+	manual := func(id string) map[string]any {
+		s := mrpManualStrategy(id, "short")
+		s["close_strategy"] = map[string]any{"name": "trailing_tp_ratchet_regime"}
+		s["trailing_stop_atr_mult_regime"] = mrpStopBlock()
+		s["live_atr_stop"] = map[string]any{}
+		return s
+	}
+	cfgPath := e.writeConfig("config.json", func(doc map[string]any) {
+		doc["status_port"] = port
+		fixed := mrpManualStrategy("latr-fixed", "short")
+		fixed["close_strategy"] = map[string]any{"name": "tiered_tp_pct"}
+		fixed["stop_loss_atr_mult"] = 2
+		fixed["live_atr_stop"] = map[string]any{}
+		doc["strategies"] = []any{manual("latr-at-fill"), manual("latr-below-mark"), manual("latr-operator"), fixed}
+	})
+	daemon := e.startDaemon(cfgPath, 0, pyPath)
+	daemon.waitCycles(1)
+	route := mrpURL(port)
+	fills := map[string]float64{}
+	for _, c := range []struct {
+		id    string
+		delta float64
+	}{{"latr-at-fill", 0}, {"latr-below-mark", 0.2}, {"latr-operator", 0}, {"latr-fixed", 0.4}} {
+		fill := math.Round((mrpMark()-c.delta)*10000) / 10000
+		fills[c.id] = fill
+		before := len(venue.read().Placed)
+		r := e.command(cfgPath, []string{pyPath, route, manualRegimeTestFillPxEnv + "=" + strconv.FormatFloat(fill, 'f', 4, 64)}, "manual-open", c.id, "--size", "0.01", "--atr", "0.5")
+		if r.code != 0 || strings.Contains(r.stderr, "fallback") {
+			t.Fatalf("manual-open %s must resolve the regime trail through the scheduler route:\n%s\n%s", c.id, r, mrpTimeline(daemon.output()))
+		}
+		v := venue.read()
+		if len(v.Placed) != before+1 || !latrITNear(v.Placed[before]["trigger"].(float64), fill-1) {
+			t.Fatalf("manual-open %s must place the opening trail stop at fill - 2 x ATR, fill %.4f venue %+v\n%s", c.id, fill, v, r)
+		}
+	}
+	daemon.stop()
+
+	moved := math.Round((fills["latr-operator"]-3)*100) / 100
+	{
+		cfg, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := openToolStateStore(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.dbForStrategy("latr-operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var oid int64
+		if err := db.db.QueryRow(`SELECT stop_loss_oid FROM pending_manual_actions WHERE strategy_id = ? AND action = 'open'`, "latr-operator").Scan(&oid); err != nil || oid <= 0 {
+			t.Fatalf("queued open for latr-operator: oid=%d err=%v", oid, err)
+		}
+		if _, err := db.db.Exec(`UPDATE pending_manual_actions SET stop_loss_trigger_px = ? WHERE strategy_id = ? AND action = 'open'`, moved, "latr-operator"); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+		raw := venue.raw()
+		orders, _ := raw["orders"].([]any)
+		for _, o := range orders {
+			if m, ok := o.(map[string]any); ok && int64(m["oid"].(float64)) == oid {
+				m["triggerPx"] = fmt.Sprint(moved)
+			}
+		}
+		venue.write(raw)
+	}
+
+	cmd := exec.Command(e.bin, "--config", cfgPath, "--once")
+	cmd.Dir = e.root
+	cmd.Env = e.env(pyPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("scheduler --once: %v\n%s", err, out)
+	}
+	for _, id := range []string{"latr-at-fill", "latr-below-mark", "latr-fixed"} {
+		row, ok := latrManualStateRow(t, cfgPath, id)
+		if !ok || row.Frozen != "" || !latrITNear(row.Initial, fills[id]-1) {
+			t.Fatalf("%s: the system-placed opening stop must be admitted on the first cycle (fill %.4f), got %+v present=%t\n%s", id, fills[id], row, ok, out)
+		}
+	}
+	if row, ok := latrManualStateRow(t, cfgPath, "latr-operator"); !ok || row.Frozen != liveATRStopFrozenUnexplained || row.Initial != 0 {
+		t.Fatalf("an operator stop off the trail geometry must stay frozen, got %+v present=%t\n%s", row, ok, out)
+	}
+
+	admitted, _ := latrManualStateRow(t, cfgPath, "latr-fixed")
+	requested := math.Round((fills["latr-fixed"]-0.37)*100) / 100
+	{
+		cfg, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := openToolStateStore(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.dbForStrategy("latr-fixed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec(`UPDATE hl_atr_stop_state SET intent_status = 'unknown', intent_kind = 'tighten', intent_old_oid = ?, intent_old_trigger_px = ?, intent_requested_trigger_px = ?, intent_qty = 0.01 WHERE strategy_id = ?`, admitted.OID, admitted.Booked, requested, "latr-fixed"); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+		raw := venue.raw()
+		orders, _ := raw["orders"].([]any)
+		kept := []any{}
+		for _, o := range orders {
+			if m, ok := o.(map[string]any); ok && int64(m["oid"].(float64)) == admitted.OID {
+				continue
+			}
+			kept = append(kept, o)
+		}
+		if len(kept) != len(orders)-1 {
+			t.Fatalf("the admitted stop OID %d must rest before it is removed, got %+v", admitted.OID, orders)
+		}
+		raw["orders"] = kept
+		venue.write(raw)
+	}
+	placedBefore := len(venue.read().Placed)
+	cmd = exec.Command(e.bin, "--config", cfgPath, "--once")
+	cmd.Dir = e.root
+	cmd.Env = e.env(pyPath)
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("scheduler --once with an open intent: %v\n%s", err, out)
+	}
+	log := string(out)
+	if !strings.Contains(log, "the stop leg for BTC holds while a live_atr_stop replacement outcome is unknown") || !strings.Contains(log, "widening is latched off and the existing missing-order recovery re-places the stop") {
+		t.Fatalf("the first manual sync must hold the stop leg and the reconcile must resolve the lost replacement:\n%s", log)
+	}
+	v := venue.read()
+	if len(v.Placed) != placedBefore+1 || !latrITNear(v.Placed[placedBefore]["trigger"].(float64), admitted.Booked) {
+		t.Fatalf("the lost stop must be re-placed once in the same cycle at the booked trigger %.4f, got %+v\n%s", admitted.Booked, v.Placed, log)
+	}
+	if want := fmt.Sprintf("sl_oid=%d", int64(v.Placed[placedBefore]["oid"].(float64))); !strings.Contains(log, want) {
+		t.Fatalf("the re-placed stop must be booked on the position (%s):\n%s", want, log)
+	}
 }

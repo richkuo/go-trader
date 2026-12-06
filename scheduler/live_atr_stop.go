@@ -440,11 +440,38 @@ func liveATRStopTrailPctFor(sc StrategyConfig, pos *Position) func(float64) floa
 	}
 }
 
-func liveATRStopExpectedInitial(sc StrategyConfig, pos *Position, st *liveATRStopState) float64 {
-	if liveATRStopOwnerFixedKind(st.Owner) {
-		return liveATRStopFixedTrigger(pos.Side, pos.riskAnchorPrice(), liveATRStopFixedMult(sc, pos, st.Owner), st.EntryATR)
+func liveATRStopTrailCandidates(sc StrategyConfig, pos *Position, basis float64) []float64 {
+	pct := effectiveTrailingStopPctBasis(sc, pos, basis)
+	out := []float64{liveATRStopTrailTrigger(pos.Side, pos.riskAnchorPrice(), pct)}
+	if finitePositive(pos.StopLossHighWaterPx) {
+		out = append(out, liveATRStopTrailTrigger(pos.Side, pos.StopLossHighWaterPx, pct))
 	}
-	return liveATRStopTrailTrigger(pos.Side, pos.StopLossHighWaterPx, effectiveTrailingStopPctBasis(sc, pos, st.EntryATR))
+	return out
+}
+
+func liveATRStopExpectedInitial(sc StrategyConfig, pos *Position, st *liveATRStopState) []float64 {
+	if liveATRStopOwnerFixedKind(st.Owner) {
+		return []float64{liveATRStopFixedTrigger(pos.Side, pos.riskAnchorPrice(), liveATRStopFixedMult(sc, pos, st.Owner), st.EntryATR)}
+	}
+	return liveATRStopTrailCandidates(sc, pos, st.EntryATR)
+}
+
+func liveATRStopMatchesAny(incumbent float64, expected []float64) bool {
+	for _, px := range expected {
+		if liveATRStopTriggerMatches(incumbent, px) {
+			return true
+		}
+	}
+	return false
+}
+
+func liveATRStopMatchesAnyClamped(side string, incumbent float64, expected []float64, liqPx float64) bool {
+	for _, px := range expected {
+		if clamped, ok := clampStopInsideLiquidation(side, px, liqPx); ok && liveATRStopTriggerMatches(incumbent, clamped) {
+			return true
+		}
+	}
+	return false
 }
 
 func runLiveATRStopStep(in liveATRStopStepIn) *liveATRStopPlanned {
@@ -502,9 +529,9 @@ func runLiveATRStopStep(in liveATRStopStepIn) *liveATRStopPlanned {
 		noWidenReason := ""
 		frozen := ""
 		switch {
-		case liveATRStopTriggerMatches(incumbent, expected):
+		case liveATRStopMatchesAny(incumbent, expected):
 		case in.Live && finitePositive(in.LiqPx):
-			if clamped, ok := clampStopInsideLiquidation(snap.Side, expected, in.LiqPx); ok && liveATRStopTriggerMatches(incumbent, clamped) {
+			if liveATRStopMatchesAnyClamped(snap.Side, incumbent, expected, in.LiqPx) {
 				noWidenReason = liveATRStopNoWidenInitClamp
 			} else {
 				frozen = liveATRStopFrozenUnexplained
@@ -532,7 +559,7 @@ func runLiveATRStopStep(in liveATRStopStepIn) *liveATRStopPlanned {
 			}
 		})
 		if frozen != "" {
-			msg := fmt.Sprintf("[%s] %s live_atr_stop frozen for this position: the first confirmed stop $%.6g does not match the %s geometry $%.6g, so an operator-set or unexplained stop stays as it is until flat (#2216)", sc.ID, in.Symbol, incumbent, st.Owner, expected)
+			msg := fmt.Sprintf("[%s] %s live_atr_stop frozen for this position: the first confirmed stop $%.6g does not match the %s geometry $%.6g, so an operator-set or unexplained stop stays as it is until flat (#2216)", sc.ID, in.Symbol, incumbent, st.Owner, expected[0])
 			if in.Logger != nil {
 				in.Logger.Warn("%s", msg)
 			}
@@ -547,8 +574,7 @@ func runLiveATRStopStep(in liveATRStopStepIn) *liveATRStopPlanned {
 	if confirmed && !liveATRStopTriggerMatches(incumbent, st.BookedTriggerPx) {
 		trailGeometry := false
 		if liveATRStopOwnerTrailing(st.Owner) {
-			expected := liveATRStopTrailTrigger(snap.Side, snap.StopLossHighWaterPx, effectiveTrailingStopPctBasis(sc, &snap, stopBasisATR(&snap)))
-			trailGeometry = liveATRStopTriggerMatches(incumbent, expected)
+			trailGeometry = liveATRStopMatchesAny(incumbent, liveATRStopTrailCandidates(sc, &snap, stopBasisATR(&snap)))
 		}
 		mutateLiveATRStop(in.State, in.Symbol, st.PositionID, in.Mu, func(n *liveATRStopState) {
 			n.BookedTriggerPx = incumbent
@@ -1009,6 +1035,16 @@ func liveATRStopConflictHold(s *StrategyState, symbol string) string {
 		return ""
 	}
 	return pos.LiveATRStop.Conflict
+}
+
+func liveATRStopIntentOpen(s *StrategyState, symbol string, mu *sync.RWMutex) bool {
+	if s == nil || mu == nil {
+		return false
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	pos := s.Positions[symbol]
+	return pos != nil && pos.Quantity > 0 && pos.LiveATRStop != nil && pos.LiveATRStop.IntentStatus != ""
 }
 
 func liveATRStopStrategyConflict(s *StrategyState) string {
