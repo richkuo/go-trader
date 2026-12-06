@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,15 +178,21 @@ var (
 
 func newDIMomHarness(t *testing.T, strategies []StrategyConfig, discord, telegram notifierBackend) *diMomHarness {
 	t.Helper()
-	diMomRepoRoot(t)
 	dir := t.TempDir()
-	h := &diMomHarness{t: t, discord: discord.notifier.(*diMomFakeNotifier), telegram: telegram.notifier.(*diMomFakeNotifier)}
-	h.fx = diMomFixture{bars: map[string][]feedBar{"5m": diMomLoadCandles(t, "5m"), "30m": diMomLoadCandles(t, "30m")}}
-	h.cfg = &Config{
+	return newDIMomHarnessFor(t, &Config{
 		DBFile: filepath.Join(dir, "live.db"), PaperDBFile: filepath.Join(dir, "paper.db"),
 		PaperSources: []PaperSourceConfig{{ID: "src", DBFile: filepath.Join(dir, "src.db")}, {ID: "nod", DBFile: filepath.Join(dir, "nod.db")}},
 		MarketFeed:   marketFeedWebsocket, Strategies: strategies,
-	}
+	}, discord, telegram)
+}
+
+func newDIMomHarnessFor(t *testing.T, cfg *Config, discord, telegram notifierBackend) *diMomHarness {
+	t.Helper()
+	diMomRepoRoot(t)
+	strategies := cfg.Strategies
+	h := &diMomHarness{t: t, discord: discord.notifier.(*diMomFakeNotifier), telegram: telegram.notifier.(*diMomFakeNotifier)}
+	h.fx = diMomFixture{bars: map[string][]feedBar{"5m": diMomLoadCandles(t, "5m"), "30m": diMomLoadCandles(t, "30m")}}
+	h.cfg = cfg
 	h.store = openSplitStore(t, h.cfg)
 	h.state = NewAppState()
 	for _, sc := range strategies {
@@ -678,5 +685,362 @@ func (h *diMomHarness) expectStatus(want map[string]string) {
 		if found != state {
 			h.t.Fatalf("dashboard %s: state %q, want %q", k, found, state)
 		}
+	}
+}
+
+func diMomManualEntry(id, mode string, profiles ...DIMomentumProfile) map[string]any {
+	sc := map[string]any{"id": id, "type": "manual", "platform": "hyperliquid", "symbol": "ETH", "timeframe": "5m",
+		"leverage": 1.0, "capital": 1000.0, "allow_no_edge": true}
+	if mode == "paper" {
+		sc["args"] = []any{"hold", "ETH", "5m", "--mode=paper"}
+	}
+	if len(profiles) > 0 {
+		sc["di_momentum_alert"] = map[string]any{"enabled": true, "profiles": profiles}
+	}
+	return sc
+}
+
+func diMomManualLoad(t *testing.T, path string, strategies ...map[string]any) (*Config, error) {
+	t.Helper()
+	dir := filepath.Dir(path)
+	doc := map[string]any{
+		"config_version": CurrentConfigVersion, "interval_seconds": 300, "market_feed": marketFeedWebsocket,
+		"db_file": filepath.Join(dir, "live.db"), "paper_db_file": filepath.Join(dir, "paper.db"),
+		"discord":    map[string]any{"channels": map[string]string{"hyperliquid-paper": "700000000000000001"}, "dm_channels": map[string]string{"hyperliquid": "900000000000000001"}},
+		"telegram":   map[string]any{"channels": map[string]string{}, "dm_channels": map[string]string{"hyperliquid": "555"}},
+		"strategies": strategies,
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type loader struct {
+		name string
+		load func(string) (*Config, error)
+	}
+	loaders := []loader{
+		{"probe", LoadConfigForProbe},
+		{"read-only", LoadConfigReadOnly},
+		{"feed consumer", loadConsumerConfigForFeed},
+		{"reload", func(p string) (*Config, error) { return LoadConfigWithRegimeSideEvidence(p, nil) }},
+	}
+	cfg, loadErr := LoadConfig(path)
+	for _, l := range loaders {
+		other, err := l.load(path)
+		if (err == nil) != (loadErr == nil) {
+			t.Fatalf("%s loader err=%v, startup loader err=%v", l.name, err, loadErr)
+		}
+		if err != nil {
+			continue
+		}
+		for i, sc := range cfg.Strategies {
+			o := other.Strategies[i]
+			if o.ID != sc.ID || o.Script != sc.Script || o.Symbol != sc.Symbol || !reflect.DeepEqual(o.Args, sc.Args) || !reflect.DeepEqual(o.DIMomentumAlert, sc.DIMomentumAlert) {
+				t.Fatalf("%s loader identity for %s differs from startup: %q %q %v vs %q %q %v", l.name, sc.ID, o.Script, o.Symbol, o.Args, sc.Script, sc.Symbol, sc.Args)
+			}
+		}
+	}
+	return cfg, loadErr
+}
+
+func (h *diMomHarness) drainManual(actions ...PendingManualAction) {
+	h.t.Helper()
+	for _, a := range actions {
+		if err := h.store.InsertPendingManualAction(a); err != nil {
+			h.t.Fatalf("queue %s %s: %v", a.Action, a.StrategyID, err)
+		}
+	}
+	h.mu.Lock()
+	_, criticals := drainPendingManualActions(h.state, h.cfg, h.store)
+	h.mu.Unlock()
+	if len(criticals) != 0 {
+		h.t.Fatalf("manual drain criticals: %v", criticals)
+	}
+}
+
+type diMomBookCopy struct {
+	positions map[string]Position
+	trades    int
+	cash      float64
+}
+
+func (h *diMomHarness) bookCopy() map[string]diMomBookCopy {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make(map[string]diMomBookCopy)
+	for id, s := range h.state.Strategies {
+		c := diMomBookCopy{positions: map[string]Position{}, trades: len(s.TradeHistory), cash: s.Cash}
+		for sym, p := range s.Positions {
+			c.positions[sym] = *p
+		}
+		out[id] = c
+	}
+	return out
+}
+
+func TestDIMomentumManualStrategiesBookedIdentityRoutesAndReload(t *testing.T) {
+	setNoEdgeLiveCredentials(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if _, err := diMomManualLoad(t, filepath.Join(t.TempDir(), "mismatch.json"), func() map[string]any {
+		sc := diMomManualEntry("hl-man-btc", "live", diMomProfile5m)
+		sc["args"] = []any{"hold", "BTC", "5m", "--mode=live"}
+		return sc
+	}()); err == nil || !strings.Contains(err.Error(), `strategy[hl-man-btc]: di_momentum_alert: a manual strategy's feed symbol "BTC" (args) must equal its position symbol "ETH"`) {
+		t.Fatalf("an enabled manual advisory reading another asset's candles must be refused, got %v", err)
+	}
+	disabledMismatch := diMomManualEntry("hl-man-btc", "live")
+	disabledMismatch["args"] = []any{"hold", "BTC", "5m", "--mode=live"}
+	disabledMismatch["di_momentum_alert"] = map[string]any{"enabled": false, "profiles": []DIMomentumProfile{diMomProfile5m}}
+	if _, err := diMomManualLoad(t, filepath.Join(t.TempDir(), "disabled.json"), disabledMismatch); err != nil {
+		t.Fatalf("a disabled advisory adds no symbol refusal: %v", err)
+	}
+
+	perps := noEdgeHLStrategy("hl-perps", "sma_crossover", "ETH", "5m", "--mode=paper")
+	perps["symbol"] = "ETH"
+	perps["allow_no_edge"] = true
+	perps["di_momentum_alert"] = map[string]any{"enabled": true, "profiles": []DIMomentumProfile{diMomProfile5m}}
+	entries := []map[string]any{
+		diMomManualEntry("hl-man-live", "live", diMomProfile5m),
+		diMomManualEntry("hl-man-ext", "live", diMomProfile5m),
+		diMomManualEntry("hl-man-limit", "live", diMomProfile5m),
+		diMomManualEntry("hl-man-paper", "paper", diMomProfile5m, diMomProfile30m, DIMomentumProfile{Name: "1h_14", Timeframe: "1h", Period: 14, ADXThreshold: diMomThreshold(20)}),
+		diMomManualEntry("hl-man-foreign", "paper", diMomProfile5m),
+		diMomManualEntry("hl-man-hedge", "paper", diMomProfile5m),
+		diMomManualEntry("hl-man-noid", "paper", diMomProfile5m),
+		diMomManualEntry("hl-man-later", "paper"),
+		perps,
+	}
+	cfg, err := diMomManualLoad(t, path, entries...)
+	if err != nil {
+		t.Fatalf("valid manual advisory configs must load: %v", err)
+	}
+	for _, sc := range cfg.Strategies {
+		if sc.Type != "manual" {
+			continue
+		}
+		mode := "live"
+		if sc.ID != "hl-man-live" && sc.ID != "hl-man-ext" && sc.ID != "hl-man-limit" {
+			mode = "paper"
+		}
+		if sc.Script != hyperliquidCheckScript || !reflect.DeepEqual(sc.Args, []string{"hold", "ETH", "5m", "--mode=" + mode}) {
+			t.Fatalf("%s: loader-filled identity %q %v", sc.ID, sc.Script, sc.Args)
+		}
+	}
+	withAdvisory, err := deriveFeedRequirements(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := *cfg
+	stripped.Strategies = append([]StrategyConfig(nil), cfg.Strategies...)
+	for i := range stripped.Strategies {
+		stripped.Strategies[i].DIMomentumAlert = nil
+	}
+	withoutAdvisory, err := deriveFeedRequirements(&stripped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(withAdvisory, withoutAdvisory) || !reflect.DeepEqual(feedConsumerCadences(cfg), feedConsumerCadences(&stripped)) {
+		t.Fatal("enabling the advisory on manual strategies changed feed requirements or cadence")
+	}
+
+	db, tg := diMomBackends()
+	prevViews := globalDIMomentumViews
+	globalDIMomentumViews = newDIMomentumViewStore()
+	t.Cleanup(func() { globalDIMomentumViews = prevViews })
+	h := newDIMomHarnessFor(t, cfg, db, tg)
+	h.views = globalDIMomentumViews
+	h.worker.deps.Views = globalDIMomentumViews
+	bars := h.fx.bars["5m"]
+
+	h.setPosition("hl-perps", &Position{TradePositionID: "perps-1", Side: "short", Quantity: 3, AvgCost: 1500, OwnerStrategyID: "hl-perps", OpenedAt: time.UnixMilli(diMomCutoff(bars, 70)).UTC(), StopLossTriggerPx: 1600})
+	h.cycle(diMomCutoff(bars, 76))
+
+	open := time.UnixMilli(diMomCutoff(bars, 77) - 60000).UTC()
+	h.drainManual(
+		PendingManualAction{StrategyID: "hl-man-live", Action: "open", Symbol: "ETH", Side: "long", Quantity: 1.5, FillPrice: 1500, ExchangeOrderID: "9001", StopLossOID: 41, StopLossTriggerPx: 1400, EntryATR: 5, CreatedAt: open},
+		PendingManualAction{StrategyID: "hl-man-ext", Action: "open", Symbol: "ETH", Side: "long", Quantity: 0.5, FillPrice: 1500, EntryATR: 5, CreatedAt: open},
+		PendingManualAction{StrategyID: "hl-man-paper", Action: "open", Symbol: "ETH", Side: "long", Quantity: 2, FillPrice: 1500, EntryATR: 5, CreatedAt: open},
+		PendingManualAction{StrategyID: "hl-man-later", Action: "open", Symbol: "ETH", Side: "long", Quantity: 1, FillPrice: 1500, EntryATR: 5, CreatedAt: open},
+	)
+	var limitSC StrategyConfig
+	for _, sc := range cfg.Strategies {
+		if sc.ID == "hl-man-limit" {
+			limitSC = sc
+		}
+	}
+	h.mu.Lock()
+	n, err := applyLimitFillProgress(h.state, limitSC, PendingLimitOrder{StrategyID: "hl-man-limit", Symbol: "ETH", Side: "long", OrderOID: 77, LimitPrice: 1500, OrderSize: 1}, 1, 1500, 0.1, 5, "", open)
+	h.mu.Unlock()
+	if err != nil || n != 1 {
+		t.Fatalf("first adopted limit fill: n=%d err=%v", n, err)
+	}
+	h.setPosition("hl-man-foreign", &Position{TradePositionID: "foreign-1", Side: "long", Quantity: 1, AvgCost: 1500, OwnerStrategyID: "hl-other", OpenedAt: open})
+	h.setPosition("hl-man-hedge", &Position{TradePositionID: "hedge-1", Side: "long", Quantity: 1, AvgCost: 1500, OwnerStrategyID: "hl-man-hedge", HedgeFor: "hl-perps", OpenedAt: open})
+	h.setPosition("hl-man-noid", &Position{Side: "long", Quantity: 1, AvgCost: 1500, OwnerStrategyID: "hl-man-noid"})
+
+	identity := map[string]Position{}
+	for _, id := range []string{"hl-man-live", "hl-man-ext", "hl-man-limit", "hl-man-paper", "hl-man-later"} {
+		pos := h.state.Strategies[id].Positions["ETH"]
+		if pos == nil || pos.TradePositionID == "" || !pos.OpenedAt.Equal(open) || pos.OwnerStrategyID != id {
+			t.Fatalf("%s: booked identity missing: %+v", id, pos)
+		}
+		identity[id] = *pos
+	}
+	h.mu.Lock()
+	items := captureDIMomentumItems(h.cfg, h.state, map[string]bool{"hl-man-live": true, "hl-man-limit": true, "hl-perps": true, "hl-man-foreign": true, "hl-man-hedge": true, "hl-man-later": true}, map[string]float64{"ETH": 1500}, nil, h.registry)
+	h.mu.Unlock()
+	captured := map[string]diMomentumItem{}
+	for _, it := range items {
+		captured[it.StrategyID] = it
+	}
+	if len(captured) != 5 || captured["hl-man-later"].StrategyID != "" {
+		t.Fatalf("capture takes only evaluated strategies with an enabled profile, got %v", captured)
+	}
+	for id, it := range captured {
+		switch id {
+		case "hl-man-foreign", "hl-man-hedge":
+			if !it.Flat {
+				t.Fatalf("%s: a position with another owner or a hedge leg supplies no position, got %+v", id, it.Position)
+			}
+		case "hl-perps":
+			if it.Flat || it.Position.PositionID != "perps-1" || it.Position.Side != "short" || it.Position.Quantity != 3 {
+				t.Fatalf("hl-perps must report its own position: %+v", it.Position)
+			}
+		default:
+			want := identity[id]
+			if it.Flat || it.Type != "manual" || it.FeedSymbol != "ETH" || it.Symbol != "ETH" || it.Position.PositionID != want.TradePositionID || !it.Position.OpenedAt.Equal(want.OpenedAt) || it.Position.Quantity != want.Quantity {
+				t.Fatalf("%s: capture must copy the booked identity %+v, got %+v", id, want, it)
+			}
+		}
+	}
+
+	before := h.bookCopy()
+	h.cycle(diMomCutoff(bars, 77))
+	h.waitSettled()
+	if after := h.bookCopy(); !reflect.DeepEqual(before, after) {
+		t.Fatal("the advisory changed a position, stop, order, trade or cash value")
+	}
+	h.expectStatus(map[string]string{
+		"hl-man-live/5m_24": "against", "hl-man-ext/5m_24": "against", "hl-man-limit/5m_24": "against", "hl-man-paper/5m_24": "against",
+		"hl-man-noid/5m_24": "unavailable", "hl-perps/5m_24": "with", "hl-man-foreign/5m_24": "", "hl-man-hedge/5m_24": "",
+	})
+	if v, _ := h.view("hl-man-noid", "5m_24"); !strings.Contains(v.Reason, "no durable identity") {
+		t.Fatalf("a position with no identity stays unavailable: %+v", v)
+	}
+	for id, side := range map[string]string{"hl-man-paper": "long", "hl-perps": "short"} {
+		v, _ := h.view(id, "5m_24")
+		if v.Side != side || v.Symbol != "ETH" {
+			t.Fatalf("%s: each strategy on the same coin shows its own position, got %+v", id, v)
+		}
+	}
+	if v, _ := h.view("hl-man-live", "5m_24"); v.Stop == nil || v.Stop.Kind != "exchange_confirmed" || v.Quantity != 1.5 {
+		t.Fatalf("hl-man-live: the booked exchange stop and quantity must show, got %+v", v)
+	}
+
+	h.drainManual(PendingManualAction{StrategyID: "hl-man-live", Action: "add", Symbol: "ETH", Side: "long", Quantity: 0.5, FillPrice: 1490, CreatedAt: open.Add(5 * time.Minute)})
+	if pos := h.state.Strategies["hl-man-live"].Positions["ETH"]; pos.TradePositionID != identity["hl-man-live"].TradePositionID || !pos.OpenedAt.Equal(open) || pos.Quantity != 2 {
+		t.Fatalf("an add keeps the position id and open time: %+v", pos)
+	}
+	for _, i := range []int{80, 87, 88} {
+		h.cycle(diMomCutoff(bars, i))
+	}
+	h.waitSettled()
+
+	ds, dBroadcast := h.discord.snapshot()
+	ts, tBroadcast := h.telegram.snapshot()
+	if dBroadcast != 0 || tBroadcast != 0 {
+		t.Fatalf("no broadcast sender may be used: %d %d", dBroadcast, tBroadcast)
+	}
+	got := map[string]int{}
+	for _, s := range append(ds, ts...) {
+		kind := strings.SplitN(s.Content, ":", 2)[0]
+		fields := strings.Fields(strings.SplitN(s.Content, ":", 2)[1])
+		got[s.Backend+"|"+s.Dest+"|"+kind+"|"+fields[0]]++
+	}
+	want := map[string]int{}
+	for _, id := range []string{"hl-man-live", "hl-man-ext", "hl-man-limit"} {
+		for _, dest := range []string{"discord|900000000000000001", "telegram|555"} {
+			want[dest+"|Momentum warning (LIVE)|"+id]++
+			want[dest+"|Momentum recovery (LIVE)|"+id]++
+		}
+	}
+	want["discord|700000000000000001|Momentum warning (PAPER)|hl-man-paper"]++
+	want["discord|700000000000000001|Momentum recovery (PAPER)|hl-man-paper"]++
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("one warning and one recovery per approved destination:\ngot  %v\nwant %v", got, want)
+	}
+	h.expectStatus(map[string]string{"hl-man-live/5m_24": "neutral", "hl-man-paper/5m_24": "neutral", "hl-man-paper/30m_28": "neutral", "hl-man-paper/1h_14": "unavailable"})
+	if v, _ := h.view("hl-man-paper", "30m_28"); v.ADX == nil {
+		t.Fatalf("a manual profile on another timeframe with maintained coverage computes from that frame: %+v", v)
+	}
+	if v, _ := h.view("hl-man-paper", "1h_14"); v.ADX != nil || v.Reason == "" {
+		t.Fatalf("a manual profile with no coverage shows unavailable with its coverage reason: %+v", v)
+	}
+	eventsFor := "SELECT COUNT(*) FROM di_momentum_events e JOIN di_momentum_activations a ON a.activation_id = e.activation_id WHERE a.strategy_id = ? AND e.kind IN ('adverse', 'recovery')"
+	if n := diMomentumCount(t, diMomentumRawFile(t, cfg.PaperDBFile), eventsFor, "hl-man-paper"); n != 2 {
+		t.Fatalf("the paper manual events stay in the paper file, got %d", n)
+	}
+	if n := diMomentumCount(t, diMomentumRawFile(t, cfg.DBFile), eventsFor, "hl-man-paper"); n != 0 {
+		t.Fatalf("no paper manual event may reach the live file, got %d", n)
+	}
+
+	sent := len(ds) + len(ts)
+	edited := append([]map[string]any(nil), entries...)
+	edited[0] = diMomManualEntry("hl-man-live", "live", DIMomentumProfile{Name: "5m_24", Timeframe: "5m", Period: 24, ADXThreshold: diMomThreshold(19)})
+	edited[1] = diMomManualEntry("hl-man-ext", "live")
+	edited[1]["di_momentum_alert"] = map[string]any{"enabled": false, "profiles": []DIMomentumProfile{diMomProfile5m}}
+	edited[7] = diMomManualEntry("hl-man-later", "paper", diMomProfile5m)
+	reload := func(next []map[string]any) []string {
+		t.Helper()
+		nextCfg, err := diMomManualLoad(t, path, next...)
+		if err != nil {
+			t.Fatalf("reload config: %v", err)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		changes, err := applyHotReloadConfig(h.cfg, nextCfg, h.state, h.worker.deps.Notifier, nil)
+		if err != nil {
+			t.Fatalf("SIGHUP with open manual positions must apply: %v", err)
+		}
+		h.views.clearKeys(h.registry.rebuild(h.cfg))
+		return changes
+	}
+	changes := strings.Join(reload(edited), "\n")
+	for _, id := range []string{"hl-man-live", "hl-man-ext", "hl-man-later"} {
+		if !strings.Contains(changes, "strategy["+id+"].di_momentum_alert") {
+			t.Fatalf("reload must report the %s change: %s", id, changes)
+		}
+	}
+	if _, ok := h.registry.lookup(diMomentumProfileKey{StrategyID: "hl-man-ext", Profile: "5m_24"}); ok {
+		t.Fatal("a disabled manual profile must leave the registry")
+	}
+	if _, ok := h.view("hl-man-ext", "5m_24"); ok {
+		t.Fatal("a disabled manual profile must clear its view")
+	}
+	for _, id := range []string{"hl-man-live", "hl-man-later"} {
+		if e, ok := h.registry.lookup(diMomentumProfileKey{StrategyID: id, Profile: "5m_24"}); !ok || e.Startup {
+			t.Fatalf("%s: an edited or newly enabled profile is a new non-startup activation: %+v", id, e)
+		}
+	}
+	h.cycle(diMomCutoff(bars, 89))
+	h.waitSettled()
+	if v, ok := h.view("hl-man-later", "5m_24"); !ok || v.State == "" || v.State == diMomentumStateUnavailable {
+		t.Fatalf("a profile enabled by reload on an open manual position computes a state: %+v", v)
+	}
+	edited[1] = diMomManualEntry("hl-man-ext", "live", diMomProfile5m)
+	reload(edited)
+	h.cycle(diMomCutoff(bars, 90))
+	h.waitSettled()
+	ds, _ = h.discord.snapshot()
+	ts, _ = h.telegram.snapshot()
+	if len(ds)+len(ts) != sent {
+		t.Fatalf("edited, enabled and re-enabled profiles seed silently: %d new sends", len(ds)+len(ts)-sent)
+	}
+	if v, ok := h.view("hl-man-ext", "5m_24"); !ok || v.State == "" {
+		t.Fatalf("a re-enabled manual profile publishes again: %+v", v)
 	}
 }

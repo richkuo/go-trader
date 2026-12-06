@@ -297,10 +297,8 @@ func diMomentumRawKeyErrors(entry map[string]json.RawMessage, prefix string) []s
 
 func diMomentumEligibilityError(cfg *Config, sc StrategyConfig) string {
 	switch {
-	case sc.Type == "manual":
-		return "type=manual is not supported; the alert runs only on the native Hyperliquid perps evaluation path"
-	case sc.Type != "perps" || sc.Platform != "hyperliquid":
-		return fmt.Sprintf("only Hyperliquid perps strategies are supported, got type %q platform %q", sc.Type, sc.Platform)
+	case (sc.Type != "perps" && sc.Type != "manual") || sc.Platform != "hyperliquid":
+		return fmt.Sprintf("only Hyperliquid perps or manual strategies are supported, got type %q platform %q", sc.Type, sc.Platform)
 	case strings.TrimSpace(sc.Script) != hyperliquidCheckScript:
 		return fmt.Sprintf("only strategies evaluated by %s are supported, got script %q", hyperliquidCheckScript, sc.Script)
 	case quoteOwnedStrategy(sc):
@@ -314,6 +312,9 @@ func diMomentumEligibilityError(cfg *Config, sc StrategyConfig) string {
 	symbol, _ := strategyArgSymbolTimeframe(sc.Args)
 	if strings.TrimSpace(symbol) == "" {
 		return "the strategy has no symbol argument"
+	}
+	if sc.Type == "manual" && symbol != sc.Symbol {
+		return fmt.Sprintf("a manual strategy's feed symbol %q (args) must equal its position symbol %q, so the warning reads candles of the asset it holds", symbol, sc.Symbol)
 	}
 	return ""
 }

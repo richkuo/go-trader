@@ -8,10 +8,14 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -336,5 +340,158 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 	}
 	if compared == 0 || !dirs["down"] || !dirs["up"] || seen[diMomentumOutcomeResolved]+seen[diMomentumOutcomeExpired] == 0 || seen[diMomentumOutcomeIncomplete] == 0 {
 		t.Fatalf("the recorded candles must resolve outcomes in both directions and leave one terminal gap incomplete: %v %v", seen, dirs)
+	}
+}
+
+func TestDIMomentumManualReachAndOutcomeAfterManualClose(t *testing.T) {
+	setNoEdgeLiveCredentials(t)
+	paperEntry := diMomManualEntry("hl-man-paper", "paper", diMomReachProfile)
+	paperEntry["direction"] = "both"
+	cfg, err := diMomManualLoad(t, filepath.Join(t.TempDir(), "config.json"), diMomManualEntry("hl-man", "live", diMomReachProfile), paperEntry)
+	if err != nil {
+		t.Fatalf("manual advisory config: %v", err)
+	}
+	study := diMomReachRunStudy(t)
+	r := newDIMomReachRig(t, cfg.Strategies, study, nil)
+	root, _ := os.Getwd()
+	bars := diMomOutcomeStudyBars(t, root)
+	r.bars = bars
+	r.h.fx.bars = map[string][]feedBar{"5m": bars}
+	policy := DIMomentumOutcomeConfig{HorizonBars: 12, PullbackATR: 1, RetentionDays: 30}
+	r.h.worker.deps.Outcome = &policy
+	r.h.cfg.DIMomentumOutcome = &policy
+	ev := newDIMomentumOutcomeEvidence(func(string, ...any) {})
+	lane := newDIMomentumOutcomeLane(newDIMomentumStore(r.h.store), ev, newDIMomentumOutcomeGate(r.h.cfg), policy, func(f string, a ...any) { r.h.worker.deps.Logf(f, a...) })
+	lane.now = func() time.Time { return r.h.now }
+	cycle := func(i int) {
+		cut := diMomCutoff(bars, i)
+		r.setStops(i)
+		r.h.now = time.UnixMilli(cut + 1000).UTC()
+		r.h.mu.Lock()
+		items := captureDIMomentumItems(r.h.cfg, r.h.state, map[string]bool{"hl-man": true, "hl-man-paper": true}, map[string]float64{"ETH": bars[i].Close}, nil, r.h.registry)
+		r.h.mu.Unlock()
+		lane.ev.observe(diMomentumPublication{Snapshot: r.h.fx.snapshot(cut, "ETH")})
+		frames, c := buildDIMomentumFrames(items, diMomentumFrameSource{Snapshot: r.h.fx.snapshot(cut, "ETH")}, time.Now)
+		r.h.worker.process(context.Background(), diMomentumJob{CutoffMs: c, Items: items, Frames: frames})
+		r.h.waitSettled()
+		lane.pass(context.Background())
+	}
+
+	cycle(30)
+	open := time.UnixMilli(diMomCutoff(bars, 31) - 60000).UTC()
+	r.h.drainManual(
+		PendingManualAction{StrategyID: "hl-man", Action: "open", Symbol: "ETH", Side: "long", Quantity: 1, FillPrice: bars[30].Close, ExchangeOrderID: "9001", StopLossOID: 11, StopLossTriggerPx: bars[30].Close * 0.997, EntryATR: 5, CreatedAt: open},
+		PendingManualAction{StrategyID: "hl-man-paper", Action: "open", Symbol: "ETH", Side: "short", Quantity: 1, FillPrice: bars[30].Close, EntryATR: 5, CreatedAt: open},
+	)
+	cases := []struct {
+		id, prefix, dir, kind, db string
+	}{
+		{"hl-man", "Momentum warning (LIVE): hl-man ", "down", "exchange_confirmed", r.h.cfg.DBFile},
+		{"hl-man-paper", "Momentum warning (PAPER): hl-man-paper ", "up", "paper_trigger", r.h.cfg.PaperDBFile},
+	}
+	closed := map[string]bool{}
+	events := map[string]string{}
+	pending := func() int {
+		n := 0
+		for _, c := range cases {
+			for _, row := range diMomOutcomeRows(t, c.db) {
+				if row.status == diMomentumOutcomePending {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	for i := 31; i < len(bars); i++ {
+		cycle(i)
+		for _, c := range cases {
+			if closed[c.id] || len(r.warnings(c.prefix)) == 0 {
+				continue
+			}
+			sends := r.warnings(c.prefix)
+			code, sv, code2, uv := r.statusViews(t, "tok", "Bearer tok", c.id)
+			a, b := diMomReachOf(sv, "5m_5"), diMomReachOf(uv, "5m_5")
+			if code != 200 || code2 != 200 || a == nil || b == nil || !reflect.DeepEqual(a, b) {
+				t.Fatalf("%s: both authenticated views must carry the reach block: %d %d %+v %+v", c.id, code, code2, a, b)
+			}
+			if a.Direction != c.dir || a.ArtifactSHA256 != r.table.SHA256 || a.Identity.Symbol != "ETH" || a.Identity.Timeframe != "5m" || len(a.Levels) == 0 || a.Stop.Kind != c.kind {
+				t.Fatalf("%s: the reach levels must match the feed asset, timeframe and profile: %+v", c.id, a)
+			}
+			if !strings.HasSuffix(sends[0].Content, "\n"+formatDIMomentumReachLines(a)) {
+				t.Fatalf("%s: the warning must carry the frozen reach rows:\n%s", c.id, sends[0].Content)
+			}
+			events[c.id] = a.EventID
+			r.h.mu.RLock()
+			pos := *r.h.state.Strategies[c.id].Positions["ETH"]
+			r.h.mu.RUnlock()
+			r.h.drainManual(PendingManualAction{StrategyID: c.id, Action: "close", Symbol: "ETH", Side: pos.Side, Quantity: pos.Quantity, FillPrice: bars[i].Close,
+				IsFullClose: true, ExchangeOrderID: "close-" + c.id, PositionID: pos.TradePositionID, CreatedAt: r.h.now})
+			if p := r.h.state.Strategies[c.id].Positions["ETH"]; p != nil {
+				t.Fatalf("%s: the manual close must flatten the book: %+v", c.id, p)
+			}
+			closed[c.id] = true
+		}
+		if len(closed) == len(cases) && pending() == 0 {
+			break
+		}
+	}
+	if len(closed) != len(cases) || pending() != 0 {
+		t.Fatalf("scenario incomplete: closed=%v pending=%d", closed, pending())
+	}
+	for _, c := range cases {
+		if _, ok := r.h.registry.lookup(diMomentumProfileKey{StrategyID: c.id, Profile: "5m_5"}); !ok {
+			t.Fatalf("%s: the advisory stays enabled after the close", c.id)
+		}
+		found := false
+		for _, row := range diMomOutcomeRows(t, c.db) {
+			if row.eventID != events[c.id] {
+				continue
+			}
+			found = true
+			if row.status != diMomentumOutcomeResolved && row.status != diMomentumOutcomeExpired {
+				t.Fatalf("%s: the outcome of a warning on a closed manual position must finalize from later candles: %+v", c.id, row)
+			}
+			if row.direction != c.dir {
+				t.Fatalf("%s: outcome direction %q", c.id, row.direction)
+			}
+		}
+		if !found {
+			t.Fatalf("%s: the adverse warning reserved no outcome row", c.id)
+		}
+	}
+
+	ss := NewStatusServer(r.h.state, &r.h.mu, "tok", r.h.cfg.Strategies, r.h.store)
+	ss.SetConfigContext("", r.h.cfg)
+	ss.now = func() time.Time { return r.h.now }
+	report := func(query, header string) (int, diMomentumOutcomeReport) {
+		req := httptest.NewRequest("GET", diMomentumOutcomeRoute+query, nil)
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		rec := httptest.NewRecorder()
+		ss.handleAPIDIMomentumOutcomes(rec, req)
+		var out diMomentumOutcomeReport
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code, out
+	}
+	if code, _ := report("?partition=live", ""); code != http.StatusUnauthorized {
+		t.Fatalf("the outcome report needs the bearer token, got %d", code)
+	}
+	for part, id := range map[string]string{"live": "hl-man", "paper": "hl-man-paper"} {
+		code, rep := report("?partition="+part, "Bearer tok")
+		terminal := 0
+		for _, g := range rep.Groups {
+			if len(g.Strategies) != 1 || g.Strategies[0] != id {
+				t.Fatalf("partition %s must report only %s: %+v", part, id, g.Strategies)
+			}
+			terminal += g.Outcomes[diMomentumOutcomeResolved] + g.Outcomes[diMomentumOutcomeExpired]
+		}
+		if code != http.StatusOK || terminal == 0 {
+			t.Fatalf("partition %s: want a finalized manual outcome, got %d %+v", part, code, rep.Groups)
+		}
 	}
 }
