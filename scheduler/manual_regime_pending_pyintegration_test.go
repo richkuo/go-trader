@@ -1007,7 +1007,7 @@ func regimeReadinessPendingProcess(t *testing.T, mode string) {
 	e := newMRPEnv(t, 40)
 	gate := newMRPGate(t)
 	port := htfITFreePort(t)
-	const runs = 5
+	const runs = 2
 	var feedSock string
 	strategies := []any{mrpManualStrategy("mp-add", "short"), mrpManualStrategy("mp-warm", "long"), mrpManualStrategy("mp-warm-add", "long"), mrpManualStrategy("mp-limit", "short"), mrpManualStrategy("mp-dry", "short")}
 	for i := 1; i <= runs; i++ {

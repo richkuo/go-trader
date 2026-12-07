@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -267,6 +269,172 @@ func faTree(t *testing.T, root string) string {
 		}
 		return nil
 	})
+	return b.String()
+}
+
+type faTreeEntry struct {
+	mode, size, mtime string
+	err               string
+	content           []byte
+	hasContent        bool
+	badContent        string
+}
+
+func faParseTree(tree string) map[string]*faTreeEntry {
+	entries := map[string]*faTreeEntry{}
+	var last *faTreeEntry
+	for _, line := range strings.Split(strings.TrimSuffix(tree, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "  ") {
+			if last == nil {
+				continue
+			}
+			hexed := strings.TrimPrefix(line, "  ")
+			raw, err := hex.DecodeString(hexed)
+			if err != nil {
+				last.badContent = hexed
+			} else {
+				last.content = raw
+			}
+			last.hasContent = true
+			continue
+		}
+		e := &faTreeEntry{}
+		path := line
+		fields := strings.Fields(line)
+		parsed := false
+		if n := len(fields); n >= 4 {
+			_, merr := strconv.ParseUint(fields[n-3], 8, 64)
+			_, serr := strconv.ParseInt(fields[n-2], 10, 64)
+			_, terr := strconv.ParseInt(fields[n-1], 10, 64)
+			if merr == nil && serr == nil && terr == nil {
+				suffix := " " + strings.Join(fields[n-3:], " ")
+				if strings.HasSuffix(line, suffix) {
+					path = strings.TrimSuffix(line, suffix)
+					e.mode, e.size, e.mtime = fields[n-3], fields[n-2], fields[n-1]
+					parsed = true
+				}
+			}
+		}
+		if !parsed {
+			if i := strings.LastIndex(line, " err="); i >= 0 {
+				path, e.err = line[:i], line[i+len(" err="):]
+			} else {
+				e.err = "unparsed line"
+			}
+		}
+		entries[path] = e
+		last = e
+	}
+	return entries
+}
+
+func faFormatMtime(ns string) string {
+	v, err := strconv.ParseInt(ns, 10, 64)
+	if err != nil {
+		return ns
+	}
+	return fmt.Sprintf("%s (%s)", ns, time.Unix(0, v).UTC().Format(time.RFC3339Nano))
+}
+
+func faDescribeEntry(e *faTreeEntry) string {
+	if e.err != "" {
+		return "err=" + e.err
+	}
+	desc := fmt.Sprintf("mode=%s size=%s mtime=%s", e.mode, e.size, faFormatMtime(e.mtime))
+	if e.hasContent {
+		desc += fmt.Sprintf(" content=%q", faContentWindow(e.content, 0))
+	}
+	return desc
+}
+
+func faContentWindow(raw []byte, offset int) []byte {
+	const whole, window = 32 << 10, 256
+	if len(raw) <= whole {
+		return raw
+	}
+	lo := offset - window/2
+	if lo < 0 {
+		lo = 0
+	}
+	hi := lo + window
+	if hi > len(raw) {
+		hi = len(raw)
+	}
+	return raw[lo:hi]
+}
+
+func faTreeDiff(before, after string) string {
+	if before == after {
+		return ""
+	}
+	be := faParseTree(before)
+	ae := faParseTree(after)
+	paths := make([]string, 0, len(be)+len(ae))
+	seen := map[string]bool{}
+	for p := range be {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	for p := range ae {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	var b strings.Builder
+	for _, p := range paths {
+		x, inBefore := be[p]
+		y, inAfter := ae[p]
+		switch {
+		case !inAfter:
+			fmt.Fprintf(&b, "only before: %s %s\n", p, faDescribeEntry(x))
+			continue
+		case !inBefore:
+			fmt.Fprintf(&b, "only after: %s %s\n", p, faDescribeEntry(y))
+			continue
+		}
+		var lines []string
+		if x.err != y.err {
+			lines = append(lines, fmt.Sprintf("  err: %q -> %q", x.err, y.err))
+		}
+		if x.mode != y.mode {
+			lines = append(lines, fmt.Sprintf("  mode: %s -> %s", x.mode, y.mode))
+		}
+		if x.size != y.size {
+			lines = append(lines, fmt.Sprintf("  size: %s -> %s", x.size, y.size))
+		}
+		if x.mtime != y.mtime {
+			lines = append(lines, fmt.Sprintf("  mtime: %s -> %s", faFormatMtime(x.mtime), faFormatMtime(y.mtime)))
+		}
+		switch {
+		case x.badContent != y.badContent:
+			lines = append(lines, fmt.Sprintf("  content: unreadable hex %q -> %q", x.badContent, y.badContent))
+		case x.hasContent != y.hasContent:
+			lines = append(lines, fmt.Sprintf("  content: readable %t -> %t", x.hasContent, y.hasContent))
+		case !bytes.Equal(x.content, y.content):
+			off := 0
+			for off < len(x.content) && off < len(y.content) && x.content[off] == y.content[off] {
+				off++
+			}
+			lines = append(lines,
+				fmt.Sprintf("  content: first difference at byte %d", off),
+				fmt.Sprintf("  content before: %q", faContentWindow(x.content, off)),
+				fmt.Sprintf("  content after: %q", faContentWindow(y.content, off)))
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "changed: %s\n%s\n", p, strings.Join(lines, "\n"))
+	}
+	if b.Len() == 0 {
+		return "the two snapshots differ in entry order only\n"
+	}
 	return b.String()
 }
 
