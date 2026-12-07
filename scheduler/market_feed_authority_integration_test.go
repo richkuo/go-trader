@@ -280,9 +280,8 @@ type faTreeEntry struct {
 	badContent        string
 }
 
-func faParseTree(tree string) (map[string]*faTreeEntry, []string) {
+func faParseTree(tree string) map[string]*faTreeEntry {
 	entries := map[string]*faTreeEntry{}
-	var order []string
 	var last *faTreeEntry
 	for _, line := range strings.Split(strings.TrimSuffix(tree, "\n"), "\n") {
 		if line == "" {
@@ -326,13 +325,10 @@ func faParseTree(tree string) (map[string]*faTreeEntry, []string) {
 				e.err = "unparsed line"
 			}
 		}
-		if _, dup := entries[path]; !dup {
-			order = append(order, path)
-		}
 		entries[path] = e
 		last = e
 	}
-	return entries, order
+	return entries
 }
 
 func faFormatMtime(ns string) string {
@@ -374,8 +370,8 @@ func faTreeDiff(before, after string) string {
 	if before == after {
 		return ""
 	}
-	be, _ := faParseTree(before)
-	ae, _ := faParseTree(after)
+	be := faParseTree(before)
+	ae := faParseTree(after)
 	paths := make([]string, 0, len(be)+len(ae))
 	seen := map[string]bool{}
 	for p := range be {
@@ -440,26 +436,6 @@ func faTreeDiff(before, after string) string {
 		return "the two snapshots differ in entry order only\n"
 	}
 	return b.String()
-}
-
-func faDiffPaths(diff string) map[string]string {
-	out := map[string]string{}
-	for _, line := range strings.Split(diff, "\n") {
-		for _, kind := range []string{"only before: ", "only after: ", "changed: "} {
-			if strings.HasPrefix(line, kind) {
-				rest := strings.TrimPrefix(line, kind)
-				if kind != "changed: " {
-					if i := strings.Index(rest, " mode="); i >= 0 {
-						rest = rest[:i]
-					} else if i := strings.Index(rest, " err="); i >= 0 {
-						rest = rest[:i]
-					}
-				}
-				out[rest] = strings.TrimSuffix(kind, ": ")
-			}
-		}
-	}
-	return out
 }
 
 func TestFeedWeightSharedAuthorityStorage(t *testing.T) {
