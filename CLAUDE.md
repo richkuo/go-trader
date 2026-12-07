@@ -1,7 +1,7 @@
 # go-trader
 
-Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.`AGENTS.md`=generated(Codex/Cursor),never hand-edit
-Post source edits regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
+Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.`AGENTS.md`=generated,never hand-edit
+Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
 - Generated: `AGENTS.md`
@@ -26,7 +26,7 @@ Post source edits regenerate+verify.Limits:this file<17500B(target 17000),rule<=
 - Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=transition symlink
 
 ## Priorities
-- Best solution:cost/compute/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
+- Best solution:cost/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`,NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill.Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
@@ -66,7 +66,7 @@ Post source edits regenerate+verify.Limits:this file<17500B(target 17000),rule<=
 - `trailing_tp_ratchet*`:NO on-chain TP;HL perps+`manual`;it and `hedge.go` reload-blocked while open;hedge backtester-rejected
 - `hurst_gate.go`:DEFAULT-OFF,no shipped threshold;holds pos-increasing only,fail-closed FLAT-ONLY;`metrics["hurst"]` ONLY from composite classifier;stays in `run_backtest.py` `stop_keys`
 - LLM entry analysis:advisory-only;`spawnPythonProcess` NEVER `runPython*`;sole `trade_diagnostics.llm_verdict` writer
-- `di_momentum_*`:advisory,DEFAULT-OFF,no trade/stop/feed/save effect;reserve pre-send,send once
+- `di_momentum_*`:advisory,DEFAULT-OFF,HL perps+`manual`(symbol=args coin),no trade/stop/feed/save effect;reserve pre-send,send once
 - Trade marks(`trade_review*.go`,`trade_feedback_analysis*.go`):append-only,no config write;recheck under `configWriteMu`;paid call never retried
 - `paper_close.go`:per-platform marks,never `AvgCost`
 - `removeStrategyGuarded` refuses with pos rows,unpaused,mirror,queued row;`tradeActionMu`>`configWriteMu`>`mu`
