@@ -267,34 +267,52 @@ json.dump(out, sys.stdout, allow_nan=False)
 
 func TestRegimeReadinessContractProcesses(t *testing.T) {
 	t.Parallel()
-	t.Run("entry-admission-transitions", func(t *testing.T) {
-		t.Parallel()
-		regimeReadinessEntryAdmissionTransitions(t)
-	})
-	t.Run("once", func(t *testing.T) {
-		t.Parallel()
-		regimeReadinessOnceIntegration(t)
-	})
-	t.Run("process", func(t *testing.T) {
-		t.Parallel()
-		regimeReadinessProcessIntegration(t)
-	})
+	scenarios := map[string]func(*testing.T){
+		"entry-admission-transitions": regimeReadinessEntryAdmissionTransitions,
+		"once":                        regimeReadinessOnceIntegration,
+		"process":                     regimeReadinessProcessIntegration,
+	}
 	for _, mode := range []string{"websocket", "shared"} {
 		mode := mode
-		t.Run("pending-"+mode, func(t *testing.T) {
-			t.Parallel()
-			regimeReadinessPendingProcess(t, mode)
-		})
+		scenarios["pending-"+mode] = func(t *testing.T) { regimeReadinessPendingProcess(t, mode) }
 	}
 	for _, mode := range []string{"rest", "websocket", "shared"} {
 		mode := mode
-		t.Run("entry-admission-"+mode, func(t *testing.T) {
+		scenarios["entry-admission-"+mode] = func(t *testing.T) { regimeReadinessEntryAdmissionProcess(t, mode) }
+		scenarios["entry-limit-recovery-"+mode] = func(t *testing.T) { regimeReadinessEntryLimitRecovery(t, mode) }
+	}
+	tracks := [][]string{
+		{"entry-admission-transitions"},
+		{"pending-shared", "pending-websocket"},
+		{"process", "entry-limit-recovery-shared", "entry-admission-shared"},
+		{"entry-limit-recovery-websocket", "entry-limit-recovery-rest", "entry-admission-websocket", "entry-admission-rest", "once"},
+	}
+	assigned := map[string]bool{}
+	for _, track := range tracks {
+		for _, name := range track {
+			if scenarios[name] == nil || assigned[name] {
+				t.Fatalf("track scenario %q is unknown or listed twice", name)
+			}
+			assigned[name] = true
+		}
+	}
+	if len(assigned) != len(scenarios) {
+		names := make([]string, 0, len(scenarios))
+		for name := range scenarios {
+			if !assigned[name] {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		t.Fatalf("scenarios %v are in no track", names)
+	}
+	for i, track := range tracks {
+		track := track
+		t.Run(fmt.Sprintf("track-%d", i+1), func(t *testing.T) {
 			t.Parallel()
-			regimeReadinessEntryAdmissionProcess(t, mode)
-		})
-		t.Run("entry-limit-recovery-"+mode, func(t *testing.T) {
-			t.Parallel()
-			regimeReadinessEntryLimitRecovery(t, mode)
+			for _, name := range track {
+				t.Run(name, scenarios[name])
+			}
 		})
 	}
 }

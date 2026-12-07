@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -268,6 +270,318 @@ func faTree(t *testing.T, root string) string {
 		return nil
 	})
 	return b.String()
+}
+
+type faTreeEntry struct {
+	mode, size, mtime string
+	err               string
+	content           []byte
+	hasContent        bool
+	badContent        string
+}
+
+func faParseTree(tree string) (map[string]*faTreeEntry, []string) {
+	entries := map[string]*faTreeEntry{}
+	var order []string
+	var last *faTreeEntry
+	for _, line := range strings.Split(strings.TrimSuffix(tree, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "  ") {
+			if last == nil {
+				continue
+			}
+			hexed := strings.TrimPrefix(line, "  ")
+			raw, err := hex.DecodeString(hexed)
+			if err != nil {
+				last.badContent = hexed
+			} else {
+				last.content = raw
+			}
+			last.hasContent = true
+			continue
+		}
+		e := &faTreeEntry{}
+		path := line
+		fields := strings.Fields(line)
+		parsed := false
+		if n := len(fields); n >= 4 {
+			_, merr := strconv.ParseUint(fields[n-3], 8, 64)
+			_, serr := strconv.ParseInt(fields[n-2], 10, 64)
+			_, terr := strconv.ParseInt(fields[n-1], 10, 64)
+			if merr == nil && serr == nil && terr == nil {
+				suffix := " " + strings.Join(fields[n-3:], " ")
+				if strings.HasSuffix(line, suffix) {
+					path = strings.TrimSuffix(line, suffix)
+					e.mode, e.size, e.mtime = fields[n-3], fields[n-2], fields[n-1]
+					parsed = true
+				}
+			}
+		}
+		if !parsed {
+			if i := strings.LastIndex(line, " err="); i >= 0 {
+				path, e.err = line[:i], line[i+len(" err="):]
+			} else {
+				e.err = "unparsed line"
+			}
+		}
+		if _, dup := entries[path]; !dup {
+			order = append(order, path)
+		}
+		entries[path] = e
+		last = e
+	}
+	return entries, order
+}
+
+func faFormatMtime(ns string) string {
+	v, err := strconv.ParseInt(ns, 10, 64)
+	if err != nil {
+		return ns
+	}
+	return fmt.Sprintf("%s (%s)", ns, time.Unix(0, v).UTC().Format(time.RFC3339Nano))
+}
+
+func faDescribeEntry(e *faTreeEntry) string {
+	if e.err != "" {
+		return "err=" + e.err
+	}
+	desc := fmt.Sprintf("mode=%s size=%s mtime=%s", e.mode, e.size, faFormatMtime(e.mtime))
+	if e.hasContent {
+		desc += fmt.Sprintf(" content=%q", faContentWindow(e.content, 0))
+	}
+	return desc
+}
+
+func faContentWindow(raw []byte, offset int) []byte {
+	const whole, window = 32 << 10, 256
+	if len(raw) <= whole {
+		return raw
+	}
+	lo := offset - window/2
+	if lo < 0 {
+		lo = 0
+	}
+	hi := lo + window
+	if hi > len(raw) {
+		hi = len(raw)
+	}
+	return raw[lo:hi]
+}
+
+func faTreeDiff(before, after string) string {
+	if before == after {
+		return ""
+	}
+	be, _ := faParseTree(before)
+	ae, _ := faParseTree(after)
+	paths := make([]string, 0, len(be)+len(ae))
+	seen := map[string]bool{}
+	for p := range be {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	for p := range ae {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	var b strings.Builder
+	for _, p := range paths {
+		x, inBefore := be[p]
+		y, inAfter := ae[p]
+		switch {
+		case !inAfter:
+			fmt.Fprintf(&b, "only before: %s %s\n", p, faDescribeEntry(x))
+			continue
+		case !inBefore:
+			fmt.Fprintf(&b, "only after: %s %s\n", p, faDescribeEntry(y))
+			continue
+		}
+		var lines []string
+		if x.err != y.err {
+			lines = append(lines, fmt.Sprintf("  err: %q -> %q", x.err, y.err))
+		}
+		if x.mode != y.mode {
+			lines = append(lines, fmt.Sprintf("  mode: %s -> %s", x.mode, y.mode))
+		}
+		if x.size != y.size {
+			lines = append(lines, fmt.Sprintf("  size: %s -> %s", x.size, y.size))
+		}
+		if x.mtime != y.mtime {
+			lines = append(lines, fmt.Sprintf("  mtime: %s -> %s", faFormatMtime(x.mtime), faFormatMtime(y.mtime)))
+		}
+		switch {
+		case x.badContent != y.badContent:
+			lines = append(lines, fmt.Sprintf("  content: unreadable hex %q -> %q", x.badContent, y.badContent))
+		case x.hasContent != y.hasContent:
+			lines = append(lines, fmt.Sprintf("  content: readable %t -> %t", x.hasContent, y.hasContent))
+		case !bytes.Equal(x.content, y.content):
+			off := 0
+			for off < len(x.content) && off < len(y.content) && x.content[off] == y.content[off] {
+				off++
+			}
+			lines = append(lines,
+				fmt.Sprintf("  content: first difference at byte %d", off),
+				fmt.Sprintf("  content before: %q", faContentWindow(x.content, off)),
+				fmt.Sprintf("  content after: %q", faContentWindow(y.content, off)))
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "changed: %s\n%s\n", p, strings.Join(lines, "\n"))
+	}
+	if b.Len() == 0 {
+		return "the two snapshots differ in entry order only\n"
+	}
+	return b.String()
+}
+
+func faDiffPaths(diff string) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(diff, "\n") {
+		for _, kind := range []string{"only before: ", "only after: ", "changed: "} {
+			if strings.HasPrefix(line, kind) {
+				rest := strings.TrimPrefix(line, kind)
+				if kind != "changed: " {
+					if i := strings.Index(rest, " mode="); i >= 0 {
+						rest = rest[:i]
+					} else if i := strings.Index(rest, " err="); i >= 0 {
+						rest = rest[:i]
+					}
+				}
+				out[rest] = strings.TrimSuffix(kind, ": ")
+			}
+		}
+	}
+	return out
+}
+
+func TestFeedWeightSharedTreeDiffNamesEachChange(t *testing.T) {
+	fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	setup := func(t *testing.T) (string, string) {
+		root := filepath.Join(t.TempDir(), "feed weight")
+		if err := os.MkdirAll(filepath.Join(root, "owners"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(root, "authority.json")
+		for _, p := range []string{file, filepath.Join(root, "owners", "a.json")} {
+			if err := os.WriteFile(p, []byte(`{"version":1,"owners":{}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, fixed, fixed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, d := range []string{filepath.Join(root, "owners"), root} {
+			if err := os.Chtimes(d, fixed, fixed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root, file
+	}
+	restoreDir := func(t *testing.T, root string) {
+		if err := os.Chtimes(root, fixed, fixed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name   string
+		change func(t *testing.T, root, file string) string
+		kind   string
+		want   []string
+		reject []string
+	}{
+		{"ContentOfEqualSize", func(t *testing.T, root, file string) string {
+			if err := os.WriteFile(file, []byte(`{"version":2,"owners":{}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(file, fixed, fixed); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}, "changed", []string{"content: first difference at byte 11", `content before: "{\"version\":1`, `content after: "{\"version\":2`}, []string{"size:", "mtime:", "mode:"}},
+		{"Size", func(t *testing.T, root, file string) string {
+			if err := os.WriteFile(file, []byte(`{"version":1,"owners":{"b":{}}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(file, fixed, fixed); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}, "changed", []string{"size: 25 -> 31", "content: first difference at byte 23"}, []string{"mtime:", "mode:"}},
+		{"Mode", func(t *testing.T, root, file string) string {
+			if err := os.Chmod(file, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}, "changed", []string{"mode: 600 -> 640"}, []string{"size:", "mtime:", "content:"}},
+		{"MtimeOnly", func(t *testing.T, root, file string) string {
+			later := fixed.Add(1500 * time.Millisecond)
+			if err := os.Chtimes(file, later, later); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}, "changed", []string{"mtime: " + strconv.FormatInt(fixed.UnixNano(), 10) + " (2026-01-02T03:04:05Z) -> " + strconv.FormatInt(fixed.Add(1500*time.Millisecond).UnixNano(), 10) + " (2026-01-02T03:04:06.5Z)"}, []string{"size:", "mode:", "content:"}},
+		{"AddedFile", func(t *testing.T, root, file string) string {
+			added := filepath.Join(root, "owners", "b.json")
+			if err := os.WriteFile(added, []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			restoreDir(t, filepath.Join(root, "owners"))
+			return added
+		}, "only after", []string{"mode=600 size=2", `content="{}"`}, nil},
+		{"RemovedFile", func(t *testing.T, root, file string) string {
+			removed := filepath.Join(root, "owners", "a.json")
+			if err := os.Remove(removed); err != nil {
+				t.Fatal(err)
+			}
+			restoreDir(t, filepath.Join(root, "owners"))
+			return removed
+		}, "only before", []string{"mode=600 size=25"}, nil},
+	}
+	t.Run("EqualTreesGiveNoDiff", func(t *testing.T) {
+		root, _ := setup(t)
+		if d := faTreeDiff(faTree(t, root), faTree(t, root)); d != "" {
+			t.Fatalf("equal trees gave a diff:\n%s", d)
+		}
+	})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, file := setup(t)
+			before := faTree(t, root)
+			target := c.change(t, root, file)
+			after := faTree(t, root)
+			diff := faTreeDiff(before, after)
+			named := faDiffPaths(diff)
+			if named[target] != c.kind {
+				t.Fatalf("the diff does not name %s as %q:\n%s", target, c.kind, diff)
+			}
+			for p, kind := range named {
+				if p == target {
+					continue
+				}
+				if (c.kind == "changed") || kind != "changed" || p != filepath.Join(root, "owners") {
+					t.Fatalf("the diff names %s (%s) beside the one changed path %s:\n%s", p, kind, target, diff)
+				}
+			}
+			for _, w := range c.want {
+				if !strings.Contains(diff, w) {
+					t.Fatalf("the diff lacks %q:\n%s", w, diff)
+				}
+			}
+			for _, r := range c.reject {
+				if strings.Contains(diff, r) {
+					t.Fatalf("the diff reports %q for a change that has none:\n%s", r, diff)
+				}
+			}
+		})
+	}
 }
 
 func TestFeedWeightSharedAuthorityStorage(t *testing.T) {

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -328,6 +329,166 @@ func (p *fpProc) kill() {
 	<-p.exited
 }
 
+func fpStopStates(pid int) ([]string, bool, error) {
+	switch runtime.GOOS {
+	case "linux":
+		taskDir := fmt.Sprintf("/proc/%d/task", pid)
+		tasks, err := os.ReadDir(taskDir)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(tasks) == 0 {
+			return nil, false, fmt.Errorf("%s lists no thread", taskDir)
+		}
+		states := make([]string, 0, len(tasks))
+		stopped := true
+		for _, task := range tasks {
+			raw, rerr := os.ReadFile(filepath.Join(taskDir, task.Name(), "stat"))
+			if rerr != nil {
+				if os.IsNotExist(rerr) {
+					states = append(states, task.Name()+":gone")
+					stopped = false
+					continue
+				}
+				return nil, false, rerr
+			}
+			stat := string(raw)
+			i := strings.LastIndex(stat, ")")
+			if i < 0 || i+2 >= len(stat) {
+				return nil, false, fmt.Errorf("thread %s stat cannot be parsed: %q", task.Name(), stat)
+			}
+			fields := strings.Fields(stat[i+1:])
+			if len(fields) == 0 {
+				return nil, false, fmt.Errorf("thread %s stat has no state: %q", task.Name(), stat)
+			}
+			states = append(states, task.Name()+":"+fields[0])
+			if fields[0] != "T" {
+				stopped = false
+			}
+		}
+		sort.Strings(states)
+		return states, stopped, nil
+	case "darwin":
+		out, err := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(pid)).Output()
+		if err != nil {
+			return nil, false, fmt.Errorf("ps -o state= -p %d: %v", pid, err)
+		}
+		state := strings.TrimSpace(string(out))
+		if state == "" || strings.ContainsAny(state, " \n") {
+			return nil, false, fmt.Errorf("ps -o state= -p %d printed %q", pid, out)
+		}
+		return []string{"process:" + state}, strings.HasPrefix(state, "T"), nil
+	default:
+		return nil, false, fmt.Errorf("no stop check for GOOS %s", runtime.GOOS)
+	}
+}
+
+func (p *fpProc) waitStopped(timeout time.Duration) []string {
+	p.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var prev string
+	var states []string
+	for {
+		select {
+		case <-p.exited:
+			p.t.Fatalf("%s exited (code %d) while the test waited for it to stop:\n%s", p.name, p.code, p.output())
+		default:
+		}
+		cur, stopped, err := fpStopStates(p.cmd.Process.Pid)
+		if err != nil {
+			p.t.Fatalf("%s: the stop state cannot be read: %v", p.name, err)
+		}
+		states = cur
+		sig := strings.Join(cur, " ")
+		if stopped && sig == prev {
+			return states
+		}
+		if stopped {
+			prev = sig
+		} else {
+			prev = ""
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatalf("%s is not confirmed stopped %s after SIGSTOP; states %v:\n%s", p.name, timeout, states, fpTail(p.output()))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (p *fpProc) requireStopped(when string) {
+	p.t.Helper()
+	states, stopped, err := fpStopStates(p.cmd.Process.Pid)
+	if err != nil {
+		p.t.Fatalf("%s: the stop state %s cannot be read: %v", p.name, when, err)
+	}
+	if !stopped {
+		p.t.Fatalf("%s was no longer stopped %s, so the snapshot does not prove that no other process wrote; states %v:\n%s", p.name, when, states, fpTail(p.output()))
+	}
+}
+
+func (p *fpProc) freeze(authDir string) func() {
+	p.t.Helper()
+	pid := p.cmd.Process.Pid
+	states, stopped, err := fpStopStates(pid)
+	if err != nil {
+		p.t.Fatalf("%s: the stop state before SIGSTOP cannot be read: %v", p.name, err)
+	}
+	if stopped {
+		p.t.Fatalf("%s reads stopped before SIGSTOP, so the stop check proves nothing; states %v", p.name, states)
+	}
+	var once sync.Once
+	resume := func() {
+		once.Do(func() {
+			select {
+			case <-p.exited:
+				return
+			default:
+			}
+			if err := p.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+				p.t.Errorf("%s: SIGCONT: %v", p.name, err)
+			}
+		})
+	}
+	p.t.Cleanup(resume)
+	lockPath := filepath.Join(authDir, feedAuthorityLockName)
+	deadline := time.Now().Add(30 * time.Second)
+	for attempt := 1; ; attempt++ {
+		if err := p.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+			p.t.Fatalf("%s: SIGSTOP: %v", p.name, err)
+		}
+		states = p.waitStopped(10 * time.Second)
+		f, err := os.Open(lockPath)
+		if err != nil {
+			p.t.Fatalf("%s: the authority lock cannot be opened to prove that no transaction is in flight: %v", p.name, err)
+		}
+		ferr := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if ferr == nil {
+			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			f.Close()
+			return resume
+		}
+		f.Close()
+		if !errors.Is(ferr, syscall.EWOULDBLOCK) {
+			p.t.Fatalf("%s: the authority lock idle check failed: %v", p.name, ferr)
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatalf("%s stopped inside a shared weight transaction on each of %d attempts in 30s; states %v:\n%s", p.name, attempt, states, fpTail(p.output()))
+		}
+		if err := p.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+			p.t.Fatalf("%s: SIGCONT: %v", p.name, err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func fpTail(s string) string {
+	const keep = 4000
+	if len(s) <= keep {
+		return s
+	}
+	return "..." + s[len(s)-keep:]
+}
+
 func (e *fpEnv) start(name, cfg string, extra ...string) *fpProc {
 	e.t.Helper()
 	p := &fpProc{t: e.t, name: name, exited: make(chan struct{})}
@@ -541,9 +702,7 @@ func TestFeedWeightSharedProcesses(t *testing.T) {
 		if e.heldReserve(e.ownerKey(cCfg)) != 200 {
 			t.Fatalf("the stopped owner's reserve is not held: %+v", e.record().Owners[e.ownerKey(cCfg)])
 		}
-		if err := b.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
-			t.Fatal(err)
-		}
+		resume := b.freeze(e.auth)
 		before := faTree(t, e.auth)
 		dCfg := e.feedConfig("d", 2, 500, 50, 100)
 		if code, out := e.probe("--config", dCfg); code != ExitProbeFailure {
@@ -560,12 +719,12 @@ func TestFeedWeightSharedProcesses(t *testing.T) {
 		if code != 0 || !strings.Contains(out, "owner="+e.ownerKey(cCfg)) || !strings.Contains(out, "common_reserve=100") {
 			t.Fatalf("a staged probe of c that replaces its own held reserve exited %d:\n%s", code, out)
 		}
-		if after := faTree(t, e.auth); after != before {
-			t.Fatalf("a probe changed the state directory")
+		after := faTree(t, e.auth)
+		b.requireStopped("after the probes")
+		if after != before {
+			t.Fatalf("a probe changed the state directory\n%s\nowner b output:\n%s", faTreeDiff(before, after), fpTail(b.output()))
 		}
-		if err := b.cmd.Process.Signal(syscall.SIGCONT); err != nil {
-			t.Fatal(err)
-		}
+		resume()
 		d := e.start("d", dCfg)
 		if code := d.waitExit(60 * time.Second); code != ExitProbeFailure {
 			t.Fatalf("feed startup under the held reserve exited %d, want %d:\n%s", code, ExitProbeFailure, d.output())
@@ -829,6 +988,7 @@ func TestFeedWeightSharedProcesses(t *testing.T) {
 		staged := filepath.Join(e.dir, "staged.json")
 		raw, _ := os.ReadFile(aCfg)
 		os.WriteFile(staged, raw, 0o600)
+		resume := b.freeze(e.auth)
 		before := faTree(t, e.auth)
 		cmd := exec.Command(e.bin, "probe", "--config", staged, "--deployment-config", aCfg)
 		cmd.Dir, cmd.Env = e.root, e.env()
@@ -836,9 +996,12 @@ func TestFeedWeightSharedProcesses(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "owner="+e.ownerKey(aCfg)) || !strings.Contains(string(out), "combined_allocation=1100") {
 			t.Fatalf("staged probe: %v\n%s", err, out)
 		}
-		if after := faTree(t, e.auth); after != before {
-			t.Fatalf("the probe changed the state directory")
+		after := faTree(t, e.auth)
+		b.requireStopped("after the probe")
+		if after != before {
+			t.Fatalf("the probe changed the state directory\n%s\nowner b output:\n%s", faTreeDiff(before, after), fpTail(b.output()))
 		}
+		resume()
 		if !strings.Contains(string(out), "probe: weight table:") || !strings.Contains(string(out), hlWeightAssumptions[4]) {
 			t.Fatalf("the staged probe does not print the revised A5 %q:\n%s", hlWeightAssumptions[4], out)
 		}
