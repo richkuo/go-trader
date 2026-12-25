@@ -793,12 +793,7 @@ func elderForcePullback(f *Frame, p Params) *Result {
 	}
 	r.set("efp_eval_ts_ms", f.evalTimes())
 	r.constant("efp_interval_ms", float64(f.IntervalMS))
-	rows, steps := candleReasons(f, "negative_volume"), stepReasons(f)
-	for i, ms := range f.TimeMS {
-		if rows[i] == "" && slices.Contains(f.ReceivedOrderDefects, ms) {
-			rows[i] = "timestamp_order"
-		}
-	}
+	rows, steps := f.receivedReasons(candleReasons(f, "negative_volume")), stepReasons(f)
 	rowClean, stepClean := countReasons(rows), countReasons(steps)
 	closes, volumes := maskNaN(f.Close, rows), maskNaN(f.Volume, rows)
 	weights := volumes

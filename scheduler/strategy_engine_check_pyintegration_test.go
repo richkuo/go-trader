@@ -83,7 +83,7 @@ func engineTestCases(coin, timeframe, seedText string, rc *RegimeConfig, seed in
 		} else if sc.CloseStrategy == nil && n%2 == 0 {
 			sc.Args[0], sc.OpenStrategy = "hold", StrategyRef{Name: name}
 		}
-		if strategyEngineNamesUnsupported(sc) != "" {
+		if strategyEngineNamesUnsupported(sc, rc) != "" {
 			continue
 		}
 		c := engineTestCase{sc: sc}

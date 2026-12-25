@@ -157,6 +157,7 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			CaseFrame              string `json:"case_frame"`
 			Candles                [][]float64
 			Timing                 Timing
+			Decision               *DecisionTime
 			Overrides              Params
 			Extra                  map[string][]float64
 			Columns                map[string][]any
@@ -168,12 +169,14 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			frames[c.Frame], timings[c.Frame] = c.Candles, c.Timing
 			return
 		}
-		label := fmt.Sprintf("%s/%v on %s %v", c.Strategy, c.Platforms, c.CaseFrame, c.Overrides)
+		label := fmt.Sprintf("%s/%v on %s %v %v", c.Strategy, c.Platforms, c.CaseFrame, c.Overrides, c.Decision)
 		if seen[c.Strategy] == nil {
 			seen[c.Strategy] = &tally{}
 		}
 		n := seen[c.Strategy]
-		f, err := NewFrame(frames[c.CaseFrame], c.Extra, timings[c.CaseFrame])
+		timing := timings[c.CaseFrame]
+		timing.Decision = c.Decision
+		f, err := NewFrame(frames[c.CaseFrame], c.Extra, timing)
 		if err != nil {
 			t.Fatal(err)
 		}
