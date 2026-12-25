@@ -8,6 +8,34 @@ CANARY="${GO_TRADER_CONTEXT_CANARY:-}"
 HOST_PORT="${GO_TRADER_TEST_HOST_PORT:-18099}"
 REQUIRE_ONCE="${GO_TRADER_TEST_REQUIRE_ONCE:-1}"
 
+parts=(setup reload recovery)
+if [[ -z "${GO_TRADER_TEST_PART:-}" ]]; then
+    logs="$(mktemp -d "${TMPDIR:-/tmp}/go-trader-container-parts.XXXXXX")"
+    pids=()
+    trap 'kill ${pids[@]+"${pids[@]}"} 2>/dev/null || true; wait; rm -rf "$logs"' EXIT
+    for i in "${!parts[@]}"; do
+        GO_TRADER_TEST_PART="${parts[$i]}" GO_TRADER_TEST_HOST_PORT=$((${GO_TRADER_TEST_HOST_PORT:-18099} + i)) \
+            bash "${BASH_SOURCE[0]}" >"$logs/${parts[$i]}" 2>&1 &
+        pids+=("$!")
+    done
+    failed=0
+    for i in "${!parts[@]}"; do
+        rc=0
+        wait "${pids[$i]}" || rc=$?
+        echo "==== part ${parts[$i]}: exit $rc"
+        cat "$logs/${parts[$i]}"
+        if [[ $rc -ne 0 ]] || ! grep -qxF "part ${parts[$i]} complete" "$logs/${parts[$i]}"; then
+            echo "FAIL: part ${parts[$i]} did not complete" >&2
+            failed=1
+        fi
+    done
+    pids=()
+    [[ $failed -eq 0 ]] || exit 1
+    echo
+    echo "PASS: container image (identity, clean layers, volume setup, bind and token policy, auth, SIGHUP reload, dashboard and crash restarts, persistence, graceful stop with a Python child, fatal holds 78/79/80, early-failure restarts, one-shot exits, backup and restore)"
+    exit 0
+fi
+
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$repo/scripts/fixtures/container"
 work="$(mktemp -d "${TMPDIR:-/tmp}/go-trader-container-test.XXXXXX")"
@@ -96,6 +124,16 @@ services:
 EOF
 docker tag "$IMAGE" "ghcr.io/richkuo/go-trader:$tag"
 
+spot_json='{"assets":["BTC"],"enableSpot":true,"spotStrategies":["sma_crossover"],"spotCapital":1000,"spotDrawdown":10}'
+prepare_service() {
+    say "prepare a healthy service for the $GO_TRADER_TEST_PART part"
+    cli init --json "$spot_json" >/dev/null || fail "init --json on a fresh volume failed"
+    compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "service did not become healthy"
+}
+
+case "$GO_TRADER_TEST_PART" in
+setup)
+
 say "image identity"
 got="$(docker run --rm "$IMAGE" --version)"
 [[ "$got" == "$EXPECT_VERSION" ]] || fail "--version printed '$got', want '$EXPECT_VERSION'"
@@ -124,7 +162,6 @@ owner="$(docker run --rm --entrypoint stat "$IMAGE" -c '%u:%g %a' /data /app/log
 ok "no secrets, runtime config, databases, locks, logs or git metadata; empty mount targets owned by 10001"
 
 say "first setup on a fresh named volume"
-spot_json='{"assets":["BTC"],"enableSpot":true,"spotStrategies":["sma_crossover"],"spotCapital":1000,"spotDrawdown":10}'
 cli init --json "$spot_json" >/dev/null || fail "init --json on a fresh volume failed"
 cfg_json="$(cli_sh 'cat /data/config.json')"
 python3 - "$cfg_json" <<'PY' || fail "generated config is not a paper-only config with its database in /data"
@@ -263,6 +300,10 @@ docker stop -t 10 "$second" >/dev/null
 docker rm -f "$second" >/dev/null
 ok "inspect, storage-inspect and probe run beside the service; the probe of a weight participant forecasts /data/feed-weight without creating it; --once returns 79; a second daemon holds with one CRITICAL line and stops"
 
+;;
+reload)
+prepare_service
+
 say "hot reload through SIGHUP"
 (cd "$work" && compose cp go-trader:/data/config.json ./config.json >/dev/null)
 python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["interval_seconds"]=1800; open(p,"w").write(json.dumps(c, indent=2)+"\n")' "$work/config.json"
@@ -367,6 +408,11 @@ docker rm -f "$clean" >/dev/null
 ok "SIGTERM to the supervisor forwards, drains, cancels the check process group and leaves no child process"
 compose run --rm -T --entrypoint /app/.venv/bin/python3 cli -c 'import json; p="/data/config.json"; c=json.load(open(p)); c["strategies"]=[s for s in c["strategies"] if s["id"]!="slow-btc"]; open(p,"w").write(json.dumps(c, indent=2)+"\n")'
 
+;;
+recovery)
+prepare_service
+compose stop go-trader >/dev/null
+
 say "fatal exits hold without a restart loop"
 hold_check() {
     local code="$1" cid before_rc
@@ -459,6 +505,9 @@ compose --profile cli down -v >/dev/null 2>&1
 documented_restore "new host with no containers or volumes"
 ok "stopped backup and restore reproduce config and every database byte for byte, owned by 10001 with /data 0700, with a stopped container, after compose down, and with no containers or volumes; each restored service is healthy"
 
+;;
+*) fail "unknown part $GO_TRADER_TEST_PART" ;;
+esac
+
 compose --profile cli down -v >/dev/null
-echo
-echo "PASS: container image (identity, clean layers, volume setup, bind and token policy, auth, SIGHUP reload, dashboard and crash restarts, persistence, graceful stop with a Python child, fatal holds 78/79/80, early-failure restarts, one-shot exits, backup and restore)"
+echo "part $GO_TRADER_TEST_PART complete"
