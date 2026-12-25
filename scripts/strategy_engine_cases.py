@@ -146,7 +146,7 @@ def candle_frames() -> dict:
     }
 
 
-SWEEP_FRAME = "mixed_1h"
+FULL_SWEEP_FRAMES = ("mixed_1h", "small_price_15m", "flat_runs_5m")
 INPUT_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
 
 
@@ -205,7 +205,7 @@ def strategy_cases(names: list) -> None:
             if entry is None:
                 continue
             for fid, candles in frames.items():
-                sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if fid == SWEEP_FRAME else ()
+                sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if fid in FULL_SWEEP_FRAMES else ()
                 for extra in extra_columns(name, candles):
                     for overrides in [{}, *sweep]:
                         row = {"strategy": name, "platform": platform, "case_frame": fid, "overrides": overrides, "extra": extra}
