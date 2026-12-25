@@ -4,10 +4,10 @@ set -u
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 2
 cd "$root" || exit 2
 
-checks="syntax test-budget agent-docs agent-docs-fixtures doc-lines github-scripts"
+checks="syntax test-budget agent-docs agent-docs-fixtures doc-lines github-scripts strategy-catalog"
 
 usage() {
-  echo "usage: bash scripts/check_pre_pr.sh [all|syntax|test-budget|agent-docs|agent-docs-fixtures|doc-lines|github-scripts]" >&2
+  echo "usage: bash scripts/check_pre_pr.sh [all|syntax|test-budget|agent-docs|agent-docs-fixtures|doc-lines|github-scripts|strategy-catalog]" >&2
 }
 
 check_syntax() {
@@ -88,6 +88,10 @@ check_github_scripts() {
   fi
 }
 
+check_strategy_catalog() {
+  uv run --no-sync python3 scripts/strategy_catalog_file.py --check
+}
+
 run_one() {
   case "$1" in
     syntax) (check_syntax) ;;
@@ -96,6 +100,7 @@ run_one() {
     agent-docs-fixtures) (check_agent_docs_fixtures) ;;
     doc-lines) (check_doc_lines) ;;
     github-scripts) (check_github_scripts) ;;
+    strategy-catalog) (check_strategy_catalog) ;;
     *) usage; return 2 ;;
   esac
 }
