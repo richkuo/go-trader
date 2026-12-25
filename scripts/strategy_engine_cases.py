@@ -27,8 +27,8 @@ def _violations(registry, name: str, constraints, params: dict):
             continue
         for value in (bound, bound - 1, bound + 1):
             yield {lhs: value}
-        yield {lhs: "text"}
-        yield {lhs: None}
+        for value in ("text", "1_0", " 5 ", "1__0", "_1", "+7", "1e2", "inf", "-Infinity", "nan", "0x10", "", True, None):
+            yield {lhs: value}
 
 
 def params_cases() -> None:

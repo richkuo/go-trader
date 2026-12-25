@@ -3,8 +3,9 @@ package strategyengine
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -72,17 +73,12 @@ func parseConstraint(expr string) (constraint, error) {
 		return constraint{}, fmt.Errorf("unparseable parameter constraint %q", expr)
 	}
 	c := constraint{expr: expr, lhs: m[1], op: m[2]}
-	if v, err := strconv.ParseFloat(m[3], 64); err == nil && !isIdentifierStart(m[3]) {
+	if v, ok := pythonFloat(m[3]); ok {
 		c.rhsValue = v
 	} else {
 		c.rhsName = m[3]
 	}
 	return c, nil
-}
-
-func isIdentifierStart(s string) bool {
-	b := s[0]
-	return b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
 func parseCatalog(raw []byte) (*Catalog, error) {
@@ -149,6 +145,8 @@ func (e *Entry) SupportsPlatform(platform string) bool {
 	return false
 }
 
+// Resolve merges defaults, the platform variant and overrides, then checks the registry constraints only.
+// The registry param_validator callbacks are Python code and are not in the catalog.
 func (e *Entry) Resolve(platform string, overrides Params) (Params, error) {
 	if !e.SupportsPlatform(platform) {
 		return nil, fmt.Errorf("%s: not registered for platform %q (registered: %s)", e.ID, platform, strings.Join(e.Platforms, ", "))
@@ -207,40 +205,41 @@ func compare(op string, a, b float64) bool {
 	}
 }
 
+var digitSeparatorRE = regexp.MustCompile(`(\d)_(\d)`)
+
 func pythonFloat(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case float32:
-		return float64(x), true
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	case json.Number:
-		f, err := x.Float64()
-		return f, err == nil
-	case bool:
-		if x {
+	if s, ok := v.(string); ok {
+		return pythonFloatText(s)
+	}
+	switch r := reflect.ValueOf(v); r.Kind() {
+	case reflect.Bool:
+		if r.Bool() {
 			return 1, true
 		}
 		return 0, true
-	case string:
-		s := strings.TrimSpace(x)
-		switch strings.ToLower(strings.TrimLeft(s, "+-")) {
-		case "nan":
-			return math.NaN(), true
-		case "inf", "infinity":
-			if strings.HasPrefix(s, "-") {
-				return math.Inf(-1), true
-			}
-			return math.Inf(1), true
-		}
-		if strings.ContainsAny(s, "xXpP") {
-			return 0, false
-		}
-		f, err := strconv.ParseFloat(s, 64)
-		return f, err == nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return float64(r.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return float64(r.Uint()), true
+	case reflect.Float32, reflect.Float64:
+		return r.Float(), true
+	case reflect.String:
+		return pythonFloatText(r.String())
 	}
 	return 0, false
+}
+
+func pythonFloatText(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if strings.ContainsAny(s, "xXpP") {
+		return 0, false
+	}
+	for digitSeparatorRE.MatchString(s) {
+		s = digitSeparatorRE.ReplaceAllString(s, "$1$2")
+	}
+	if strings.Contains(s, "_") {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil || errors.Is(err, strconv.ErrRange)
 }
