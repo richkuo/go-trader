@@ -168,7 +168,7 @@ def param_variations(defaults: dict):
         if isinstance(value, bool):
             yield {name: not value}
         elif isinstance(value, int):
-            for v in sorted({value - 1, value + 1, value * 2, max(value // 2, 1), 0, -1} - {value}):
+            for v in sorted({value - 1, value + 1, value * 2, max(value // 2, 1), 0, -1, 0.5, 1, value + 0.5} - {value}):
                 yield {name: v}
         elif isinstance(value, float):
             for v in sorted({value * 0.5, value * 1.5, value + 1.0, 0.0, -value} - {value}):

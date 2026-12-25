@@ -73,7 +73,7 @@ func smaCrossover(f *Frame, p Params) *Result {
 
 func emaCrossover(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
-	fast, slow := ema(f.Close, p.num("fast_period")), ema(f.Close, p.num("slow_period"))
+	fast, slow := ema(f.Close, p.span("fast_period")), ema(f.Close, p.span("slow_period"))
 	r.set("ema_fast", fast)
 	r.set("ema_slow", slow)
 	return r.positionSignal(boolSeries(f.Len(), func(i int) bool { return fast[i] > slow[i] }))
@@ -81,7 +81,7 @@ func emaCrossover(f *Frame, p Params) *Result {
 
 func rsiReversal(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
-	rsi := wilderRSI(f.Close, p.num("period"))
+	rsi := wilderRSI(f.Close, p.span("period"))
 	r.set("rsi", rsi)
 	oversold, overbought := p.num("oversold"), p.num("overbought")
 	return r.signals(
@@ -115,7 +115,7 @@ func macdLines(closes []float64, fast, slow, signal float64) (line, signalLine [
 
 func macdCross(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
-	line, signal := macdLines(f.Close, p.num("fast_period"), p.num("slow_period"), p.num("signal_period"))
+	line, signal := macdLines(f.Close, p.span("fast_period"), p.span("slow_period"), p.span("signal_period"))
 	r.set("macd_line", line)
 	r.set("macd_signal", signal)
 	r.set("macd_hist", subSeries(line, signal))
@@ -168,7 +168,7 @@ func volumeWeighted(f *Frame, p Params) *Result {
 }
 
 func (r *Result) emaTriple(f *Frame, p Params) (short, mid, long []float64) {
-	short, mid, long = ema(f.Close, p.num("short_period")), ema(f.Close, p.num("mid_period")), ema(f.Close, p.num("long_period"))
+	short, mid, long = ema(f.Close, p.span("short_period")), ema(f.Close, p.span("mid_period")), ema(f.Close, p.span("long_period"))
 	r.set("ema_short", short)
 	r.set("ema_mid", mid)
 	r.set("ema_long", long)
@@ -241,8 +241,8 @@ func temaCrossBidir(f *Frame, p Params) *Result {
 
 func rsiMACDCombo(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
-	rsi := wilderRSI(f.Close, p.num("rsi_period"))
-	line, signal := macdLines(f.Close, p.num("macd_fast"), p.num("macd_slow"), p.num("macd_signal"))
+	rsi := wilderRSI(f.Close, p.span("rsi_period"))
+	line, signal := macdLines(f.Close, p.span("macd_fast"), p.span("macd_slow"), p.span("macd_signal"))
 	r.set("rsi", rsi)
 	r.set("macd_line", line)
 	r.set("macd_signal_line", signal)
@@ -254,7 +254,7 @@ func rsiMACDCombo(f *Frame, p Params) *Result {
 
 func stochRSI(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
-	rsi := wilderRSI(f.Close, p.num("rsi_period"))
+	rsi := wilderRSI(f.Close, p.span("rsi_period"))
 	window, kSmooth, dSmooth := p.integer("stoch_period"), p.integer("k_smooth"), p.integer("d_smooth")
 	low, high := rollMin(rsi, window, window), rollMax(rsi, window, window)
 	stoch := make([]float64, f.Len())
@@ -444,7 +444,7 @@ func heikinAshiEMA(f *Frame, p Params) *Result {
 		haOpen[i] = (haOpen[i-1] + haClose[i-1]) / 2
 	}
 	haHigh, haLow := rowMax(f.High, haOpen, haClose), rowMin(f.Low, haOpen, haClose)
-	trend := ema(haClose, p.num("ema_period"))
+	trend := ema(haClose, p.span("ema_period"))
 	bullish := boolSeries(n, func(i int) bool { return haClose[i] > haOpen[i] && haLow[i] == haOpen[i] })
 	bearish := boolSeries(n, func(i int) bool { return haClose[i] < haOpen[i] && haHigh[i] == haOpen[i] })
 	r.set("ha_open", haOpen)
@@ -468,7 +468,7 @@ func heikinAshiEMA(f *Frame, p Params) *Result {
 func orderBlocks(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
 	atr := atrSeries(f, p.integer("atr_period"), atrOptions{keepPrecision: true})
-	mult, lookback, maxAge := p.num("displacement_mult"), p.integer("ob_lookback"), p.integer("max_ob_age")
+	mult, lookback, maxAge := p.num("displacement_mult"), p.integer("ob_lookback"), p.num("max_ob_age")
 	type block struct {
 		bull, touched bool
 		high, low     float64
@@ -491,7 +491,7 @@ func orderBlocks(f *Frame, p Params) *Result {
 		kept := active[:0]
 		for _, b := range active {
 			switch {
-			case i-b.birth > maxAge, b.bull && f.Close[i] < b.low, !b.bull && f.Close[i] > b.high:
+			case float64(i-b.birth) > maxAge, b.bull && f.Close[i] < b.low, !b.bull && f.Close[i] > b.high:
 				continue
 			case b.touched:
 			case b.bull && f.Low[i] <= b.high:
