@@ -933,10 +933,10 @@ func dualThrust(f *Frame, p Params) *Result {
 		}
 		first := i - bar
 		from := first - history
-		rowAt, rowReason := lastReason(rows, 0, i)
-		stepAt, stepReason := lastReason(steps, 0, i)
+		lo := max(from, 0)
+		rowAt, rowReason := lastReason(rows, lo, i)
+		stepAt, stepReason := lastReason(steps, lo, i)
 		if rows[i] != "" || from < 0 || rowAt >= from || stepAt > from {
-			lo := max(from, 0)
 			switch {
 			case rows[i] != "":
 				reasons[i] = rows[i]
