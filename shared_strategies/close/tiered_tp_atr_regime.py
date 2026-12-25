@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from _helpers import (
     RESTING_TP_RULE_KEY,
@@ -25,6 +25,12 @@ from regime_atr import (
     resolve_regime_tier,
     unified_regime_scalar_params,
 )
+
+
+def _tier_labels(raw_tiers) -> Optional[Tuple[str, ...]]:
+    """The regime labels that the tiers name, as regimeLabelsFromTierRaw in regime_atr.go. Each tier must then have each of them."""
+    blocks = [t.get("trend_regime") for t in raw_tiers or () if isinstance(t, dict)] if isinstance(raw_tiers, list) else []
+    return tuple(sorted({label for block in blocks if isinstance(block, dict) for label in block})) or None
 
 
 def _resolve_tier_pairs_for_regime(
@@ -57,7 +63,7 @@ def _resolve_tier_pairs_for_regime(
         if not ladder:
             return [], []
         return sorted(((m, clamp_fraction(f)) for m, f in ladder), key=lambda p: p[0]), []
-    specs, errs = parse_regime_tp_tiers(raw_tiers, "tiered_tp_atr_regime", use_defaults)
+    specs, errs = parse_regime_tp_tiers(raw_tiers, "tiered_tp_atr_regime", use_defaults, _tier_labels(raw_tiers))
     if errs:
         return [], errs
 

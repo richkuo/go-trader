@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2257: composite labels in each take-profit tier now close
+
+Runtime default; Hyperliquid perps; no config, SQLite or protocol change.
+Before this change the evaluator behind `tiered_tp_atr_regime` and `tiered_tp_atr_live_regime` accepted only the three `adx` labels inside a tier. A ladder that names composite labels in each tier passed the config check, but the evaluator returned `noop:tier_resolution_failed`, so a paper position never took a profit at a tier. The on-chain plan of a live position already read the composite labels.
+Now the evaluator reads the labels from the tiers, as the plan does. A ladder where one tier lacks a label that another tier names, or that does not cover the regime of the position, still gives `noop:tier_resolution_failed`.
+Operator action: list the open paper positions with a composite ladder of this shape. A tier that the price is already past can close in the first cycle after the update. Rollback: restore the previous Go and Python release together.
+
 ### Issue 2244: Hyperliquid paper checks can run in Go, and a single check keeps its candle timing
 
 Runtime default for the timing fix; opt-in for the engine; new optional hot-reloadable key `strategy_engine` (root and per strategy); no SQLite change.
