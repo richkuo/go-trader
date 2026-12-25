@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -172,7 +173,7 @@ type strategyEngineDifference struct {
 
 type strategyEngineView struct {
 	Configured     string                    `json:"configured"`
-	Running        string                    `json:"running"`
+	Running        string                    `json:"running,omitempty"`
 	FallbackReason string                    `json:"fallback_reason,omitempty"`
 	GoChecks       int64                     `json:"go_checks"`
 	GoErrors       int64                     `json:"go_errors"`
@@ -232,26 +233,40 @@ func (t *strategyEngineTracker) compared(id string, diffs []strategyEngineDiffer
 	})
 }
 
-func (t *strategyEngineTracker) view(id string) *strategyEngineView {
+// view joins the counts of a strategy with the engine that the current config selects. Running is empty until the first check after a change.
+func (t *strategyEngineTracker) view(sc StrategyConfig) *strategyEngineView {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	v := t.views[id]
+	return t.viewLocked(sc)
+}
+
+func (t *strategyEngineTracker) viewLocked(sc StrategyConfig) *strategyEngineView {
+	configured, v := strategyEngineMode(sc), t.views[sc.ID]
 	if v == nil {
-		return nil
+		if configured == strategyEnginePython {
+			return nil
+		}
+		return &strategyEngineView{Configured: configured}
 	}
 	out := *v
+	if out.Configured != configured {
+		out.Configured, out.Running, out.FallbackReason = configured, "", ""
+	}
+	if configured == strategyEnginePython {
+		out.Running = strategyEnginePython
+	}
 	return &out
 }
 
 type strategyEngineSummary struct {
-	Since             time.Time      `json:"since"`
+	Since             time.Time      `json:"since,omitzero"`
 	Running           map[string]int `json:"running"`
 	Fallbacks         int            `json:"fallbacks"`
 	GoChecks          int64          `json:"go_checks"`
 	GoErrors          int64          `json:"go_errors"`
 	Compared          int64          `json:"compared"`
 	Differences       int64          `json:"differences"`
-	DifferentChecks   []string       `json:"strategies_with_differences,omitempty"`
+	Different         []string       `json:"with_differences,omitempty"`
 	RegimeGo          int64          `json:"regime_go"`
 	RegimeCompared    int64          `json:"regime_compared"`
 	RegimeDifferences int64          `json:"regime_differences"`
@@ -260,31 +275,43 @@ type strategyEngineSummary struct {
 // strategyEngineRegimeID holds the counts of the shared regime bundles. A strategy ID never contains a space.
 const strategyEngineRegimeID = "regime bundles"
 
-func (t *strategyEngineTracker) summary() *strategyEngineSummary {
+// summary adds the counts of the configured strategies and of the regime bundles, because go replaces both outputs.
+func (t *strategyEngineTracker) summary(strategies []StrategyConfig) *strategyEngineSummary {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.views) == 0 {
-		return nil
-	}
 	out := &strategyEngineSummary{Since: t.since, Running: map[string]int{}}
-	for _, id := range sortedStringKeys(t.views) {
-		v := t.views[id]
-		if id == strategyEngineRegimeID {
-			out.RegimeGo, out.RegimeCompared, out.RegimeDifferences = v.GoChecks, v.Compared, v.Differences
-			continue
-		}
-		out.Running[v.Running]++
-		if v.FallbackReason != "" {
-			out.Fallbacks++
-		}
+	add := func(id string, v *strategyEngineView) {
 		out.GoChecks += v.GoChecks
 		out.GoErrors += v.GoErrors
 		out.Compared += v.Compared
 		out.Differences += v.Differences
 		if v.Differences > 0 {
-			out.DifferentChecks = append(out.DifferentChecks, id)
+			out.Different = append(out.Different, id)
 		}
 	}
+	for _, sc := range strategies {
+		v := t.viewLocked(sc)
+		if v == nil {
+			continue
+		}
+		running := v.Running
+		if running == "" {
+			running = "not_checked_yet"
+		}
+		out.Running[running]++
+		if v.FallbackReason != "" {
+			out.Fallbacks++
+		}
+		add(sc.ID, v)
+	}
+	if v := t.views[strategyEngineRegimeID]; v != nil {
+		out.RegimeGo, out.RegimeCompared, out.RegimeDifferences = v.GoChecks, v.Compared, v.Differences
+		add(strategyEngineRegimeID, v)
+	}
+	if len(out.Running) == 0 && out.GoChecks == 0 {
+		return nil
+	}
+	sort.Strings(out.Different)
 	return out
 }
 

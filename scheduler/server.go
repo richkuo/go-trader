@@ -612,7 +612,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Correlation = ss.state.partitionCorrelation(legacyScope)
 	resp.BacktestDrift = backtestDrift
-	resp.StrategyEngine = strategyEngineStatus.summary()
+	resp.StrategyEngine = strategyEngineStatus.summary(cfgStrategies)
 
 	for id, s := range ss.state.Strategies {
 		pv := displayStrategyValue(s, prices)
@@ -672,7 +672,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			st.EngineHold = engineHoldViewFor(sc)
 			st.SettingsJournal = ss.settingsJournal.strategyView(id)
 			st.DIMomentum = ss.diMomentumViews(r, id, sc, s)
-			st.StrategyEngine = strategyEngineStatus.view(id)
+			st.StrategyEngine = strategyEngineStatus.view(sc)
 			resp.Strategies[id] = st
 		}
 	}
