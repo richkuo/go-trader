@@ -411,7 +411,7 @@ func ewmCOM(s []float64, com float64, minPeriods int) []float64 {
 		switch {
 		case i == 0:
 		case !isNaN(weighted):
-			oldWeight *= decay
+			oldWeight = float64(oldWeight * decay)
 			if observed {
 				if weighted != cur {
 					if com == 1 {
