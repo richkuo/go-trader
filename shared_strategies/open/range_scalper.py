@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import wilder_rsi
 
@@ -13,6 +11,8 @@ def range_scalper_core(df: pd.DataFrame,
                        bb_period: int = 14, bb_std: float = 1.5,
                        bw_threshold: float = 0.008, vol_ratio: float = 0.8,
                        rsi_period: int = 7, rsi_ob: float = 70, rsi_os: float = 30) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
 
     result["bb_mid"] = _sma(result["close"], bb_period)

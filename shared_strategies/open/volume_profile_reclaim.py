@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import math
 import os
@@ -5,8 +7,6 @@ import sys
 from fractions import Fraction
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -87,6 +87,8 @@ class VolumeProfileInputMissing(ValueError):
 
 
 def validate_vpr_params(profile_bins, value_area_fraction, session_bounds, expected_interval_ms) -> dict:
+    import numpy as np
+
     out = {"profile_bins": _int_param("profile_bins", profile_bins, 2, MAX_PROFILE_BINS)}
     if isinstance(value_area_fraction, bool) or not isinstance(value_area_fraction, Real):
         raise ValueError(f"{STRATEGY}: value_area_fraction must be a number, got {value_area_fraction!r}")
@@ -117,6 +119,8 @@ def vpr_param_validator(params: dict) -> None:
 
 
 def _int_or_none(value):
+    import numpy as np
+
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, np.integer)):
@@ -127,6 +131,9 @@ def _int_or_none(value):
 
 
 def _open_times_ms(df: pd.DataFrame, interval: int):
+    import numpy as np
+    import pandas as pd
+
     if "timestamp" in df.columns:
         raw = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype="float64")
     elif isinstance(df.index, pd.DatetimeIndex):
@@ -151,6 +158,8 @@ def _open_times_ms(df: pd.DataFrame, interval: int):
 
 
 def _decision_cutoff(df, profile):
+    import numpy as np
+
     check_time = DECISION_TIME_ATTR in df.attrs
     raw = df.attrs.get(DECISION_TIME_ATTR)
     if isinstance(raw, dict):
@@ -161,12 +170,16 @@ def _decision_cutoff(df, profile):
 
 
 def _blank(n):
+    import numpy as np
+
     ev = {col: [""] * n for col in TEXT_COLUMNS}
     ev.update({col: [np.nan] * n for col in NUMBER_COLUMNS})
     return ev
 
 
 def _finish(result, ev, signal, reason, carried):
+    import numpy as np
+
     for col in TEXT_COLUMNS:
         result[col] = np.array(ev[col], dtype=object)
     for col in NUMBER_COLUMNS:
@@ -179,6 +192,8 @@ def _finish(result, ev, signal, reason, carried):
 
 
 def _empty(result, reason):
+    import numpy as np
+
     n = len(result)
     return _finish(result, _blank(n), np.zeros(n, dtype=np.int64), [reason] * n, np.zeros(n, dtype=bool))
 
@@ -197,6 +212,9 @@ def volume_profile_reclaim_core(
     expected_interval_ms: int = 900_000,
     volume_profile_observations=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_vpr_params(profile_bins, value_area_fraction, session_bounds, expected_interval_ms)
     if volume_profile_observations is None:
         raise VolumeProfileInputMissing(

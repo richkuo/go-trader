@@ -49,6 +49,12 @@ start_lane() {
         tmp="$(mktemp -d "${CI_LANE_RAM_DIR:-/dev/shm}/ci-lane.XXXXXX")" || exit 2
         export TMPDIR="$tmp"
     fi
+    if [[ "$no_skips" == 1 ]]; then
+        export GO_TRADER_TEST_WORKERS="${CI_LANE_WORKERS:-3}"
+    else
+        export GO_TRADER_TEST_WORKERS="${CI_LANE_WORKERS:-4}"
+    fi
+    export GO_TRADER_TEST_BIN_DIR="$RUNNER_TEMP/ci-test-bins"
     date +%s >"$dir/$name/started" || exit 2
     nohup bash -c '
         lane=$1

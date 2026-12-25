@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 SPAN_MIN = 1
 SPAN_MAX = 10
@@ -51,6 +50,8 @@ SIDE_FIELDS = (
 
 
 def _as_int(name, value, lo, hi):
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"on_balance_volume_divergence: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -68,6 +69,8 @@ def support_bars(left_span, right_span, max_separation, setup_expiry) -> int:
 
 def validate_obv_params(left_span, right_span, min_separation, max_separation,
                         volume_threshold, setup_expiry, volume_test) -> dict:
+    import numpy as np
+
     left = _as_int("left_span", left_span, SPAN_MIN, SPAN_MAX)
     right = _as_int("right_span", right_span, SPAN_MIN, SPAN_MAX)
     min_sep = _as_int("min_separation", min_separation, SEPARATION_MIN, SEPARATION_MAX)
@@ -100,6 +103,9 @@ def validate_obv_params(left_span, right_span, min_separation, max_separation,
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -116,11 +122,16 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _last_true_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     idx = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(idx) if len(idx) else idx
 
 
 def _strict_pivots(values: np.ndarray, row_ok: np.ndarray, left: int, right: int, lows: bool) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     width = left + right + 1
     out = np.zeros(n, dtype=bool)
@@ -139,6 +150,8 @@ def _strict_pivots(values: np.ndarray, row_ok: np.ndarray, left: int, right: int
 
 
 def _bounded_sums(segment: np.ndarray):
+    import numpy as np
+
     scale = float(np.max(np.abs(segment))) if len(segment) else 0.0
     if not (scale > 0.0):
         return 0.0, 0.0, None
@@ -155,6 +168,8 @@ def _bounded_sums(segment: np.ndarray):
 
 
 def _side_setups(pivot_flags, prices, highs, lows, close, signed_volume, row_ok, p, lows_side):
+    import numpy as np
+
     n = len(close)
     left, right = p["left_span"], p["right_span"]
     min_sep, max_sep = p["min_separation"], p["max_separation"]
@@ -209,6 +224,8 @@ def _side_setups(pivot_flags, prices, highs, lows, close, signed_volume, row_ok,
 
 
 def _side_rows(setups, n, ts, cadence, prices, obv, p):
+    import numpy as np
+
     expiry = p["setup_expiry"]
     cols = {f: np.full(n, np.nan) for f in SIDE_FIELDS}
     cols["state"] = np.zeros(n, dtype=np.int64)
@@ -260,6 +277,8 @@ def _side_rows(setups, n, ts, cadence, prices, obv, p):
 
 
 def _write_columns(result, n, *, obv, valid, support_start, ts, reason, sides, signal, p):
+    import numpy as np
+
     result["obv"] = obv
     for side, cols in sides.items():
         for field in SIDE_FIELDS:
@@ -276,6 +295,8 @@ def _write_columns(result, n, *, obv, valid, support_start, ts, reason, sides, s
 
 
 def _hold_all(result, p, reason, ts):
+    import numpy as np
+
     n = len(result)
     empty = {f: np.full(n, np.nan) for f in SIDE_FIELDS}
     empty["state"] = np.zeros(n, dtype=np.int64)
@@ -296,6 +317,9 @@ def on_balance_volume_divergence_core(
     setup_expiry: int = 12,
     volume_test: bool = True,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_obv_params(left_span, right_span, min_separation, max_separation,
                             volume_threshold, setup_expiry, volume_test)
     result = df.copy()

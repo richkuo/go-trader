@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 NAME = "aroon_trend"
 PERIOD_MIN = 2
@@ -81,6 +80,9 @@ def required_history_bars(period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -97,6 +99,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _empty_result(result: pd.DataFrame, period: int, strength: float, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in OUTPUT_FLOAT_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -114,6 +118,10 @@ def aroon_trend_core(
     period: int = DEFAULT_PERIOD,
     strength: float = DEFAULT_STRENGTH,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+    from numpy.lib.stride_tricks import sliding_window_view
+
     period, strength = validate_aroon_params(period, strength)
     result = df.copy()
     n = len(result)

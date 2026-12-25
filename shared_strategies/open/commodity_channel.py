@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 LOOKBACK_MIN = 2
 LOOKBACK_MAX = 100
@@ -60,6 +59,9 @@ def required_history_bars(lookback: int, trend_period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -76,6 +78,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if n < window:
@@ -85,6 +90,9 @@ def _window_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _window_mean(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -94,6 +102,9 @@ def _window_mean(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _window_mean_deviation(values: np.ndarray, means: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -105,6 +116,8 @@ def _window_mean_deviation(values: np.ndarray, means: np.ndarray, window: int) -
 
 
 def _empty_result(result: pd.DataFrame, threshold: float, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in ("cct_typical", "cct_mean", "cct_mean_dev", "cct_index", "cct_prev_index",
                 "cct_trend_sma", "cct_eval_ts_ms"):
@@ -123,6 +136,9 @@ def commodity_channel_trend_core(
     threshold: float = 100.0,
     trend_period: int = 50,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     lookback, threshold, trend_period = validate_cct_params(lookback, threshold, trend_period)
     result = df.copy()
     n = len(result)

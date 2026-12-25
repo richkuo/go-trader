@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import wilder_rsi
 
@@ -20,6 +18,8 @@ def mean_reversion_pro_core(
     touch_entry: int = 0,
     turn_entry: int = 0,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["signal"] = 0
 

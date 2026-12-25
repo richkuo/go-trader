@@ -1,7 +1,4 @@
-
-import numpy as np
-import pandas as pd
-
+from __future__ import annotations
 
 def consolidation_range_core(
     df: pd.DataFrame,
@@ -9,6 +6,8 @@ def consolidation_range_core(
     min_bars: int = 16,
     edge_entry_frac: float = 0.2,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
 
     roll_hi = result["high"].rolling(window=min_bars).max()

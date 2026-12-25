@@ -1,11 +1,11 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
 from decimal import Decimal, InvalidOperation, localcontext
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 STRATEGY = "cumulative_volume_delta_divergence"
 TRADE_FLOW_KIND = "trade_flow"
@@ -99,6 +99,8 @@ def _int_param(name, value):
 
 def validate_cvd_params(left_span, right_span, min_separation, max_separation, delta_threshold,
                         setup_expiry, session_hours, expected_interval_ms, delta_confirmation) -> dict:
+    import numpy as np
+
     out = {name: _int_param(name, value) for name, value in (
         ("left_span", left_span), ("right_span", right_span), ("min_separation", min_separation),
         ("max_separation", max_separation), ("setup_expiry", setup_expiry), ("session_hours", session_hours),
@@ -146,6 +148,8 @@ def cvd_param_validator(params: dict) -> None:
 
 
 def _int_or_none(value):
+    import numpy as np
+
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, np.integer)):
@@ -247,6 +251,9 @@ def parse_trade_flow(obs) -> TradeFlow:
 
 
 def _open_times_ms(df: pd.DataFrame, interval: int):
+    import numpy as np
+    import pandas as pd
+
     if "timestamp" in df.columns:
         raw = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype="float64")
     elif isinstance(df.index, pd.DatetimeIndex):
@@ -295,6 +302,8 @@ def _flow_sha256(parts: list) -> str:
 
 
 def _empty(result: pd.DataFrame, reason: str, threshold: float) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in EVIDENCE_COLUMNS:
         result[col] = np.full(n, np.nan) if col not in ("cvd_side", "cvd_setup_id", "cvd_flow_sha256") else np.full(n, "", dtype=object)
@@ -321,6 +330,9 @@ def cumulative_volume_delta_divergence_core(
     delta_confirmation: bool = True,
     trade_flow_observations=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_cvd_params(left_span, right_span, min_separation, max_separation, delta_threshold,
                             setup_expiry, session_hours, expected_interval_ms, delta_confirmation)
     result = df.copy()

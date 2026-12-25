@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import atr_from_true_range, true_range
 
@@ -21,6 +19,9 @@ def session_breakout_core(
     atr_period: int = 14,
     atr_multiplier: float = 0.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     result["signal"] = 0
     result["session_high"] = np.nan

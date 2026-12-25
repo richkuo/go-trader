@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -76,6 +76,8 @@ VALUE_COLUMNS = (
 
 
 def _int_param(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -85,6 +87,8 @@ def _int_param(name: str, value) -> int:
 
 
 def _float_param(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -149,6 +153,8 @@ def mir_param_validator(params: dict) -> None:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -160,6 +166,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -176,6 +185,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, start_offset: int, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if length <= 0:
@@ -193,6 +204,8 @@ def _window_clear(bad: np.ndarray, start_offset: int, length: int) -> np.ndarray
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     lo = max(lo, 0)
     if hi < lo:
         return None
@@ -204,6 +217,8 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 
 def _ratios(rng: np.ndarray, ema_period: int, recursion_length: int) -> dict:
+    import numpy as np
+
     n = len(rng)
     out = {k: np.full(n, np.nan) for k in ("ema1", "ema2", "ratio")}
     out["nonpositive"] = np.zeros(n, dtype=bool)
@@ -228,6 +243,8 @@ def _ratios(rng: np.ndarray, ema_period: int, recursion_length: int) -> dict:
 
 
 def _trailing_sum(values: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < length:
@@ -242,6 +259,8 @@ def _trailing_sum(values: np.ndarray, length: int) -> np.ndarray:
 
 
 def _trailing_extreme(values: np.ndarray, length: int, fn) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n <= length:
@@ -255,12 +274,16 @@ def _trailing_extreme(values: np.ndarray, length: int, fn) -> np.ndarray:
 
 
 def _last_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     idx = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(idx) if len(idx) else idx
 
 
 def _attach(result: pd.DataFrame, values: dict, valid: np.ndarray, reason: np.ndarray, signal: np.ndarray,
             params: dict, interval, eval_ts: np.ndarray) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     result["mir_eval_ts_ms"] = eval_ts
     for col in VALUE_COLUMNS:
@@ -277,6 +300,8 @@ def _attach(result: pd.DataFrame, values: dict, valid: np.ndarray, reason: np.nd
 
 
 def _hold_all(result: pd.DataFrame, reason: str, params: dict, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     values = {col: np.full(n, np.nan) for col in VALUE_COLUMNS}
     return _attach(result, values, np.zeros(n, dtype=bool), np.full(n, reason, dtype=object),
@@ -296,6 +321,9 @@ def mass_index_reversal_core(
     recursion_length: int = 72,
     bulge_filter: int = 1,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     params = validate_mir_params(ema_period, sum_period, upper_threshold, lower_threshold, trend_period,
                                  slope_span, confirm_lookback, max_bulge_age, recursion_length, bulge_filter)
     e = params["ema_period"]

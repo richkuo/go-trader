@@ -1,3 +1,5 @@
+import importlib.abc
+import importlib.machinery
 import json
 import math
 import os
@@ -107,9 +109,6 @@ def _noise():
 
 
 def _install_model_price_controls():
-    import importlib.abc
-    import importlib.machinery
-
     fail_after = os.environ.get("QP_OPTION_QUOTE_FAIL_AFTER", "")
     greeks_raw = os.environ.get("QP_OPTION_GREEKS", "")
     if fail_after == "" and greeks_raw == "":
@@ -149,6 +148,34 @@ def _install_model_price_controls():
     sys.meta_path.insert(0, PricingFinder())
 
 
+class _LazyPatchFinder(importlib.abc.MetaPathFinder):
+    def __init__(self, patches):
+        self._patches = patches
+
+    def find_spec(self, name, path, target=None):
+        patch = self._patches.get(name)
+        if patch is None:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        original = spec.loader.exec_module
+
+        def exec_module(module):
+            original(module)
+            patch(module)
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+def _patch_on_import(patches):
+    for name in patches:
+        if name in sys.modules:
+            raise RuntimeError("offline stub: %s was imported before its patch" % name)
+    sys.meta_path.insert(0, _LazyPatchFinder(patches))
+
+
 def _install():
     real_connect = socket.socket.connect
 
@@ -168,118 +195,119 @@ def _install():
     closes_raw = os.environ.get("QP_CLOSES", "")
     closes = json.loads(closes_raw) if closes_raw else {}
 
-    import ccxt
-    import pandas as pd
-    import yfinance
-
-    def fetch_ticker(self, symbol, params=None):
-        _log({"call": "fetch_ticker", "exchange": self.id, "symbol": symbol})
-        _noise()
-        if tickers is not None:
-            if symbol not in tickers:
-                raise ccxt.BadSymbol("quote precision stub has no ticker for " + symbol)
-            entry = tickers[symbol]
-            if isinstance(entry, dict):
-                return entry
-            return {"symbol": symbol, "last": entry}
-        mode, value = _quote_mode()
-        if mode == "value":
-            return {"symbol": symbol, "last": value}
-        raise ccxt.NetworkError("quote precision stub: no quote for " + symbol)
-
-    minute_bars_raw = os.environ.get("QP_MINUTE_BARS", "")
-    minute_bars = json.loads(minute_bars_raw) if minute_bars_raw else None
-
-    def fetch_ohlcv(self, symbol, timeframe="1m", since=None, limit=None, params=None):
-        _log({"call": "fetch_ohlcv", "exchange": self.id, "symbol": symbol, "timeframe": timeframe, "since": since, "limit": limit})
-        _noise()
-        if minute_bars is not None and timeframe == "1m" and since is not None:
-            rows = minute_bars.get(symbol, [])
-            if rows == "error":
-                raise ccxt.NetworkError("quote precision stub: minute candle failure for " + symbol)
-            if rows == "429":
-                raise ccxt.RateLimitExceeded(self.id + " GET https://stub.invalid/klines?interval=1m 429 Too Many Requests")
-            rows = [r for r in rows if r[0] >= since]
-            return rows[:int(limit)] if limit else rows
-        if timeframe == "1d":
-            mode, daily = _daily_mode()
-            if mode == "closes":
-                rows = _daily_rows(daily, _step_ms("1d"))
-                if limit:
-                    rows = rows[-int(limit):]
-                return rows
-            if mode != "default":
-                _raise_daily(ccxt, self.id, mode)
-        rows = _candles(float(closes.get(symbol, close)), n_candles, _step_ms(timeframe))
-        if limit:
-            rows = rows[-int(limit):]
-        return rows
-
-    def load_markets(self, reload=False, params=None):
-        return {}
-
-    for cls in (ccxt.Exchange, ccxt.binance, ccxt.binanceus):
-        cls.fetch_ticker = fetch_ticker
-        cls.fetch_ohlcv = fetch_ohlcv
-        cls.load_markets = load_markets
-
-    _install_model_price_controls()
-
-    def dated_history(self, interval, kwargs):
-        _log({"call": "yahoo_history_window", "symbol": getattr(self, "ticker", ""), "interval": interval,
-              "start": kwargs.get("start"), "end": kwargs.get("end"), "auto_adjust": kwargs.get("auto_adjust"),
-              "back_adjust": kwargs.get("back_adjust"), "actions": kwargs.get("actions")})
-        raw = os.environ.get("QP_DAILY_BARS", "")
-        if raw == "error":
-            raise RuntimeError("503 Server Error: Service Unavailable for url: https://stub.invalid/yahoo/chart")
-        start, end = pd.Timestamp(kwargs["start"]), pd.Timestamp(kwargs["end"])
-        rows = [b for b in (json.loads(raw) if raw else []) if start <= pd.Timestamp(b["date"]) < end]
-        index = pd.DatetimeIndex([pd.Timestamp(b["date"]).tz_localize("America/New_York") for b in rows])
-        closes = [float(b["close"]) for b in rows]
-        return pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes, "Volume": [1.0] * len(rows),
-                             "Dividends": [0.0] * len(rows), "Stock Splits": [float(b.get("split", 0)) for b in rows]},
-                            index=index)
-
-    def history(self, period=None, interval=None, *args, **kwargs):
-        if "start" in kwargs or "end" in kwargs:
-            return dated_history(self, interval, kwargs)
-        _log({"call": "yahoo_history", "symbol": getattr(self, "ticker", ""), "period": period, "interval": interval})
-        if period == "1d" and interval is None:
+    def patch_ccxt(ccxt):
+        def fetch_ticker(self, symbol, params=None):
+            _log({"call": "fetch_ticker", "exchange": self.id, "symbol": symbol})
+            _noise()
+            if tickers is not None:
+                if symbol not in tickers:
+                    raise ccxt.BadSymbol("quote precision stub has no ticker for " + symbol)
+                entry = tickers[symbol]
+                if isinstance(entry, dict):
+                    return entry
+                return {"symbol": symbol, "last": entry}
             mode, value = _quote_mode()
-            if mode == "error":
-                raise RuntimeError("quote precision stub: yahoo quote failure")
-            if mode == "absent":
-                return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
-            index = pd.DatetimeIndex([pd.Timestamp.now(tz="UTC").floor("min")])
-            return pd.DataFrame({"Open": [value], "High": [value], "Low": [value], "Close": [value], "Volume": [1.0]}, index=index)
-        if interval == "1d":
-            mode, daily = _daily_mode()
-            if mode == "closes":
-                rows = _daily_rows(daily, _step_ms("1d"))
-                index = pd.to_datetime([r[0] for r in rows], unit="ms", utc=True)
-                return pd.DataFrame({"Open": daily, "High": daily, "Low": daily, "Close": daily, "Volume": [1.0] * len(daily)}, index=index)
-            if mode == "429":
-                from yfinance.exceptions import YFRateLimitError
-                raise YFRateLimitError()
-            if mode == "503":
-                raise RuntimeError("503 Server Error: Service Unavailable for url: https://stub.invalid/yahoo/chart")
-            if mode != "default":
-                raise RuntimeError("quote precision stub: yahoo daily history failure")
-        step = _step_ms(interval or "1h")
-        rows = _candles(float(closes.get(getattr(self, "ticker", ""), close)), n_candles, step)
-        index = pd.to_datetime([r[0] for r in rows], unit="ms", utc=True)
-        return pd.DataFrame(
-            {
-                "Open": [r[1] for r in rows],
-                "High": [r[2] for r in rows],
-                "Low": [r[3] for r in rows],
-                "Close": [r[4] for r in rows],
-                "Volume": [r[5] for r in rows],
-            },
-            index=index,
-        )
+            if mode == "value":
+                return {"symbol": symbol, "last": value}
+            raise ccxt.NetworkError("quote precision stub: no quote for " + symbol)
 
-    yfinance.Ticker.history = history
+        minute_bars_raw = os.environ.get("QP_MINUTE_BARS", "")
+        minute_bars = json.loads(minute_bars_raw) if minute_bars_raw else None
+
+        def fetch_ohlcv(self, symbol, timeframe="1m", since=None, limit=None, params=None):
+            _log({"call": "fetch_ohlcv", "exchange": self.id, "symbol": symbol, "timeframe": timeframe, "since": since, "limit": limit})
+            _noise()
+            if minute_bars is not None and timeframe == "1m" and since is not None:
+                rows = minute_bars.get(symbol, [])
+                if rows == "error":
+                    raise ccxt.NetworkError("quote precision stub: minute candle failure for " + symbol)
+                if rows == "429":
+                    raise ccxt.RateLimitExceeded(self.id + " GET https://stub.invalid/klines?interval=1m 429 Too Many Requests")
+                rows = [r for r in rows if r[0] >= since]
+                return rows[:int(limit)] if limit else rows
+            if timeframe == "1d":
+                mode, daily = _daily_mode()
+                if mode == "closes":
+                    rows = _daily_rows(daily, _step_ms("1d"))
+                    if limit:
+                        rows = rows[-int(limit):]
+                    return rows
+                if mode != "default":
+                    _raise_daily(ccxt, self.id, mode)
+            rows = _candles(float(closes.get(symbol, close)), n_candles, _step_ms(timeframe))
+            if limit:
+                rows = rows[-int(limit):]
+            return rows
+
+        def load_markets(self, reload=False, params=None):
+            return {}
+
+        for cls in (ccxt.Exchange, ccxt.binance, ccxt.binanceus):
+            cls.fetch_ticker = fetch_ticker
+            cls.fetch_ohlcv = fetch_ohlcv
+            cls.load_markets = load_markets
+
+    def patch_yfinance(yfinance):
+        import pandas as pd
+
+        def dated_history(self, interval, kwargs):
+            _log({"call": "yahoo_history_window", "symbol": getattr(self, "ticker", ""), "interval": interval,
+                  "start": kwargs.get("start"), "end": kwargs.get("end"), "auto_adjust": kwargs.get("auto_adjust"),
+                  "back_adjust": kwargs.get("back_adjust"), "actions": kwargs.get("actions")})
+            raw = os.environ.get("QP_DAILY_BARS", "")
+            if raw == "error":
+                raise RuntimeError("503 Server Error: Service Unavailable for url: https://stub.invalid/yahoo/chart")
+            start, end = pd.Timestamp(kwargs["start"]), pd.Timestamp(kwargs["end"])
+            rows = [b for b in (json.loads(raw) if raw else []) if start <= pd.Timestamp(b["date"]) < end]
+            index = pd.DatetimeIndex([pd.Timestamp(b["date"]).tz_localize("America/New_York") for b in rows])
+            closes = [float(b["close"]) for b in rows]
+            return pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes, "Volume": [1.0] * len(rows),
+                                 "Dividends": [0.0] * len(rows), "Stock Splits": [float(b.get("split", 0)) for b in rows]},
+                                index=index)
+
+        def history(self, period=None, interval=None, *args, **kwargs):
+            if "start" in kwargs or "end" in kwargs:
+                return dated_history(self, interval, kwargs)
+            _log({"call": "yahoo_history", "symbol": getattr(self, "ticker", ""), "period": period, "interval": interval})
+            if period == "1d" and interval is None:
+                mode, value = _quote_mode()
+                if mode == "error":
+                    raise RuntimeError("quote precision stub: yahoo quote failure")
+                if mode == "absent":
+                    return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+                index = pd.DatetimeIndex([pd.Timestamp.now(tz="UTC").floor("min")])
+                return pd.DataFrame({"Open": [value], "High": [value], "Low": [value], "Close": [value], "Volume": [1.0]}, index=index)
+            if interval == "1d":
+                mode, daily = _daily_mode()
+                if mode == "closes":
+                    rows = _daily_rows(daily, _step_ms("1d"))
+                    index = pd.to_datetime([r[0] for r in rows], unit="ms", utc=True)
+                    return pd.DataFrame({"Open": daily, "High": daily, "Low": daily, "Close": daily, "Volume": [1.0] * len(daily)}, index=index)
+                if mode == "429":
+                    from yfinance.exceptions import YFRateLimitError
+                    raise YFRateLimitError()
+                if mode == "503":
+                    raise RuntimeError("503 Server Error: Service Unavailable for url: https://stub.invalid/yahoo/chart")
+                if mode != "default":
+                    raise RuntimeError("quote precision stub: yahoo daily history failure")
+            step = _step_ms(interval or "1h")
+            rows = _candles(float(closes.get(getattr(self, "ticker", ""), close)), n_candles, step)
+            index = pd.to_datetime([r[0] for r in rows], unit="ms", utc=True)
+            return pd.DataFrame(
+                {
+                    "Open": [r[1] for r in rows],
+                    "High": [r[2] for r in rows],
+                    "Low": [r[3] for r in rows],
+                    "Close": [r[4] for r in rows],
+                    "Volume": [r[5] for r in rows],
+                },
+                index=index,
+            )
+
+        yfinance.Ticker.history = history
+
+    _patch_on_import({"ccxt": patch_ccxt, "yfinance": patch_yfinance})
+    _install_model_price_controls()
     sys.stderr.write("quote precision stub active\n")
     sys.stderr.flush()
 

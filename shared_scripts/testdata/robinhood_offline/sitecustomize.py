@@ -1,4 +1,6 @@
 import importlib
+import importlib.abc
+import importlib.machinery
 import json
 import os
 import socket
@@ -27,6 +29,34 @@ _PAIR_ID = "offline-btc-pair"
 _NOISE_MARKER = "robinhood offline stub stdout noise"
 
 
+class _LazyPatchFinder(importlib.abc.MetaPathFinder):
+    def __init__(self, patches):
+        self._patches = patches
+
+    def find_spec(self, name, path, target=None):
+        patch = self._patches.get(name)
+        if patch is None:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        original = spec.loader.exec_module
+
+        def exec_module(module):
+            original(module)
+            patch(module)
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+def _patch_on_import(patches):
+    for name in patches:
+        if name in sys.modules:
+            raise RuntimeError("offline stub: %s was imported before its patch" % name)
+    sys.meta_path.insert(0, _LazyPatchFinder(patches))
+
+
 def _install():
     if _MODE not in _MODES:
         sys.stderr.write("robinhood offline stub: unknown RH_OFFLINE_STUB_MODE %r\n" % _MODE)
@@ -42,25 +72,17 @@ def _install():
 
     socket.socket.connect = blocked_connect
 
-    try:
-        import curl_cffi.requests as curl_requests
-    except ImportError:
-        curl_requests = None
-    if curl_requests is not None:
+    def patch_curl(curl_requests):
         def blocked_curl(self, method, url, *args, **kwargs):
             raise OSError("network blocked by the robinhood offline stub: %s %s" % (method, url))
 
         curl_requests.Session.request = blocked_curl
 
-    import pandas as pd
-    import requests
-    import requests.adapters
-    import requests.models
-    import yfinance
-
     yahoo_log = os.environ.get("RH_OFFLINE_STUB_YAHOO_LOG", "")
 
     def stub_history(self, *args, **kwargs):
+        import pandas as pd
+
         if yahoo_log:
             with open(yahoo_log, "a") as f:
                 f.write(json.dumps({"yahoo": getattr(self, "ticker", ""), "period": kwargs.get("period"),
@@ -81,7 +103,12 @@ def _install():
             index=index,
         )
 
-    yfinance.Ticker.history = stub_history
+    def patch_yfinance(yfinance):
+        yfinance.Ticker.history = stub_history
+
+    import requests
+    import requests.adapters
+    import requests.models
 
     def response(request, status, body):
         resp = requests.models.Response()
@@ -284,9 +311,7 @@ def _install():
 
     requests.adapters.HTTPAdapter.send = stub_send
 
-    if os.environ.get("RH_OFFLINE_STUB_STDOUT_NOISE") == "1":
-        import pyotp
-
+    def patch_pyotp(pyotp):
         real_now = pyotp.TOTP.now
 
         def noisy_now(self, *args, **kwargs):
@@ -296,17 +321,22 @@ def _install():
 
         pyotp.TOTP.now = noisy_now
 
-    importlib.import_module("robin_stocks.robinhood")
-
-    if os.environ.get("RH_OFFLINE_STUB_FAST_SLEEP") == "1":
+    def patch_authentication(authentication):
         import types
 
-        authentication = importlib.import_module("robin_stocks.robinhood.authentication")
         authentication.time = types.SimpleNamespace(sleep=lambda seconds: None, time=time.time)
+
+    patches = {"curl_cffi.requests": patch_curl, "yfinance": patch_yfinance}
+    if os.environ.get("RH_OFFLINE_STUB_STDOUT_NOISE") == "1":
+        patches["pyotp"] = patch_pyotp
+    if os.environ.get("RH_OFFLINE_STUB_FAST_SLEEP") == "1":
+        patches["robin_stocks.robinhood.authentication"] = patch_authentication
+    _patch_on_import(patches)
     sys.stderr.write("robinhood offline stub active: %s\n" % _MODE)
     sys.stderr.flush()
     ready = os.environ.get("RH_OFFLINE_STUB_READY", "")
     if ready:
+        importlib.import_module("robin_stocks.robinhood")
         with open(ready, "w") as f:
             f.write(repr(time.monotonic()))
 

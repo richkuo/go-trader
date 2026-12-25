@@ -1725,6 +1725,12 @@ func TestShellSuiteCIWiring(t *testing.T) {
 				if strings.Contains(line, "#") {
 					t.Fatalf("the %s command for scripts/%s contains #, so part of it may be a comment: %s", jobName, script, line)
 				}
+				if m := ciLaneStart.FindStringSubmatch(line); m != nil {
+					if w.sudo || gate != "" {
+						t.Fatalf("%s starts scripts/%s in a lane, but a root or gated suite must run in its own step", jobName, script)
+					}
+					line = m[3]
+				}
 				const runner = "bash scripts/run_ci_shell_suite.sh "
 				if !strings.HasPrefix(line, runner) {
 					t.Fatalf("%s must run scripts/%s through scripts/run_ci_shell_suite.sh: %s", jobName, script, line)

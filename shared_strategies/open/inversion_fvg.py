@@ -1,8 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 NAME = "inversion_fvg"
 PREFIX = "invfvg_"
@@ -38,6 +38,8 @@ SIDES = ("long", "short")
 
 
 def _validate_window(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -50,6 +52,8 @@ def _validate_window(name: str, value) -> int:
 
 
 def _validate_number(name: str, value, low: float, high: float) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -92,6 +96,9 @@ def invfvg_param_validator(params: dict) -> None:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -108,11 +115,15 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _last_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     idx = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(idx) if len(idx) else idx
 
 
 def _simple_atr(h: np.ndarray, l: np.ndarray, c: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     n = len(c)
     out = np.full(n, np.nan)
     if n <= ATR_PERIOD:
@@ -143,6 +154,8 @@ class _Zone:
 
 
 def _gaps(h, l, c, atr, min_fvg_atr, entry_level, n):
+    import numpy as np
+
     out = []
     derived_bad = np.zeros(n, dtype=bool)
     derived_bad[ATR_PERIOD:] = ~np.isfinite(atr[ATR_PERIOD:])
@@ -179,6 +192,8 @@ def _gaps(h, l, c, atr, min_fvg_atr, entry_level, n):
 
 
 def _first_inversion(c, k, origin, bottom, top, max_gap_age, n):
+    import numpy as np
+
     stop = min(k + max_gap_age, n - 1)
     if stop <= k:
         return None
@@ -191,6 +206,8 @@ def _first_inversion(c, k, origin, bottom, top, max_gap_age, n):
 
 
 def _first_event(zone, h, l, c, retest_window, n):
+    import numpy as np
+
     stop = min(zone.armed_bar + retest_window, n - 1)
     start = zone.armed_bar + 1
     if stop < start:
@@ -232,6 +249,8 @@ def _zones(gaps, h, l, c, max_gap_age, retest_window, mode, n):
 
 
 def _latest_by_side(zones, n):
+    import numpy as np
+
     latest = {}
     for side in SIDES:
         ordered = sorted((z for z in zones if z.side == side), key=lambda z: (z.armed_bar, z.gap_bar))
@@ -261,6 +280,8 @@ def _side_state(zone, m, retest_window, mode):
 
 
 def _columns(n, min_fvg_atr, max_gap_age, retest_window, entry_level, allow_short):
+    import numpy as np
+
     cols = {}
     for side in SIDES:
         for key in ("zone_bottom", "zone_top", "level", "gap_atr", "gap_ts_ms", "armed_ts_ms",
@@ -276,6 +297,8 @@ def _columns(n, min_fvg_atr, max_gap_age, retest_window, entry_level, allow_shor
 
 
 def _write(result, cols, valid, reason, signal):
+    import numpy as np
+
     for key, values in cols.items():
         result[key] = values
     result[f"{PREFIX}valid"] = valid
@@ -287,6 +310,9 @@ def _write(result, cols, valid, reason, signal):
 
 def _evaluate(df: pd.DataFrame, min_fvg_atr, max_gap_age, retest_window, entry_level, *, allow_short: bool,
               mode: str = "retest") -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     if mode not in MODES:
         raise ValueError(f"{NAME}: mode must be one of {MODES}, got {mode!r}")
     min_fvg_atr, max_gap_age, retest_window, entry_level = validate_invfvg_params(

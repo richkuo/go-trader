@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import atr_sma_series
 
@@ -44,6 +42,9 @@ def regime_adaptive_core(
     slow_veto_threshold: float = 0.05,
     allow_short: bool = False,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     n = len(result)
 

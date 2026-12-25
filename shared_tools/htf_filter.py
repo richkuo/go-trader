@@ -1,7 +1,7 @@
+from __future__ import annotations
+
 import math
 import sys
-
-import numpy as np
 
 
 _HTF_MAP = {
@@ -36,6 +36,8 @@ def _unavailable(result, reason):
 
 
 def htf_trend_filter(symbol, timeframe, fetch_fn, htf=None, ema_period=HTF_EMA_PERIOD):
+    import numpy as np
+
     htf = htf or get_default_htf(timeframe)
     result = {"htf_timeframe": htf, "htf_trend": 0, "htf_ema": 0.0, "htf_close": 0.0,
               "htf_status": HTF_STATUS_UNAVAILABLE, "htf_reason": ""}
@@ -133,6 +135,8 @@ def run_htf_filter(signal, symbol, timeframe, fetch_fn, stream=None):
 
 
 def _compute_ema(values, period):
+    import numpy as np
+
     alpha = 2.0 / (period + 1)
     ema = np.empty_like(values, dtype=float)
     ema[0] = values[0]

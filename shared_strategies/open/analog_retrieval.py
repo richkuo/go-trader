@@ -1,8 +1,6 @@
 
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
 
 from indicators_core import atr_sma
 
@@ -15,6 +13,9 @@ def encode_features(
     atr_period: int = 14,
     vol_baseline: int = 100,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     close = df["close"].astype(float)
     atr = atr_sma(df, atr_period)
 
@@ -52,6 +53,8 @@ def forward_returns(close: pd.Series, horizon: int) -> pd.Series:
 def retrieve_neighbors(
     index_matrix: np.ndarray, query: np.ndarray, k: int
 ) -> np.ndarray:
+    import numpy as np
+
     if index_matrix.shape[0] == 0 or k <= 0:
         return np.empty(0, dtype=int)
     dist = np.sqrt(((index_matrix - query) ** 2).sum(axis=1))
@@ -71,6 +74,8 @@ def analog_retrieval_core(
     min_t_stat: float = 2.0,
     min_edge_atr: float = 0.25,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     n = len(result)
     result["signal"] = 0

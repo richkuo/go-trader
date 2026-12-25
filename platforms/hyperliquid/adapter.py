@@ -28,11 +28,9 @@ OHLCV_MAX_EXTEND_PASSES = 12
 
 try:
     from hyperliquid.info import Info as _HLInfo
-    from hyperliquid.exchange import Exchange as _HLExchange
     _SDK_AVAILABLE = True
 except ImportError:
     _HLInfo = None
-    _HLExchange = None
     _SDK_AVAILABLE = False
 
 try:
@@ -370,17 +368,28 @@ def hyperliquid_info_api(timeout: float):
     return _HLAPI(base_url=hyperliquid_base_url(), timeout=timeout)
 
 
+_SDK_MISSING = "hyperliquid-python-sdk not installed. Run: uv sync --no-dev (service host) or uv sync (development)"
+
+
+def _exchange_class():
+    try:
+        from hyperliquid.exchange import Exchange
+    except ImportError as exc:
+        raise ImportError(_SDK_MISSING) from exc
+    return Exchange
+
+
 class HyperliquidExchangeAdapter:
 
     def __init__(self, public_only: bool = False):
         if not _SDK_AVAILABLE:
-            raise ImportError(
-                "hyperliquid-python-sdk not installed. Run: uv sync --no-dev (service host) or uv sync (development)"
-            )
+            raise ImportError(_SDK_MISSING)
 
         self._public_only = bool(public_only)
         secret = "" if self._public_only else os.environ.get("HYPERLIQUID_SECRET_KEY", "")
         addr = "" if self._public_only else os.environ.get("HYPERLIQUID_ACCOUNT_ADDRESS", "")
+        if secret:
+            _exchange_class()
         base_url = hyperliquid_base_url()
         self._base_url = base_url
 
@@ -443,7 +452,7 @@ class HyperliquidExchangeAdapter:
                 if self._cached_meta is not None and self._cached_spot_meta is not None:
                     kwargs["meta"] = self._cached_meta
                     kwargs["spot_meta"] = _normalize_spot_meta(self._cached_spot_meta)
-                self._exchange = _HLExchange(self._wallet, **kwargs)
+                self._exchange = _exchange_class()(self._wallet, **kwargs)
                 self._exchange_init_error = None
                 self._exchange_backoff_until = 0.0
                 return self._exchange

@@ -8,6 +8,34 @@ CANARY="${GO_TRADER_CONTEXT_CANARY:-}"
 HOST_PORT="${GO_TRADER_TEST_HOST_PORT:-18099}"
 REQUIRE_ONCE="${GO_TRADER_TEST_REQUIRE_ONCE:-1}"
 
+parts=(setup reload recovery)
+if [[ -z "${GO_TRADER_TEST_PART:-}" ]]; then
+    logs="$(mktemp -d "${TMPDIR:-/tmp}/go-trader-container-parts.XXXXXX")"
+    pids=()
+    trap 'kill ${pids[@]+"${pids[@]}"} 2>/dev/null || true; wait; rm -rf "$logs"' EXIT
+    for i in "${!parts[@]}"; do
+        GO_TRADER_TEST_PART="${parts[$i]}" GO_TRADER_TEST_HOST_PORT=$((${GO_TRADER_TEST_HOST_PORT:-18099} + i)) \
+            bash "${BASH_SOURCE[0]}" >"$logs/${parts[$i]}" 2>&1 &
+        pids+=("$!")
+    done
+    failed=0
+    for i in "${!parts[@]}"; do
+        rc=0
+        wait "${pids[$i]}" || rc=$?
+        echo "==== part ${parts[$i]}: exit $rc"
+        cat "$logs/${parts[$i]}"
+        if [[ $rc -ne 0 ]] || ! grep -qxF "part ${parts[$i]} complete" "$logs/${parts[$i]}"; then
+            echo "FAIL: part ${parts[$i]} did not complete" >&2
+            failed=1
+        fi
+    done
+    pids=()
+    [[ $failed -eq 0 ]] || exit 1
+    echo
+    echo "PASS: container image (identity, clean layers, volume setup, bind and token policy, auth, SIGHUP reload, dashboard and crash restarts, persistence, graceful stop with a Python child, fatal holds 78/79/80, early-failure restarts, one-shot exits, backup and restore)"
+    exit 0
+fi
+
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$repo/scripts/fixtures/container"
 work="$(mktemp -d "${TMPDIR:-/tmp}/go-trader-container-test.XXXXXX")"
@@ -96,6 +124,16 @@ services:
 EOF
 docker tag "$IMAGE" "ghcr.io/richkuo/go-trader:$tag"
 
+spot_json='{"assets":["BTC"],"enableSpot":true,"spotStrategies":["sma_crossover"],"spotCapital":1000,"spotDrawdown":10}'
+prepare_service() {
+    say "prepare a healthy service for the $GO_TRADER_TEST_PART part"
+    cli init --json "$spot_json" >/dev/null || fail "init --json on a fresh volume failed"
+    compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "service did not become healthy"
+}
+
+case "$GO_TRADER_TEST_PART" in
+setup)
+
 say "image identity"
 got="$(docker run --rm "$IMAGE" --version)"
 [[ "$got" == "$EXPECT_VERSION" ]] || fail "--version printed '$got', want '$EXPECT_VERSION'"
@@ -124,7 +162,6 @@ owner="$(docker run --rm --entrypoint stat "$IMAGE" -c '%u:%g %a' /data /app/log
 ok "no secrets, runtime config, databases, locks, logs or git metadata; empty mount targets owned by 10001"
 
 say "first setup on a fresh named volume"
-spot_json='{"assets":["BTC"],"enableSpot":true,"spotStrategies":["sma_crossover"],"spotCapital":1000,"spotDrawdown":10}'
 cli init --json "$spot_json" >/dev/null || fail "init --json on a fresh volume failed"
 cfg_json="$(cli_sh 'cat /data/config.json')"
 python3 - "$cfg_json" <<'PY' || fail "generated config is not a paper-only config with its database in /data"
@@ -263,6 +300,10 @@ docker stop -t 10 "$second" >/dev/null
 docker rm -f "$second" >/dev/null
 ok "inspect, storage-inspect and probe run beside the service; the probe of a weight participant forecasts /data/feed-weight without creating it; --once returns 79; a second daemon holds with one CRITICAL line and stops"
 
+;;
+reload)
+prepare_service
+
 say "hot reload through SIGHUP"
 (cd "$work" && compose cp go-trader:/data/config.json ./config.json >/dev/null)
 python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["interval_seconds"]=1800; open(p,"w").write(json.dumps(c, indent=2)+"\n")' "$work/config.json"
@@ -367,6 +408,52 @@ docker rm -f "$clean" >/dev/null
 ok "SIGTERM to the supervisor forwards, drains, cancels the check process group and leaves no child process"
 compose run --rm -T --entrypoint /app/.venv/bin/python3 cli -c 'import json; p="/data/config.json"; c=json.load(open(p)); c["strategies"]=[s for s in c["strategies"] if s["id"]!="slow-btc"]; open(p,"w").write(json.dumps(c, indent=2)+"\n")'
 
+say "stopped backup and restore"
+data_sums='cd /data && find . -path ./feed-weight -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum'
+cli_sh "$data_sums" >"$work/before.sums"
+mkdir -p "$work/backups/b1"
+compose cp go-trader:/data "$work/backups/b1/data" >/dev/null
+cli version --json >"$work/backups/b1/image.json"
+grep -q '"source_commit"' "$work/backups/b1/image.json" || fail "backup identity record is missing"
+documented_restore() {
+    local label=$1
+    compose stop >/dev/null 2>&1 || fail "$label: docker compose stop failed"
+    compose ps -a >/dev/null || fail "$label: docker compose ps -a failed"
+    compose create go-trader >/dev/null 2>&1 || fail "$label: docker compose create go-trader failed"
+    compose run --rm -T --entrypoint sh cli -c 'set -e; if [ ! -d /data/.feed-weight-current ] && [ -d /data/feed-weight ]; then mv /data/feed-weight /data/.feed-weight-current; fi; find /data -mindepth 1 -maxdepth 1 ! -name .feed-weight-current -exec rm -rf {} +' || fail "$label: emptying the data volume failed"
+    compose cp "$work/backups/b1/data/." go-trader:/data >/dev/null || fail "$label: copying the backup in failed"
+    compose run --rm -T --entrypoint sh cli -c 'set -e; if [ -d /data/.feed-weight-current ]; then rm -rf /data/feed-weight; mv /data/.feed-weight-current /data/feed-weight; elif [ -d /data/feed-weight ]; then rm -f /data/feed-weight/authority.json; fi' || fail "$label: restoring the feed weight record failed"
+    compose run --rm -T --user 0:0 --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown cli -R 10001:10001 /data || fail "$label: chown failed"
+    cli probe --config /data/config.json >/dev/null 2>&1 || fail "$label: probe of the restored config failed"
+    cli_sh "$data_sums" >"$work/after.sums"
+    diff -u "$work/before.sums" "$work/after.sums" || fail "$label: restore did not reproduce the backed-up files"
+    [[ "$(cli_sh 'stat -c %a /data' | tr -d '\r')" == "700" ]] || fail "$label: restored /data is not mode 0700"
+    [[ "$(cli_sh 'find /data ! -user 10001 | wc -l' | tr -d ' \r')" == "0" ]] || fail "$label: restored files are not owned by uid 10001"
+    compose start go-trader >/dev/null 2>&1 || fail "$label: docker compose start failed"
+    compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "$label: service did not become healthy after the restore"
+}
+edit_config interval_seconds=900
+cli_sh 'echo later >/data/later.txt'
+held_policy='{"version":2,"key":"00000000000000000000000000000001","committed":{"weight_per_minute":0,"weight_startup":0,"weight_reserve":200},"tx":"fixture"}'
+cli_sh "mkdir -p /data/feed-weight/policies && chmod 700 /data/feed-weight /data/feed-weight/policies && printf '%s' '$held_policy' >/data/feed-weight/policies/00000000000000000000000000000001.json && echo '{\"version\":2}' >/data/feed-weight/authority.json"
+documented_restore "stopped container"
+[[ "$(cli_sh 'cat /data/feed-weight/policies/00000000000000000000000000000001.json' | tr -d '\r')" == "$held_policy" ]] || fail "an in-place restore lost the current feed weight policy evidence"
+cli_sh 'test -f /data/feed-weight/authority.json && test ! -e /data/.feed-weight-current' || fail "an in-place restore did not put the current feed weight record back"
+edit_config interval_seconds=900
+cli_sh 'echo later >/data/later.txt'
+compose down >/dev/null 2>&1
+[[ -z "$(container_id)" ]] || fail "docker compose down left the service container"
+documented_restore "after docker compose down"
+compose --profile cli down -v >/dev/null 2>&1
+[[ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]] || fail "docker compose down -v left a project volume"
+documented_restore "new host with no containers or volumes"
+ok "stopped backup and restore reproduce config and every database byte for byte, owned by 10001 with /data 0700, with a stopped container, after compose down, and with no containers or volumes; each restored service is healthy"
+
+;;
+recovery)
+prepare_service
+compose stop go-trader >/dev/null
+
 say "fatal exits hold without a restart loop"
 hold_check() {
     local code="$1" cid before_rc
@@ -418,47 +505,9 @@ else
     echo "NOTE: GO_TRADER_TEST_REQUIRE_ONCE=0; the networked --once cycle is skipped"
 fi
 
-say "stopped backup and restore"
-data_sums='cd /data && find . -path ./feed-weight -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum'
-cli_sh "$data_sums" >"$work/before.sums"
-mkdir -p "$work/backups/b1"
-compose cp go-trader:/data "$work/backups/b1/data" >/dev/null
-cli version --json >"$work/backups/b1/image.json"
-grep -q '"source_commit"' "$work/backups/b1/image.json" || fail "backup identity record is missing"
-documented_restore() {
-    local label=$1
-    compose stop >/dev/null 2>&1 || fail "$label: docker compose stop failed"
-    compose ps -a >/dev/null || fail "$label: docker compose ps -a failed"
-    compose create go-trader >/dev/null 2>&1 || fail "$label: docker compose create go-trader failed"
-    compose run --rm -T --entrypoint sh cli -c 'set -e; if [ ! -d /data/.feed-weight-current ] && [ -d /data/feed-weight ]; then mv /data/feed-weight /data/.feed-weight-current; fi; find /data -mindepth 1 -maxdepth 1 ! -name .feed-weight-current -exec rm -rf {} +' || fail "$label: emptying the data volume failed"
-    compose cp "$work/backups/b1/data/." go-trader:/data >/dev/null || fail "$label: copying the backup in failed"
-    compose run --rm -T --entrypoint sh cli -c 'set -e; if [ -d /data/.feed-weight-current ]; then rm -rf /data/feed-weight; mv /data/.feed-weight-current /data/feed-weight; elif [ -d /data/feed-weight ]; then rm -f /data/feed-weight/authority.json; fi' || fail "$label: restoring the feed weight record failed"
-    compose run --rm -T --user 0:0 --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown cli -R 10001:10001 /data || fail "$label: chown failed"
-    cli probe --config /data/config.json >/dev/null 2>&1 || fail "$label: probe of the restored config failed"
-    cli_sh "$data_sums" >"$work/after.sums"
-    diff -u "$work/before.sums" "$work/after.sums" || fail "$label: restore did not reproduce the backed-up files"
-    [[ "$(cli_sh 'stat -c %a /data' | tr -d '\r')" == "700" ]] || fail "$label: restored /data is not mode 0700"
-    [[ "$(cli_sh 'find /data ! -user 10001 | wc -l' | tr -d ' \r')" == "0" ]] || fail "$label: restored files are not owned by uid 10001"
-    compose start go-trader >/dev/null 2>&1 || fail "$label: docker compose start failed"
-    compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "$label: service did not become healthy after the restore"
-}
-edit_config interval_seconds=900
-cli_sh 'echo later >/data/later.txt'
-held_policy='{"version":2,"key":"00000000000000000000000000000001","committed":{"weight_per_minute":0,"weight_startup":0,"weight_reserve":200},"tx":"fixture"}'
-cli_sh "mkdir -p /data/feed-weight/policies && chmod 700 /data/feed-weight /data/feed-weight/policies && printf '%s' '$held_policy' >/data/feed-weight/policies/00000000000000000000000000000001.json && echo '{\"version\":2}' >/data/feed-weight/authority.json"
-documented_restore "stopped container"
-[[ "$(cli_sh 'cat /data/feed-weight/policies/00000000000000000000000000000001.json' | tr -d '\r')" == "$held_policy" ]] || fail "an in-place restore lost the current feed weight policy evidence"
-cli_sh 'test -f /data/feed-weight/authority.json && test ! -e /data/.feed-weight-current' || fail "an in-place restore did not put the current feed weight record back"
-edit_config interval_seconds=900
-cli_sh 'echo later >/data/later.txt'
-compose down >/dev/null 2>&1
-[[ -z "$(container_id)" ]] || fail "docker compose down left the service container"
-documented_restore "after docker compose down"
-compose --profile cli down -v >/dev/null 2>&1
-[[ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]] || fail "docker compose down -v left a project volume"
-documented_restore "new host with no containers or volumes"
-ok "stopped backup and restore reproduce config and every database byte for byte, owned by 10001 with /data 0700, with a stopped container, after compose down, and with no containers or volumes; each restored service is healthy"
+;;
+*) fail "unknown part $GO_TRADER_TEST_PART" ;;
+esac
 
 compose --profile cli down -v >/dev/null
-echo
-echo "PASS: container image (identity, clean layers, volume setup, bind and token policy, auth, SIGHUP reload, dashboard and crash restarts, persistence, graceful stop with a Python child, fatal holds 78/79/80, early-failure restarts, one-shot exits, backup and restore)"
+echo "part $GO_TRADER_TEST_PART complete"

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
@@ -5,8 +7,6 @@ import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -94,6 +94,8 @@ NUMERIC_COLUMNS = (
 
 
 def _int_param(name, value):
+    import numpy as np
+
     lo, hi = INT_BOUNDS[name]
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{STRATEGY}: {name} must be an integer, got {value!r}")
@@ -107,6 +109,8 @@ def _int_param(name, value):
 
 
 def _float_param(name, value):
+    import numpy as np
+
     lo, hi, hi_inclusive = FLOAT_BOUNDS[name]
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{STRATEGY}: {name} must be a number, got {value!r}")
@@ -161,6 +165,8 @@ def merged_params(params) -> dict:
 
 
 def _int_or_none(value):
+    import numpy as np
+
     if value is None or isinstance(value, (bool, np.bool_)):
         return None
     if isinstance(value, (int, np.integer)):
@@ -171,6 +177,9 @@ def _int_or_none(value):
 
 
 def frame_open_times_ms(df: pd.DataFrame, interval: int):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -229,6 +238,8 @@ def _context_leader(ctx, follower: str):
 
 
 def _runs(valid: np.ndarray, opens: np.ndarray, interval: int) -> np.ndarray:
+    import numpy as np
+
     n = len(valid)
     start = np.full(n, -1, dtype=np.int64)
     for k in range(n):
@@ -247,6 +258,8 @@ def _support_sha256(opens, follower, leader, lo, hi) -> str:
 
 
 def _hold_all(result: pd.DataFrame, reason: str, p: dict, detail: str = "") -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in NUMERIC_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -299,6 +312,8 @@ class _Fits:
 
 
 def _ols(x, y, f, training):
+    import numpy as np
+
     if len(x) != training or not (np.isfinite(x).all() and np.isfinite(y).all() and np.isfinite(f).all()):
         return None
     sigma_x = float(np.std(x))
@@ -319,6 +334,8 @@ def _ols(x, y, f, training):
 
 
 def _slope(x, y):
+    import numpy as np
+
     mx = float(np.mean(x))
     my = float(np.mean(y))
     dx = x - mx
@@ -350,6 +367,9 @@ def bitcoin_lead_lag_core(
     signal_mode: str = "lead_lag",
     leader_context=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_lead_lag_params(lag_bars, horizon_bars, training_bars, impulse_z, min_r2, min_edge_bps, cost_bps,
                                  max_data_age_ms, expected_interval_ms, signal_mode)
     result = df.copy()
@@ -577,6 +597,8 @@ def bitcoin_lead_lag_core(
 
 
 def _sealed_gate(ctx, p, opens, interval, signal, reason, cols, text):
+    import numpy as np
+
     i = len(opens) - 1
     cutoff = _int_or_none(ctx.get("cutoff_ms"))
     boundary = _int_or_none(ctx.get("boundary_ms"))

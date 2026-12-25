@@ -1,9 +1,8 @@
+from __future__ import annotations
 
 from dataclasses import dataclass
 import math
 
-import numpy as np
-import pandas as pd
 
 from indicators_core import atr_sma_series
 
@@ -24,6 +23,8 @@ def find_swing_points(
     lows: pd.Series,
     lookback: int = 5,
 ) -> tuple:
+    import numpy as np
+
     window = 2 * lookback + 1
     roll_max = highs.rolling(window=window, center=True).max()
     roll_min = lows.rolling(window=window, center=True).min()
@@ -45,6 +46,8 @@ def find_swing_points(
 
 
 def _get_swing_indices(swing_series: pd.Series) -> list[int]:
+    import numpy as np
+
     return np.where(swing_series.notna())[0].tolist()
 
 
@@ -216,6 +219,8 @@ def detect_head_and_shoulders(
     tolerance: float = 0.03,
     lookback: int = 5,
 ) -> list:
+    import numpy as np
+
     matches = []
     sh_idx = _get_swing_indices(swing_highs)
     sl_idx = _get_swing_indices(swing_lows)
@@ -255,6 +260,8 @@ def detect_inverse_head_and_shoulders(
     tolerance: float = 0.03,
     lookback: int = 5,
 ) -> list:
+    import numpy as np
+
     matches = []
     sl_idx = _get_swing_indices(swing_lows)
     sh_idx = _get_swing_indices(swing_highs)
@@ -409,6 +416,8 @@ def detect_bear_flag(
 
 
 def _fit_slope(indices: list, values: list) -> float:
+    import numpy as np
+
     if len(indices) < 2:
         return 0.0
     x = np.array(indices, dtype=float)
@@ -429,6 +438,8 @@ def _detect_triangle(
     min_points: int = 4,
     lookback: int = 5,
 ) -> list:
+    import numpy as np
+
     matches = []
     sh_idx = _get_swing_indices(swing_highs)
     sl_idx = _get_swing_indices(swing_lows)
@@ -613,6 +624,9 @@ def _htf_gate_frame(
     ema_fast: int = 20,
     ema_slow: int = 40,
 ) -> tuple:
+    import numpy as np
+    import pandas as pd
+
     htf, visible_at = _resample_htf(df, htf_factor)
     if len(htf) == 0:
         return (
@@ -678,6 +692,8 @@ def chart_pattern_core(
     htf_gate_ema_fast: int = 20,
     htf_gate_ema_slow: int = 40,
 ) -> pd.DataFrame:
+    import numpy as np
+
     if htf_gate_mode not in _HTF_GATE_MODES:
         raise ValueError(
             f"htf_gate_mode must be one of {_HTF_GATE_MODES}, got {htf_gate_mode!r}"

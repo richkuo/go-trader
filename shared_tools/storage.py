@@ -191,15 +191,10 @@ def _migrate_backtest_results_strategy_engine(conn: sqlite3.Connection):
 def store_ohlcv(df: pd.DataFrame, exchange: str, symbol: str, timeframe: str,
                 db_path: str = DB_PATH):
     conn = get_connection(db_path)
-    rows = []
-    for _, row in df.iterrows():
-        rows.append((
-            exchange, symbol, timeframe,
-            int(row["timestamp"]),
-            float(row["open"]), float(row["high"]),
-            float(row["low"]), float(row["close"]),
-            float(row["volume"])
-        ))
+    rows = [
+        (exchange, symbol, timeframe, int(ts), float(o), float(h), float(l), float(c), float(v))
+        for ts, o, h, l, c, v in zip(*(df[name] for name in ("timestamp", "open", "high", "low", "close", "volume")))
+    ]
     conn.executemany("""
         INSERT OR REPLACE INTO ohlcv
         (exchange, symbol, timeframe, timestamp, open, high, low, close, volume)

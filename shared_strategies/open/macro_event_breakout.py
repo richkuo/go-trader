@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import math
 import os
@@ -5,8 +7,6 @@ import re
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -126,6 +126,8 @@ def support_rows(p: dict) -> int:
 def validate_macro_params(event_type, expected_interval_ms, range_bars, post_window_bars, confirm_bars,
                           max_spread_frac, max_quote_age_ms, cooldown_bars, holding_bars, spread_gate,
                           calendar_path, calendar_sha256, quote_path, quote_sha256) -> dict:
+    import numpy as np
+
     out = {name: _int_param(name, value) for name, value in (
         ("expected_interval_ms", expected_interval_ms), ("range_bars", range_bars),
         ("post_window_bars", post_window_bars), ("confirm_bars", confirm_bars),
@@ -178,6 +180,8 @@ def macro_param_validator(params: dict) -> None:
 
 
 def _int_or_none(value):
+    import numpy as np
+
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, np.integer)):
@@ -188,6 +192,9 @@ def _int_or_none(value):
 
 
 def _open_times_ms(df: pd.DataFrame, interval: int):
+    import numpy as np
+    import pandas as pd
+
     if "timestamp" in df.columns:
         raw = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype="float64")
     elif isinstance(df.index, pd.DatetimeIndex):
@@ -212,6 +219,8 @@ def _open_times_ms(df: pd.DataFrame, interval: int):
 
 
 def _decision_cutoff(df, calendar, quotes):
+    import numpy as np
+
     check_time = DECISION_TIME_ATTR in df.attrs
     raw = df.attrs.get(DECISION_TIME_ATTR)
     if isinstance(raw, dict):
@@ -223,12 +232,16 @@ def _decision_cutoff(df, calendar, quotes):
 
 
 def _blank(n):
+    import numpy as np
+
     ev = {col: [""] * n for col in TEXT_COLUMNS}
     ev.update({col: [np.nan] * n for col in NUMBER_COLUMNS})
     return ev
 
 
 def _finish(result, ev, signal, reason, gate, carried):
+    import numpy as np
+
     for col in TEXT_COLUMNS:
         result[col] = np.array(ev[col], dtype=object)
     for col in NUMBER_COLUMNS:
@@ -242,6 +255,8 @@ def _finish(result, ev, signal, reason, gate, carried):
 
 
 def _empty(result, reason, gate):
+    import numpy as np
+
     n = len(result)
     return _finish(result, _blank(n), np.zeros(n, dtype=np.int64), [reason] * n,
                    np.full(n, gate, dtype=bool), np.zeros(n, dtype=bool))
@@ -266,6 +281,9 @@ def macro_event_breakout_core(
     event_records=None,
     spread_records=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_macro_params(event_type, expected_interval_ms, range_bars, post_window_bars, confirm_bars,
                               max_spread_frac, max_quote_age_ms, cooldown_bars, holding_bars, spread_gate,
                               calendar_path, calendar_sha256, quote_path, quote_sha256)

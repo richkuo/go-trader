@@ -1,11 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -55,6 +54,8 @@ DIAGNOSTIC_COLUMNS = (
 
 
 def _validate_param(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -75,6 +76,8 @@ def required_history_bars(eom_period: int, breakout_window: int) -> int:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -86,6 +89,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -102,6 +108,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_count(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(flags)
     out = np.zeros(n, dtype=np.int64)
     if n < window:
@@ -112,6 +120,9 @@ def _window_count(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _trailing_reduce(values: np.ndarray, window: int, end_offset: int, op) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window + end_offset:
@@ -123,6 +134,8 @@ def _trailing_reduce(values: np.ndarray, window: int, end_offset: int, op) -> np
 
 
 def _hold_all(result: pd.DataFrame, reason: str, code: str, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in DIAGNOSTIC_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -136,6 +149,8 @@ def _hold_all(result: pd.DataFrame, reason: str, code: str, interval) -> pd.Data
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     if hi < lo:
         return None
     seg = reasons[lo:hi + 1]
@@ -151,6 +166,9 @@ def ease_of_movement_breakout_core(
     eom_period: int = 14,
     breakout_window: int = 20,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     period, window = validate_eom_params(eom_period, breakout_window)
     result = df.copy()
     n = len(result)

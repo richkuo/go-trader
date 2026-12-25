@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 WINDOW_MIN = 2
 WINDOW_MAX = 100
@@ -63,6 +62,9 @@ def required_history_bars(flow_window: int, breakout_window: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -79,6 +81,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_all(flags: np.ndarray, window: int, end_offset: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if window <= 0 or n < window + end_offset:
@@ -90,6 +95,9 @@ def _window_all(flags: np.ndarray, window: int, end_offset: int) -> np.ndarray:
 
 
 def _window_reduce(values: np.ndarray, window: int, end_offset: int, op) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window + end_offset:
@@ -101,6 +109,8 @@ def _window_reduce(values: np.ndarray, window: int, end_offset: int, op) -> np.n
 
 
 def _empty_result(result: pd.DataFrame, threshold: float, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     result["cmf"] = np.full(n, np.nan)
     result["cmf_upper"] = np.full(n, np.nan)
@@ -121,6 +131,9 @@ def chaikin_money_flow_breakout_core(
     breakout_window: int = 20,
     flow_threshold: float = 0.05,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     flow_window, breakout_window, flow_threshold = validate_cmf_params(
         flow_window, breakout_window, flow_threshold
     )
