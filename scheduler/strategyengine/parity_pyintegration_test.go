@@ -130,28 +130,19 @@ func values(cells []cell) []float64 {
 
 const parityTolerance = 1e-9
 
-func sameNumber(got, want, scale float64) bool {
+func sameNumber(got, want float64) bool {
 	if math.IsNaN(got) || math.IsNaN(want) {
 		return math.IsNaN(got) && math.IsNaN(want)
 	}
-	return got == want || math.Abs(got-want) <= parityTolerance*math.Max(scale, math.Max(math.Abs(got), math.Abs(want)))
+	return got == want || math.Abs(got-want) <= parityTolerance*math.Max(math.Abs(got), math.Abs(want))
 }
 
 func columnMismatch(got, want []float64, exact bool) string {
 	if len(got) != len(want) {
 		return fmt.Sprintf("Go has %d rows, Python %d", len(got), len(want))
 	}
-	scale := 0.0
-	if !exact {
-		for _, v := range want {
-			if a := math.Abs(v); a > scale && !math.IsInf(v, 0) {
-				scale = a
-			}
-		}
-		scale *= 1e-3
-	}
 	for i := range got {
-		same := sameNumber(got[i], want[i], scale)
+		same := sameNumber(got[i], want[i])
 		if exact {
 			same = got[i] == want[i] || (math.IsNaN(got[i]) && math.IsNaN(want[i]))
 		}
@@ -226,7 +217,7 @@ func evalSeriesOp(op string, s []float64) []float64 {
 }
 
 func TestStrategyEngineSeriesMatchPandas(t *testing.T) {
-	cases, exact := 0, 0
+	cases := 0
 	pythonCases(t, func(line []byte) {
 		var c struct {
 			Input, Op    string
@@ -237,13 +228,11 @@ func TestStrategyEngineSeriesMatchPandas(t *testing.T) {
 		}
 		cases++
 		got, want := evalSeriesOp(c.Op, values(c.Values)), values(c.Want)
-		if diff := columnMismatch(got, want, false); diff != "" {
+		if diff := columnMismatch(got, want, true); diff != "" {
 			t.Errorf("%s on %s: %s", c.Op, c.Input, diff)
-		} else if columnMismatch(got, want, true) == "" {
-			exact++
 		}
 	}, "series")
-	t.Logf("cases=%d bit_identical=%d", cases, exact)
+	t.Logf("cases=%d bit_identical=%d", cases, cases)
 }
 
 func TestStrategyEngineStrategiesMatchPython(t *testing.T) {

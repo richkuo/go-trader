@@ -14,11 +14,11 @@ import (
 const strategyEvalMaxInput = 256 << 20
 
 type strategyEvalRequest struct {
-	Strategy string                `json:"strategy"`
-	Platform string                `json:"platform"`
-	Params   strategyengine.Params `json:"params"`
-	Candles  [][]float64           `json:"candles"`
-	Columns  map[string][]float64  `json:"columns"`
+	Strategy string                           `json:"strategy"`
+	Platform string                           `json:"platform"`
+	Params   strategyengine.Params            `json:"params"`
+	Candles  [][]strategyengine.Cell          `json:"candles"`
+	Columns  map[string][]strategyengine.Cell `json:"columns"`
 }
 
 type strategyEvalResponse struct {
@@ -42,7 +42,11 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 		return out, errors.New("request: more than one JSON value")
 	}
 	out.Strategy, out.Platform = req.Strategy, req.Platform
-	frame, err := strategyengine.NewFrame(req.Candles, req.Columns)
+	extra := make(map[string][]float64, len(req.Columns))
+	for name, column := range req.Columns {
+		extra[name] = strategyengine.CellValues(column)
+	}
+	frame, err := strategyengine.NewFrame(strategyengine.CellRows(req.Candles), extra)
 	if err != nil {
 		return out, err
 	}
