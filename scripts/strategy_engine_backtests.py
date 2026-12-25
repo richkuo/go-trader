@@ -99,7 +99,7 @@ def main() -> None:
     ids = ("paper", "other_script", "python_option", "shadow", "absent")
     with tempfile.TemporaryDirectory() as folder:
         for feed, want in (("websocket", ["go", "python", "python", "python", "python"]), ("rest", ["python"] * 5)):
-            config = {"strategy_engine": "go", "market_feed": feed, "strategies": [paper, *({**paper, **change} for change in (own, python_only, shadow))]}
+            config = {"market_feed": feed, "strategies": [paper, *({**paper, **change} for change in (own, python_only, shadow))]}
             path = pathlib.Path(folder) / "config.json"
             path.write_text(json.dumps(config))
             assert list(engine.configured_engines(path, config, ids).values()) == want, feed

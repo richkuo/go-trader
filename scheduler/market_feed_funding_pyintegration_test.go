@@ -20,7 +20,7 @@ func fcPyConfig(t *testing.T) *Config {
 	dir := t.TempDir()
 	strat := func(id, name string, closed bool) map[string]any {
 		return map[string]any{
-			"id": id, "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py",
+			"id": id, "type": "perps", "platform": "hyperliquid", "strategy_engine": "python", "script": "shared_scripts/check_hyperliquid.py",
 			"args": []any{name, "BTC", "1h", "--mode=paper"}, "capital": 1000, "leverage": 1, "max_drawdown_pct": 90,
 			"closed_bar_decisions": closed, "close_strategy": map[string]any{"name": "tiered_tp_pct"},
 		}
