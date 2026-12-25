@@ -1,0 +1,81 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"trading-scheduler/strategyengine"
+)
+
+const strategyEvalMaxInput = 256 << 20
+
+type strategyEvalRequest struct {
+	Strategy string                `json:"strategy"`
+	Platform string                `json:"platform"`
+	Params   strategyengine.Params `json:"params"`
+	Candles  [][]float64           `json:"candles"`
+	Columns  map[string][]float64  `json:"columns"`
+}
+
+type strategyEvalResponse struct {
+	Strategy string                 `json:"strategy,omitempty"`
+	Platform string                 `json:"platform,omitempty"`
+	Engine   string                 `json:"engine"`
+	Params   strategyengine.Params  `json:"params,omitempty"`
+	Columns  *strategyengine.Result `json:"columns,omitempty"`
+	Error    string                 `json:"error,omitempty"`
+}
+
+func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
+	out := strategyEvalResponse{Engine: "go"}
+	var req strategyEvalRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return out, fmt.Errorf("request: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return out, errors.New("request: more than one JSON value")
+	}
+	out.Strategy, out.Platform = req.Strategy, req.Platform
+	frame, err := strategyengine.NewFrame(req.Candles, req.Columns)
+	if err != nil {
+		return out, err
+	}
+	out.Columns, out.Params, err = strategyengine.Evaluate(req.Strategy, req.Platform, req.Params, frame)
+	return out, err
+}
+
+func runStrategyEval(args []string) int {
+	if len(args) == 1 && args[0] == "--list" {
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"engine": "go", "strategies": strategyengine.Ported()})
+		return 0
+	}
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list] (reads one JSON request on stdin: strategy, platform, params, candles, columns)")
+		return 2
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, strategyEvalMaxInput+1))
+	if err == nil && len(raw) > strategyEvalMaxInput {
+		err = fmt.Errorf("request: larger than %d bytes", strategyEvalMaxInput)
+	}
+	var out strategyEvalResponse
+	if err == nil {
+		out, err = evaluateStrategyRequest(raw)
+	} else {
+		out.Engine = "go"
+	}
+	code := 0
+	if err != nil {
+		out.Columns, out.Params, out.Error, code = nil, nil, err.Error(), 1
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		fmt.Fprintf(os.Stderr, "strategy-eval: %v\n", err)
+		return 1
+	}
+	return code
+}

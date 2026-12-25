@@ -1,0 +1,136 @@
+package strategyengine
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"runtime/debug"
+	"sort"
+)
+
+var ErrNotPorted = errors.New("the Go strategy engine does not implement this strategy")
+
+type openStrategy struct {
+	run      func(f *Frame, p Params) *Result
+	validate func(p Params) error
+}
+
+var openStrategies = map[string]openStrategy{}
+
+func registerOpen(name string, s openStrategy) {
+	if _, ok := openStrategies[name]; ok {
+		panic("strategyengine: duplicate strategy " + name)
+	}
+	openStrategies[name] = s
+}
+
+func Ported() []string {
+	out := make([]string, 0, len(openStrategies))
+	for name := range openStrategies {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type paramError struct{ msg string }
+
+func (e *paramError) Error() string { return e.msg }
+
+func (p Params) refuse(name, want string) {
+	panic(&paramError{fmt.Sprintf("parameter %s must be %s, got %v", name, want, p[name])})
+}
+
+func (p Params) num(name string) float64 {
+	switch p[name].(type) {
+	case string, bool, nil:
+		p.refuse(name, "a number")
+	}
+	v, ok := pythonFloat(p[name])
+	if !ok {
+		p.refuse(name, "a number")
+	}
+	return v
+}
+
+func (p Params) integer(name string) int {
+	v := p.num(name)
+	if v != math.Trunc(v) || math.Abs(v) > 1<<31 {
+		p.refuse(name, "an integer")
+	}
+	return int(v)
+}
+
+func (p Params) flag(name string) bool {
+	switch v := p[name].(type) {
+	case bool:
+		return v
+	case nil:
+		return false
+	case float64:
+		return v != 0
+	}
+	p.refuse(name, "true or false")
+	return false
+}
+
+func (p Params) text(name string) string {
+	v, ok := p[name].(string)
+	if !ok {
+		p.refuse(name, "text")
+	}
+	return v
+}
+
+func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result, params Params, err error) {
+	catalog, err := DefaultCatalog()
+	if err != nil {
+		return nil, nil, err
+	}
+	entry, err := catalog.Entry(KindOpen, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	impl, ok := openStrategies[name]
+	if !ok {
+		return nil, nil, fmt.Errorf("%s: %w", name, ErrNotPorted)
+	}
+	params, err = entry.Resolve(platform, overrides)
+	if err != nil {
+		return nil, nil, err
+	}
+	known := entry.knownParams()
+	for k := range params {
+		if !known[k] {
+			return nil, nil, fmt.Errorf("%s: unknown parameter %q", name, k)
+		}
+	}
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+		case *paramError:
+			result, err = nil, fmt.Errorf("%s: %w", name, r)
+		default:
+			result, err = nil, fmt.Errorf("%s: panic: %v\n%s", name, r, debug.Stack())
+		}
+	}()
+	if impl.validate != nil {
+		if err := impl.validate(params); err != nil {
+			return nil, params, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return impl.run(f, params), params, nil
+}
+
+func (e *Entry) knownParams() map[string]bool {
+	known := map[string]bool{}
+	for k := range e.DefaultParams {
+		known[k] = true
+	}
+	for _, v := range e.Variants {
+		for k := range v.DefaultParams {
+			known[k] = true
+		}
+	}
+	return known
+}

@@ -24,7 +24,7 @@ var egressNetworkSubcommands = map[string]bool{
 }
 
 var egressOfflineSubcommands = map[string]bool{
-	"quote-replay": true,
+	"quote-replay": true, "strategy-eval": true,
 }
 
 var egressLocalSubcommands = map[string]bool{
