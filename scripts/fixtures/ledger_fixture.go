@@ -235,6 +235,32 @@ func cmdFingerprint(out string, dirs []string) {
 
 var traceCall = regexp.MustCompile(`^(?:\[pid\s+\d+\]\s+|\d+\s+)?([a-z0-9_]+)\(`)
 
+var (
+	traceUnfinished = regexp.MustCompile(`^(\[pid\s+\d+\]|\d+)\s+(.*?)\s*<unfinished \.\.\.>$`)
+	traceResumed    = regexp.MustCompile(`^(\[pid\s+\d+\]|\d+)\s+<\.\.\. ([a-z0-9_]+) resumed>(.*)$`)
+)
+
+func joinedTraceCalls(lines []string) []string {
+	var calls []string
+	open := map[string]int{}
+	for _, line := range lines {
+		if m := traceUnfinished.FindStringSubmatch(line); m != nil {
+			open[m[1]] = len(calls)
+			calls = append(calls, m[1]+" "+m[2])
+			continue
+		}
+		if m := traceResumed.FindStringSubmatch(line); m != nil {
+			if at, ok := open[m[1]]; ok && strings.HasPrefix(calls[at], m[1]+" "+m[2]+"(") {
+				calls[at] += m[3]
+				delete(open, m[1])
+				continue
+			}
+		}
+		calls = append(calls, line)
+	}
+	return calls
+}
+
 var mutatingCalls = map[string]bool{
 	"openat": true, "open": true, "creat": true, "unlink": true, "unlinkat": true, "rename": true, "renameat": true,
 	"renameat2": true, "truncate": true, "ftruncate": true, "fchown": true, "fchownat": true, "chown": true, "lchown": true,
@@ -251,10 +277,16 @@ func cmdTraceCheck(trace string, dirs []string) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	var lines []string
+	for sc.Scan() {
+		lines = append(lines, strings.TrimSpace(sc.Text()))
+	}
+	if err := sc.Err(); err != nil {
+		fail("read trace: %v", err)
+	}
 	var mutations, refused []string
 	failed := regexp.MustCompile(`= -1 E[A-Z]+`)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for _, line := range joinedTraceCalls(lines) {
 		m := traceCall.FindStringSubmatch(line)
 		if m == nil || !mutatingCalls[m[1]] {
 			continue
@@ -282,9 +314,6 @@ func cmdTraceCheck(trace string, dirs []string) {
 		} else {
 			mutations = append(mutations, line)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		fail("read trace: %v", err)
 	}
 	fmt.Printf("trace: %d successful source mutation calls, %d refused source mutation attempts\n", len(mutations), len(refused))
 	for _, l := range refused {
