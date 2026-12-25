@@ -100,26 +100,27 @@ func (p Params) text(name string) string {
 	return v
 }
 
-func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result, params Params, err error) {
+// ResolveParams returns the parameters that a run uses, or the reason that the strategy refuses them.
+func ResolveParams(name, platform string, overrides Params) (Params, error) {
 	catalog, err := DefaultCatalog()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	entry, err := catalog.Entry(KindOpen, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	impl, ok := openStrategies[name]
 	if !ok {
-		return nil, nil, fmt.Errorf("%s: %w", name, ErrNotPorted)
+		return nil, fmt.Errorf("%s: %w", name, ErrNotPorted)
 	}
 	given := impl.implicit.clone()
 	for k, v := range overrides {
 		given[k] = v
 	}
-	params, err = entry.Resolve(platform, given)
+	params, err := entry.Resolve(platform, given)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	known := entry.knownParams()
 	for k := range impl.implicit {
@@ -127,9 +128,17 @@ func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result
 	}
 	for k := range params {
 		if !known[k] {
-			return nil, nil, fmt.Errorf("%s: unknown parameter %q", name, k)
+			return nil, fmt.Errorf("%s: unknown parameter %q", name, k)
 		}
 	}
+	return params, nil
+}
+
+func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result, params Params, err error) {
+	if params, err = ResolveParams(name, platform, overrides); err != nil {
+		return nil, nil, err
+	}
+	impl := openStrategies[name]
 	defer func() {
 		switch r := recover().(type) {
 		case nil:
