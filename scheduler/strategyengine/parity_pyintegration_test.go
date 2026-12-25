@@ -29,6 +29,8 @@ func pythonCases(t *testing.T, visit func(line []byte), args ...string) {
 	if _, err := os.Stat(python); err != nil {
 		t.Fatalf("the parity cases need the project environment (uv sync): %v", err)
 	}
+	// Go caches a test result and cannot see the Python files. Each CI lane has its own TMPDIR, so this read keeps a cached pass out of CI.
+	_ = os.TempDir()
 	cmd := exec.Command(python, append([]string{filepath.Join(root, "scripts", "strategy_engine_cases.py")}, args...)...)
 	cmd.Dir = root
 	var stderr bytes.Buffer

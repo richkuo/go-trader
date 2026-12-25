@@ -17,7 +17,9 @@ sys.path.insert(0, str(ROOT / "shared_tools"))
 import closed_bar  # noqa: E402
 import htf_filter  # noqa: E402
 import regime  # noqa: E402
+import strategy_composition  # noqa: E402
 from atr import latest_atr  # noqa: E402
+from close_registry_loader import evaluate as close_evaluate, resting_rule_helpers  # noqa: E402
 
 
 def load_registry():
@@ -390,13 +392,210 @@ def market_cases() -> None:
             emit(row)
 
 
-MODES = {"params": params_cases, "strategies": strategy_cases, "market": market_cases}
+RESTING_CLOSES = ("tiered_tp_atr", "tiered_tp_atr_live", "tiered_tp_atr_regime", "tiered_tp_atr_live_regime", "tiered_tp_atr_live_regime_dynamic")
+
+
+def _tiers(*pairs, key="atr_multiple") -> list:
+    return [{key: m, "close_fraction": f} for m, f in pairs]
+
+
+def _keyed_tiers(*rows) -> list:
+    return [{"trend_regime": {"trending_up": {"atr_multiple": m}, "trending_down": {"atr_multiple": m / 2}, "ranging": {"atr_multiple": m / 4}},
+             "close_fraction": f} for m, f in rows]
+
+
+def _close_params(fixture: dict) -> dict:
+    """Parameter sets for each close evaluator: the defaults, valid ladders, ladders that are refused, and values that cannot be read."""
+    ladders = [_tiers((1.0, 0.3), (2.0, 0.6), (3.0, 0.8)), _tiers((3.0, 1.0), (1.0, 0.25), (2.0, 0.5)), _tiers((1.5, 0.5)),
+               _tiers((1.0, 0.6), (2.0, 0.4), (3.0, 1.0)), _tiers((1.0, 0.5), (1.0, 0.7)), [], *[case["tiers"] for case in fixture["ladder_rule"]]]
+    scalar = [{}, *({"tp_tiers": t} for t in ladders)]
+    live = [*scalar, {"atr_source": "entry"}, {"atr_source": "ENTRY ", "tp_tiers": ladders[0]}, {"atr_source": "other"}]
+    split = [{"trend_regime": {r: {"atr_multiple": m, "close_fraction": f} for r in ("trending_up", "trending_down", "ranging")}} for m, f in ((1, 0.5), (2, 1.0))]
+    composite = [{"trend_regime": {r: {"atr_multiple": m} for r in ("trending_up_clean", "ranging_directional")}, "close_fraction": f} for m, f in ((1, 0.5), (2, 1.0))]
+    unified = {"trend_regime": {"trending_up": {"stop_loss_atr": 2.0, "tp_tiers": ladders[0]}, "trending_down": {"stop_loss_atr": 1.0, "tp_tiers": ladders[3]},
+                                "ranging_directional": {"stop_loss_atr": 1.0, "tp_tiers": ladders[2]}, "ranging": {"stop_loss_atr": 1.0}}}
+    regime_sets = [{}, {"use_defaults": True}, {"use_defaults": True, "tp_tiers": ladders[0]}, {"tp_tiers": _keyed_tiers((1.0, 0.5), (2.0, 1.0))},
+                   {"tp_tiers": _keyed_tiers((2.0, 0.5), (1.0, 1.0))}, {"tp_tiers": _keyed_tiers((1.0, 0.9))}, {"tp_tiers": split}, {"tp_tiers": composite},
+                   {"tp_tiers": ladders[0]}, unified, {**unified, "atr_source": "entry"}]
+    ratchet = [[{"atr_multiple": m, "close_fraction": f, "trailing_mult_after": t} for m, f, t in rows] for rows in
+               (((1.0, 0.0, 2.0), (2.0, 0.5, 1.0)), ((2.0, 0.6, 1.0), (1.0, 0.3, 1.5)), ((1.0, 0.5, 1.0), (2.0, 0.2, 0.5)), ((1.0, 0.0, 1.0), (2.0, 0.0, 2.0)))]
+    ratchet += [[{"atr_multiple": 1.0, "tp_atr_fraction": 0.5, "close_fraction": 0.4}, {"atr_multiple": 2.0, "tp_atr_fraction": 0.2, "close_fraction": 1.0}],
+                [{"atr_multiple": 1.0, "tp_atr_fraction": 0.5, "trailing_mult_after": 1.0}, {"atr_multiple": -1.0, "trailing_mult_after": 1.0}]]
+    return {
+        "tiered_tp_pct": [{}, {"tp_tiers": _tiers((0.02, 0.5), (0.05, 1.0), key="profit_pct")}, {"tp_tiers": _tiers((0.05, 1.0), (0.01, 0.3), key="profit_pct")}],
+        "tp_at_pct": [{}, {"pct": 0.05}, {"pct": -1.0}, {"pct": None}],
+        "tiered_tp_atr": scalar, "tiered_tp_atr_live": live,
+        "tiered_tp_atr_regime": regime_sets, "tiered_tp_atr_live_regime": regime_sets, "tiered_tp_atr_live_regime_dynamic": regime_sets,
+        "trailing_tp_ratchet": [{}, *({"tp_tiers": t} for t in ratchet), {"tp_tiers": {"default": ratchet[0]}}],
+        "trailing_tp_ratchet_regime": [{}, {"tp_tiers": ratchet[0]}, {"tp_tiers": {"trending_up": ratchet[0], "ranging_directional": ratchet[1], "ranging": ratchet[2]}}],
+        "time_stop": [{}, {"max_bars": 5}, {"max_bars": 6}],
+        "atr_stop": [{}, {"atr_mult": 1.0}, {"atr_mult": 1.5, "atr_source": "live"}],
+        "zscore_target": [{}, {"lookback": 20, "z_target": 2.0}, {"lookback": 20, "z_target": 0.0}],
+        "avwap_stop": [{}, {"buffer_atr_mult": 0.0}, {"buffer_atr_mult": 1.0, "atr_source": "entry"}, {"buffer_atr_mult": -1.0}, {"buffer_atr_mult": None}],
+    }
+
+
+def _close_positions(name: str) -> list:
+    regimes = ("trending_up", "", "trending_down", "ranging", "trending_up_clean", "ranging_directional_up") if "regime" in name else ("",)
+    models = ("", "resting_limit") if name.startswith("tiered_tp_atr") else ("",)
+    base = {"side": "long", "avg_cost": 100.0, "current_quantity": 2.1, "initial_quantity": 3.0, "entry_atr": 2.0, "risk_anchor_price": 0.0, "regime": regimes[0]}
+    if name == "time_stop":
+        base["bars_held"] = 5
+    changes = [{"current_quantity": q, "initial_quantity": i} for q, i in ((3.0, 3.0), (1.2, 3.0), (0.6, 3.0), (3.0, 0.0), (0.0, 3.0), (0.3, 3.0))]
+    changes += [{}, {"risk_anchor_price": 101.3}, {"entry_atr": 0.0}, {"side": ""}, *({"regime": r} for r in regimes[1:]), {"entry_atr": 0.0, "regime": ""}]
+    if name == "time_stop":
+        changes.append({"bars_held": None})
+    return [{**base, "side": side, **change, "tp_model": model} for side in ("long", "short") for change in changes for model in models]
+
+
+def _close_markets(name: str) -> list:
+    if name == "zscore_target":
+        return [{"mark_price": 100.0}, *({"mark_price": 100.0, "zscore": z} for z in (-2.5, -2.0, 0.0, 2.0, 2.5))]
+    marks = [90.0, 95.5, 98.0, 102.0, 103.04, 110.0] if name != "tiered_tp_pct" else [95.0, 97.9, 99.0, 100.0, 101.0, 102.1, 106.0]
+    markets = [{"mark_price": m, "atr": 1.7} for m in marks]
+    markets += [{"mark_price": 0.0, "atr": 1.7}, {"mark_price": 104.0}, {"mark_price": 96.0}]
+    if "live_regime" in name:
+        markets += [{"mark_price": m, "atr": 1.7, "regime": r} for m in (96.0, 104.0) for r in ("trending_down", "ranging", "trending_up_clean")]
+    if name == "avwap_stop":
+        markets += [{**m, "avwap": a} for m in markets for a in (99.0, 101.0)]
+    return markets
+
+
+def _resting_market_cases(fixture: dict):
+    helpers = resting_rule_helpers()
+
+    def rule(case_bars, side, sz, **extra):
+        return helpers.build_resting_rule(sz_decimals=sz, bars=[helpers.resting_rule_bar(ts, hi, lo, close, side, entry_bar=entry, walk_mode=True)
+                                                                for ts, hi, lo, close, entry in case_bars], **{"stop_trigger_px": 0.0, **extra})
+    for case in fixture["fill_rule"]:
+        p = case["position"]
+        anchor = p["risk_anchor_price"] or p["avg_cost"]
+        walk = case["mode"] == "ohlc_walk"
+        bars = [helpers.resting_rule_bar(c[0], c[2], c[3], c[4], p["side"], entry_bar=i == 0 and case["entry_bar_in_frame"], walk_mode=walk)
+                for i, c in enumerate(case["candles"])]
+        market = {"mark_price": case["candles"][-1][4], **case["market"], "resting_tp_rule": helpers.build_resting_rule(
+            sz_decimals=case["sz_decimals"], bars=bars, stop_trigger_px=case["stop_trigger_px"], coverage=case["coverage"],
+            held=bool(case["held"]), hold_reason=case["held"])}
+        position = {"side": p["side"], "avg_cost": anchor, "risk_anchor_price": anchor, "current_quantity": p["quantity"],
+                    "initial_quantity": p["initial_quantity"], "entry_atr": p["entry_atr"], "regime": p["regime"], "tp_model": "resting_limit"}
+        for name in case.get("evaluators", RESTING_CLOSES[:4]):
+            yield name, position, market, fixture["fill_rule_ladders"][name]
+    rng = np.random.default_rng(11)
+    for price, sz in ((100.0, 2), (98_765.4, 5), (0.01234, 0), (0.99999, 1), (9.9995, 1), (3_456.78, 4), (0.000012, 0)):
+        for side in ("long", "short"):
+            atr = price * 0.013
+            for depth in (0.4, 1.0, 1.0001, 2.3, 8.0):
+                sign = 1 if side == "long" else -1
+                reach = float(price + sign * depth * atr)
+                back = float(price - sign * 0.6 * atr)
+                close = float(price * (1 + rng.normal(0, 0.001)))
+                bars = [(1000, max(close, price), min(close, price), close, True), (2000, max(reach, back), min(reach, back), close, False)]
+                position = {"side": side, "avg_cost": price, "risk_anchor_price": 0.0, "current_quantity": 1.7, "initial_quantity": 2.5,
+                            "entry_atr": atr, "regime": "trending_up", "tp_model": "resting_limit"}
+                for extra in ({}, {"stop_trigger_px": back}, {"prior_reach_px": float(price + sign * 1.6 * atr), "bars_from": 1}, {"coverage": "frame_truncated"}):
+                    given = dict(extra)
+                    used = bars[given.pop("bars_from", 0):]
+                    yield "tiered_tp_atr_live", position, {"mark_price": close, "atr": atr, "resting_tp_rule": rule(used, side, sz, **given)}, {}
+    for side, reaches in (("short", (98.049, 98.0490004, 98.0489996, 98.0499996)), ("long", (101.951, 101.9509996, 101.9510004, 101.9500004))):
+        for reach in reaches:
+            position = {"side": side, "avg_cost": 100.0, "current_quantity": 1.0, "initial_quantity": 1.0, "entry_atr": 1.3, "tp_model": "resting_limit"}
+            yield "tiered_tp_atr", position, {"mark_price": 100.0, "resting_tp_rule": rule([(2000, max(reach, 100.0), min(reach, 100.0), 100.0, False)], side, 2)}, {}
+    bars = [(1000, 101.0, 99.0, 100.5, True), (2000, 109.0, 99.0, 100.0, False)]
+    base = {"side": "long", "avg_cost": 100.0, "current_quantity": 1.0, "initial_quantity": 1.0, "entry_atr": 2.0, "regime": "ranging", "tp_model": "resting_limit"}
+    changes = ({}, {"entry_atr": 0.0}, {"regime": ""}, {"tp_model": ""}, {"side": ""}, {"current_quantity": 0.2}, {"current_quantity": 1e-12})
+    for name in RESTING_CLOSES:
+        for change in changes:
+            for given in (rule(bars, "long", 2), rule(bars, "long", None), rule(bars, "long", 2, held=True, hold_reason="stop_unarmed"), rule([], "long", 2)):
+                yield name, {**base, **change}, {"mark_price": 100.0, "atr": 1.0, "resting_tp_rule": given}, {"use_defaults": True} if "regime" in name else {}
+    yield "tiered_tp_atr", base, {"mark_price": 100.0, "resting_tp_rule": rule(bars, "long", 2)}, {"tp_tiers": _tiers((1.0, 0.6), (2.0, 0.4))}
+
+
+def _composer_cases(registry, frames: dict):
+    built = registry.build_registry("futures", include_hidden=True)
+
+    def get(name):
+        if name not in built:
+            raise ValueError(f"Unknown strategy: {name}")
+        return built[name]
+
+    def apply(name, df, params):
+        entry = get(name)
+        merged = strategy_composition.strip_unsupported_position_context(entry["fn"], {**entry["default_params"], **(params or {})})
+        return entry["fn"](df, **merged)
+    exits = ([], [{"name": "tiered_tp_atr_live", "params": {"atr_source": "entry"}}], [{"name": "rsi"}], [{"name": "rsi", "params": {"period": 7}}, {"name": "tp_at_pct", "params": {"pct": 0.001}}],
+             [{"name": "avwap_stop"}, {"name": "atr_stop", "params": {"atr_mult": 0.5}}], [{"name": "tiered_tp_atr", "params": {"tp_tiers": _tiers((1.0, 0.6), (2.0, 0.4))}}], [{"name": "no_such_exit"}])
+    for fid in ("mixed_1h", "flat_runs_5m", "short"):
+        rows = frames[fid]
+        for end in sorted({len(rows), len(rows) - 7} & set(range(2, len(rows) + 1))):
+            cut, forming = f"{fid}:{end}", f"{fid}:{end - 1}"
+            yield {"frame": cut, "candles": rows[:end]}
+            yield {"frame": forming, "candles": rows[:end - 1]}
+            for open_name, params in (("anchored_vwap", None), ("rsi", {"period": 7}), ("rsi", {"period": -1}), ("rsi", {"unknown": 5}), ("trix_momentum", {"recursion_length": 20})):
+                for side in ("", "long", "short", "both"):
+                    for closes, owner in [*((c, "") for c in exits), ([], "on_chain_tp"), ([], "other")]:
+                        for invert, held, protection in ((False, False, False), (True, False, False), (False, False, True), (False, True, True), (False, True, False)):
+                            if side == "both" and (owner or closes or held) or params and params != {"period": 7} and (side or invert):
+                                continue
+                            mark = rows[end - 1][4]
+                            position = {"side": side, "avg_cost": mark * 0.985, "current_quantity": 1.0, "initial_quantity": 1.0,
+                                        "entry_atr": mark * 0.01, "tp_model": "resting_limit"} if side in ("long", "short") else {}
+                            market = {"mark_price": mark, "atr": mark * 0.012}
+                            yield {"case": "compose", "strategy": open_name, "params": params, "closes": closes, "owner": owner, "side": side,
+                                   "position": position, "market": market, "invert": invert, "held": held, "protection": protection,
+                                   "case_frame": forming if protection else cut, "protection_frame": cut, **_composed(
+                                       apply, get, rows[:end - 1] if protection else rows[:end], rows[:end], open_name, params, closes, owner, side, position, market, invert, held, protection)}
+
+
+def _composed(apply, get, rows, protection_rows, open_name, params, closes, owner, side, position, market, invert, held, protection) -> dict:
+    missing = []
+    warn = strategy_composition.warn_avwap_stop_missing_context
+    strategy_composition.warn_avwap_stop_missing_context = lambda: missing.append(True)
+    try:
+        evaluation = strategy_composition.evaluate_open_close(
+            apply, get, None if held else frame_of(rows, {}, {}), open_name, None, [c["name"] for c in closes], side, params, position or None,
+            close_evaluate=close_evaluate, market_ctx=market, close_params_by_name={c["name"]: c["params"] for c in closes if c.get("params")} or None,
+            close_owner=owner or None, invert_open_signal=invert,
+            **({"protection_df": frame_of(protection_rows, {}, {}), "protection_params": params} if protection else {}))
+        decision = strategy_composition.finalize_decision(evaluation, side, evaluation.open_signal, invert)
+    except (ValueError, TypeError, ZeroDivisionError) as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        strategy_composition.warn_avwap_stop_missing_context = warn
+    signal = decision.pop("signal")
+    for key in ("close_strategies", "close_strategy", "open_action"):
+        if not decision[key]:
+            del decision[key]
+    return {"want": {"decision": decision, "signal": signal, "missing_line": bool(missing)}}
+
+
+def exit_cases() -> None:
+    fixture = json.loads((ROOT / "backtest" / "testdata" / "tp_tier_parity.json").read_text())
+
+    def close_row(name, position, market, params) -> dict:
+        return {"case": "close", "name": name, "position": position, "market": market, "params": params, "want": close_evaluate(name, position, market, params)}
+    for name, param_sets in _close_params(fixture).items():
+        for position in _close_positions(name):
+            for market in _close_markets(name):
+                for params in param_sets:
+                    emit(close_row(name, position, market, params))
+    for case in fixture["geometry"]:
+        ladder, p = fixture["ladders"][case["ladder"]], case["position"]
+        emit(close_row(ladder["name"], {"side": p["side"], "avg_cost": p["avg_cost"], "risk_anchor_price": p["risk_anchor_price"], "entry_atr": p["entry_atr"],
+                                        "regime": case["want"]["regime"], "current_quantity": p["quantity"], "initial_quantity": p["initial_quantity"], "tp_model": "resting_limit"},
+                       case["market"], {**ladder["params"], **case.get("params_override", {})}))
+    for args in _resting_market_cases(fixture):
+        emit(close_row(*args))
+    for row in _composer_cases(load_registry(), candle_frames()):
+        emit(row)
+
+
+MODES = {"exits": exit_cases, "params": params_cases, "strategies": strategy_cases, "market": market_cases}
 
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode not in MODES or len(sys.argv) != (3 if mode == "strategies" else 2):
-        print("usage: strategy_engine_cases.py {params|market|strategies NAME[,NAME...]}", file=sys.stderr)
+        print("usage: strategy_engine_cases.py {params|market|exits|strategies NAME[,NAME...]}", file=sys.stderr)
         return 2
     if mode == "strategies":
         strategy_cases([n for n in sys.argv[2].split(",") if n])

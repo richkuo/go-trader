@@ -207,6 +207,9 @@ func compare(op string, a, b float64) bool {
 
 var digitSeparatorRE = regexp.MustCompile(`(\d)_(\d)`)
 
+// PythonFloat reads a value as Python float() does: numbers, booleans and numeric text.
+func PythonFloat(v any) (float64, bool) { return pythonFloat(v) }
+
 func pythonFloat(v any) (float64, bool) {
 	if s, ok := v.(string); ok {
 		return pythonFloatText(s)
