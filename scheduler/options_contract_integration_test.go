@@ -123,14 +123,14 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		s := env.strat(sc.ID)
 		s.Cash = 47000
 		logger, buf := ocLogger(sc.ID)
-		n, err := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "put", Strike: 470, Expiry: "2026-12-18", PremiumUSD: 2}), logger)
+		n, err := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "put", Strike: 470, Expiry: "2099-12-18", PremiumUSD: 2}), logger)
 		if err != nil || n != 1 {
 			t.Fatalf("first put trades=%d err=%v; log:\n%s", n, err, buf.String())
 		}
 		if !ocNear(s.Cash, 47000+200-0.03) {
 			t.Fatalf("cash = %v, want 47199.97", s.Cash)
 		}
-		leg := s.OptionPositions["SPY-put-sell-470-2026-12-18"]
+		leg := s.OptionPositions["SPY-put-sell-470-2099-12-18"]
 		if leg == nil || leg.ContractMultiplier != 100 || !ocNear(leg.EntryPremiumUSD, 199.97) {
 			t.Fatalf("leg = %+v, want multiplier 100 and net premium 199.97", leg)
 		}
@@ -143,7 +143,7 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 
 		before := s.Cash
 		buf.Reset()
-		n, _ = ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "put", Strike: 460, Expiry: "2026-12-18", PremiumUSD: 3}), logger)
+		n, _ = ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "put", Strike: 460, Expiry: "2099-12-18", PremiumUSD: 3}), logger)
 		if n != 0 || s.Cash != before || len(s.OptionPositions) != 1 {
 			t.Fatalf("second put must not reuse reserved cash: trades=%d cash=%v legs=%d", n, s.Cash, len(s.OptionPositions))
 		}
@@ -152,14 +152,14 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		}
 
 		buf.Reset()
-		n, _ = ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "buy", OptionType: "call", Strike: 500, Expiry: "2026-12-18", PremiumUSD: 2}), logger)
+		n, _ = ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "buy", OptionType: "call", Strike: 500, Expiry: "2099-12-18", PremiumUSD: 2}), logger)
 		if n != 0 || s.Cash != before {
 			t.Fatalf("a buy must not spend reserved collateral: trades=%d cash=%v", n, s.Cash)
 		}
 		if !strings.Contains(buf.String(), "required $200.03 (premium $200.00 + fee $0.03), available $199.97") {
 			t.Fatalf("buy refusal amounts missing:\n%s", buf.String())
 		}
-		n, _ = ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "buy", OptionType: "call", Strike: 500, Expiry: "2026-12-18", PremiumUSD: 1.5}), logger)
+		n, _ = ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "buy", OptionType: "call", Strike: 500, Expiry: "2099-12-18", PremiumUSD: 1.5}), logger)
 		if n != 1 || !ocNear(s.Cash, before-150.03) {
 			t.Fatalf("a buy inside free cash must book: trades=%d cash=%v", n, s.Cash)
 		}
@@ -176,10 +176,10 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		s := env.strat(sc.ID)
 		s.Cash = 47000
 		s.Positions["SPY"] = &Position{Symbol: "SPY", Side: "long", Quantity: 100, AvgCost: 450, OwnerStrategyID: sc.ID}
-		s.OptionPositions["SPY-put-sell-470-2026-12-18"] = &OptionPosition{ID: "SPY-put-sell-470-2026-12-18", Underlying: "SPY", OptionType: "put",
-			Strike: 470, Expiry: "2026-12-18", Action: "sell", Quantity: 1, ContractMultiplier: 100, EntryPremiumUSD: 100, CurrentValueUSD: -100}
+		s.OptionPositions["SPY-put-sell-470-2099-12-18"] = &OptionPosition{ID: "SPY-put-sell-470-2099-12-18", Underlying: "SPY", OptionType: "put",
+			Strike: 470, Expiry: "2099-12-18", Action: "sell", Quantity: 1, ContractMultiplier: 100, EntryPremiumUSD: 100, CurrentValueUSD: -100}
 		logger, buf := ocLogger(sc.ID)
-		n, _ := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "call", Strike: 520, Expiry: "2026-12-18", PremiumUSD: 0.0002}), logger)
+		n, _ := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "call", Strike: 520, Expiry: "2099-12-18", PremiumUSD: 0.0002}), logger)
 		if n != 0 || s.Cash != 47000 || len(s.OptionPositions) != 1 {
 			t.Fatalf("a covered call whose fee exceeds its premium at the reserve must hold: trades=%d cash=%v legs=%d", n, s.Cash, len(s.OptionPositions))
 		}
@@ -220,16 +220,16 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 					env.strat(peer.ID).Positions["SPY"] = &Position{Symbol: "SPY", Side: "long", Quantity: 500, AvgCost: 450, OwnerStrategyID: peer.ID}
 				}
 				if tc.reserved {
-					s.OptionPositions["SPY-call-sell-510-2026-12-18"] = &OptionPosition{ID: "SPY-call-sell-510-2026-12-18", Underlying: "SPY", OptionType: "call",
-						Strike: 510, Expiry: "2026-12-18", Action: "sell", Quantity: 1, ContractMultiplier: 100, EntryPremiumUSD: 100, CurrentValueUSD: -100}
+					s.OptionPositions["SPY-call-sell-510-2099-12-18"] = &OptionPosition{ID: "SPY-call-sell-510-2099-12-18", Underlying: "SPY", OptionType: "call",
+						Strike: 510, Expiry: "2099-12-18", Action: "sell", Quantity: 1, ContractMultiplier: 100, EntryPremiumUSD: 100, CurrentValueUSD: -100}
 				}
 				if tc.longCall {
-					s.OptionPositions["SPY-call-buy-450-2026-12-18"] = &OptionPosition{ID: "SPY-call-buy-450-2026-12-18", Underlying: "SPY", OptionType: "call",
-						Strike: 450, Expiry: "2026-12-18", Action: "buy", Quantity: 5, ContractMultiplier: 100, EntryPremiumUSD: 1000, CurrentValueUSD: 1000}
+					s.OptionPositions["SPY-call-buy-450-2099-12-18"] = &OptionPosition{ID: "SPY-call-buy-450-2099-12-18", Underlying: "SPY", OptionType: "call",
+						Strike: 450, Expiry: "2099-12-18", Action: "buy", Quantity: 5, ContractMultiplier: 100, EntryPremiumUSD: 1000, CurrentValueUSD: 1000}
 				}
 				legs := len(s.OptionPositions)
 				logger, buf := ocLogger(sc.ID)
-				n, _ := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "call", Strike: 520, Expiry: "2026-12-18", PremiumUSD: 1.2}), logger)
+				n, _ := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "sell", OptionType: "call", Strike: 520, Expiry: "2099-12-18", PremiumUSD: 1.2}), logger)
 				if tc.wantTrade != (n == 1) {
 					t.Fatalf("trades = %d, want trade=%t; log:\n%s", n, tc.wantTrade, buf.String())
 				}
@@ -246,7 +246,7 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 	})
 
 	t.Run("uncovered_short_call_refuses_the_whole_entry_signal", func(t *testing.T) {
-		expiry := "2026-12-18"
+		expiry := "2099-12-18"
 		for _, tc := range []struct {
 			name       string
 			platform   string
@@ -303,7 +303,7 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		env := ocEnv(t, sc)
 		s := env.strat(sc.ID)
 		logger, _ := ocLogger(sc.ID)
-		n, err := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "buy", OptionType: "put", Strike: 450, Expiry: "2026-12-18", PremiumUSD: 1.25, Quantity: 2}), logger)
+		n, err := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "buy", OptionType: "put", Strike: 450, Expiry: "2099-12-18", PremiumUSD: 1.25, Quantity: 2}), logger)
 		if err != nil || n != 1 {
 			t.Fatalf("buy trades=%d err=%v", n, err)
 		}
@@ -315,7 +315,7 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		if len(trades) != 1 || trades[0].qty != 2 || !ocNear(trades[0].price, 250) || !ocNear(trades[0].value, 250.06) {
 			t.Fatalf("stored trades = %+v, want quantity 2 at $250 plus $0.06 fee", trades)
 		}
-		key := "SPY-put-buy-450-2026-12-18"
+		key := "SPY-put-buy-450-2099-12-18"
 		if js, err := EncodeAllPositionsJSON(s.Platform, s.OptionPositions, s.Positions); err != nil || !strings.Contains(js, `"entry_premium_usd":1.25`) {
 			t.Fatalf("encoder = %s, %v; want the per-share entry premium 1.25", js, err)
 		}
@@ -332,8 +332,8 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		env := ocEnv(t, sc)
 		s := env.strat(sc.ID)
 		s.Cash = 50000
-		s.OptionPositions["SPY-put-sell-470-2026-12-18"] = &OptionPosition{ID: "SPY-put-sell-470-2026-12-18", Underlying: "SPY", OptionType: "put",
-			Strike: 470, Expiry: "2026-12-18", Action: "sell", Quantity: 2, ContractMultiplier: 100, EntryPremiumUSD: 400, CurrentValueUSD: -400}
+		s.OptionPositions["SPY-put-sell-470-2099-12-18"] = &OptionPosition{ID: "SPY-put-sell-470-2099-12-18", Underlying: "SPY", OptionType: "put",
+			Strike: 470, Expiry: "2099-12-18", Action: "sell", Quantity: 2, ContractMultiplier: 100, EntryPremiumUSD: 400, CurrentValueUSD: -400}
 		logger, _ := ocLogger(sc.ID)
 		n, err := ExecuteOptionsSignal(s, ocResult("robinhood", "SPY", 480, OptionsAction{Action: "close", OptionType: "put", Strike: 470, PremiumUSD: 1.5}), logger)
 		if err != nil || n != 1 {
@@ -353,11 +353,11 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		env := ocEnv(t, sc)
 		s := env.strat(sc.ID)
 		s.Positions["SPY"] = &Position{Symbol: "SPY", Side: "long", Quantity: 100, AvgCost: 450, OwnerStrategyID: sc.ID}
-		s.OptionPositions["SPY-put-sell-470-2026-12-18"] = &OptionPosition{ID: "SPY-put-sell-470-2026-12-18", Underlying: "SPY", OptionType: "put",
-			Strike: 470, Expiry: "2026-12-18", Action: "sell", Quantity: 1, ContractMultiplier: 100, EntryPremiumUSD: 200, CurrentValueUSD: -200}
+		s.OptionPositions["SPY-put-sell-470-2099-12-18"] = &OptionPosition{ID: "SPY-put-sell-470-2099-12-18", Underlying: "SPY", OptionType: "put",
+			Strike: 470, Expiry: "2099-12-18", Action: "sell", Quantity: 1, ContractMultiplier: 100, EntryPremiumUSD: 200, CurrentValueUSD: -200}
 		actions := []OptionsAction{
 			{Action: "close", OptionType: "put", Strike: 470, PremiumUSD: 1},
-			{Action: "buy", OptionType: "call", Strike: 500, Expiry: "2026-12-18", PremiumUSD: 1},
+			{Action: "buy", OptionType: "call", Strike: 500, Expiry: "2099-12-18", PremiumUSD: 1},
 		}
 		for _, tc := range []struct{ name, platform, unit string }{
 			{"missing_unit", "robinhood", ""},
@@ -758,7 +758,7 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 		if err != nil || n != 3 {
 			t.Fatalf("trades=%d err=%v; log:\n%s", n, err, buf.String())
 		}
-		for _, key := range []string{"BTC-call-buy-101.5-2026-12-18", "BTC-call-buy-102.5-2026-12-18", "BTC-put-buy-100-2026-12-18"} {
+		for _, key := range []string{"BTC-call-buy-101.5-2099-12-18", "BTC-call-buy-102.5-2099-12-18", "BTC-put-buy-100-2099-12-18"} {
 			if leg := s.OptionPositions[key]; leg == nil || leg.ID != key {
 				t.Fatalf("leg %s missing from %v", key, ocBookSnapshot(s))
 			}
@@ -777,11 +777,11 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 			}
 			symbols = append(symbols, sym)
 		}
-		want := []string{"BTC-call-101.5-2026-12-18", "BTC-call-102.5-2026-12-18", "BTC-put-100-2026-12-18"}
+		want := []string{"BTC-call-101.5-2099-12-18", "BTC-call-102.5-2099-12-18", "BTC-put-100-2099-12-18"}
 		if !reflect.DeepEqual(symbols, want) {
 			t.Fatalf("trade symbols = %v, want %v", symbols, want)
 		}
-		if !strings.Contains(buf.String(), "BUY OPTION BTC call strike=101.5 exp=2026-12-18") {
+		if !strings.Contains(buf.String(), "BUY OPTION BTC call strike=101.5 exp=2099-12-18") {
 			t.Fatalf("entry log must carry the lossless strike:\n%s", buf.String())
 		}
 	})
@@ -790,7 +790,7 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 		held := func() map[string]*OptionPosition {
 			return map[string]*OptionPosition{
 				"legacy-held":                {ID: "legacy-held", Underlying: "btc", OptionType: "call", Strike: 150, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 5, CurrentValueUSD: 5},
-				"BTC-put-sell-80-2026-12-18": {ID: "BTC-put-sell-80-2026-12-18", Underlying: "BTC", OptionType: "put", Strike: 80, Expiry: ocExpiry, Action: "sell", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 3, CurrentValueUSD: -3},
+				"BTC-put-sell-80-2099-12-18": {ID: "BTC-put-sell-80-2099-12-18", Underlying: "BTC", OptionType: "put", Strike: 80, Expiry: ocExpiry, Action: "sell", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 3, CurrentValueUSD: -3},
 			}
 		}
 		for _, tc := range []struct {
@@ -800,9 +800,9 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 			want    string
 		}{
 			{"repeated_buy", false, []OptionsAction{ocLeg("buy", "put", 70, 1), ocLeg("buy", "call", 150, 1)}, "repeats open option leg legacy-held"},
-			{"repeated_sell", false, []OptionsAction{ocLeg("buy", "call", 160, 1), ocLeg("sell", "put", 80, 1)}, "repeats open option leg BTC-put-sell-80-2026-12-18"},
+			{"repeated_sell", false, []OptionsAction{ocLeg("buy", "call", 160, 1), ocLeg("sell", "put", 80, 1)}, "repeats open option leg BTC-put-sell-80-2099-12-18"},
 			{"duplicate_inside_the_structure", false, []OptionsAction{ocLeg("buy", "call", 170, 1), ocLeg("buy", "call", 170, 2)}, "repeats leg 1 of the same structure"},
-			{"occupied_legacy_destination", true, []OptionsAction{ocLeg("buy", "call", 175, 1), ocLeg("buy", "call", 120, 1)}, "destination key BTC-call-buy-120-2026-12-18 is already held by another option row"},
+			{"occupied_legacy_destination", true, []OptionsAction{ocLeg("buy", "call", 175, 1), ocLeg("buy", "call", 120, 1)}, "destination key BTC-call-buy-120-2099-12-18 is already held by another option row"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sc := ocSC("ib-opt-repeat", "ibkr", "BTC")
@@ -811,7 +811,7 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 				s.Cash = 1000
 				s.OptionPositions = held()
 				if tc.legacy {
-					s.OptionPositions["BTC-call-buy-120-2026-12-18"] = &OptionPosition{ID: "BTC-call-buy-120-2026-12-18", Underlying: "BTC", OptionType: "call", Strike: 119.5, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 7, CurrentValueUSD: 7}
+					s.OptionPositions["BTC-call-buy-120-2099-12-18"] = &OptionPosition{ID: "BTC-call-buy-120-2099-12-18", Underlying: "BTC", OptionType: "call", Strike: 119.5, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 7, CurrentValueUSD: 7}
 				}
 				book := ocBookSnapshot(s)
 				logger, buf := ocLogger(sc.ID)
@@ -849,8 +849,8 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 			{name: "post_fee_reserve", actions: two(ocLeg("sell", "put", 9975, 0.1)), want: []string{"would leave cash below reserved put collateral: required $997.50, available $997.35", "leg 3/3"}},
 			{name: "repeat", existing: map[string]*OptionPosition{"held": {ID: "held", Underlying: "BTC", OptionType: "call", Strike: 150, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 5, CurrentValueUSD: 5}},
 				actions: two(ocLeg("buy", "call", 150, 1)), want: []string{"repeats open option leg held", "leg 3/3"}},
-			{name: "destination_collision", existing: map[string]*OptionPosition{"BTC-call-buy-120-2026-12-18": {ID: "BTC-call-buy-120-2026-12-18", Underlying: "BTC", OptionType: "call", Strike: 119.5, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 5, CurrentValueUSD: 5}},
-				actions: two(ocLeg("buy", "call", 120, 1)), want: []string{"destination key BTC-call-buy-120-2026-12-18 is already held", "leg 3/3"}},
+			{name: "destination_collision", existing: map[string]*OptionPosition{"BTC-call-buy-120-2099-12-18": {ID: "BTC-call-buy-120-2099-12-18", Underlying: "BTC", OptionType: "call", Strike: 119.5, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 5, CurrentValueUSD: 5}},
+				actions: two(ocLeg("buy", "call", 120, 1)), want: []string{"destination key BTC-call-buy-120-2099-12-18 is already held", "leg 3/3"}},
 			{name: "row_cap", existing: map[string]*OptionPosition{
 				"a": {ID: "a", Underlying: "BTC", OptionType: "call", Strike: 300, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 5, CurrentValueUSD: 5},
 				"b": {ID: "b", Underlying: "BTC", OptionType: "call", Strike: 310, Expiry: ocExpiry, Action: "buy", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 5, CurrentValueUSD: 5}},
@@ -895,7 +895,7 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 		if n, _ := ExecuteOptionsSignal(s, ocResult("ibkr", "BTC", 100, withQty), logger); n != 1 || len(s.OptionPositions) != 4 {
 			t.Fatalf("a one-row structure of quantity two must book as one row: trades=%d legs=%d; log:\n%s", n, len(s.OptionPositions), buf.String())
 		}
-		if leg := s.OptionPositions["BTC-call-buy-100-2026-12-18"]; leg == nil || leg.Quantity != 2 {
+		if leg := s.OptionPositions["BTC-call-buy-100-2099-12-18"]; leg == nil || leg.Quantity != 2 {
 			t.Fatalf("quantity-two leg = %+v", leg)
 		}
 		if n, _ := ExecuteOptionsSignal(s, ocResult("ibkr", "BTC", 100, ocLeg("buy", "put", 80, 1)), logger); n != 0 || len(s.OptionPositions) != 4 {
@@ -918,11 +918,11 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 			want      string
 		}{
 			{name: "second_sees_the_first_cash", first: []OptionsAction{ocLeg("buy", "call", 100, 600)}, second: []OptionsAction{ocLeg("buy", "call", 200, 600)},
-				firstKeys: []string{"BTC-call-buy-100-2026-12-18"}, wantCash: 1000 - 600.25, want: "available $399.75"},
+				firstKeys: []string{"BTC-call-buy-100-2099-12-18"}, wantCash: 1000 - 600.25, want: "available $399.75"},
 			{name: "second_sees_the_first_contracts", first: []OptionsAction{ocLeg("buy", "call", 100, 1)}, second: []OptionsAction{ocLeg("buy", "call", 100, 1)},
-				firstKeys: []string{"BTC-call-buy-100-2026-12-18"}, wantCash: 1000 - 1.25, want: "repeats open option leg BTC-call-buy-100-2026-12-18"},
+				firstKeys: []string{"BTC-call-buy-100-2099-12-18"}, wantCash: 1000 - 1.25, want: "repeats open option leg BTC-call-buy-100-2099-12-18"},
 			{name: "second_sees_the_first_rows", existing: existingTwo, first: []OptionsAction{ocLeg("buy", "call", 100, 1), ocLeg("buy", "call", 110, 1)}, second: []OptionsAction{ocLeg("buy", "put", 90, 1)},
-				firstKeys: []string{"BTC-call-buy-100-2026-12-18", "BTC-call-buy-110-2026-12-18"}, wantCash: 1000 - 2.5, want: "above the 4-row cap"},
+				firstKeys: []string{"BTC-call-buy-100-2099-12-18", "BTC-call-buy-110-2099-12-18"}, wantCash: 1000 - 2.5, want: "above the 4-row cap"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sc := ocSC("ib-opt-two", "ibkr", "BTC")
@@ -1013,7 +1013,7 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 				env := ocEnv(t, sc)
 				s := env.strat(sc.ID)
 				s.Cash = 1000
-				s.OptionPositions["BTC-put-sell-80-2026-12-18"] = &OptionPosition{ID: "BTC-put-sell-80-2026-12-18", Underlying: "BTC", OptionType: "put", Strike: 80, Expiry: ocExpiry, Action: "sell", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 3, CurrentValueUSD: -3}
+				s.OptionPositions["BTC-put-sell-80-2099-12-18"] = &OptionPosition{ID: "BTC-put-sell-80-2099-12-18", Underlying: "BTC", OptionType: "put", Strike: 80, Expiry: ocExpiry, Action: "sell", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 3, CurrentValueUSD: -3}
 				r := ocRaw("ibkr", "BTC", 100, append(append([]OptionsAction(nil), tc.actions...), closeAction)...)
 				r.StructureContract = tc.marker
 				logger, buf := ocLogger(sc.ID)
@@ -1024,11 +1024,11 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 				if !strings.Contains(buf.String(), "Options structure refused: ") || !strings.Contains(buf.String(), tc.want) {
 					t.Fatalf("structure refusal not logged with %q:\n%s", tc.want, buf.String())
 				}
-				if s.OptionPositions["BTC-put-sell-80-2026-12-18"] != nil || len(s.ClosedOptionPositions) != 1 {
+				if s.OptionPositions["BTC-put-sell-80-2099-12-18"] != nil || len(s.ClosedOptionPositions) != 1 {
 					t.Fatalf("the explicit close must still run: legs=%v closed=%d", ocBookSnapshot(s), len(s.ClosedOptionPositions))
 				}
 				for _, strike := range []string{"100", "110"} {
-					if s.OptionPositions["BTC-call-buy-"+strike+"-2026-12-18"] != nil {
+					if s.OptionPositions["BTC-call-buy-"+strike+"-2099-12-18"] != nil {
 						t.Fatalf("a leg of the refused group booked: %v", ocBookSnapshot(s))
 					}
 				}
@@ -1036,8 +1036,8 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 				if tc.goodBook {
 					wantTrades = 2
 				}
-				if (s.OptionPositions["BTC-call-buy-130-2026-12-18"] != nil) != tc.goodBook || n != wantTrades {
-					t.Fatalf("independent valid structure booked=%t trades=%d, want %t; log:\n%s", s.OptionPositions["BTC-call-buy-130-2026-12-18"] != nil, n, tc.goodBook, buf.String())
+				if (s.OptionPositions["BTC-call-buy-130-2099-12-18"] != nil) != tc.goodBook || n != wantTrades {
+					t.Fatalf("independent valid structure booked=%t trades=%d, want %t; log:\n%s", s.OptionPositions["BTC-call-buy-130-2099-12-18"] != nil, n, tc.goodBook, buf.String())
 				}
 			})
 		}
@@ -1060,9 +1060,9 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				doc := `{"underlying":"BTC","platform":"ibkr","premium_unit":"underlying_unit","structure_contract":"options_structures_v1","signal":1,"spot_price":100,"actions":[` +
-					`{"action":"buy","option_type":"call","strike":100,"expiry":"2026-12-18","premium_usd":1,"structure_id":"g","structure_legs":2},` +
-					`{"action":"buy","option_type":"call","strike":110,"expiry":"2026-12-18","premium_usd":1,"structure_id":` + tc.id + `,"structure_legs":` + tc.legs + `},` +
-					`{"action":"buy","option_type":"call","strike":130,"expiry":"2026-12-18","premium_usd":1,"structure_id":"h","structure_legs":1},` +
+					`{"action":"buy","option_type":"call","strike":100,"expiry":"2099-12-18","premium_usd":1,"structure_id":"g","structure_legs":2},` +
+					`{"action":"buy","option_type":"call","strike":110,"expiry":"2099-12-18","premium_usd":1,"structure_id":` + tc.id + `,"structure_legs":` + tc.legs + `},` +
+					`{"action":"buy","option_type":"call","strike":130,"expiry":"2099-12-18","premium_usd":1,"structure_id":"h","structure_legs":1},` +
 					`{"action":"close","option_type":"put","strike":80,"premium_usd":1}]}`
 				var r OptionsResult
 				if err := json.Unmarshal([]byte(doc), &r); err != nil {
@@ -1071,17 +1071,17 @@ func TestOptionStructureEntryIntegration(t *testing.T) {
 				sc := ocSC("ib-opt-decode", "ibkr", "BTC")
 				env := ocEnv(t, sc)
 				s := env.strat(sc.ID)
-				s.OptionPositions["BTC-put-sell-80-2026-12-18"] = &OptionPosition{ID: "BTC-put-sell-80-2026-12-18", Underlying: "BTC", OptionType: "put", Strike: 80, Expiry: ocExpiry, Action: "sell", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 3, CurrentValueUSD: -3}
+				s.OptionPositions["BTC-put-sell-80-2099-12-18"] = &OptionPosition{ID: "BTC-put-sell-80-2099-12-18", Underlying: "BTC", OptionType: "put", Strike: 80, Expiry: ocExpiry, Action: "sell", Quantity: 1, ContractMultiplier: 1, EntryPremiumUSD: 3, CurrentValueUSD: -3}
 				logger, buf := ocLogger(sc.ID)
 				n, err := ExecuteOptionsSignal(s, &r, logger)
 				if err != nil {
 					t.Fatal(err)
 				}
-				goodBooked := s.OptionPositions["BTC-call-buy-130-2026-12-18"] != nil
-				if s.OptionPositions["BTC-call-buy-100-2026-12-18"] != nil || s.OptionPositions["BTC-call-buy-110-2026-12-18"] != nil || goodBooked == tc.whole {
+				goodBooked := s.OptionPositions["BTC-call-buy-130-2099-12-18"] != nil
+				if s.OptionPositions["BTC-call-buy-100-2099-12-18"] != nil || s.OptionPositions["BTC-call-buy-110-2099-12-18"] != nil || goodBooked == tc.whole {
 					t.Fatalf("legs=%v whole=%t; log:\n%s", ocBookSnapshot(s), tc.whole, buf.String())
 				}
-				if s.OptionPositions["BTC-put-sell-80-2026-12-18"] != nil || n != 1+boolInt(goodBooked) {
+				if s.OptionPositions["BTC-put-sell-80-2099-12-18"] != nil || n != 1+boolInt(goodBooked) {
 					t.Fatalf("the explicit close must run: trades=%d legs=%v", n, ocBookSnapshot(s))
 				}
 			})
@@ -1396,7 +1396,7 @@ func TestIBKROptionContractSizeIntegration(t *testing.T) {
 		if n, err := ExecuteOptionsSignal(env.strat(btc.ID), ocResult("ibkr", "BTC", 60000, OptionsAction{Action: "buy", OptionType: "call", Strike: 60000, Expiry: ocExpiry, PremiumUSD: 2000, Quantity: 1}), logger); err != nil || n != 1 {
 			t.Fatalf("btc buy trades=%d err=%v; log:\n%s", n, err, buf.String())
 		}
-		if s := env.strat(btc.ID); !ocNear(s.Cash, 100000-200-fee) || s.OptionPositions["BTC-call-buy-60000-2026-12-18"].ContractMultiplier != 0.1 {
+		if s := env.strat(btc.ID); !ocNear(s.Cash, 100000-200-fee) || s.OptionPositions["BTC-call-buy-60000-2099-12-18"].ContractMultiplier != 0.1 {
 			t.Fatalf("btc buy cash=%v legs=%v", s.Cash, ocBookSnapshot(s))
 		}
 		logger, buf = ocLogger(eth.ID)
@@ -1404,7 +1404,7 @@ func TestIBKROptionContractSizeIntegration(t *testing.T) {
 			t.Fatalf("eth sell trades=%d err=%v; log:\n%s", n, err, buf.String())
 		}
 		s := env.strat(eth.ID)
-		if !ocNear(s.Cash, 100000+200-fee) || s.OptionPositions["ETH-put-sell-3000-2026-12-18"].ContractMultiplier != 0.1 {
+		if !ocNear(s.Cash, 100000+200-fee) || s.OptionPositions["ETH-put-sell-3000-2099-12-18"].ContractMultiplier != 0.1 {
 			t.Fatalf("eth sell cash=%v legs=%v", s.Cash, ocBookSnapshot(s))
 		}
 		if c, err := reservedShortPutCollateralUSD(s); err != nil || !ocNear(c, 300) {
@@ -1412,7 +1412,7 @@ func TestIBKROptionContractSizeIntegration(t *testing.T) {
 		}
 		env.saveAll()
 		env = env.restart()
-		if leg := env.strat(eth.ID).OptionPositions["ETH-put-sell-3000-2026-12-18"]; leg == nil || leg.ContractMultiplier != 0.1 {
+		if leg := env.strat(eth.ID).OptionPositions["ETH-put-sell-3000-2099-12-18"]; leg == nil || leg.ContractMultiplier != 0.1 {
 			t.Fatalf("restart eth leg = %+v", leg)
 		}
 	})
@@ -1435,7 +1435,7 @@ func TestIBKROptionContractSizeIntegration(t *testing.T) {
 		cfg := &Config{DBFile: filepath.Join(dir, "state.db"), Strategies: []StrategyConfig{sol}}
 		env := openEntryTestEnv(t, cfg)
 		ibSol := env.strat(sol.ID)
-		ibSol.OptionPositions["SOL-put-sell-150-2026-12-18"] = &OptionPosition{ID: "SOL-put-sell-150-2026-12-18", TradePositionID: "tp-sol", Underlying: "SOL", OptionType: "put", Strike: 150,
+		ibSol.OptionPositions["SOL-put-sell-150-2099-12-18"] = &OptionPosition{ID: "SOL-put-sell-150-2099-12-18", TradePositionID: "tp-sol", Underlying: "SOL", OptionType: "put", Strike: 150,
 			Expiry: ocExpiry, Action: "sell", Quantity: 2, EntryPremiumUSD: 12, CurrentValueUSD: -11}
 		env.saveAll()
 		env.store.Close()
@@ -1457,7 +1457,7 @@ func TestIBKROptionContractSizeIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a legacy SOL row must load for inspection: %v", err)
 		}
-		leg := roState.Strategies[sol.ID].OptionPositions["SOL-put-sell-150-2026-12-18"]
+		leg := roState.Strategies[sol.ID].OptionPositions["SOL-put-sell-150-2099-12-18"]
 		if leg == nil || leg.ContractMultiplier != 1 || leg.EntryPremiumUSD != 12 {
 			t.Fatalf("SOL leg = %+v, want legacy size 1", leg)
 		}
