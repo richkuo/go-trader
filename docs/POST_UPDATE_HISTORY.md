@@ -8,14 +8,14 @@ Runtime default; hot-reloadable key `strategy_engine`; no SQLite change.
 Before this change each Hyperliquid paper check started Python unless `strategy_engine` was set.
 Now a paper `perps` or `manual` strategy on `market_feed` `websocket` or `shared` decides in the scheduler process, and so does its regime bundle. `market_feed: "rest"`, live strategies, other platforms and a check that Go does not support still run Python, and `/status` gives the reason. A `backtest/` tool with `--config` tests such a strategy on Go and needs the built binary.
 Evidence before the switch: both engines gave the same result on real Hyperliquid candles of 12 coins, in every strategy row and in complete checks. Order book, trade flow, open interest and premium inputs were generated, because the venue has no history for them.
-Operator action: none to use it. Read `strategy_engine` in `/status` after the first cycles; `go_errors` must be 0. To stay on Python, set the root `strategy_engine` to `python` before the update. Rollback at any time: set `python` and send SIGHUP; positions, stops and history do not change.
+Operator action: none to use it. Read `strategy_engine` in `/status` after the first cycles; `go_errors` must be 0. To stay on Python, set the root `strategy_engine` to `python` before the update. The comparison value `shadow` of earlier `main` builds is gone and fails the load (#2247): change it to `go` or `python` before the update. Rollback at any time: set `python` and send SIGHUP; positions, stops and history do not change.
 
 ### Issue 2245: backtests can run the Go strategies
 
 Opt-in; no config key; adds the column `strategy_engine_json` to the backtest results database at its next use; no change to a scheduler database.
 Before this change each backtest, tuning run and study evaluated the Python strategies, also for a paper strategy that runs on Go.
 Now a run can evaluate the strategies on the Go engine, and each result records its engine. A tool with `--config` uses the engine that the scheduler uses for the strategy, so a config with a strategy in `go` mode needs a built scheduler binary (`./go-trader`, or `GO_TRADER_SCHEDULER_BIN`). A run on the other engine is refused without `--allow-mixed-engines`.
-Operator action: none while no strategy uses `strategy_engine: "go"`. Rollback: use `--engine python --allow-mixed-engines`.
+Operator action: with the default of issue 2246, a Hyperliquid paper strategy on the websocket or shared feed counts as Go, so build the binary before a run with `--config`. Rollback: use `--engine python --allow-mixed-engines`.
 
 ### Issue 2257: composite labels in each take-profit tier now close
 
@@ -35,8 +35,8 @@ Operator action: none, unless a paper strategy uses this combination. It can ope
 
 Runtime default for the timing fix; opt-in for the engine; new optional hot-reloadable key `strategy_engine` (root and per strategy); no SQLite change.
 Before this change every Hyperliquid check started Python, alone or in a batch, although the scheduler already held the candles. Also, a check that ran alone and read one candle series for its signal and its regime lost the row timing of the signal, so its `live_atr_stop` observation and its paper `resting_tp_trade_through` scan held. A check in a batch did not have this defect.
-Now `strategy_engine: "go"` decides a Hyperliquid paper check in the scheduler process, and `"shadow"` runs both engines, uses Python and logs each difference. A strategy or option that Go does not support runs Python and states the reason. Live strategies refuse both values. The timing fix needs no setting and also applies to live strategies: a stop ATR observation or take-profit scan that held before runs from the first cycle after the update.
-Operator action: before the update, list the strategies with `live_atr_stop` or `resting_tp_trade_through` whose regime timeframe is their signal timeframe on `market_feed` `websocket` or `shared`, and expect their stop to follow the live ATR again. Remove `live_atr_stop` to keep a fixed stop. To opt in to the engine, set the root `strategy_engine` to `shadow` and send SIGHUP. Read `strategy_engine` in `/status`: `differences` counts the strategy checks and the regime bundles. When it and `go_errors` stay 0 through opens and closes, set `go`. Rollback: set `python` and send SIGHUP.
+Now `strategy_engine: "go"` decides a Hyperliquid paper check in the scheduler process, with the same result as Python. A strategy or option that Go does not support runs Python and states the reason. Live strategies refuse `"go"`. The timing fix needs no setting and also applies to live strategies: a stop ATR observation or take-profit scan that held before runs from the first cycle after the update.
+Operator action: before the update, list the strategies with `live_atr_stop` or `resting_tp_trade_through` whose regime timeframe is their signal timeframe on `market_feed` `websocket` or `shared`, and expect their stop to follow the live ATR again. Remove `live_atr_stop` to keep a fixed stop. Issue 2246 has the engine default and the rollback.
 
 ### Issue 2226: momentum warning on Hyperliquid manual strategies
 
