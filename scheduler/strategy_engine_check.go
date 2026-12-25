@@ -176,6 +176,14 @@ func (e *engineCheck) note(format string, args ...any) {
 	e.notes = append(e.notes, fmt.Sprintf(format, args...))
 }
 
+// engineCandleLimit is the count of candles that a check reads.
+func engineCandleLimit(sc StrategyConfig, rc *RegimeConfig) int {
+	if rc != nil && rc.Enabled {
+		return regimeRequiredOhlcvLimit(regimeConfigForStrategy(sc, rc))
+	}
+	return hlBatchPythonDefaultOhlcvLimit
+}
+
 // runStrategyEngineCheck decides one Hyperliquid check in this process, from the sealed snapshot that the Python check would get.
 // The notes carry the text that Python writes to stderr.
 func runStrategyEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, mark float64, side regimeSideResolution, feed *marketFeedContext) (result *HyperliquidResult, notes string, err error) {
@@ -189,10 +197,7 @@ func runStrategyEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeCon
 		return nil, "", fmt.Errorf("strategy %s is outside the market feed contract", sc.ID)
 	}
 	e := &engineCheck{sc: sc, pos: posCtx, rc: rc, cycle: feed.engineCycle(), frames: map[marketFeedKey]*engineFrame{}, atr: atrMethod, mark: mark,
-		symbol: hyperliquidSymbol(sc.Args), tf: hyperliquidTimeframe(sc.Args), limit: hlBatchPythonDefaultOhlcvLimit}
-	if rc != nil && rc.Enabled {
-		e.limit = regimeRequiredOhlcvLimit(regimeConfigForStrategy(sc, rc))
-	}
+		symbol: hyperliquidSymbol(sc.Args), tf: hyperliquidTimeframe(sc.Args), limit: engineCandleLimit(sc, rc)}
 	if e.slot, err = buildHyperliquidBatchSlotWithSide(sc, posCtx, rc, side); err != nil {
 		return nil, "", err
 	}
