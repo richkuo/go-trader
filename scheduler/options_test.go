@@ -17,7 +17,7 @@ func ocLogger(id string) (*StrategyLogger, *bytes.Buffer) {
 	return &StrategyLogger{stratID: id, writer: buf}, buf
 }
 
-const ocExpiry = "2026-12-18"
+const ocExpiry = "2099-12-18"
 
 func ocStructure(id string, legs ...OptionsAction) []OptionsAction {
 	out := append([]OptionsAction(nil), legs...)
