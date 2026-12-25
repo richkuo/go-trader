@@ -78,7 +78,7 @@ func rsITSnapshot(s rsITSnap) (*marketSnapshot, float64) {
 
 func rsITStrategy(id, mode, direction string, htf bool, extra map[string]any) map[string]any {
 	out := map[string]any{
-		"id": id, "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py",
+		"id": id, "type": "perps", "platform": "hyperliquid", "strategy_engine": "python", "script": "shared_scripts/check_hyperliquid.py",
 		"args": []any{"breakout", "BTC", "1h", "--mode=" + mode}, "capital": 1000, "leverage": 1, "max_drawdown_pct": 90,
 		"htf_filter": htf, "regime_side": true, "direction": direction,
 		"regime_directional_window": "macro",

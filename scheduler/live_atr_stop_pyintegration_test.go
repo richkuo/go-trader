@@ -457,9 +457,9 @@ func TestLiveATRStopConfigAdmissionAndReload(t *testing.T) {
 
 func TestLiveATRStopObservationContract(t *testing.T) {
 	env := latrITSetup(t, 100, 2, 40,
-		latrITStrategy("hl-latr-a", "paper", map[string]any{"stop_loss_atr_mult": 2, "live_atr_stop": map[string]any{}}),
-		latrITStrategy("hl-latr-b", "paper", map[string]any{"stop_loss_atr_mult": 2, "live_atr_stop": map[string]any{}}),
-		latrITStrategy("hl-latr-off", "paper", map[string]any{"stop_loss_atr_mult": 2}))
+		latrITStrategy("hl-latr-a", "paper", map[string]any{"strategy_engine": "python", "stop_loss_atr_mult": 2, "live_atr_stop": map[string]any{}}),
+		latrITStrategy("hl-latr-b", "paper", map[string]any{"strategy_engine": "python", "stop_loss_atr_mult": 2, "live_atr_stop": map[string]any{}}),
+		latrITStrategy("hl-latr-off", "paper", map[string]any{"strategy_engine": "python", "stop_loss_atr_mult": 2}))
 	scA := env.sc(t, "hl-latr-a")
 	posA := latrITPosition(scA.ID, "long", 4, 92)
 	admitLiveATRStopAtOpen(scA, ATRMethodSimple, posA)

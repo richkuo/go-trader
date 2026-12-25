@@ -633,7 +633,7 @@ func htfITHLConfig(t *testing.T) *Config {
 	dir := t.TempDir()
 	strat := func(id string, closedBar bool) map[string]any {
 		return map[string]any{
-			"id": id, "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py",
+			"id": id, "type": "perps", "platform": "hyperliquid", "strategy_engine": "python", "script": "shared_scripts/check_hyperliquid.py",
 			"args": []any{"breakout", "BTC", "1h", "--mode=paper"}, "capital": 1000, "leverage": 1, "max_drawdown_pct": 90,
 			"htf_filter": true, "closed_bar_decisions": closedBar,
 			"close_strategy": map[string]any{"name": "tiered_tp_pct"},

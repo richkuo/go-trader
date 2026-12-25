@@ -229,7 +229,8 @@ def configured_engines(config_path, cfg, strategy_ids) -> dict:
     falls back to Python, so its binary answers for each config that can run Go."""
     cfg = cfg if isinstance(cfg, dict) else {}
     named = {str(sc.get("strategy_engine") or cfg.get("strategy_engine") or "go").strip().lower()
-             for sc in cfg.get("strategies") or [] if isinstance(sc, dict) and sc.get("id") in strategy_ids}
+             for sc in cfg.get("strategies") or [] if isinstance(sc, dict) and sc.get("id") in strategy_ids
+             and str(sc.get("platform") or "hyperliquid").strip() == "hyperliquid" and sc.get("type") in ("perps", "manual")}
     if "go" not in named or str(cfg.get("market_feed") or "").strip() not in ("websocket", "shared"):
         return {sid: "python" for sid in strategy_ids}
     path = scheduler_binary()
