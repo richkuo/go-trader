@@ -2669,6 +2669,9 @@ No trading path uses it yet: every check still runs Python.
 - `series.go` ports the pandas 3.1 window kernels (Kahan sums, the repeated-value rule, the Welford rebuild) because a textbook formula can move a crossover. Never replace them with a shorter formula.
 - A port registers with `registerOpen` and keeps the Python column names. A parameter that exists only in the Python function signature, not in the registry defaults (`momentum_pro` volatility targets), goes in `implicit`; the parity sweep reads the same signature. The parity test then covers it with no extra code: `scripts/strategy_engine_cases.py` runs the Python function on nine candle sets with the defaults, and on three of them (`mixed_1h`, `small_price_15m`, `flat_runs_5m`) with one-parameter changes. `malformed_1h` holds each candle defect. Extend that data in place of a new test.
   `go -C scheduler test -tags pyintegration -run TestStrategyEngine ./strategyengine` compares every row. `signal` must be equal, and each other value agrees within 1e-9 relative to that value.
+- The market state of a check has its own entry points (#2242). `PrepareRegime` and `ApplyRegimeOverride` mirror `prepare_check_regime` and `apply_regime_override` in `shared_tools/regime.py`: measured or injected payload, single or multiple windows, operator label. `FilterByHigherTimeframe` mirrors `htf_filter.py`, `CheckSealedTiming` and `SelectClosed` mirror `closed_bar.py`, and `LatestATR` mirrors `atr.py`.
+  An input that Python calls unavailable stays unavailable, with the same reason text for the filter and the closed bar. A regime metric that is not finite is an error, because the scheduler cannot read that Python result either. `ClosedSelection.InputSHA256` is the same digest as `input_sha256`.
+  `strategy_engine_cases.py market` makes the cases. A change to one of these Python files needs the same change in Go.
 
 ## Custom Platform Integration
 
