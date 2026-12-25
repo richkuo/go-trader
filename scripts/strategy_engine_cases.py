@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import importlib.util
+import inspect
 import json
 import math
 import pathlib
+import re
 import sys
 
 import numpy as np
@@ -136,6 +138,16 @@ def extra_columns(name: str, candles: list) -> list:
     return [{}]
 
 
+def signature_defaults(registry, entry: dict) -> dict:
+    fn = inspect.unwrap(entry["fn"])
+    targets = [fn]
+    if any(p.kind is p.VAR_KEYWORD for p in inspect.signature(fn).parameters.values()):
+        called = re.findall(r"return (\w+)\(df", inspect.getsource(fn))
+        targets = [getattr(registry, name) for name in called]
+    return {name: p.default for target in targets for name, p in inspect.signature(target).parameters.items()
+            if name not in entry["default_params"] and isinstance(p.default, (int, float, str))}
+
+
 def strategy_cases(names: list) -> None:
     registry = load_registry()
     frames = candle_frames()
@@ -148,7 +160,7 @@ def strategy_cases(names: list) -> None:
             if entry is None:
                 continue
             for fid, candles in frames.items():
-                sweep = param_variations(entry["default_params"]) if fid in FULL_SWEEP_FRAMES else ()
+                sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if fid in FULL_SWEEP_FRAMES else ()
                 for extra in extra_columns(name, candles):
                     for overrides in [{}, *sweep]:
                         row = {"strategy": name, "platform": platform, "case_frame": fid, "overrides": overrides, "extra": extra}
