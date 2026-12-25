@@ -8,7 +8,7 @@ Runtime default; hot-reloadable key `strategy_engine`; no SQLite change.
 Before this change each Hyperliquid paper check started Python unless `strategy_engine` was set.
 Now a paper `perps` or `manual` strategy on `market_feed` `websocket` or `shared` decides in the scheduler process, and so does its regime bundle. `market_feed: "rest"`, live strategies, other platforms and a check that Go does not support still run Python, and `/status` gives the reason. A `backtest/` tool with `--config` tests such a strategy on Go and needs the built binary.
 Evidence before the switch: both engines gave the same result on real Hyperliquid candles of 12 coins, in every strategy row and in complete checks. Order book, trade flow, open interest and premium inputs were generated, because the venue has no history for them.
-Operator action: none to use it. Read `strategy_engine` in `/status` after the first cycles; `go_errors` must be 0. To stay on Python, set the root `strategy_engine` to `python` before the update. Rollback at any time: set `python` and send SIGHUP; positions, stops and history do not change.
+Operator action: none to use it. Read `strategy_engine` in `/status` after the first cycles; `go_errors` must be 0. To stay on Python, set the root `strategy_engine` to `python` before the update. The comparison value `shadow` of earlier `main` builds is gone and fails the load (#2247): change it to `go` or `python` before the update. Rollback at any time: set `python` and send SIGHUP; positions, stops and history do not change.
 
 ### Issue 2245: backtests can run the Go strategies
 
