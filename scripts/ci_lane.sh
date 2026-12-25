@@ -50,7 +50,7 @@ start_lane() {
         export TMPDIR="$tmp"
     fi
     if [[ "$no_skips" == 1 ]]; then
-        export GO_TRADER_TEST_WORKERS="${CI_LANE_WORKERS:-2}"
+        export GO_TRADER_TEST_WORKERS="${CI_LANE_WORKERS:-3}"
     else
         export GO_TRADER_TEST_WORKERS="${CI_LANE_WORKERS:-4}"
     fi
