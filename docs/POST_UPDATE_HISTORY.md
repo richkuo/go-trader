@@ -6,8 +6,15 @@
 
 Opt-in; no config key; adds the column `strategy_engine_json` to the backtest results database at its next use; no change to a scheduler database.
 Before this change each backtest, tuning run and study evaluated the Python strategies, also for a paper strategy that runs on Go.
-Now a run can evaluate the strategies on the Go engine, and each result records its engine. A tool with `--config` uses the engine that the config gives the strategy, so a strategy in `go` mode needs a built scheduler binary (`./go-trader`, or `GO_TRADER_SCHEDULER_BIN`). A run on the other engine is refused without `--allow-mixed-engines`.
+Now a run can evaluate the strategies on the Go engine, and each result records its engine. A tool with `--config` uses the engine that the scheduler uses for the strategy, so a config with a strategy in `go` mode needs a built scheduler binary (`./go-trader`, or `GO_TRADER_SCHEDULER_BIN`). A run on the other engine is refused without `--allow-mixed-engines`.
 Operator action: none while no strategy uses `strategy_engine: "go"`. Rollback: use `--engine python --allow-mixed-engines`.
+
+### Issue 2263: closed-bar decisions of `cumulative_volume_delta_divergence` read the trade flow
+
+Runtime default for one paper strategy; no key and no SQLite change.
+Before this change the strategy with `closed_bar_decisions: true` held each decision with `trade_flow_unavailable`, so it never opened a trade.
+Now the closed-bar decision reads the sealed trade flow, in Python and in Go.
+Operator action: none, unless a paper strategy uses this combination. It can open trades after the update. Pause it first if you do not want that.
 
 ### Issue 2244: Hyperliquid paper checks can run in Go, and a single check keeps its candle timing
 

@@ -1183,7 +1183,7 @@ def main(argv: Optional[list] = None) -> int:
         if args.config and os.path.isfile(args.config):
             with open(args.config) as fh:
                 cfg_doc = json.load(fh)
-        select_engine(args, cfg_doc, [args.strategy_id])
+        select_engine(args, args.config, cfg_doc, args.strategy_id)
     except (EngineUnavailable, MixedEngines, ValueError) as exc:
         print(f"strategy engine: {exc}", file=sys.stderr)
         return 2

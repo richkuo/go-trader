@@ -86,8 +86,21 @@ func runStrategyEval(args []string) int {
 		}
 		return 0
 	}
+	if len(args) == 2 && args[0] == "--engines" {
+		cfg, err := loadTuningValidateConfig(args[1])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "strategy-eval --engines: %v\n", err)
+			return 1
+		}
+		engines := make(map[string]string, len(cfg.Strategies))
+		for _, sc := range cfg.Strategies {
+			engines[sc.ID], _ = strategyEngineByConfig(sc, cfg)
+		}
+		json.NewEncoder(os.Stdout).Encode(engines)
+		return 0
+	}
 	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list | --serve] (without an option it reads one JSON request on stdin: strategy, platform, params, candles, columns, timing)")
+		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list | --serve | --engines CONFIG] (without an option it reads one JSON request on stdin: strategy, platform, params, candles, columns, timing)")
 		return 2
 	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, strategyEvalMaxInput+1))

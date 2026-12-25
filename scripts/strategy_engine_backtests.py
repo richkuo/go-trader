@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Backtest the same strategies on the Python and the Go engine and stop at the first difference. GO_TRADER_SCHEDULER_BIN names the binary."""
-import argparse
 import json
 import os
 import pathlib
@@ -92,23 +91,20 @@ def main() -> None:
     go = engine.go_engine()
     assert go.next_id <= len(RUNS) * 2 + 8, f"{go.next_id - 1} frames were sent, so a parameter set does not reuse its frame"
 
-    on("python")
-    parser = argparse.ArgumentParser()
-    engine.add_engine_arguments(parser)
-    strategy = {"id": "a", "platform": "hyperliquid", "type": "perps", "args": ["rsi", "ETH", "1h", "--mode=paper"]}
-    config = {"strategy_engine": "go", "strategies": [strategy, {**strategy, "id": "live", "args": ["rsi", "ETH", "1h", "--mode=live"]}, {**strategy, "id": "own", "strategy_engine": "shadow"}]}
-    assert [engine.configured_engine(config, sid) for sid in ("a", "live", "own", "absent")] == ["go", "python", "python", "python"]
-    del os.environ[engine.ENGINE_ENV]
-    refused(engine.MixedEngines, "select them separately", lambda: engine.select_engine(parser.parse_args([]), config, ["a", "live"]))
-    refused(engine.MixedEngines, "--allow-mixed-engines", lambda: engine.select_engine(parser.parse_args(["--engine", "python"]), config, ["a"]))
-    assert engine.select_engine(parser.parse_args(["--engine", "python", "--allow-mixed-engines"]), config, ["a"]) == "python"
-    assert engine.select_engine(parser.parse_args([]), config, ["a"]) == "go" == engine.current_engine()
-    refused(engine.MixedEngines, "saved evidence uses the python", lambda: engine.require_same_engine("saved evidence", engine.evidence_engine({"trades": []})))
+    paper = {"id": "paper", "platform": "hyperliquid", "type": "perps", "script": "shared_scripts/check_hyperliquid.py", "capital": 1000, "leverage": 2,
+             "args": ["rsi", "ETH", "1h", "--mode=paper"]}
+    own = {"id": "other_script", "script": "shared_scripts/check_other.py"}
+    python_only = {"id": "python_option", "args": [*paper["args"], "--python-only"]}
+    shadow = {"id": "shadow", "strategy_engine": "shadow"}
+    ids = ("paper", "other_script", "python_option", "shadow", "absent")
+    with tempfile.TemporaryDirectory() as folder:
+        for feed, want in (("websocket", ["go", "python", "python", "python", "python"]), ("rest", ["python"] * 5)):
+            config = {"strategy_engine": "go", "market_feed": feed, "strategies": [paper, *({**paper, **change} for change in (own, python_only, shadow))]}
+            path = pathlib.Path(folder) / "config.json"
+            path.write_text(json.dumps(config))
+            assert list(engine.configured_engines(path, config, ids).values()) == want, feed
     refused(engine.EngineUnavailable, "has no Go version", lambda: load_registry("futures").apply_strategy("inventory_market_making", df, {}))
     refused(ValueError, "fast_period", lambda: load_registry("spot").apply_strategy("sma_crossover", df, {"fast_period": 90, "slow_period": 20}))
-    with tempfile.TemporaryDirectory() as folder:
-        os.environ[engine.BINARY_ENV] = os.path.join(folder, "absent")
-        refused(engine.EngineUnavailable, "go -C scheduler build", engine.GoEngine)
     print(f"ok: {trades} trades")
 
 

@@ -3346,7 +3346,7 @@ def main():
 def _main():
     args = _build_parser().parse_args()
     args.defaults = _resolve_defaults_mode(args)
-    select_engine(args, _engine_config(args.config), [args.strategy])
+    select_engine(args, args.config, _engine_config(args.config), args.strategy)
 
     if args.mode != "single":
         manifest_flags = [

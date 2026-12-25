@@ -32,7 +32,7 @@ from eval_windows import WINDOWS as M1_WINDOWS, PLATFORM as DATA_PLATFORM, FEE_P
 from backtester import CloseCapabilityError
 from optimizer import DEFAULT_PARAM_RANGES, generate_param_grid, walk_forward_optimize
 from registry_loader import load_registry, registry_for_strategy_type
-from strategy_engine import MixedEngines, EngineUnavailable, add_engine_arguments, engine_identity, select_engine
+from strategy_engine import EngineUnavailable, MixedEngines, add_engine_arguments, engine_identity, engines_for, go_engine, use_engine
 from run_backtest import (
     FUNDING_COLUMN_STRATEGIES,
     _attach_funding_if_needed,
@@ -1992,7 +1992,9 @@ def main(argv=None) -> int:
                          f"{snapshot.digest}, the admitted config was {args.expected_config_sha256}; "
                          "no research ran")
     try:
-        select_engine(args, snapshot.raw, [entry[0] for entry in entries])
+        engines = engines_for(args, config_path, snapshot.raw, [entry[0] for entry in entries])
+        if "go" in engines.values():
+            go_engine()
     except (EngineUnavailable, MixedEngines) as exc:
         raise SystemExit(f"strategy engine: {exc}; no research ran")
     if args.param and len(entries) > 1:
@@ -2035,18 +2037,17 @@ def main(argv=None) -> int:
     if problems:
         raise SystemExit("refusing to write: " + "; ".join(problems))
     os.makedirs(out_dir, exist_ok=True)
-    registry_modules = {}
     run = RunContext(snapshot, out_dir, args)
     args.run_context = run
     try:
         return _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
-                         registry_modules, run)
+                         engines, run)
     finally:
         run.close()
 
 
 def _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
-              registry_modules, run) -> int:
+              engines, run) -> int:
 
     n = len(entries)
     write_progress(out_dir, {"phase": "start", "n_strategies": n,
@@ -2057,11 +2058,10 @@ def _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
             "phase": "tuning", "strategy": sid, "strategy_index": i,
             "n_strategies": n})
         registry = auto_registry if args.registry == "auto" else args.registry
-        if registry not in registry_modules:
-            registry_modules[registry] = load_registry(registry)
-        reg_mod = registry_modules[registry]
+        use_engine(engines[sid])
         res = tune_strategy(snapshot, sid, symbol, timeframe, registry,
-                            reg_mod, args, overrides_map, out_dir)
+                            load_registry(registry), args, overrides_map, out_dir)
+        res["strategy_engine"] = engine_identity()
         results.append(res)
         write_progress(out_dir, {
             "phase": "tuned", "strategy": sid, "strategy_index": i + 1,
@@ -2072,7 +2072,7 @@ def _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
     artifact = {
         "schema_version": SCHEMA_VERSION,
         "tool": "tune_live",
-        "strategy_engine": engine_identity(),
+        "strategy_engine": engine_identity() if len(set(engines.values())) == 1 else {"engine": "per_strategy"},
         "issue": ISSUE,
         "config": config_path,
         "exit_issue": EXIT_ISSUE,
