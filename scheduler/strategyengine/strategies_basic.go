@@ -1,6 +1,7 @@
 package strategyengine
 
 import (
+	"fmt"
 	"math"
 	"time"
 )
@@ -509,6 +510,11 @@ func orderBlocks(f *Frame, p Params) *Result {
 func vwapReversion(f *Frame, p Params) *Result {
 	r := newResult(f.Len())
 	n := f.Len()
+	for i := 1; i < n; i++ {
+		if f.TimeMS[i] == f.TimeMS[i-1] {
+			panic(&paramError{fmt.Sprintf("candle time_ms %d is repeated", f.TimeMS[i])})
+		}
+	}
 	day := f.dayKeys(time.UTC)
 	vwap := divSeries(groupCumSum(mulSeries(f.typicalPrice(), f.Volume), day), groupCumSum(f.Volume, day))
 	std := make([]float64, 0, n)

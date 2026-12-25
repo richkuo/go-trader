@@ -11,6 +11,9 @@ import numpy as np
 import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "shared_tools"))
+
+import closed_bar  # noqa: E402
 
 
 def load_registry():
@@ -92,6 +95,42 @@ def _candles(seed: int, bars: int, step_ms: int, price: float, vol: float, *, dr
             for i, row in enumerate(zip(opens, highs, lows, closes, volume))]
 
 
+def _malformed(hour: int) -> list:
+    rows = _candles(9, 930, hour, 100.0, 0.01)
+    rows[40][2] = rows[40][3] - 1.0
+    rows[80][4] = 0.0
+    rows[100][0] += 1000
+    rows[120][5] = -5.0
+    rows[160][5] = 0.0
+    rows[240][0] = rows[239][0]
+    for row in rows[480:640:3]:
+        row[5] = 0.0
+    for start, stop, price in ((650, 890, 100.0), (838, 839, 108.0), (850, 851, 104.0), (890, 930, 1.2e308), (895, 896, 100.0)):
+        for row in rows[start:stop]:
+            row[1:5] = [price] * 4
+    for row in rows[860:890]:
+        row[5] = 0.0
+    for row in rows[905:907]:
+        row[5] = 1.7e308
+    del rows[200]
+    return rows
+
+
+def frame_timings(frames: dict) -> dict:
+    hour = 3_600_000
+    for row in frames["small_price_15m"]:
+        row[0] += hour // 4 - 1
+    return {
+        "mixed_1h": {"interval_ms": hour, "timestamp_kind": "open"},
+        "small_price_15m": {"interval_ms": hour // 4, "timestamp_kind": "native_close_inclusive"},
+        "flat_runs_5m": {"interval_ms": hour // 12},
+        "daily": {"interval_ms": 24 * hour, "timestamp_kind": "open"},
+        "short": {"interval_ms": hour, "timestamp_kind": "open"},
+        "malformed_1h": {"interval_ms": hour, "timestamp_kind": "open",
+                         "received_order_defect_ms": [frames["malformed_1h"][330][0]]},
+    }
+
+
 def candle_frames() -> dict:
     hour = 3_600_000
     return {
@@ -103,6 +142,7 @@ def candle_frames() -> dict:
         "short": _candles(6, 30, hour, 100.0, 0.01),
         "tiny": _candles(7, 3, hour, 100.0, 0.01),
         "single": _candles(8, 1, hour, 100.0, 0.01),
+        "malformed_1h": _malformed(hour),
     }
 
 
@@ -110,12 +150,16 @@ FULL_SWEEP_FRAMES = ("mixed_1h", "small_price_15m", "flat_runs_5m")
 INPUT_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
 
 
-def frame_of(candles: list, extra: dict) -> pd.DataFrame:
+def frame_of(candles: list, extra: dict, timing: dict) -> pd.DataFrame:
     df = pd.DataFrame(candles, columns=list(INPUT_COLUMNS))
     df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
     df = df.set_index("datetime")
     for name, values in extra.items():
         df[name] = values
+    for key, attr in (("interval_ms", closed_bar.FRAME_INTERVAL_ATTR), ("timestamp_kind", closed_bar.FRAME_TIMESTAMP_KIND_ATTR),
+                      ("received_order_defect_ms", closed_bar.FRAME_RECEIVED_ORDER_DEFECTS_ATTR)):
+        if key in timing:
+            df.attrs[attr] = timing[key]
     return df
 
 
@@ -127,7 +171,7 @@ def param_variations(defaults: dict):
             for v in sorted({value - 1, value + 1, value * 2, max(value // 2, 1), 0, -1, 0.5, 1, value + 0.5} - {value}):
                 yield {name: v}
         elif isinstance(value, float):
-            for v in sorted({value * 0.5, value * 1.5, value + 1.0, 0.0, -value} - {value}):
+            for v in sorted({value * 0.5 or 0.5, value * 1.5, value + 1.0, 0.0, -value} - {value}):
                 yield {name: v}
 
 
@@ -151,8 +195,9 @@ def signature_defaults(registry, entry: dict) -> dict:
 def strategy_cases(names: list) -> None:
     registry = load_registry()
     frames = candle_frames()
+    timings = frame_timings(frames)
     for fid, candles in frames.items():
-        emit({"frame": fid, "candles": candles})
+        emit({"frame": fid, "candles": candles, "timing": timings.get(fid, {})})
     for platform in registry.VALID_PLATFORMS:
         built = registry.build_registry(platform, include_hidden=True)
         for name in names:
@@ -164,7 +209,7 @@ def strategy_cases(names: list) -> None:
                 for extra in extra_columns(name, candles):
                     for overrides in [{}, *sweep]:
                         row = {"strategy": name, "platform": platform, "case_frame": fid, "overrides": overrides, "extra": extra}
-                        df = frame_of(candles, extra)
+                        df = frame_of(candles, extra, timings.get(fid, {}))
                         try:
                             params = {**entry["default_params"], **overrides}
                             registry.validate_params(name, overrides, entry["default_params"])

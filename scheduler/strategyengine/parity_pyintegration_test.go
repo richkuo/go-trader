@@ -157,7 +157,7 @@ func columnMismatch(got, want []float64, exact bool) string {
 }
 
 func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
-	frames := map[string][][]float64{}
+	frames, timings := map[string][][]float64{}, map[string]Timing{}
 	type tally struct{ evaluated, refused, signals int }
 	seen := map[string]*tally{}
 	pythonCases(t, func(line []byte) {
@@ -165,6 +165,7 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			Frame, Strategy, Platform, Error string
 			CaseFrame                        string `json:"case_frame"`
 			Candles                          [][]float64
+			Timing                           Timing
 			Overrides                        Params
 			Extra                            map[string][]float64
 			Columns                          map[string][]cell
@@ -173,7 +174,7 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.Frame != "" {
-			frames[c.Frame] = c.Candles
+			frames[c.Frame], timings[c.Frame] = c.Candles, c.Timing
 			return
 		}
 		label := fmt.Sprintf("%s/%s on %s %v", c.Strategy, c.Platform, c.CaseFrame, c.Overrides)
@@ -181,7 +182,7 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			seen[c.Strategy] = &tally{}
 		}
 		n := seen[c.Strategy]
-		f, err := NewFrame(frames[c.CaseFrame], c.Extra)
+		f, err := NewFrame(frames[c.CaseFrame], c.Extra, timings[c.CaseFrame])
 		if err != nil {
 			t.Fatal(err)
 		}

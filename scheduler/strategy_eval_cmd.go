@@ -19,6 +19,7 @@ type strategyEvalRequest struct {
 	Params   strategyengine.Params            `json:"params"`
 	Candles  [][]strategyengine.Cell          `json:"candles"`
 	Columns  map[string][]strategyengine.Cell `json:"columns"`
+	Timing   strategyengine.Timing            `json:"timing"`
 }
 
 type strategyEvalResponse struct {
@@ -46,7 +47,7 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 	for name, column := range req.Columns {
 		extra[name] = strategyengine.CellValues(column)
 	}
-	frame, err := strategyengine.NewFrame(strategyengine.CellRows(req.Candles), extra)
+	frame, err := strategyengine.NewFrame(strategyengine.CellRows(req.Candles), extra, req.Timing)
 	if err != nil {
 		return out, err
 	}
@@ -60,7 +61,7 @@ func runStrategyEval(args []string) int {
 		return 0
 	}
 	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list] (reads one JSON request on stdin: strategy, platform, params, candles, columns)")
+		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list] (reads one JSON request on stdin: strategy, platform, params, candles, columns, timing)")
 		return 2
 	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, strategyEvalMaxInput+1))
