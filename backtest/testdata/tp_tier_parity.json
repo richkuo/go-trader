@@ -23,6 +23,30 @@
         {"trend_regime": {"trending_up": {"atr_multiple": 3.0}, "trending_down": {"atr_multiple": 2.0}, "ranging": {"atr_multiple": 1.0}}, "close_fraction": 1.0}
       ]}
     },
+    "regime_composite": {
+      "name": "tiered_tp_atr_regime",
+      "regime_windows_spec": {"medium": {"classifier": "composite", "period": 21}},
+      "params": {"tp_tiers": [
+        {"trend_regime": {
+           "trending_up_clean": {"atr_multiple": 1.0},
+           "trending_up_choppy": {"atr_multiple": 0.8},
+           "trending_down_clean": {"atr_multiple": 1.0},
+           "trending_down_choppy": {"atr_multiple": 0.8},
+           "ranging_quiet": {"atr_multiple": 0.4},
+           "ranging_volatile": {"atr_multiple": 0.6},
+           "ranging_directional": {"atr_multiple": 0.75}
+        }, "close_fraction": 0.5},
+        {"trend_regime": {
+           "trending_up_clean": {"atr_multiple": 2.5},
+           "trending_up_choppy": {"atr_multiple": 1.6},
+           "trending_down_clean": {"atr_multiple": 2.0},
+           "trending_down_choppy": {"atr_multiple": 1.5},
+           "ranging_quiet": {"atr_multiple": 0.8},
+           "ranging_volatile": {"atr_multiple": 1.2},
+           "ranging_directional": {"atr_multiple": 1.5}
+        }, "close_fraction": 1.0}
+      ]}
+    },
     "regime_live": {
       "name": "tiered_tp_atr_live_regime",
       "params": {"trend_regime": {
@@ -146,6 +170,13 @@
       "position": {"side": "long", "avg_cost": 100, "risk_anchor_price": 101, "entry_atr": 2, "regime": "trending_up", "regime_applied_label": "", "quantity": 1, "initial_quantity": 1},
       "market": {"mark_price": 106.2, "atr": 4, "regime": "ranging"},
       "want": {"go_plan": true, "anchor": 101, "atr": 2, "regime": "trending_up", "tier_prices": [104, 107], "fractions": [0.5, 1.0], "close_fraction": 0.5, "fill_price": 104}
+    },
+    {
+      "id": "regime_composite_label_in_each_tier",
+      "ladder": "regime_composite",
+      "position": {"side": "long", "avg_cost": 100, "risk_anchor_price": 0, "entry_atr": 2, "regime": "trending_up_clean", "regime_applied_label": "", "quantity": 1, "initial_quantity": 1},
+      "market": {"mark_price": 102.5, "atr": 4, "regime": "ranging_quiet"},
+      "want": {"go_plan": true, "anchor": 100, "atr": 2, "regime": "trending_up_clean", "tier_prices": [102, 105], "fractions": [0.5, 1.0], "close_fraction": 0.5, "fill_price": 102}
     },
     {
       "id": "regime_live_short_market_regime_ignored",

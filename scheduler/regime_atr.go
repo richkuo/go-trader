@@ -557,10 +557,6 @@ func resolveRegimeTPTiers(raw interface{}, regime string) []hlProtectionTier {
 	if len(errs) > 0 {
 		return nil
 	}
-	return resolveRegimeTierSpecs(specs, regime)
-}
-
-func resolveRegimeTierSpecs(specs []regimeTierSpec, regime string) []hlProtectionTier {
 	if len(specs) == 0 || regime == "" {
 		return nil
 	}

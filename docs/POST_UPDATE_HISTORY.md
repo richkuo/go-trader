@@ -9,6 +9,13 @@ Before this change each backtest, tuning run and study evaluated the Python stra
 Now a run can evaluate the strategies on the Go engine, and each result records its engine. A tool with `--config` uses the engine that the scheduler uses for the strategy, so a config with a strategy in `go` mode needs a built scheduler binary (`./go-trader`, or `GO_TRADER_SCHEDULER_BIN`). A run on the other engine is refused without `--allow-mixed-engines`.
 Operator action: none while no strategy uses `strategy_engine: "go"`. Rollback: use `--engine python --allow-mixed-engines`.
 
+### Issue 2257: composite labels in each take-profit tier now close
+
+Runtime default; Hyperliquid perps; no config, SQLite or protocol change.
+Before this change the evaluator behind `tiered_tp_atr_regime` and `tiered_tp_atr_live_regime` accepted only the three `adx` labels inside a tier. A ladder that names composite labels in each tier passed the config check, but the evaluator returned `noop:tier_resolution_failed`, so a paper position never took a profit at a tier. The on-chain plan of a live position already read the composite labels.
+Now the evaluator reads the labels from the tiers, as the plan does. A ladder where one tier lacks a label that another tier names, or that does not cover the regime of the position, still gives `noop:tier_resolution_failed`.
+Operator action: list the open paper positions with a composite ladder of this shape. A tier that the price is already past can close in the first cycle after the update. Rollback: restore the previous Go and Python release together.
+
 ### Issue 2263: closed-bar decisions of `cumulative_volume_delta_divergence` read the trade flow
 
 Runtime default for one paper strategy; no key and no SQLite change.
