@@ -533,7 +533,7 @@ With the mode off (the default) nothing changes: no new environment variable is 
 - `probe` validates the policy and requires a ready controller with the same proxy identity (exit 78 otherwise); its Python children run under the bootstrap.
   It does not need the namespace, because it makes no external connection.
 - Local commands (`init`, `export`, `inspect`, `storage-inspect`, `agent-info`, `diagnostics`, `feed-fetch`, `manual-clear-limit-row`) make no external network call (`agent-info` without `--bootstrap-md` makes one loopback `GET /health` read of its own status port); when the variable is set they still pin their transports to the proxy, and they ignore `proxy_required`.
-- `quote-replay` is offline (`egressOfflineSubcommands`): with no proxy variable it sets nothing up, and with the variable it records proxy mode with no configuration and no attestation, so it never reads `scheduler/config.json` or any deployed file.
+- `quote-replay` is offline (`egressOfflineSubcommands`): with no proxy variable it sets nothing up, and with the variable it records proxy mode with no configuration and no attestation, so it never reads `scheduler/config.json` or any deployed file. `strategy-eval` (§ Go Strategy Engine) is offline in the same way.
 - After attestation the daemon checks each Go client host it uses (Hyperliquid, OKX, Deribit, and Discord and Telegram when they go through the proxy) with a tunnel and a verified TLS handshake (no HTTP request, so no venue rate budget is spent), then runs `shared_tools/egress_bootstrap.py --check-policy <families>` for the Python client families of its strategies.
   The feed checks Hyperliquid in Go only.
   A failure is an ordinary exit 1, so the service retries; exits 78, 79 and 80 keep their meanings.
@@ -2656,6 +2656,16 @@ uv run --no-sync python shared_strategies/open/futures/strategies.py --list-json
 ```
 
 ---
+
+## Go Strategy Engine
+
+`scheduler/strategyengine` evaluates open strategies in Go with the same results as the Python registry (milestone Go-strategy-engine, umbrella #2247).
+No trading path uses it yet: every check still runs Python.
+
+- `go-trader strategy-eval` reads one JSON request on stdin (`strategy`, `platform` `spot` or `futures`, `params`, `candles` rows of `[time_ms, open, high, low, close, volume]`, optional extra `columns`) and writes `columns` with `signal` and each indicator. A missing value is `null`; an infinite value is `"inf"` or `"-inf"`.
+- It refuses an unknown or unported strategy, an unregistered platform, an unknown or invalid parameter, and candles that are not finite and strictly increasing in time: exit 1 with a JSON `error`. A `null` candle field is refused by row and field; in an extra column `null` is a missing value and `"inf"`/`"-inf"` are infinite, as in the output. `--list` prints the implemented strategies.
+- `series.go` ports the pandas 3.1 window kernels (Kahan sums, the repeated-value rule, the Welford rebuild) because a textbook formula can move a crossover. Never replace them with a shorter formula.
+- A port registers with `registerOpen` and keeps the Python column names. The parity test then covers it with no extra code: `scripts/strategy_engine_cases.py` runs the Python function on eight candle sets, with the defaults and with one-parameter changes, and `go -C scheduler test -tags pyintegration -run TestStrategyEngine ./strategyengine` compares every row. `signal` must be equal, and each other value agrees within 1e-9 relative to that value.
 
 ## Custom Platform Integration
 

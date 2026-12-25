@@ -47,6 +47,7 @@ var knownSubcommands = []string{
 	"feed-weight-release",
 	"tuning-validate",
 	"tuning-activation",
+	"strategy-eval",
 }
 
 func validateDaemonInvocation(extra []string) error {
@@ -126,6 +127,8 @@ func main() {
 			os.Exit(runHealthcheck(os.Args[2:]))
 		case "quote-replay":
 			os.Exit(runQuoteReplay(os.Args[2:]))
+		case "strategy-eval":
+			os.Exit(runStrategyEval(os.Args[2:]))
 		case "robinhood-login":
 			os.Exit(runRobinhoodLogin(os.Args[2:]))
 		case "cpu-class":

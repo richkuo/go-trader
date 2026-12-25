@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import math
 import pathlib
 import sys
+
+import numpy as np
+import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -47,14 +51,132 @@ def params_cases() -> None:
                 emit(row)
 
 
-MODES = {"params": params_cases}
+def cells(values) -> list:
+    out = []
+    for v in values:
+        if v is None or v is pd.NA or (isinstance(v, float) and math.isnan(v)):
+            out.append(None)
+        elif isinstance(v, str):
+            out.append(v)
+        elif math.isinf(v):
+            out.append("inf" if v > 0 else "-inf")
+        else:
+            out.append(float(v))
+    return out
+
+
+def _candles(seed: int, bars: int, step_ms: int, price: float, vol: float, *, drift=0.0, flat=False) -> list:
+    rng = np.random.default_rng(seed)
+    wave = np.sin(np.arange(bars) / 23.0) * vol * 6
+    closes = price * np.exp(np.cumsum(rng.normal(drift, vol, bars)) + wave)
+    opens = np.concatenate([[price], closes[:-1]])
+    volume = rng.lognormal(6, 0.8, bars)
+    if flat:
+        for start in range(20, bars, 60):
+            closes[start:start + 25] = closes[start]
+            opens[start + 1:start + 25] = closes[start]
+            volume[start:start + 8] = 0.0
+    jump = rng.random(bars) < 0.03
+    opens = np.where(jump, opens * (1 + rng.normal(0, vol * 3, bars)), opens)
+    noise = 0.0 if flat else 1.0
+    span = np.abs(rng.normal(0, vol, (2, bars))) * price * noise
+    if flat:
+        moving = opens != closes
+        span = np.abs(rng.normal(0, vol, (2, bars))) * price * moving
+    highs, lows = np.maximum(opens, closes) + span[0], np.minimum(opens, closes) - span[1]
+    first = 1_767_225_600_000 - (1_767_225_600_000 % step_ms)
+    digits = 2 if price > 10 else 8
+    return [[first + i * step_ms, *(round(float(x), digits) for x in row)]
+            for i, row in enumerate(zip(opens, highs, lows, closes, volume))]
+
+
+def candle_frames() -> dict:
+    hour = 3_600_000
+    return {
+        "mixed_1h": _candles(1, 420, hour, 100.0, 0.01),
+        "large_price_4h": _candles(2, 420, 4 * hour, 60_000.0, 0.012, drift=0.001),
+        "small_price_15m": _candles(3, 420, hour // 4, 0.0123, 0.006, drift=-0.001),
+        "flat_runs_5m": _candles(4, 360, hour // 12, 25.0, 0.004, flat=True),
+        "daily": _candles(5, 260, 24 * hour, 1_800.0, 0.03),
+        "short": _candles(6, 30, hour, 100.0, 0.01),
+        "tiny": _candles(7, 3, hour, 100.0, 0.01),
+        "single": _candles(8, 1, hour, 100.0, 0.01),
+    }
+
+
+FULL_SWEEP_FRAMES = ("mixed_1h", "small_price_15m", "flat_runs_5m")
+INPUT_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
+
+
+def frame_of(candles: list, extra: dict) -> pd.DataFrame:
+    df = pd.DataFrame(candles, columns=list(INPUT_COLUMNS))
+    df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+    df = df.set_index("datetime")
+    for name, values in extra.items():
+        df[name] = values
+    return df
+
+
+def param_variations(defaults: dict):
+    for name, value in sorted(defaults.items()):
+        if isinstance(value, bool):
+            yield {name: not value}
+        elif isinstance(value, int):
+            for v in sorted({value - 1, value + 1, value * 2, max(value // 2, 1), 0, -1} - {value}):
+                yield {name: v}
+        elif isinstance(value, float):
+            for v in sorted({value * 0.5, value * 1.5, value + 1.0, 0.0, -value} - {value}):
+                yield {name: v}
+
+
+def extra_columns(name: str, candles: list) -> list:
+    if name == "pairs_spread":
+        rng = np.random.default_rng(99)
+        return [{}, {"close_b": [round(float(c[4] * (1 + x)), 8) for c, x in zip(candles, rng.normal(0, 0.01, len(candles)))]}]
+    return [{}]
+
+
+def strategy_cases(names: list) -> None:
+    registry = load_registry()
+    frames = candle_frames()
+    for fid, candles in frames.items():
+        emit({"frame": fid, "candles": candles})
+    for platform in registry.VALID_PLATFORMS:
+        built = registry.build_registry(platform, include_hidden=True)
+        for name in names:
+            entry = built.get(name)
+            if entry is None:
+                continue
+            for fid, candles in frames.items():
+                sweep = param_variations(entry["default_params"]) if fid in FULL_SWEEP_FRAMES else ()
+                for extra in extra_columns(name, candles):
+                    for overrides in [{}, *sweep]:
+                        row = {"strategy": name, "platform": platform, "case_frame": fid, "overrides": overrides, "extra": extra}
+                        df = frame_of(candles, extra)
+                        try:
+                            params = {**entry["default_params"], **overrides}
+                            registry.validate_params(name, overrides, entry["default_params"])
+                            out = entry["fn"](df, **params)
+                        except Exception as exc:
+                            row["error"] = f"{type(exc).__name__}: {exc}"
+                        else:
+                            row["columns"] = {str(c): cells(out[c].tolist()) for c in out.columns
+                                              if c not in INPUT_COLUMNS and c not in extra}
+                        emit(row)
+
+
+MODES = {"params": params_cases, "strategies": strategy_cases}
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in MODES:
-        print(f"usage: strategy_engine_cases.py {{{'|'.join(MODES)}}}", file=sys.stderr)
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode not in MODES or len(sys.argv) != (3 if mode == "strategies" else 2):
+        print("usage: strategy_engine_cases.py {params|strategies NAME[,NAME...]}", file=sys.stderr)
         return 2
-    MODES[sys.argv[1]]()
+    if mode == "strategies":
+        strategy_cases([n for n in sys.argv[2].split(",") if n])
+    else:
+        MODES[mode]()
     return 0
 
 
