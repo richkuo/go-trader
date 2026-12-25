@@ -61,6 +61,14 @@ func (p Params) integer(name string) int {
 	return int(v)
 }
 
+func (p Params) span(name string) float64 {
+	v := p.num(name)
+	if !(v >= 1) {
+		p.refuse(name, "1 or greater")
+	}
+	return v
+}
+
 func (p Params) flag(name string) bool {
 	switch v := p[name].(type) {
 	case bool:
