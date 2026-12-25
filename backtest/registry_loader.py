@@ -3,6 +3,8 @@ import os
 import sys
 from types import ModuleType
 
+from strategy_engine import GoRegistry, current_engine
+
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _OPEN_DIR = os.path.join(_ROOT, "shared_strategies", "open")
 _SPOT_DIR = os.path.join(_OPEN_DIR, "spot")
@@ -32,7 +34,7 @@ def load_registry(platform: str = "spot") -> ModuleType:
             f"Unknown platform '{platform}' — expected 'spot' or 'futures'"
         )
     if key in _cached:
-        return _cached[key]
+        return _for_engine(_cached[key], key)
     _ensure_import_paths()
     path = os.path.join(_PLATFORM_DIRS[key], "strategies.py")
     spec = importlib.util.spec_from_file_location(
@@ -46,7 +48,11 @@ def load_registry(platform: str = "spot") -> ModuleType:
             f"{path} loaded but STRATEGY_REGISTRY is missing or empty"
         )
     _cached[key] = mod
-    return mod
+    return _for_engine(mod, key)
+
+
+def _for_engine(module: ModuleType, platform: str):
+    return module if current_engine() == "python" else GoRegistry(module, platform)
 
 
 def refuse_quote_capability(reg: ModuleType, name: str) -> None:

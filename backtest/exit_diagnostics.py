@@ -14,6 +14,7 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
+from strategy_engine import engine_identity
 from eval_windows import (
     DATASETS,
     DEFAULT_CAPITAL,
@@ -441,6 +442,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.json_out:
         payload = {
+            "strategy_engine": engine_identity(),
             "strategy": args.strategy,
             "registry": args.registry,
             "params": params,

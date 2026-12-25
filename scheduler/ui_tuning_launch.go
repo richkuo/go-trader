@@ -289,10 +289,13 @@ func tuningWorkerEnv(job tuningRunJob) (map[string]string, error) {
 			needsValidator = true
 		}
 	}
+	exe, err := tuningSchedulerExecutable()
 	if !needsValidator {
+		if err == nil {
+			env[tuningValidatorEnv] = exe
+		}
 		return env, nil
 	}
-	exe, err := tuningSchedulerExecutable()
 	if err != nil {
 		return nil, fmt.Errorf("resolve the installed scheduler executable for the tuning validator: %w", err)
 	}

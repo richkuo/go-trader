@@ -32,6 +32,7 @@ from exit_policy_ab import (
     resolve_from_baseline,
 )
 from regime_stats import benjamini_hochberg
+from strategy_engine import add_engine_arguments, engine_identity, evidence_engine, require_same_engine, select_engine
 
 HARNESS_REL = {
     "m1_noise": "backtest/gross_edge_noise.py",
@@ -1290,6 +1291,7 @@ def _run_harness(harness: str, tail: list, out_json: str, timeout=None) -> dict:
     if ok:
         with open(out_json) as fh:
             run["payload"] = json.load(fh)
+        require_same_engine(f"{harness} evidence", evidence_engine(run["payload"]))
     else:
         sys.stderr.write(f"[{harness}] FAILED rc={proc.returncode}\n"
                          f"{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}\n")
@@ -1543,6 +1545,7 @@ def report_close_validation(entries: list) -> dict:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
+    add_engine_arguments(p)
     p.add_argument("--spec", required=True, help="Path to a suggest.json spec")
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--out-dir", default=None, help="Per-run harness JSON dir "
@@ -1567,6 +1570,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    select_engine(args)
 
     spec_path = os.path.abspath(args.spec)
     with open(spec_path) as fh:
@@ -1637,6 +1641,7 @@ def main(argv=None) -> int:
         "correction": correction,
         "family_tests": tests,
         "exploratory": exploratory,
+        "strategy_engine": engine_identity(),
         "ran": len(entries),
         "total": total,
         "ranked": [_serializable(e) for e in ranked],

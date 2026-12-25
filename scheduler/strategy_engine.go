@@ -364,6 +364,18 @@ func observeStrategyEngine(sc StrategyConfig, rc *RegimeConfig, feed *marketFeed
 	return running
 }
 
+// strategyEngineByConfig is strategyEngineRuns for a scheduler that runs this config and has a healthy market feed.
+func strategyEngineByConfig(sc StrategyConfig, cfg *Config) (mode, fallback string) {
+	feed := &marketFeedContext{}
+	if cfg != nil && cfg.marketFeedDeadlineScheduled() {
+		feed.Enabled, feed.Snapshot = true, &marketSnapshot{}
+	}
+	if feedScopedStrategy(sc) {
+		feed.Requirements.Strategies = map[string]feedStrategyRequirement{sc.ID: {}}
+	}
+	return strategyEngineRuns(sc, regimeConfigOf(cfg), feed)
+}
+
 func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
 	mode := strategyEngineMode(sc)
 	if mode == strategyEnginePython {
@@ -374,14 +386,7 @@ func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
 		source = "per-strategy"
 	}
 	line := fmt.Sprintf("%s (%s)", mode, source)
-	if cfg != nil && cfg.MarketFeed != marketFeedWebsocket && cfg.MarketFeed != marketFeedShared {
-		return line + `; the check runs Python, because market_feed is not "websocket" or "shared"`
-	}
-	var regime *RegimeConfig
-	if cfg != nil {
-		regime = cfg.Regime
-	}
-	if why := strategyEngineNamesUnsupported(sc, regime); why != "" {
+	if _, why := strategyEngineByConfig(sc, cfg); why != "" {
 		return line + "; the check runs Python: " + why
 	}
 	return line

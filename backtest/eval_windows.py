@@ -9,6 +9,8 @@ import statistics
 import sys
 from typing import List, Optional
 
+from strategy_engine import add_engine_arguments, engine_identity, select_engine
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'shared_tools'))
 
 INCUMBENTS = [
@@ -1203,6 +1205,7 @@ def format_sweep_report(sweep_rows: List[dict], window_name: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="M1 multi-window incumbent-relative validation (#977)")
+    add_engine_arguments(p)
     p.add_argument("--strategy", help="Candidate open-strategy name")
     p.add_argument("--params", default=None,
                    help="Candidate params JSON (default: registry default_params)")
@@ -1305,6 +1308,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    select_engine(args)
 
     if args.candidate_json:
         with open(args.candidate_json) as fh:
@@ -1441,6 +1445,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "cost_multiplier": args.cost_multiplier,
             }
         payload = {
+            "strategy_engine": engine_identity(),
             "funding_mode": args.funding,
             "warmup_bars": args.warmup_bars,
             "candidate": candidate,
