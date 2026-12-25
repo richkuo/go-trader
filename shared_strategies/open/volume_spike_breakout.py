@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 NAME = "volume_spike_breakout"
 PREFIX = "vsb_"
@@ -37,6 +36,8 @@ _ROW_DEFECTS = ("nonfinite_input", "nonpositive_price", "invalid_volume", "incon
 
 
 def _validate_window(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -49,6 +50,8 @@ def _validate_window(name: str, value) -> int:
 
 
 def _validate_number(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -86,6 +89,9 @@ def required_history_bars(lookback: int, vol_period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -102,6 +108,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window(values: np.ndarray, window: int, end_offset: int, op) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window + end_offset:
@@ -114,6 +123,8 @@ def _window(values: np.ndarray, window: int, end_offset: int, op) -> np.ndarray:
 
 
 def _prior_sum(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window + 1:
@@ -127,12 +138,16 @@ def _prior_sum(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _last_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     idx = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(idx) if len(idx) else idx
 
 
 def _columns(result: pd.DataFrame, n: int, lookback: int, vol_period: int, vol_multiplier: float,
              min_body_frac: float, allow_short: bool) -> dict:
+    import numpy as np
+
     nan = np.full(n, np.nan)
     return {
         "vsb_range_high": nan.copy(),
@@ -154,6 +169,8 @@ def _columns(result: pd.DataFrame, n: int, lookback: int, vol_period: int, vol_m
 
 
 def _write(result: pd.DataFrame, cols: dict, valid: np.ndarray, reason: np.ndarray, signal: np.ndarray):
+    import numpy as np
+
     for key, values in cols.items():
         result[key] = values
     result["vsb_valid"] = valid
@@ -165,6 +182,9 @@ def _write(result: pd.DataFrame, cols: dict, valid: np.ndarray, reason: np.ndarr
 
 def _evaluate(df: pd.DataFrame, lookback, vol_period, vol_multiplier, min_body_frac, *, allow_short: bool,
               volume_predicate: bool) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     lookback, vol_period, vol_multiplier, min_body_frac = validate_vsb_params(
         lookback, vol_period, vol_multiplier, min_body_frac)
     result = df.copy()

@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 from indicators_core import true_range_series
 
@@ -59,6 +58,9 @@ def required_history_bars(period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -75,6 +77,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if n < window:
@@ -84,6 +89,9 @@ def _window_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _window_sum(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -93,6 +101,8 @@ def _window_sum(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _empty_result(result: pd.DataFrame, separation: float, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in ("vortex_vi_plus", "vortex_vi_minus", "vortex_diff", "vortex_prev_diff",
                 "vortex_tr_sum", "vortex_eval_ts_ms"):
@@ -110,6 +120,9 @@ def vortex_trend_core(
     period: int = 14,
     min_separation: float = 0.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     period, min_separation = validate_vortex_params(period, min_separation)
     result = df.copy()
     n = len(result)

@@ -1,11 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -86,6 +85,8 @@ PARAM_NAMES = (
 
 
 def _integer(name: str, value, lo: int, hi: int) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -103,6 +104,8 @@ def support_bars(replay_bars, left_span, max_separation, right_span, setup_expir
 
 def validate_klinger_params(fast_period, slow_period, signal_period, replay_bars, left_span, right_span,
                             min_separation, max_separation, setup_expiry, divergence_test) -> dict:
+    import numpy as np
+
     fast = _integer("fast_period", fast_period, FAST_MIN, FAST_MAX)
     slow = _integer("slow_period", slow_period, SLOW_MIN, SLOW_MAX)
     signal = _integer("signal_period", signal_period, SIGNAL_MIN, SIGNAL_MAX)
@@ -140,6 +143,8 @@ def klinger_param_validator(params: dict) -> None:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -151,6 +156,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -167,6 +175,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if length <= 0:
@@ -181,6 +191,8 @@ def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     if hi < lo:
         return None
     hits = np.flatnonzero(reasons[lo:hi + 1] != "")
@@ -192,6 +204,8 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 def replay_endpoints(high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray, ends: np.ndarray,
                      fast: int, slow: int, signal: int, replay: int) -> dict:
+    import numpy as np
+
     m = len(ends)
     out = {key: np.full(m, np.nan) for key in ENDPOINT_COLUMNS}
     out["zero_cm"] = np.zeros(m, dtype=bool)
@@ -249,6 +263,9 @@ def replay_endpoints(high: np.ndarray, low: np.ndarray, close: np.ndarray, volum
 
 
 def _strict_pivots(values: np.ndarray, row_ok: np.ndarray, left: int, right: int, lows: bool) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     width = left + right + 1
     out = np.zeros(n, dtype=bool)
@@ -267,6 +284,8 @@ def _strict_pivots(values: np.ndarray, row_ok: np.ndarray, left: int, right: int
 
 
 def _side_setups(pivot_flags, prices, osc, osc_ok, cross, p, lows_side, n):
+    import numpy as np
+
     right = p["right_span"]
     min_sep, max_sep = p["min_separation"], p["max_separation"]
     expiry = p["setup_expiry"]
@@ -308,6 +327,8 @@ def _side_setups(pivot_flags, prices, osc, osc_ok, cross, p, lows_side, n):
 
 
 def _side_rows(setups, n, eval_ts, interval, prices, osc, expiry):
+    import numpy as np
+
     cols = {f: np.full(n, np.nan) for f in SIDE_FIELDS}
     cols["state"] = np.zeros(n, dtype=np.int64)
     cols["armed"] = np.zeros(n, dtype="float64")
@@ -347,6 +368,8 @@ def _side_rows(setups, n, eval_ts, interval, prices, osc, expiry):
 
 
 def _decision_time(attrs: dict):
+    import numpy as np
+
     if FRAME_DECISION_TIME_ATTR not in attrs:
         return None, None, False
     raw = attrs.get(FRAME_DECISION_TIME_ATTR)
@@ -363,6 +386,8 @@ def _decision_time(attrs: dict):
 
 
 def _attach_params(result: pd.DataFrame, p: dict, interval) -> None:
+    import numpy as np
+
     n = len(result)
     result["klinger_interval_ms"] = np.full(n, float(interval) if interval else np.nan)
     for key in PARAM_NAMES:
@@ -372,6 +397,8 @@ def _attach_params(result: pd.DataFrame, p: dict, interval) -> None:
 
 def _write(result, *, p, interval, eval_ts, replay_start, support_start, endpoint, endpoint_ok, prev_osc,
            prev_sig, cross, sides, valid, cutoff_col, boundary_col, reason, signal):
+    import numpy as np
+
     n = len(result)
     result["klinger_eval_ts_ms"] = eval_ts
     result["klinger_replay_start_ts_ms"] = replay_start
@@ -396,6 +423,8 @@ def _write(result, *, p, interval, eval_ts, replay_start, support_start, endpoin
 
 
 def _empty_sides(n):
+    import numpy as np
+
     sides = {}
     for side in ("long", "short"):
         cols = {f: np.full(n, np.nan) for f in SIDE_FIELDS}
@@ -406,6 +435,8 @@ def _empty_sides(n):
 
 
 def _hold_all(result: pd.DataFrame, reason: str, p: dict, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     nan = np.full(n, np.nan)
     endpoint = {col: nan.copy() for col in ENDPOINT_COLUMNS}
@@ -429,6 +460,9 @@ def klinger_divergence_core(
     setup_expiry: int = 12,
     divergence_test: bool = True,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_klinger_params(fast_period, slow_period, signal_period, replay_bars, left_span, right_span,
                                 min_separation, max_separation, setup_expiry, divergence_test)
     replay = p["replay_bars"]

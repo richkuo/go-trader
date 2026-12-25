@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 PERIOD_MIN = 2
 PERIOD_MAX = 100
@@ -27,6 +26,8 @@ REASON_CODES = {
 
 
 def validate_rvi_params(period, zero_line_filter) -> tuple:
+    import numpy as np
+
     if isinstance(period, (bool, np.bool_)) or not isinstance(period, Real):
         raise ValueError(f"relative_vigor_index: period must be an integer, got {period!r}")
     as_float = float(period)
@@ -57,6 +58,9 @@ def required_history_bars(period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -73,6 +77,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if n < window:
@@ -82,6 +89,9 @@ def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _trailing_sum(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -91,6 +101,9 @@ def _trailing_sum(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _uniform_steps(steps: np.ndarray, bars: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(steps)
     out = np.zeros(n, dtype=bool)
     count = bars - 1
@@ -105,6 +118,8 @@ def _uniform_steps(steps: np.ndarray, bars: int) -> np.ndarray:
 
 
 def _weighted4(values: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < SMOOTH_BARS:
@@ -115,6 +130,8 @@ def _weighted4(values: np.ndarray) -> np.ndarray:
 
 def _hold_all(result: pd.DataFrame, zero_line_filter: bool, reason: str, code: str,
               ts) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in ("rvi", "rvi_signal", "rvi_diff", "rvi_prev_diff", "rvi_num_mean", "rvi_den_mean"):
         result[col] = np.full(n, np.nan)
@@ -132,6 +149,9 @@ def relative_vigor_index_core(
     period: int = 10,
     zero_line_filter: bool = True,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     period, zero_line_filter = validate_rvi_params(period, zero_line_filter)
     result = df.copy()
     n = len(result)

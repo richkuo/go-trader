@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -86,6 +86,8 @@ VALUE_COLUMNS = (
 
 
 def validate_camarilla_params(expected_interval_ms) -> int:
+    import numpy as np
+
     value = expected_interval_ms
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: expected_interval_ms must be an integer number of milliseconds, got {value!r}")
@@ -112,6 +114,9 @@ def camarilla_levels(high: float, low: float, close: float) -> dict:
 
 
 def _absolute_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -128,6 +133,8 @@ def _absolute_ms(df: pd.DataFrame):
 
 
 def _frame_timing(df: pd.DataFrame, interval: int):
+    import numpy as np
+
     declared = df.attrs.get(FRAME_INTERVAL_ATTR)
     kind = df.attrs.get(FRAME_TIMESTAMP_KIND_ATTR)
     if declared is None or kind is None:
@@ -147,6 +154,8 @@ def _frame_timing(df: pd.DataFrame, interval: int):
 
 
 def _decision_time(attrs: dict):
+    import numpy as np
+
     if FRAME_DECISION_TIME_ATTR not in attrs:
         return None, None, False
     raw = attrs.get(FRAME_DECISION_TIME_ATTR)
@@ -163,11 +172,15 @@ def _decision_time(attrs: dict):
 
 
 def _last_flag_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     pos = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(pos) if len(pos) else pos
 
 
 def _hold_all(result: pd.DataFrame, interval: int, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in VALUE_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -222,6 +235,9 @@ def _hold_reason(i, row_bad, row_reason, edge_reason, timed, day, day_any, bar_i
 
 
 def camarilla_pivot_reversal_core(df: pd.DataFrame, expected_interval_ms: int = HOUR_MS) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     interval = validate_camarilla_params(expected_interval_ms)
     per_day = DAY_MS // interval
     result = df.copy()

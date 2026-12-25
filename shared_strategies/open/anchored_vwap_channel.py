@@ -1,8 +1,6 @@
 
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
 
 from indicators_core import atr_sma
 
@@ -15,6 +13,8 @@ def anchored_vwap_channel_core(
     min_width_atr_mult: float = 1.5,
     atr_period: int = 14,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     n = len(result)
     result["signal"] = 0

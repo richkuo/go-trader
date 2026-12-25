@@ -1,11 +1,10 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 STRATEGY = "open_interest_breakout"
 OBSERVATION_KIND = "open_interest"
@@ -110,6 +109,9 @@ def required_history_bars(price_lookback: int, oi_lookback: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if "timestamp" in df.columns:
         return pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype="float64")
     if isinstance(df.index, pd.DatetimeIndex):
@@ -126,6 +128,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_all(flags: np.ndarray, window: int, end_offset: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if window <= 0 or n < window + end_offset:
@@ -137,6 +142,9 @@ def _window_all(flags: np.ndarray, window: int, end_offset: int) -> np.ndarray:
 
 
 def _window_reduce(values: np.ndarray, window: int, end_offset: int, op) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window + end_offset:
@@ -149,6 +157,8 @@ def _window_reduce(values: np.ndarray, window: int, end_offset: int, op) -> np.n
 
 class _Series:
     def __init__(self, error=None, detail=""):
+        import numpy as np
+
         self.error = error
         self.detail = detail
         self.t = np.zeros(0, dtype=np.int64)
@@ -176,6 +186,8 @@ def _int_or_none(value):
 
 
 def parse_observations(obs, cadence_ms: int) -> _Series:
+    import numpy as np
+
     if obs is None:
         return _Series("observations_unavailable", "no open-interest observations were supplied")
     if not isinstance(obs, dict):
@@ -250,6 +262,8 @@ def parse_observations(obs, cadence_ms: int) -> _Series:
 
 
 def _empty_columns(result: pd.DataFrame, threshold: float, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in DIAGNOSTIC_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -267,6 +281,8 @@ def _empty_columns(result: pd.DataFrame, threshold: float, reason: str) -> pd.Da
 
 
 def _endpoint_index(t: np.ndarray, endpoints: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     return np.searchsorted(t, endpoints, side="right") - 1
 
 
@@ -280,6 +296,8 @@ def _window_sha256(series: _Series, q: int, c: int, gaps: list) -> str:
 
 def _open_interest_state(series: _Series, endpoints: np.ndarray, prior_endpoints: np.ndarray,
                          rows_ok: np.ndarray, p: dict, hash_rows: np.ndarray):
+    import numpy as np
+
     n = len(endpoints)
     reason = np.full(n, "", dtype=object)
     window_sha = np.full(n, "", dtype=object)
@@ -358,6 +376,9 @@ def open_interest_breakout_core(
     max_gap_ms: int = 300_000,
     open_interest_observations=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_oib_params(price_lookback, oi_lookback, oi_change_threshold, max_observation_age_ms,
                             observation_cadence_ms, min_coverage, max_gap_ms)
     result = df.copy()

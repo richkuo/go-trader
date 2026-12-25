@@ -1,8 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 NAME = "fisher_reversal"
 LOOKBACK_MIN = 2
@@ -47,6 +47,8 @@ FLAG_COLUMNS = (
 
 
 def validate_fisher_params(lookback, extreme) -> tuple:
+    import numpy as np
+
     if isinstance(lookback, (bool, np.bool_)) or not isinstance(lookback, Real):
         raise ValueError(f"{NAME}: lookback must be an integer, got {lookback!r}")
     as_float = float(lookback)
@@ -72,6 +74,9 @@ def required_history_bars(lookback: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -88,6 +93,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if length <= 0:
@@ -116,6 +123,8 @@ def _fisher_at(normalized: list, end: int) -> tuple:
 
 def _attach(result: pd.DataFrame, values: dict, flags: dict, reason: np.ndarray, signal: np.ndarray,
             lookback: int, extreme: float) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in VALUE_COLUMNS:
         result[col] = values[col]
@@ -132,6 +141,9 @@ def _attach(result: pd.DataFrame, values: dict, flags: dict, reason: np.ndarray,
 
 
 def fisher_reversal_core(df: pd.DataFrame, lookback: int = 9, extreme: float = 1.5) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     lookback, extreme = validate_fisher_params(lookback, extreme)
     result = df.copy()
     n = len(result)

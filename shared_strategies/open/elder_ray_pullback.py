@@ -1,8 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 NAME = "elder_ray_pullback"
 EMA_PERIOD_MIN = 2
@@ -46,6 +46,8 @@ FLAG_COLUMNS = ("erp_ema_valid", "erp_slope_valid", "erp_valid")
 
 
 def _validate_int(key: str, value, low: int, high: int) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {key} must be an integer, got {value!r}")
     as_float = float(value)
@@ -82,6 +84,9 @@ def required_history_bars(slope_span: int, pullback_window: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -98,6 +103,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if length <= 0:
@@ -112,6 +119,8 @@ def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
 
 
 def _span_clear(row_bad: np.ndarray, order_bad: np.ndarray, cadence_bad: np.ndarray, span: int) -> np.ndarray:
+    import numpy as np
+
     n = len(row_bad)
     ok = _window_clear(row_bad, span)
     order_ok = np.zeros(n, dtype=bool)
@@ -124,6 +133,8 @@ def _span_clear(row_bad: np.ndarray, order_bad: np.ndarray, cadence_bad: np.ndar
 
 
 def finite_ema(close: np.ndarray, ema_period: int) -> np.ndarray:
+    import numpy as np
+
     n = len(close)
     out = np.zeros(n, dtype="float64")
     if n < RECURRENCE_HORIZON:
@@ -140,6 +151,8 @@ def finite_ema(close: np.ndarray, ema_period: int) -> np.ndarray:
 
 
 def _capped_run(cond: np.ndarray, cap: int) -> np.ndarray:
+    import numpy as np
+
     n = len(cond)
     idx = np.arange(n)
     last_false = np.maximum.accumulate(np.where(~cond, idx, -1)) if n else idx
@@ -148,6 +161,8 @@ def _capped_run(cond: np.ndarray, cap: int) -> np.ndarray:
 
 def _attach(result: pd.DataFrame, values: dict, flags: dict, reason: np.ndarray, signal: np.ndarray,
             ema_period: int, slope_span: int, pullback_window: int) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in VALUE_COLUMNS:
         result[col] = values[col]
@@ -167,6 +182,9 @@ def _attach(result: pd.DataFrame, values: dict, flags: dict, reason: np.ndarray,
 def elder_ray_pullback_core(df: pd.DataFrame, ema_period: int = DEFAULT_EMA_PERIOD,
                             slope_span: int = DEFAULT_SLOPE_SPAN,
                             pullback_window: int = DEFAULT_PULLBACK_WINDOW) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     ema_period, slope_span, pullback_window = validate_elder_ray_params(ema_period, slope_span, pullback_window)
     result = df.copy()
     n = len(result)

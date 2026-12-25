@@ -1,11 +1,11 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 from statistics import NormalDist
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -96,6 +96,8 @@ VALUE_COLUMNS = (
 
 
 def _integer(name: str, value, minimum: int) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -108,6 +110,8 @@ def _integer(name: str, value, minimum: int) -> int:
 
 
 def _real(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a finite number, got {value!r}")
     as_float = float(value)
@@ -163,6 +167,8 @@ def newey_west_lag(holding_bars: int, interval_ms: int) -> int:
 
 
 def calendar_cell(open_ms):
+    import numpy as np
+
     rel = np.asarray(open_ms, dtype=np.int64) - EPOCH_MS
     weekday = (rel // DAY_MS) % 7
     hour = (rel % DAY_MS) // HOUR_MS
@@ -170,6 +176,8 @@ def calendar_cell(open_ms):
 
 
 def calendar_week(open_ms):
+    import numpy as np
+
     return (np.asarray(open_ms, dtype=np.int64) - EPOCH_MS) // WEEK_MS
 
 
@@ -180,6 +188,9 @@ def refit_boundary_ms(decision_open_ms: int, interval_ms: int, refit_bars: int) 
 
 
 def _absolute_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -196,6 +207,8 @@ def _absolute_ms(df: pd.DataFrame):
 
 
 def _frame_timing(df: pd.DataFrame, interval: int):
+    import numpy as np
+
     declared = df.attrs.get(FRAME_INTERVAL_ATTR)
     kind = df.attrs.get(FRAME_TIMESTAMP_KIND_ATTR)
     if declared is None or kind is None:
@@ -215,6 +228,8 @@ def _frame_timing(df: pd.DataFrame, interval: int):
 
 
 def _decision_time(attrs: dict):
+    import numpy as np
+
     if FRAME_DECISION_TIME_ATTR not in attrs:
         return None, None, False
     raw = attrs.get(FRAME_DECISION_TIME_ATTR)
@@ -232,6 +247,9 @@ def _decision_time(attrs: dict):
 
 class _Frame:
     def __init__(self, df: pd.DataFrame, interval: int, open_ms: np.ndarray):
+        import numpy as np
+        import pandas as pd
+
         n = len(df)
         self.n = n
         self.interval = interval
@@ -284,6 +302,8 @@ class _Frame:
         self.week = calendar_week(self.open_ms)
 
     def history_reasons(self, rows: np.ndarray) -> np.ndarray:
+        import numpy as np
+
         row_names = np.array(ROW_REASONS, dtype=object)
         edge_names = np.array(EDGE_REASONS, dtype=object)
         hist_row = np.array(["history_" + r for r in ROW_REASONS], dtype=object)
@@ -299,6 +319,8 @@ class _Frame:
 
 
 def _fit_table(frame: _Frame, r: int, p: dict, z: float, lag: int) -> dict:
+    import numpy as np
+
     T, H = p["training_bars"], p["holding_bars"]
     first = r - T + 1
     entries = np.arange(first, r - H + 1)
@@ -369,6 +391,8 @@ def _fit_table(frame: _Frame, r: int, p: dict, z: float, lag: int) -> dict:
 
 
 def _hold_all(result: pd.DataFrame, p: dict, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in VALUE_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -392,6 +416,8 @@ def _prepare(df: pd.DataFrame, p: dict):
 
 
 def calendar_conditioned_entry_core(df: pd.DataFrame, **params) -> pd.DataFrame:
+    import numpy as np
+
     p = validate_calendar_params(params)
     result = df.copy()
     frame, reason = _prepare(result, p)
@@ -512,6 +538,8 @@ def _cell_rows(table: dict) -> list:
 
 
 def _finite_max(values):
+    import numpy as np
+
     finite = values[np.isfinite(values)]
     return float(finite.max()) if len(finite) else None
 

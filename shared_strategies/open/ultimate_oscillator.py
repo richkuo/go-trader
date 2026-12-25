@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 from donchian_breakout import donchian_breakout_core
 
@@ -33,6 +32,8 @@ REASON_CODES = {
 
 
 def _validate_integer(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"ultimate_oscillator: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -45,6 +46,8 @@ def _validate_integer(name: str, value) -> int:
 
 
 def _validate_threshold(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"ultimate_oscillator: {name} must be a finite number, got {value!r}")
     as_float = float(value)
@@ -81,6 +84,9 @@ def validate_uo_params(short_window, mid_window, long_window,
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -97,6 +103,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if n < window:
@@ -106,6 +115,8 @@ def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _window_sum(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -120,6 +131,9 @@ def _window_sum(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _span_steps(ts: np.ndarray, need: int) -> tuple:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(ts)
     increasing = np.zeros(n, dtype=bool)
     uniform = np.zeros(n, dtype=bool)
@@ -139,6 +153,8 @@ def _span_steps(ts: np.ndarray, need: int) -> tuple:
 
 
 def _numeric(result: pd.DataFrame, col: str) -> np.ndarray:
+    import pandas as pd
+
     return pd.to_numeric(result[col], errors="coerce").to_numpy(dtype="float64")
 
 
@@ -153,6 +169,8 @@ def _diagnostic_columns() -> tuple:
 
 def _hold_all(result: pd.DataFrame, reason: str, code: str, bullish: float, bearish: float,
               ts) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in _diagnostic_columns():
         result[col] = np.full(n, np.nan)
@@ -177,6 +195,9 @@ def ultimate_oscillator_core(
     bearish_threshold: float = 30.0,
     breakout_lookback: int = 20,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     short, mid, long_, bullish, bearish, lookback = validate_uo_params(
         short_window, mid_window, long_window, bullish_threshold, bearish_threshold,
         breakout_lookback)

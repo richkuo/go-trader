@@ -1,8 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 LOOKBACK_MIN = 2
 LOOKBACK_MAX = 198
@@ -35,6 +35,8 @@ DIAGNOSTIC_COLUMNS = (
 
 
 def _validate_lookback(value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"money_flow_index_reversal: lookback must be an integer, got {value!r}")
     as_float = float(value)
@@ -48,6 +50,8 @@ def _validate_lookback(value) -> int:
 
 
 def _validate_threshold(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"money_flow_index_reversal: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -76,6 +80,9 @@ def required_history_bars(lookback: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -106,6 +113,8 @@ def _oscillator(positive: float, negative: float) -> float:
 
 def _empty_result(result: pd.DataFrame, lookback: int, oversold: float, overbought: float,
                   reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in DIAGNOSTIC_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -125,6 +134,9 @@ def money_flow_index_reversal_core(
     oversold: float = 20.0,
     overbought: float = 80.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     lookback, oversold, overbought = validate_mfi_params(lookback, oversold, overbought)
     result = df.copy()
     n = len(result)

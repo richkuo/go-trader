@@ -1,11 +1,11 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
 from decimal import Decimal, InvalidOperation, localcontext
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 STRATEGY = "perpetual_premium_reversion"
 PREMIUM_KIND = "perp_premium"
@@ -155,6 +155,8 @@ def premium_param_validator(params: dict) -> None:
 
 
 def _int_or_none(value):
+    import numpy as np
+
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, np.integer)):
@@ -265,6 +267,9 @@ def parse_premium_observations(obs) -> PremiumSeries:
 
 
 def _open_times_ms(df: pd.DataFrame, interval: int):
+    import numpy as np
+    import pandas as pd
+
     if "timestamp" in df.columns:
         raw = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype="float64")
     elif isinstance(df.index, pd.DatetimeIndex):
@@ -376,6 +381,8 @@ def premium_decision(series: PremiumSeries, decision_ms: int, p: dict):
 
 
 def _empty(result: pd.DataFrame, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in EVIDENCE_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -404,6 +411,9 @@ def perpetual_premium_reversion_core(
     expected_interval_ms: int = 60_000,
     premium_observations=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_premium_params(lookback_samples, entry_z, turn_span, variance_floor, max_spread_bps,
                                 max_quote_age_ms, max_oracle_age_ms, max_skew_ms, max_abs_premium,
                                 max_mark_dislocation, expected_interval_ms)

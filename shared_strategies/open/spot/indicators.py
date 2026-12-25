@@ -1,9 +1,8 @@
+from __future__ import annotations
 
 import os
 import sys
 
-import numpy as np
-import pandas as pd
 from typing import Tuple
 
 _OPEN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +21,8 @@ def ema(series: pd.Series, period: int) -> pd.Series:
 
 
 def sma_crossover(df: pd.DataFrame, fast_period: int = 20, slow_period: int = 50) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["sma_fast"] = sma(result["close"], fast_period)
     result["sma_slow"] = sma(result["close"], slow_period)
@@ -72,7 +73,10 @@ def bollinger_bands(df: pd.DataFrame, period: int = 20, num_std: float = 2.0) ->
     return result
 
 
-if __name__ == "__main__":
+def _demo():
+    import numpy as np
+    import pandas as pd
+
     np.random.seed(42)
     dates = pd.date_range("2023-01-01", periods=100, freq="D")
     prices = 100 + np.cumsum(np.random.randn(100) * 2)
@@ -104,3 +108,7 @@ if __name__ == "__main__":
     print(f"Buy signals: {buy_signals}, Sell signals: {sell_signals}")
 
     print("\nAll indicators working ✓")
+
+
+if __name__ == "__main__":
+    _demo()

@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 import importlib.util
 import json
@@ -5,7 +6,6 @@ import os
 import sys
 from typing import Dict, List, Optional
 
-import pandas as pd
 
 _TOOLS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "shared_tools")
 if _TOOLS_DIR not in sys.path:

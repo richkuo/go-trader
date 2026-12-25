@@ -1,8 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 PERIOD_MIN = 1
 PERIOD_MAX = 100
@@ -52,6 +52,9 @@ def required_history_bars(slow_period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -68,6 +71,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if n < window:
@@ -78,6 +83,8 @@ def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _window_mean(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -91,6 +98,8 @@ def _window_mean(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _empty_result(result: pd.DataFrame, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in ("ao", "ao_fast_mean", "ao_slow_mean", "ao_prev_nonzero", "ao_prev_lag", "ao_eval_ts_ms"):
         result[col] = np.full(n, np.nan)
@@ -106,6 +115,9 @@ def awesome_oscillator_core(
     fast_period: int = 5,
     slow_period: int = 34,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     fast_period, slow_period = validate_ao_params(fast_period, slow_period)
     result = df.copy()
     n = len(result)

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
@@ -6,9 +8,6 @@ import sys
 from decimal import Decimal, localcontext
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 _OPEN_DIR = os.path.dirname(os.path.abspath(__file__))
 _TOOLS_DIR = os.path.abspath(os.path.join(_OPEN_DIR, "..", "..", "shared_tools"))
@@ -143,6 +142,8 @@ EVIDENCE_COLUMNS = TEXT_COLUMNS + NUMERIC_COLUMNS
 
 
 def _int_param(name, value):
+    import numpy as np
+
     lo, hi = INT_BOUNDS[name]
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{STRATEGY}: {name} must be an integer, got {value!r}")
@@ -156,6 +157,8 @@ def _int_param(name, value):
 
 
 def _float_param(name, value):
+    import numpy as np
+
     lo, hi, open_hi = FLOAT_BOUNDS[name]
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{STRATEGY}: {name} must be a number, got {value!r}")
@@ -187,6 +190,8 @@ def support_requirements(p: dict) -> dict:
 def validate_sai_params(session_start_hour_utc, session_end_hour_utc, sweep_window, max_sweep_bars, sweep_atr_mult,
                         absorption_threshold, absorption_filter, gap_window, min_fvg_atr, confirm_window,
                         min_displacement_atr, setup_expiry, entry_level, expected_interval_ms) -> dict:
+    import numpy as np
+
     out = {name: _int_param(name, value) for name, value in (
         ("session_start_hour_utc", session_start_hour_utc), ("session_end_hour_utc", session_end_hour_utc),
         ("sweep_window", sweep_window), ("max_sweep_bars", max_sweep_bars), ("gap_window", gap_window),
@@ -244,6 +249,8 @@ def support_for_params(params: dict) -> dict:
 
 
 def _int_or_none(value):
+    import numpy as np
+
     if value is None or isinstance(value, (bool, np.bool_)):
         return None
     if isinstance(value, (int, np.integer)):
@@ -255,6 +262,8 @@ def _int_or_none(value):
 
 class HTFContext:
     def __init__(self, error="", detail=""):
+        import numpy as np
+
         self.error = error
         self.detail = detail
         self.opens = np.zeros(0, dtype=np.int64)
@@ -264,6 +273,8 @@ class HTFContext:
 
 
 def parse_htf_candles(obs) -> HTFContext:
+    import numpy as np
+
     if obs is None:
         return HTFContext("htf_unavailable", "no higher-timeframe candles were supplied")
     if not isinstance(obs, dict):
@@ -322,6 +333,8 @@ def _pivots(values: np.ndarray, opens: np.ndarray, better) -> list:
 
 
 def _bias_at_close(ctx: HTFContext, j: int, low_pivots: list, high_pivots: list) -> tuple:
+    import numpy as np
+
     close_ms = int(ctx.opens[j]) + HTF_INTERVAL_MS
     first = close_ms - HTF_SEARCH_MS - HTF_LEFT * HTF_INTERVAL_MS
     lo_idx = int(np.searchsorted(ctx.opens, first, side="left"))
@@ -348,6 +361,9 @@ def _bias_at_close(ctx: HTFContext, j: int, low_pivots: list, high_pivots: list)
 
 
 def _htf_state_series(ctx: HTFContext) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     n = len(ctx.opens)
     if n == 0:
         return pd.DataFrame({"available": pd.Series(dtype="float64"), "bias": pd.Series(dtype="float64")})
@@ -365,6 +381,9 @@ def _htf_state_series(ctx: HTFContext) -> pd.DataFrame:
 
 
 def htf_bias_at(ctx: HTFContext, decision_ms: int):
+    import numpy as np
+    import pandas as pd
+
     if ctx.error or ctx.state is None or len(ctx.opens) == 0:
         return None
     boundary = (int(decision_ms) // HTF_INTERVAL_MS) * HTF_INTERVAL_MS
@@ -384,6 +403,8 @@ def _flow_sha256(parts: list) -> str:
 
 
 def _true_range(h, lo, c):
+    import numpy as np
+
     n = len(c)
     tr = np.full(n, np.nan)
     if n == 0:
@@ -396,6 +417,9 @@ def _true_range(h, lo, c):
 
 
 def _atr(tr):
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(tr)
     out = np.full(n, np.nan)
     if n >= ATR_PERIOD:
@@ -406,6 +430,8 @@ def _atr(tr):
 
 
 def _decision_time(attrs: dict):
+    import numpy as np
+
     if FRAME_DECISION_TIME_ATTR not in attrs:
         return None, None, False
     raw = attrs.get(FRAME_DECISION_TIME_ATTR)
@@ -446,6 +472,8 @@ class _Side:
 
 
 def _empty_result(result: pd.DataFrame, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in TEXT_COLUMNS:
         result[col] = np.full(n, "", dtype=object)
@@ -478,6 +506,9 @@ def sweep_absorption_ifvg_core(
     trade_flow_observations=None,
     htf_candles=None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     p = validate_sai_params(session_start_hour_utc, session_end_hour_utc, sweep_window, max_sweep_bars,
                             sweep_atr_mult, absorption_threshold, absorption_filter, gap_window, min_fvg_atr,
                             confirm_window, min_displacement_atr, setup_expiry, entry_level, expected_interval_ms)
