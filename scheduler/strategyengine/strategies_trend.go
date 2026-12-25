@@ -351,7 +351,7 @@ func anchoredVWAP(f *Frame, p Params) *Result {
 		if b < 1 || anchor[b] < 0 || isNaN(line[b-1]) || isNaN(atr[b]) {
 			continue
 		}
-		buf := buffer * atr[b]
+		buf := float64(buffer * atr[b])
 		switch {
 		case f.Close[b] >= line[b]+buf && f.Close[b-1] < line[b-1] && holds(b, bar, func(i int) bool { return f.Close[i] >= line[i] }):
 			r.Signal[bar] = 1
@@ -408,7 +408,7 @@ func anchoredVWAPChannel(f *Frame, p Params) *Result {
 		if support[b] >= resistance[b] || resistance[b]-support[b] < minWidth*atr[b] {
 			continue
 		}
-		buf := buffer * atr[b]
+		buf := float64(buffer * atr[b])
 		switch {
 		case f.Low[b] <= support[b] && f.Close[b] >= support[b]+buf && f.Low[b-1] > support[b-1] &&
 			holds(b, bar, func(i int) bool { return f.Close[i] >= support[i] }):
@@ -443,7 +443,7 @@ func anchoredVWAPReversion(f *Frame, p Params) *Result {
 		if b < 1 || anchor[b] < 0 || anchor[b-1] < 0 || isNaN(atr[b]) {
 			continue
 		}
-		buf := buffer * atr[b]
+		buf := float64(buffer * atr[b])
 		switch {
 		case f.Low[b] <= lower[b] && f.Close[b] >= lower[b]+buf && f.Low[b-1] > lower[b-1] &&
 			holds(b, bar, func(i int) bool { return f.Close[i] >= lower[i] && f.Close[i] < line[i] }):
