@@ -12,6 +12,7 @@ var ErrNotPorted = errors.New("the Go strategy engine does not implement this st
 
 type openStrategy struct {
 	run      func(f *Frame, p Params) *Result
+	spot     func(f *Frame, p Params) *Result
 	validate func(p Params) error
 	implicit Params
 }
@@ -143,7 +144,11 @@ func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result
 			return nil, params, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	return impl.run(f, params), params, nil
+	run := impl.run
+	if platform == "spot" && impl.spot != nil {
+		run = impl.spot
+	}
+	return run(f, params), params, nil
 }
 
 func (e *Entry) knownParams() map[string]bool {

@@ -47,18 +47,37 @@ func CellValues(row []Cell) []float64 {
 	return out
 }
 
+const (
+	TimestampOpen        = "open"
+	TimestampNativeClose = "native_close_inclusive"
+)
+
+// Timing is what the caller declares about the candle times. A zero value stays unknown.
+type Timing struct {
+	IntervalMS           int64   `json:"interval_ms"`
+	TimestampKind        string  `json:"timestamp_kind"`
+	ReceivedOrderDefects []int64 `json:"received_order_defect_ms"`
+}
+
 type Frame struct {
+	Timing
 	TimeMS                         []int64
 	Open, High, Low, Close, Volume []float64
 	Extra                          map[string][]float64
 }
 
-func NewFrame(candles [][]float64, extra map[string][]float64) (*Frame, error) {
+func NewFrame(candles [][]float64, extra map[string][]float64, timing Timing) (*Frame, error) {
 	n := len(candles)
+	if timing.IntervalMS < 0 {
+		return nil, fmt.Errorf("interval_ms: %d is negative", timing.IntervalMS)
+	}
+	if k := timing.TimestampKind; k != "" && k != TimestampOpen && k != TimestampNativeClose {
+		return nil, fmt.Errorf("timestamp_kind: %q is not %s or %s", k, TimestampOpen, TimestampNativeClose)
+	}
 	if n == 0 {
 		return nil, fmt.Errorf("candles: at least one row is required")
 	}
-	f := &Frame{TimeMS: make([]int64, n), Open: make([]float64, n), High: make([]float64, n), Low: make([]float64, n),
+	f := &Frame{Timing: timing, TimeMS: make([]int64, n), Open: make([]float64, n), High: make([]float64, n), Low: make([]float64, n),
 		Close: make([]float64, n), Volume: make([]float64, n), Extra: extra}
 	for i, row := range candles {
 		if len(row) != 6 {
@@ -73,8 +92,8 @@ func NewFrame(candles [][]float64, extra map[string][]float64) (*Frame, error) {
 			return nil, fmt.Errorf("candles[%d]: time_ms %v is not an integer", i, row[0])
 		}
 		f.TimeMS[i] = int64(row[0])
-		if i > 0 && f.TimeMS[i] <= f.TimeMS[i-1] {
-			return nil, fmt.Errorf("candles[%d]: time_ms %d does not follow %d", i, f.TimeMS[i], f.TimeMS[i-1])
+		if i > 0 && f.TimeMS[i] < f.TimeMS[i-1] {
+			return nil, fmt.Errorf("candles[%d]: time_ms %d is before %d", i, f.TimeMS[i], f.TimeMS[i-1])
 		}
 		f.Open[i], f.High[i], f.Low[i], f.Close[i], f.Volume[i] = row[1], row[2], row[3], row[4], row[5]
 	}
