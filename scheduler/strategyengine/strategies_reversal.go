@@ -24,14 +24,6 @@ func init() {
 	}
 }
 
-func (p Params) confirmWindow() int {
-	window := p.integer("confirm_window")
-	if window < 0 {
-		p.refuse("confirm_window", "0 or greater")
-	}
-	return window
-}
-
 func meanReversionPro(f *Frame, p Params) *Result {
 	r, n := newResult(f.Len()), f.Len()
 	lookback, adxPeriod, rsiPeriod, window := p.integer("lookback"), p.integer("adx_period"), p.span("rsi_period"), p.integer("confirm_window")
@@ -41,7 +33,7 @@ func meanReversionPro(f *Frame, p Params) *Result {
 		r.set("rsi", newSeries(n, nan))
 		return r
 	}
-	window = p.confirmWindow()
+	window = p.window("confirm_window")
 	_, _, z := zScore(f.Close, lookback)
 	adx, rsi := computeADX(f, adxPeriod).adx, wilderRSI(f.Close, rsiPeriod)
 	r.set("z_score", z)
@@ -81,7 +73,7 @@ func rsiBBCombo(f *Frame, p Params) *Result {
 		}
 		return r
 	}
-	window = p.confirmWindow()
+	window = p.window("confirm_window")
 	mid := sma(f.Close, period)
 	upper, lower := band(mid, rollStd(f.Close, period, period), p.num("bb_std"))
 	rsi := wilderRSI(f.Close, rsiPeriod)
