@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -97,34 +98,20 @@ func TestStrategyEngineParamsMatchPythonRegistry(t *testing.T) {
 	t.Logf("accepted=%d refused=%d", accepted, refused)
 }
 
-type cell struct {
-	value float64
-	text  string
-}
-
-func (c *cell) UnmarshalJSON(raw []byte) error {
-	switch {
-	case bytes.Equal(raw, []byte("null")):
-		c.value = math.NaN()
-	case raw[0] == '"':
-		if err := json.Unmarshal(raw, &c.text); err != nil {
-			return err
-		}
-		c.value = math.NaN()
-		if c.text == "inf" || c.text == "-inf" {
-			c.value, _ = strconv.ParseFloat(c.text, 64)
-			c.text = ""
-		}
-	default:
-		return json.Unmarshal(raw, &c.value)
-	}
-	return nil
-}
-
-func values(cells []cell) []float64 {
+func values(cells []any) []float64 {
 	out := make([]float64, len(cells))
 	for i, c := range cells {
-		out[i] = c.value
+		switch v := c.(type) {
+		case float64:
+			out[i] = v
+		case string:
+			out[i] = math.NaN()
+			if v == "inf" || v == "-inf" {
+				out[i], _ = strconv.ParseFloat(v, 64)
+			}
+		default:
+			out[i] = math.NaN()
+		}
 	}
 	return out
 }
@@ -163,13 +150,14 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 	seen := map[string]*tally{}
 	pythonCases(t, func(line []byte) {
 		var c struct {
-			Frame, Strategy, Platform, Error string
-			CaseFrame                        string `json:"case_frame"`
-			Candles                          [][]float64
-			Timing                           Timing
-			Overrides                        Params
-			Extra                            map[string][]float64
-			Columns                          map[string][]cell
+			Frame, Strategy, Error string
+			Platforms              []string
+			CaseFrame              string `json:"case_frame"`
+			Candles                [][]float64
+			Timing                 Timing
+			Overrides              Params
+			Extra                  map[string][]float64
+			Columns                map[string][]any
 		}
 		if err := json.Unmarshal(line, &c); err != nil {
 			t.Fatal(err)
@@ -178,7 +166,7 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			frames[c.Frame], timings[c.Frame] = c.Candles, c.Timing
 			return
 		}
-		label := fmt.Sprintf("%s/%s on %s %v", c.Strategy, c.Platform, c.CaseFrame, c.Overrides)
+		label := fmt.Sprintf("%s/%v on %s %v", c.Strategy, c.Platforms, c.CaseFrame, c.Overrides)
 		if seen[c.Strategy] == nil {
 			seen[c.Strategy] = &tally{}
 		}
@@ -187,48 +175,51 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, _, err := Evaluate(c.Strategy, c.Platform, c.Overrides, f)
-		if c.Error != "" {
-			n.refused++
-			if err == nil {
-				t.Errorf("%s: Go accepts, Python refuses: %s", label, c.Error)
-			}
-			return
-		}
-		if err != nil {
-			t.Errorf("%s: Go refuses, Python accepts: %v", label, err)
-			return
-		}
-		n.evaluated++
-		if diff := columnMismatch(result.Signal, values(c.Columns["signal"]), true); diff != "" {
-			t.Errorf("%s: signal: %s", label, diff)
-		}
-		for _, v := range result.Signal {
-			if v != 0 && !math.IsNaN(v) {
-				n.signals++
-			}
-		}
-		delete(c.Columns, "signal")
-		for _, col := range result.Columns {
-			want, ok := c.Columns[col.Name]
-			if !ok {
-				t.Errorf("%s: Go returns column %s, Python does not", label, col.Name)
+		for _, platform := range c.Platforms {
+			result, _, err := Evaluate(c.Strategy, platform, c.Overrides, f)
+			if c.Error != "" {
+				n.refused++
+				if err == nil {
+					t.Errorf("%s: Go accepts, Python refuses: %s", label, c.Error)
+				}
 				continue
 			}
-			delete(c.Columns, col.Name)
-			if col.Text != nil {
-				for i, v := range col.Text {
-					if v != want[i].text {
-						t.Errorf("%s: %s: row %d: Go %q, Python %q", label, col.Name, i, v, want[i].text)
-						break
-					}
-				}
-			} else if diff := columnMismatch(col.Values, values(want), false); diff != "" {
-				t.Errorf("%s: %s: %s", label, col.Name, diff)
+			if err != nil {
+				t.Errorf("%s: Go refuses, Python accepts: %v", label, err)
+				continue
 			}
-		}
-		for name := range c.Columns {
-			t.Errorf("%s: Python returns column %s, Go does not", label, name)
+			n.evaluated++
+			if diff := columnMismatch(result.Signal, values(c.Columns["signal"]), true); diff != "" {
+				t.Errorf("%s: signal: %s", label, diff)
+			}
+			for _, v := range result.Signal {
+				if v != 0 && !math.IsNaN(v) {
+					n.signals++
+				}
+			}
+			want := maps.Clone(c.Columns)
+			delete(want, "signal")
+			for _, col := range result.Columns {
+				cells, ok := want[col.Name]
+				if !ok {
+					t.Errorf("%s: Go returns column %s, Python does not", label, col.Name)
+					continue
+				}
+				delete(want, col.Name)
+				if col.Text != nil {
+					for i, v := range col.Text {
+						if v != cells[i] {
+							t.Errorf("%s: %s: row %d: Go %q, Python %v", label, col.Name, i, v, cells[i])
+							break
+						}
+					}
+				} else if diff := columnMismatch(col.Values, values(cells), false); diff != "" {
+					t.Errorf("%s: %s: %s", label, col.Name, diff)
+				}
+			}
+			for name := range want {
+				t.Errorf("%s: Python returns column %s, Go does not", label, name)
+			}
 		}
 	}, "strategies", strings.Join(Ported(), ","))
 	for _, name := range Ported() {

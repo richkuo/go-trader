@@ -60,7 +60,10 @@ def params_cases() -> None:
                 emit(row)
 
 
-def cells(values) -> list:
+def cells(series) -> list:
+    values = series.tolist()
+    if series.dtype.kind in "fiub" and np.isfinite(series.to_numpy(dtype=float)).all():
+        return [float(v) for v in values]
     out = []
     for v in values:
         if v is None or v is pd.NA or (isinstance(v, float) and math.isnan(v)):
@@ -152,12 +155,16 @@ def candle_frames() -> dict:
 
 FULL_SWEEP_FRAMES = ("mixed_1h", "small_price_15m", "flat_runs_5m")
 INPUT_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
+_BASE_FRAMES: dict = {}
 
 
 def frame_of(candles: list, extra: dict, timing: dict) -> pd.DataFrame:
-    df = pd.DataFrame(candles, columns=list(INPUT_COLUMNS))
-    df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-    df = df.set_index("datetime")
+    key = id(candles)
+    if key not in _BASE_FRAMES:
+        df = pd.DataFrame(candles, columns=list(INPUT_COLUMNS))
+        df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+        _BASE_FRAMES[key] = (candles, df.set_index("datetime"))
+    df = _BASE_FRAMES[key][1].copy()
     for name, values in extra.items():
         df[name] = values
     for key, attr in (("interval_ms", closed_bar.FRAME_INTERVAL_ATTR), ("timestamp_kind", closed_bar.FRAME_TIMESTAMP_KIND_ATTR),
@@ -196,23 +203,33 @@ def signature_defaults(registry, entry: dict) -> dict:
             if name not in entry["default_params"] and isinstance(p.default, (int, float, str))}
 
 
+def shared_entries(entries: list) -> list:
+    """Group the platforms that run the same function with the same defaults and constraints, so that Python runs it once for them."""
+    groups = []
+    for platform, entry in entries:
+        key = (entry["fn"], entry["default_params"], entry["constraints"])
+        group = next((g for g in groups if g[0] == key), None)
+        if group is None:
+            groups.append((key, [platform], entry))
+        else:
+            group[1].append(platform)
+    return [(platforms, entry) for _, platforms, entry in groups]
+
+
 def strategy_cases(names: list) -> None:
     registry = load_registry()
     frames = candle_frames()
     timings = frame_timings(frames)
     for fid, candles in frames.items():
         emit({"frame": fid, "candles": candles, "timing": timings.get(fid, {})})
-    for platform in registry.VALID_PLATFORMS:
-        built = registry.build_registry(platform, include_hidden=True)
-        for name in names:
-            entry = built.get(name)
-            if entry is None:
-                continue
+    built = {platform: registry.build_registry(platform, include_hidden=True) for platform in registry.VALID_PLATFORMS}
+    for name in names:
+        for platforms, entry in shared_entries([(p, built[p][name]) for p in built if name in built[p]]):
             for fid, candles in frames.items():
                 sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if fid in FULL_SWEEP_FRAMES else ()
                 for extra in extra_columns(name, candles):
                     for overrides in [{}, *sweep]:
-                        row = {"strategy": name, "platform": platform, "case_frame": fid, "overrides": overrides, "extra": extra}
+                        row = {"strategy": name, "platforms": platforms, "case_frame": fid, "overrides": overrides, "extra": extra}
                         df = frame_of(candles, extra, timings.get(fid, {}))
                         try:
                             params = {**entry["default_params"], **overrides}
@@ -221,7 +238,7 @@ def strategy_cases(names: list) -> None:
                         except Exception as exc:
                             row["error"] = f"{type(exc).__name__}: {exc}"
                         else:
-                            row["columns"] = {str(c): cells(out[c].tolist()) for c in out.columns
+                            row["columns"] = {str(c): cells(out[c]) for c in out.columns
                                               if c not in INPUT_COLUMNS and c not in extra}
                         emit(row)
 

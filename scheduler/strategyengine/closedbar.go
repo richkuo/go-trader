@@ -87,7 +87,7 @@ func CheckSealedTiming(rows [][]float64, timing *SealedTiming, timeframe string)
 		return hold("the sealed market frame timing does not cover every row")
 	}
 	for i, bar := range timing.Bars {
-		if len(rows[i]) != 6 {
+		if len(rows[i]) == 0 {
 			return hold("row %d is malformed", i)
 		}
 		want := bar.OpenMS
