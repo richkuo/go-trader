@@ -114,7 +114,12 @@ func (p hlGridPrice) float() float64 { return float64(p) / hlGridUnit }
 
 func (p hlGridPrice) rat() *big.Rat { return big.NewRat(int64(p), hlGridUnit) }
 
-func (p hlGridPrice) log10() int { return len(strconv.FormatInt(int64(p), 10)) - 7 }
+func (p hlGridPrice) log10() int {
+	if p == 0 {
+		return 0 // A price below half a step rounds to zero, and Python gives that zero one integer digit.
+	}
+	return len(strconv.FormatInt(int64(p), 10)) - 7
+}
 
 func (p hlGridPrice) step(szDecimals int) hlGridPrice {
 	unit := hlGridPrice(hlGridUnit)
@@ -295,7 +300,7 @@ func restingTierHit(rawPx, multiple float64, scan restingScan, side string, szDe
 	limitPx := limit.float()
 	tier.LimitPx, tier.RequiredPx = &limitPx, json.RawMessage("null")
 	required := limit
-	for i := 0; i < restingTPTradeThroughTicks && required > 0; i++ {
+	for i := 0; i < restingTPTradeThroughTicks && (i == 0 || required > 0); i++ {
 		required = required.next(side, szDecimals)
 	}
 	if required > 0 {

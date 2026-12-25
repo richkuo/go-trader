@@ -33,7 +33,8 @@ func strategyEngineApplies(sc StrategyConfig) bool {
 	return sc.Platform == "hyperliquid" && (sc.Type == "perps" || sc.Type == "manual") && portfolioScopeFor(sc) == ScopePaper
 }
 
-// strategyEngineMode is the configured engine. The root default reaches Hyperliquid paper checks only, so a live check always runs Python.
+// strategyEngineMode is the configured engine, Go when the config names none. The root value and this default reach Hyperliquid paper checks
+// only, so a live check always runs Python.
 func strategyEngineMode(sc StrategyConfig) string {
 	if !strategyEngineApplies(sc) {
 		return strategyEnginePython
@@ -44,7 +45,11 @@ func strategyEngineMode(sc StrategyConfig) string {
 	if sc.strategyEngineRoot != "" {
 		return sc.strategyEngineRoot
 	}
-	return strategyEnginePython
+	return strategyEngineGo
+}
+
+func strategyEngineIsDefault(sc StrategyConfig) bool {
+	return normalizeStrategyEngine(sc.StrategyEngine) == "" && sc.strategyEngineRoot == ""
 }
 
 func strategyEngineConfigErrors(cfg *Config) []string {
@@ -355,7 +360,9 @@ func observeStrategyEngine(sc StrategyConfig, rc *RegimeConfig, feed *marketFeed
 	}
 	running, fallback := strategyEngineRuns(sc, rc, feed)
 	if strategyEngineStatus.observe(sc.ID, configured, running, fallback) && logger != nil {
-		if fallback != "" {
+		if fallback != "" && strategyEngineIsDefault(sc) {
+			logger.Info("Strategy engine: this check runs Python: %s", fallback)
+		} else if fallback != "" {
 			logger.Warn("Strategy engine: %s is configured, but this check runs Python: %s", configured, fallback)
 		} else {
 			logger.Info("Strategy engine: %s", running)
@@ -382,7 +389,9 @@ func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
 		return ""
 	}
 	source := "inherited from global"
-	if normalizeStrategyEngine(sc.StrategyEngine) != "" {
+	if strategyEngineIsDefault(sc) {
+		source = "default"
+	} else if normalizeStrategyEngine(sc.StrategyEngine) != "" {
 		source = "per-strategy"
 	}
 	line := fmt.Sprintf("%s (%s)", mode, source)

@@ -225,10 +225,12 @@ def require_same_engine(what: str, found: str, allow_mixed: bool = False) -> Non
 
 
 def configured_engines(config_path, cfg, strategy_ids) -> dict:
-    """The engine that evaluates each strategy in a scheduler with this config. Only the scheduler knows when a strategy in `go` mode falls
-    back to Python, so its binary answers for a config that has one."""
-    entries = [cfg, *(cfg.get("strategies") or [])] if isinstance(cfg, dict) else []
-    if not any(isinstance(e, dict) and str(e.get("strategy_engine") or "").strip().lower() == "go" for e in entries):
+    """The engine that evaluates each strategy in a scheduler with this config. Go is the default, and only the scheduler knows when a strategy
+    falls back to Python, so its binary answers for each config that can run Go."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    named = {str(sc.get("strategy_engine") or cfg.get("strategy_engine") or "go").strip().lower()
+             for sc in cfg.get("strategies") or [] if isinstance(sc, dict) and sc.get("id") in strategy_ids}
+    if "go" not in named or str(cfg.get("market_feed") or "").strip() not in ("websocket", "shared"):
         return {sid: "python" for sid in strategy_ids}
     path = scheduler_binary()
     done = subprocess.run([path, "strategy-eval", "--engines", str(config_path)], capture_output=True, text=True)

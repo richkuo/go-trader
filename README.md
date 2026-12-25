@@ -4,7 +4,7 @@
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/44BykmWZsP)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Go + Python hybrid trading system. A single Go binary (~8MB idle RAM) orchestrates 50+ strategies across spot, options, perpetual futures, and CME futures by spawning short-lived Python scripts. Both paper and live execution are supported per strategy for spot, perps and futures. Options strategies run as paper only on every platform: no venue order path exists for options, so config load refuses a `type: options` strategy with `--mode=live`.
+A Go + Python hybrid trading system. A single Go binary (~8MB idle RAM) orchestrates 50+ strategies across spot, options, perpetual futures, and CME futures by spawning short-lived Python scripts. Hyperliquid paper strategies on the websocket or shared market feed run inside the Go binary with no Python child. Both paper and live execution are supported per strategy for spot, perps and futures. Options strategies run as paper only on every platform: no venue order path exists for options, so config load refuses a `type: options` strategy with `--mode=live`.
 
 Supported platforms: Binance US, Deribit, IBKR/CME, Hyperliquid, TopStep, Robinhood (crypto + paper stock options), OKX (spot + perps + paper options), Luno (unmaintained; see the platform table). Deribit and OKX are unmaintained: their code stays available to existing configs, but the project no longer maintains them or runs automated venue-specific execution tests for them ([issue 2077](https://github.com/richkuo/go-trader/issues/2077)). Per-platform Discord/Telegram channels post hourly summaries plus immediate trade alerts. When a new release ships, a host deployment DMs the configured owner — reply **yes** and it pulls, rebuilds, and restarts itself. A Docker deployment updates by pulling a new image instead.
 
@@ -92,7 +92,7 @@ The script holds every database's locks for the run, verifies the merged config 
 
 ```
 Go scheduler (always running, ~8MB idle)
-  ↓ each cycle, spawns short-lived Python check scripts
+  ↓ each cycle, decides Hyperliquid paper checks in Go and spawns short-lived Python check scripts for the rest
   ↓ receives JSON signals, executes paper/live trades, manages risk
   ↓ persists to scheduler/state.db, serves localhost:8099/status
   ↓ posts Discord/Telegram summaries and trade alerts
@@ -326,7 +326,7 @@ Values: `every` / `per_check` / `always`, `hourly`, `daily`, Go durations (`30m`
 | `regime_override_allowed` | Opt-in. Lets an operator set a temporary regime label for this strategy with `./go-trader regime-override set\|clear\|show <id>` (set and clear need a running daemon and a Discord `confirm`). Needs `regime.enabled` and a decision that reads the regime label. The measured regime keeps recording; the override only changes this strategy's decisions and can expire after a time limit | false |
 | `interval_seconds` | Check interval (0 → global) | 0 |
 | `htf_filter` | Higher-timeframe trend filter (50-EMA on the default higher timeframe). Missing, short or unusable higher-timeframe candles hold new entries and additions while closes and protection continue, and repeated failures alert; restart-required | false |
-| `strategy_engine` | HL paper perps and `manual`: `"python"`, `"shadow"` (both run, Python decides, differences are logged) or `"go"` (no Python child). The root key of the same name is the default for all of them. Needs `market_feed` `websocket` or `shared`; refused on live; see SKILL.md Go Strategy Engine | `"python"` |
+| `strategy_engine` | HL paper perps and `manual`: `"python"`, `"shadow"` (both run, Python decides, differences are logged) or `"go"` (no Python child). The root key of the same name is the default for all of them. Needs `market_feed` `websocket` or `shared`; refused on live; a check that Go does not support runs Python; see SKILL.md Go Strategy Engine | `"go"` |
 | `closed_bar_decisions` | Binance.US spot, OKX spot/perps, HL perps — signal, entry ATR and entry sizing use the last closed bar (as the backtester does); protection keeps current prices; restart-required | false |
 | `resting_tp_trade_through` | HL perps paper only — a tier take-profit books only after a completed bar since entry traded one tick past the venue-rounded limit (the backtester models the same rule with `--resting-tp-trade-through`); live is unchanged; JSON `true`/`false` only; restart-required | false |
 | `open_strategy` | Co-located ref `{name, params}` overriding entry; falls back to `args[0]` | null |
