@@ -52,11 +52,20 @@ const (
 	TimestampNativeClose = "native_close_inclusive"
 )
 
+// DecisionTime is the closed-bar cutoff and boundary of a check. A zero value stays unknown.
+type DecisionTime struct {
+	CutoffMS   int64 `json:"cutoff_ms"`
+	BoundaryMS int64 `json:"boundary_ms"`
+}
+
 // Timing is what the caller declares about the candle times. A zero value stays unknown.
+// Decision is set for a check at run time and is nil for a historical run, as FRAME_DECISION_TIME_ATTR is in Python.
 type Timing struct {
 	IntervalMS           int64   `json:"interval_ms"`
 	TimestampKind        string  `json:"timestamp_kind"`
 	ReceivedOrderDefects []int64 `json:"received_order_defect_ms"`
+
+	Decision *DecisionTime `json:"decision_time"`
 }
 
 type Frame struct {

@@ -133,7 +133,7 @@ func (c *engineCycle) signal(f *engineFrame, key engineSignalKey) *engineSignalS
 		return s
 	}
 	timeframe := key.Key.Timeframe
-	s.frame, s.err = strategyengine.NewFrame(rows, nil, strategyengine.Timing{IntervalMS: strategyengine.FixedDurationMS(timeframe)})
+	s.frame, s.err = strategyengine.NewFrame(rows, nil, strategyengine.Timing{IntervalMS: strategyengine.FixedDurationMS(timeframe), Decision: &strategyengine.DecisionTime{}})
 	if s.err != nil || !key.Timed {
 		return s
 	}

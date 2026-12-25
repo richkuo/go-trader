@@ -92,6 +92,13 @@ func (p Params) flag(name string) bool {
 	return false
 }
 
+func (p Params) boolean(name string) bool {
+	if _, ok := p[name].(bool); !ok {
+		p.refuse(name, "true or false")
+	}
+	return p.flag(name)
+}
+
 func (p Params) text(name string) string {
 	v, ok := p[name].(string)
 	if !ok {
