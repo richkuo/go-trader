@@ -38,14 +38,14 @@ func trueRange(high, low, closes []float64) []float64 {
 
 type atrOptions struct {
 	keepPrecision bool
-	minPeriods    int
+	minPeriods    *int
 	method        string
 }
 
 func atrFromTrueRange(tr []float64, period int, o atrOptions) []float64 {
-	minPeriods := o.minPeriods
-	if minPeriods == 0 {
-		minPeriods = period
+	minPeriods := period
+	if o.minPeriods != nil {
+		minPeriods = *o.minPeriods
 	}
 	if o.method == ATRMethodWilder {
 		return ewmAlpha(tr, 1/float64(period), minPeriods)
