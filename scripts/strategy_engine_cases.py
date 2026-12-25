@@ -20,6 +20,7 @@ import regime  # noqa: E402
 import strategy_composition  # noqa: E402
 from atr import latest_atr  # noqa: E402
 from close_registry_loader import evaluate as close_evaluate, resting_rule_helpers  # noqa: E402
+from strategy_engine_inputs import SEALED, sealed_cases  # noqa: E402
 
 
 def load_registry():
@@ -216,6 +217,10 @@ def param_variations(defaults: dict):
 
 
 def extra_columns(name: str, candles: list) -> list:
+    if name in ("delta_neutral_funding", "funding_skew"):
+        rng = np.random.default_rng(98)
+        rates = (0.00006 * np.sin(np.arange(len(candles)) / 40.0) + rng.normal(0.00006, 0.00002, len(candles))).tolist()
+        return [{}, {"funding_rate": rates}, {"funding_rate": [None, *rates[1:]]}]
     if name == "pairs_spread":
         rng = np.random.default_rng(99)
         return [{}, {"close_b": [round(float(c[4] * (1 + x)), 8) for c, x in zip(candles, rng.normal(0, 0.01, len(candles)))]}]
@@ -260,7 +265,7 @@ def strategy_cases(names: list) -> None:
             repeated = sweep_key in swept
             swept.append(sweep_key)
             for fid, candles in frames.items():
-                full = fid in SLOW_SWEEP_FRAMES.get(name, FULL_SWEEP_FRAMES) and not repeated
+                full = fid in SLOW_SWEEP_FRAMES.get(name, FULL_SWEEP_FRAMES) and not repeated and name not in SEALED
                 sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if full else ()
                 sweep = [*sweep, *EXTRA_OVERRIDES.get(name, ())]
                 for extra in extra_columns(name, candles):
@@ -268,19 +273,40 @@ def strategy_cases(names: list) -> None:
                     decisions = decision_times(candles, timings[fid]) if fid in FULL_SWEEP_FRAMES and name in DECISION_TIME_STRATEGIES else ()
                     for overrides, decision in [({}, None), *((o, None) for o in sweep), *((decision_base, d) for d in decisions)]:
                         row = {"strategy": name, "platforms": platforms, "case_frame": fid, "overrides": overrides, "extra": extra, "decision": decision}
-                        df = frame_of(candles, extra, timings.get(fid, {}))
-                        if decision is not None:
-                            df.attrs[closed_bar.FRAME_DECISION_TIME_ATTR] = decision
-                        try:
-                            params = {**entry["default_params"], **overrides}
-                            registry.validate_params(name, overrides, entry["default_params"])
-                            out = entry["fn"](df, **params)
-                        except Exception as exc:
-                            row["error"] = f"{type(exc).__name__}: {exc}"
-                        else:
-                            row["columns"] = {str(c): cells(out[c]) for c in out.columns
-                                              if c not in INPUT_COLUMNS and c not in extra}
-                        emit(row)
+                        emit(evaluated(registry, entry, row, candles, timings.get(fid, {}), {}))
+        emit_sealed(registry, name, built["futures"].get(name))
+
+
+def evaluated(registry, entry: dict, row: dict, candles: list, timing: dict, inputs: dict) -> dict:
+    df = frame_of(candles, row["extra"], timing)
+    if row["decision"] is not None:
+        df.attrs[closed_bar.FRAME_DECISION_TIME_ATTR] = row["decision"]
+    try:
+        registry.validate_params(row["strategy"], row["overrides"], entry["default_params"])
+        out = entry["fn"](df, **{**entry["default_params"], **row["overrides"], **inputs})
+    except Exception as exc:
+        row["error"] = f"{type(exc).__name__}: {exc}"
+    else:
+        row["columns"] = {str(c): cells(out[c]) for c in out.columns if c not in INPUT_COLUMNS and c not in row["extra"]}
+    return row
+
+
+def emit_sealed(registry, name: str, entry: dict) -> None:
+    """Emit the cases with sealed market sections. Each candle set and each section goes out once. The first case also gets the parameter sweep."""
+    sent: dict = {}
+
+    def reference(kind: str, value, **more) -> str:
+        text = json.dumps(value)
+        if text not in sent:
+            sent[text] = f"{name} {kind} {len(sent)}"
+            emit({kind: sent[text], ("candles" if kind == "frame" else "value"): value, **more})
+        return sent[text]
+    for i, case in enumerate(sealed_cases(name)):
+        timing = {k: v for k, v in case["timing"].items() if v}
+        for overrides in [case["overrides"], *(param_variations(entry["default_params"]) if i == 0 else ())]:
+            row = {"strategy": name, "platforms": ["futures"], "case_frame": reference("frame", case["candles"]), "timing": timing, "overrides": overrides, "extra": {},
+                   "decision": case["decision"], "inputs": {k: reference("input", v) for k, v in case["inputs"].items()}}
+            emit(evaluated(registry, entry, row, case["candles"], timing, case["inputs"]))
 
 
 def _regime_specs() -> list:
