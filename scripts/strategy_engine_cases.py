@@ -133,6 +133,7 @@ def frame_timings(frames: dict) -> dict:
         row[0] += hour // 4 - 1
     return {
         "mixed_1h": {"interval_ms": hour, "timestamp_kind": "open"},
+        "large_price_4h": {"no_time_zone": True},
         "small_price_15m": {"interval_ms": hour // 4, "timestamp_kind": "native_close_inclusive"},
         "flat_runs_5m": {"interval_ms": hour // 12},
         "daily": {"interval_ms": 24 * hour, "timestamp_kind": "open"},
@@ -184,7 +185,7 @@ def frame_of(candles: list, extra: dict, timing: dict) -> pd.DataFrame:
     key = id(candles)
     if key not in _BASE_FRAMES:
         df = pd.DataFrame(candles, columns=list(INPUT_COLUMNS))
-        df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+        df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=not timing.get("no_time_zone"))
         _BASE_FRAMES[key] = (candles, df.set_index("datetime"))
     df = _BASE_FRAMES[key][1].copy()
     for name, values in extra.items():

@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2245: backtests can run the Go strategies
+
+Opt-in; no config key; adds the column `strategy_engine_json` to the backtest results database at its next use; no change to a scheduler database.
+Before this change each backtest, tuning run and study evaluated the Python strategies, also for a paper strategy that runs on Go.
+Now a run can evaluate the strategies on the Go engine, and each result records its engine. A tool with `--config` uses the engine that the config gives the strategy, so a strategy in `go` mode needs a built scheduler binary (`./go-trader`, or `GO_TRADER_SCHEDULER_BIN`). A run on the other engine is refused without `--allow-mixed-engines`.
+Operator action: none while no strategy uses `strategy_engine: "go"`. Rollback: use `--engine python --allow-mixed-engines`.
+
 ### Issue 2244: Hyperliquid paper checks can run in Go, and a single check keeps its candle timing
 
 Runtime default for the timing fix; opt-in for the engine; new optional hot-reloadable key `strategy_engine` (root and per strategy); no SQLite change.

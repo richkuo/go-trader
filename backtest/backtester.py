@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from storage import store_backtest_result
+from strategy_engine import engine_identity
 from atr import standard_atr
 
 _close_registry = None
@@ -5738,6 +5739,7 @@ class Backtester:
         if funding_block is not None:
             metrics["funding"] = funding_block
             metrics["funding_unpriced_held_hours"] = int(funding_unpriced_held_hours)
+        metrics["strategy_engine"] = engine_identity()
         if save and charge_funding_rejected(metrics):
             raise FundingIncompleteError(metrics)
         if save:

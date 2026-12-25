@@ -26,6 +26,7 @@ import ledger_export_contract as contract
 import offline_manifest as om
 from ledger_drift import build_drift_summary
 from regime_context import SIZING_REASON_CODES, configuration_sha256, resolve_regime_context
+from strategy_engine import EngineUnavailable, MixedEngines, add_engine_arguments, engine_identity, select_engine
 from backtester import (
     COMPARISON_MODE_APPROXIMATE,
     COMPARISON_MODE_STRICT,
@@ -3476,6 +3477,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
     report = {
         "schema": REPORT_SCHEMA,
         "schema_version": REPORT_SCHEMA_VERSION,
+        "strategy_engine": engine_identity(),
         "mode": mode,
         "outcome": outcome,
         "strict_success": strict_success,
@@ -3648,6 +3650,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Compare one booked-ledger export with the Backtester over frozen inputs (issue 1686). "
                     "Research-only: reads frozen files, writes one report, changes no live state.")
+    add_engine_arguments(parser)
     parser.add_argument("--export", required=True, help="go-trader.booked-ledger export JSON")
     parser.add_argument("--comparison-input", required=True, help="go-trader.ledger-comparison-input JSON")
     parser.add_argument("--mode", choices=[COMPARISON_MODE_STRICT, COMPARISON_MODE_APPROXIMATE],
@@ -3657,9 +3660,10 @@ def main(argv=None) -> int:
     parser.add_argument("--output", required=True, help="new report JSON path (never replaced)")
     args = parser.parse_args(argv)
     try:
+        select_engine(args)
         report = compare(args.export, args.comparison_input, args.mode)
         write_report(report, args.output)
-    except (LedgerInputError, OSError) as exc:
+    except (LedgerInputError, OSError, EngineUnavailable, MixedEngines) as exc:
         print(f"ledger_compare: {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
     except Exception as exc:

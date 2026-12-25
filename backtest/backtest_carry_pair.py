@@ -26,6 +26,7 @@ from eval_windows import (
     parse_dataset_arg,
 )
 from backtester import LIQUIDATED_METRIC_FLOOR
+from strategy_engine import engine_identity
 
 STRATEGY_NAME = "delta_neutral_funding"
 
@@ -643,6 +644,7 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.json_out:
         payload = {
+            "strategy_engine": engine_identity(),
             "strategy": STRATEGY_NAME,
             "params": params,
             "datasets": [dataset_key(s, t) for s, t in datasets],

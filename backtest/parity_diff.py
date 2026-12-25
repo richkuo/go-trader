@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from atr import ensure_atr_indicator, latest_atr
 from regime import prepare_check_regime
 from registry_loader import load_registry, refuse_quote_capability
+from strategy_engine import EngineUnavailable, MixedEngines, add_engine_arguments, engine_identity, select_engine
 from strategy_composition import (
     apply_open_side,
     compose_signal,
@@ -1050,7 +1051,7 @@ def extract_fills_report(df: pd.DataFrame, cfg: ParityConfig) -> dict:
                 "fee": round(exit_px * shares * fee_pct, 6),
                 "pnl": float(trade.get("pnl", 0) or 0),
             })
-    report = {"fills": fills, "close_validation": metrics.get("close_validation")}
+    report = {"fills": fills, "strategy_engine": engine_identity(), "close_validation": metrics.get("close_validation")}
     if metrics.get("funding") is not None:
         report["funding"] = metrics["funding"]
     return report
@@ -1107,6 +1108,7 @@ def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Per-bar backtest-vs-live decision diff (#906 D7.4)"
     )
+    add_engine_arguments(parser)
     parser.add_argument("--strategy", default=None,
                         help="Open strategy name (ad-hoc mode)")
     parser.add_argument("--symbol", default="BTC/USDT")
@@ -1176,6 +1178,15 @@ def main(argv: Optional[list] = None) -> int:
                              "zero mismatches then report decision agreement with "
                              "INCOMPLETE close parity (exit 3), never CLEAN.")
     args = parser.parse_args(argv)
+    try:
+        cfg_doc = None
+        if args.config and os.path.isfile(args.config):
+            with open(args.config) as fh:
+                cfg_doc = json.load(fh)
+        select_engine(args, cfg_doc, [args.strategy_id])
+    except (EngineUnavailable, MixedEngines, ValueError) as exc:
+        print(f"strategy engine: {exc}", file=sys.stderr)
+        return 2
 
     if args.config:
         if not args.strategy_id:

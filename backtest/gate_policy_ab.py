@@ -18,6 +18,7 @@ if _THIS_DIR not in sys.path:
 sys.path.insert(0, os.path.join(_THIS_DIR, "..", "shared_tools"))
 
 from eval_windows import FEE_PLATFORM, WINDOWS, dataset_key, parse_dataset_arg
+from strategy_engine import engine_identity
 
 RESULT_SCHEMA = "gate_policy_ab/v1"
 INFERENCE_SCHEMA = "gate_block_bootstrap/v1"
@@ -468,7 +469,7 @@ def main(argv: Optional[list] = None) -> int:
         "candidate_allowed_regimes": spec["candidate_allowed"],
         "candidate_key": args.candidate_key, "inference_digest": inference_digest(spec["inference"]),
     }
-    payload = {"schema": RESULT_SCHEMA, "identity": identity, "inference": spec["inference"],
+    payload = {"schema": RESULT_SCHEMA, "strategy_engine": engine_identity(), "identity": identity, "inference": spec["inference"],
                "funding_mode": "charge", "results": results,
                "close_validation": aggregate_close_validations(validations) if validations else None}
     fd = os.open(args.json_out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

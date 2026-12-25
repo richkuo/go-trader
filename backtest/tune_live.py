@@ -32,6 +32,7 @@ from eval_windows import WINDOWS as M1_WINDOWS, PLATFORM as DATA_PLATFORM, FEE_P
 from backtester import CloseCapabilityError
 from optimizer import DEFAULT_PARAM_RANGES, generate_param_grid, walk_forward_optimize
 from registry_loader import load_registry, registry_for_strategy_type
+from strategy_engine import MixedEngines, EngineUnavailable, add_engine_arguments, engine_identity, select_engine
 from run_backtest import (
     FUNDING_COLUMN_STRATEGIES,
     _attach_funding_if_needed,
@@ -1905,6 +1906,7 @@ def check_destinations(snapshot: ConfigSnapshot, out_dir: str, json_out: Optiona
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
+    add_engine_arguments(p)
     p.add_argument("--config", required=True, help="Path to a live go-trader config.json")
     p.add_argument("--strategy", action="append", default=None,
                    help="Strategy id to tune; repeat for a subset (default: every strategy in the config)")
@@ -1989,6 +1991,10 @@ def main(argv=None) -> int:
         raise SystemExit("config changed since the run was admitted: its sha256 is "
                          f"{snapshot.digest}, the admitted config was {args.expected_config_sha256}; "
                          "no research ran")
+    try:
+        select_engine(args, snapshot.raw, [entry[0] for entry in entries])
+    except (EngineUnavailable, MixedEngines) as exc:
+        raise SystemExit(f"strategy engine: {exc}; no research ran")
     if args.param and len(entries) > 1:
         raise SystemExit("--param applies to a single strategy; use --strategy "
                          "<id>, or --overrides <file> for a fleet run")
@@ -2066,6 +2072,7 @@ def _main_run(args, snapshot, config_path, entries, overrides_map, out_dir,
     artifact = {
         "schema_version": SCHEMA_VERSION,
         "tool": "tune_live",
+        "strategy_engine": engine_identity(),
         "issue": ISSUE,
         "config": config_path,
         "exit_issue": EXIT_ISSUE,

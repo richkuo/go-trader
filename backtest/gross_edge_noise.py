@@ -23,6 +23,7 @@ from eval_windows import (
     parse_dataset_arg,
     run_leg,
 )
+from strategy_engine import engine_identity
 from exit_policy_ab import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_SEED,
@@ -414,6 +415,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.json_out:
         from backtester import aggregate_close_validations
         payload = {
+            "strategy_engine": engine_identity(),
             "strategy": args.strategy,
             "registry": args.registry,
             "params": params,
