@@ -254,10 +254,11 @@ def strategy_cases(names: list) -> None:
     built = {platform: registry.build_registry(platform, include_hidden=True) for platform in registry.VALID_PLATFORMS}
     for name in names:
         swept = []
-        # Futures comes first, because its defaults allow shorts. The other platform gets no second sweep of the same function.
+        # Futures comes first, because its defaults allow shorts. A platform that differs only in allow_short gets no second sweep.
         for platforms, entry in shared_entries([(p, built[p][name]) for p in sorted(built) if name in built[p]]):
-            repeated = entry["fn"] in swept
-            swept.append(entry["fn"])
+            sweep_key = (entry["fn"], {k: v for k, v in entry["default_params"].items() if k != "allow_short"}, entry["constraints"])
+            repeated = sweep_key in swept
+            swept.append(sweep_key)
             for fid, candles in frames.items():
                 full = fid in SLOW_SWEEP_FRAMES.get(name, FULL_SWEEP_FRAMES) and not repeated
                 sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if full else ()

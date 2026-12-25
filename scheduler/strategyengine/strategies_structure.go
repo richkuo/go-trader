@@ -94,7 +94,12 @@ func amdInversion(f *Frame, p Params) *Result {
 		}
 		reach := float64((high - low) * sweepShare)
 		under, over := -1, -1
-		for _, i := range london {
+		repeated := func(rows []int, k int) bool { return k > 0 && f.TimeMS[rows[k]] == f.TimeMS[rows[k-1]] }
+		for k, i := range london {
+			// Python reads each candle by its time until it has both sweeps, so it stops at a repeated time.
+			if (under < 0 || over < 0) && (repeated(london, k) || (k+1 < len(london) && repeated(london, k+1))) {
+				panic(&paramError{"two candles of one session have the same time"})
+			}
 			if under < 0 && f.Low[i] < low-reach {
 				under = i
 			}
@@ -120,8 +125,8 @@ func amdInversion(f *Frame, p Params) *Result {
 				later = append(later, i)
 			}
 		}
-		for k, i := range later[1:] {
-			if f.TimeMS[i] == f.TimeMS[later[k]] {
+		for k := range later {
+			if repeated(later, k) {
 				panic(&paramError{"two candles of one session have the same time"})
 			}
 		}
