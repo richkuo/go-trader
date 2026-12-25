@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -70,6 +70,8 @@ VALUE_COLUMNS = (
 
 
 def _validate_int(name: str, value) -> int:
+    import numpy as np
+
     lo, hi = PARAM_DOMAINS[name]
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
@@ -109,6 +111,8 @@ def ama_param_validator(params: dict) -> None:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -120,6 +124,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -136,6 +143,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, start_offset: int, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if length <= 0:
@@ -153,6 +162,8 @@ def _window_clear(bad: np.ndarray, start_offset: int, length: int) -> np.ndarray
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     lo = max(lo, 0)
     if hi < lo:
         return None
@@ -165,6 +176,8 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 def _attach(result: pd.DataFrame, values: dict, valid: np.ndarray, reason: np.ndarray, signal: np.ndarray,
             params: tuple, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     e, f, s, span, length = params
     for col in VALUE_COLUMNS:
@@ -184,6 +197,8 @@ def _attach(result: pd.DataFrame, values: dict, valid: np.ndarray, reason: np.nd
 
 
 def _hold_all(result: pd.DataFrame, reason: str, params: tuple, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     values = {col: np.full(n, np.nan) for col in VALUE_COLUMNS}
     return _attach(result, values, np.zeros(n, dtype=bool), np.full(n, reason, dtype=object),
@@ -198,6 +213,9 @@ def adaptive_moving_average_core(
     slope_span: int = 3,
     recursion_length: int = 120,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     params = validate_ama_params(efficiency_period, fast_period, slow_period, slope_span, recursion_length)
     e, f, s, span, length = params
     result = df.copy()

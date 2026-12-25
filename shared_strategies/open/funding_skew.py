@@ -1,9 +1,9 @@
-
-import numpy as np
-import pandas as pd
-
+from __future__ import annotations
 
 def _align_funding_records(index: pd.Index, records: list) -> pd.Series:
+    import numpy as np
+    import pandas as pd
+
     bar_ts = pd.to_datetime(index)
     try:
         if bar_ts.tz is None:
@@ -30,6 +30,9 @@ def funding_skew_core(
     allow_short: bool = True,
     funding_records: list = None,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     n = len(result)
     result["signal"] = 0

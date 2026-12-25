@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -74,6 +74,8 @@ PARAM_COLUMNS = ("force_period", "trend_period", "slope_span", "recursion_length
 
 
 def _int_param(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -126,6 +128,8 @@ def efp_param_validator(params: dict) -> None:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -137,6 +141,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -153,6 +160,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if length <= 0:
@@ -167,6 +176,8 @@ def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     lo = max(lo, 0)
     if hi < lo:
         return None
@@ -178,6 +189,8 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 
 def _trailing_mean(values: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < length:
@@ -192,6 +205,8 @@ def _trailing_mean(values: np.ndarray, length: int) -> np.ndarray:
 
 
 def _lag(values: np.ndarray, by: int) -> np.ndarray:
+    import numpy as np
+
     out = np.full(len(values), np.nan)
     if len(values) > by:
         out[by:] = values[:-by]
@@ -200,6 +215,8 @@ def _lag(values: np.ndarray, by: int) -> np.ndarray:
 
 def _attach(result: pd.DataFrame, values: dict, valid: np.ndarray, reason: np.ndarray, signal: np.ndarray,
             params: dict, interval, eval_ts: np.ndarray) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     result["efp_eval_ts_ms"] = eval_ts
     for col in VALUE_COLUMNS:
@@ -215,6 +232,8 @@ def _attach(result: pd.DataFrame, values: dict, valid: np.ndarray, reason: np.nd
 
 
 def _hold_all(result: pd.DataFrame, reason: str, params: dict, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     values = {col: np.full(n, np.nan) for col in VALUE_COLUMNS}
     return _attach(result, values, np.zeros(n, dtype=bool), np.full(n, reason, dtype=object),
@@ -229,6 +248,9 @@ def elder_force_pullback_core(
     recursion_length: int = 150,
     volume_weighting: int = 1,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     params = validate_efp_params(force_period, trend_period, slope_span, recursion_length, volume_weighting)
     period = params["force_period"]
     trend = params["trend_period"]

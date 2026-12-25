@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
@@ -6,8 +8,6 @@ import sys
 from fractions import Fraction
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -252,6 +252,8 @@ def order_book_imbalance_core(df: pd.DataFrame, depth_levels: int = 5, entry_thr
                               confirmation_observations: int = 3, max_spread_bps: float = 5.0,
                               min_combined_depth_usd: float = 100000.0, max_snapshot_age_ms: int = 2000,
                               l2_book_observations=None) -> pd.DataFrame:
+    import numpy as np
+
     p = validate_params({"depth_levels": depth_levels, "entry_threshold": entry_threshold,
                          "confirmation_observations": confirmation_observations, "max_spread_bps": max_spread_bps,
                          "min_combined_depth_usd": min_combined_depth_usd, "max_snapshot_age_ms": max_snapshot_age_ms})

@@ -57,9 +57,6 @@ jobs:
       - name: Copy the checkout before any Python setup
         run: cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/go-only"
 
-      - name: Start the remaining Go tests
-        run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
-
       - uses: astral-sh/setup-uv@v10.3.3
 
       - name: Install dependencies
@@ -68,17 +65,14 @@ jobs:
       - name: Build the Python-backed Go tests once for every lane
         run: go -C scheduler test -tags pyintegration -run '^$' ./...
 
-      - name: Build the Python-backed binary once for every lane
-        run: go -C scheduler build -tags pyintegration -o /dev/null .
-
       - name: Start the feed and quote tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips feed-quotes -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestFeedWeightSharedProcesses|TestDashboardCandleIsolation[A-Za-z]*|TestCheckQuotePrecision[A-Za-z]*|TestRobinhoodOptionMarks[A-Za-z]*|TestIBKROptionMarks[A-Za-z]*)$' ./...
 
-      - name: Start the Robinhood order tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood-orders -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestRobinhoodLiveOrder[A-Za-z]*$' ./...
-
       - name: Start the regime and update helper tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips regime-gates -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRegimeReadinessContractIntegration|TestRegimeSide[A-Za-z]*|TestUpdateHelpersEnvfileParsing790|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop|TestStrategyImprovementReal[A-Za-z]*)$' ./...
+
+      - name: Start the remaining Go tests
+        run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
 
       - name: Format check (every tracked Go file)
         run: |
@@ -108,7 +102,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
-          cache-dependency-path: scheduler/go.sum
+          cache-dependency-path: |
+            scheduler/go.sum
+            scheduler/go.mod
 
       - name: Build the race tests once for every lane
         run: go -C scheduler test -race -run '^$' .
@@ -147,9 +143,6 @@ jobs:
 
       - name: Build the Python-backed Go tests once for every lane
         run: go -C scheduler test -tags pyintegration -run '^$' ./...
-
-      - name: Build the Python-backed binary once for every lane
-        run: go -C scheduler build -tags pyintegration -o /dev/null .
 
       - name: Start the remaining Python-backed Go tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips main -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHLBankruptcyBoundPreflight[A-Za-z]*|TestFeedWeightSharedProcesses|TestFeedFundingProofRealCheckScript|TestMergePaperInstance|TestOrphanOptionPositionsCLIAndStartupIntegration|TestUpdateCanonicalDBPathMatchesScheduler|TestUpdateHelpersEnvfileParsing790|TestUpdateShell[A-Za-z0-9]*|TestApplyUpgrade[A-Za-z0-9]*|TestHLPaperLotParityWithLiveGateAndBacktester|TestHLPaperFundingParityWithBacktester|TestClosedBarEntryAllowanceMatchesBacktesterWithRealCheckScript|TestTrueStrengthIndexAddedPaperEntryRunsThroughTheRealCheckScript|TestBitcoinLeadLagGoPayload[A-Za-z]*|TestRobinhoodScriptStdout[A-Za-z]*|TestRobinhoodLiveOrder[A-Za-z]*|TestRobinhoodAccountBinding[A-Za-z]*|TestRobinhoodTimeframe[A-Za-z]*|TestRobinhoodSpotCoinAdmission[A-Za-z]*|TestRobinhoodRegimeClasses[A-Za-z]*|TestRobinhoodOptionMarks[A-Za-z]*|TestIBKROptionMarks[A-Za-z]*|TestOptionsLiveModeRealCheckScript[A-Za-z]*|TestCheckQuotePrecision[A-Za-z]*|TestElderForcePullbackAddedPaperEntryRunsThroughTheRealCheckScript|TestEntryRecoveryRealHLOrderLookupFailureOnlyBlocksTheRelease|TestEntryAccountKeysMatchTheRecoveryScripts|TestMassIndexReversalAddedPaperEntryRunsThroughTheRealCheckScript|TestRegimeCompareResolversMatchLive|TestRegimeWindowSpan[A-Za-z]*|TestRegimeHistorySchedulerOnceRecordsVerifiedClosedBars|TestRegimeHistoryFeedOwnedHyperliquidBundleAlertsAndRecordsClosedBars|TestRegimeReadinessContract[A-Za-z]*|TestRestingTPRuleGoAndCheckScanAcrossChecks|TestTunerPreviewStopPayloadContract|TestTunerPreviewHandlerRegimeTimeframeRefusesPerArm|TestTunerPreviewHandlerAppliesCertifiedDirectionalPolicy|TestTunerPreviewHandlerOpenStrategyOverrides|TestEgressPython[A-Za-z]*|TestHTFFilterIntegration[A-Za-z]*|TestChartPatternHTFGate[A-Za-z]*|TestRegimeSide[A-Za-z]*|TestQuoteVenuePython[A-Za-z]*|TestQuoteReplayPython[A-Za-z]*|TestPaperResearchScheduler[A-Za-z]*|TestHLAgent[A-Za-z]*|TestPaperChildPriority[A-Za-z]*|TestPaperOnlyConfig[A-Za-z]*|TestPaperManualVenueGuard[A-Za-z]*|TestSlashCommandDaemon[A-Za-z]*|TestTradeReviewRealCandleScript[A-Za-z]*|TestTradeFeedbackAnalysisReal[A-Za-z]*|TestStrategyImprovementReal[A-Za-z]*|TestCandleArchivePublisherGoldenParity|TestDashboardCandleIsolation[A-Za-z]*|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop|TestCloseProfile[A-Za-z]*|TestSettingsJournalRealScheduler[A-Za-z]*|TestSettingsJournalControl[A-Za-z]*|TestTuningEvidenceProjectionMatchesPythonWorker|TestTuningActivationAppliesRealWorkerExitArtifact|TestTuningDashboardWorkerInvokesInstalledValidator|TestLedgerInProcessProjectionMatchesRawConfigStops|TestLedgerInProcessGoToPythonChain|TestBacktestDriftReal[A-Za-z]*|TestRegimeOverrideCheckContract[A-Za-z]*|TestDIMomentum[A-Za-z]*|TestLiveATRStop[A-Za-z]*|TestStrategyEngine[A-Za-z]*)$' -skip '^(TestLiveATRStop[A-Za-z]*|TestStrategyEngine[A-Za-z]*|TestPaperManualVenueGuard[A-Za-z]*|TestDIMomentum[A-Za-z]*|TestStrategyImprovementReal[A-Za-z]*|TestRegimeReadinessContractIntegration|TestRegimeSide[A-Za-z]*|TestMergePaperInstance|TestFeedWeightSharedProcesses|TestDashboardCandleIsolation[A-Za-z]*|TestCheckQuotePrecision[A-Za-z]*|TestRegimeReadinessContractProcesses|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop|TestUpdateHelpersEnvfileParsing790|TestRobinhoodLiveOrder[A-Za-z]*|TestRobinhoodAccountBinding[A-Za-z]*|TestRobinhoodScriptStdout[A-Za-z]*|TestRobinhoodTimeframe[A-Za-z]*|TestRobinhoodSpotCoinAdmission[A-Za-z]*|TestRobinhoodRegimeClasses[A-Za-z]*|TestRobinhoodOptionMarks[A-Za-z]*|TestIBKROptionMarks[A-Za-z]*|TestHTFFilterIntegration[A-Za-z]*|TestTunerPreview[A-Za-z]*|TestClosedBarEntryAllowanceMatchesBacktesterWithRealCheckScript|TestFeedFundingProofRealCheckScript|TestChartPatternHTFGate[A-Za-z]*|TestOptionsLiveModeRealCheckScript[A-Za-z]*|TestQuoteVenuePython[A-Za-z]*|TestQuoteReplayPython[A-Za-z]*|TestRestingTPRuleGoAndCheckScanAcrossChecks|TestPaperOnlyConfig[A-Za-z]*|TestPaperResearchScheduler[A-Za-z]*|TestSettingsJournalRealScheduler[A-Za-z]*|TestSettingsJournalControl[A-Za-z]*|TestBacktestDriftReal[A-Za-z]*)$' ./...
@@ -226,8 +219,8 @@ jobs:
       - name: Build the Python-backed Go tests once for every lane
         run: go -C scheduler test -tags pyintegration -run '^$' ./...
 
-      - name: Build the Python-backed binary once for every lane
-        run: go -C scheduler build -tags pyintegration -o /dev/null .
+      - name: Start the Robinhood order tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood-orders -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestRobinhoodLiveOrder[A-Za-z]*$' ./...
 
       - name: Start the paper manual tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips paper-manual -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestPaperManualVenueGuard[A-Za-z]*$' ./...
@@ -245,6 +238,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 7
     steps:
+      - name: Record the job start
+        run: date +%s >"$RUNNER_TEMP/ci-job-started"
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
@@ -256,7 +252,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync
+          uv sync --compile-bytecode
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update
           sudo apt-get "${apt_sources[@]}" install -y strace nftables iproute2
@@ -270,57 +266,60 @@ jobs:
           go -C scheduler build -o "$RUNNER_TEMP/go-trader-egress-controller" ./cmd/egress-controller
           go -C scheduler build -o "$RUNNER_TEMP/egress-fixture" ./cmd/egress-fixture
 
-      - name: Observation replay suite
+      - name: Build the recording tests once for every replay lane
+        run: go -C scheduler test -run '^$' .
+
+      - name: Start the observation replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start observation -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: observation replay harness (sealed payload decisions match recording replay; tampered and truncated recordings refused)' \
             -- bash scripts/test_observation_replay.sh
 
-      - name: Trade-flow replay suite
+      - name: Start the trade-flow replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start trade-flow -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: trade-flow replay harness (sealed trade-flow payloads and decisions match the independent recording replay; tampered, truncated and contradicted recordings refused)' \
             -- bash scripts/test_trade_flow_replay.sh
 
-      - name: Macro-event replay suite
+      - name: Start the macro-event replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start macro-event -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: macro-event replay harness (Python-imported artifacts sealed by the Go owner give equal websocket, shared and offline decisions; altered artifact bytes refused)' \
             -- bash scripts/test_macro_event_replay.sh
 
-      - name: Volume-profile replay suite
+      - name: Start the volume-profile replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start volume-profile -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: volume-profile replay harness (sealed profile sessions, hand-calculated value areas and decisions match the independent recording replay; tampered, truncated, contradicted and unclosed recordings refused)' \
             -- bash scripts/test_volume_profile_replay.sh
 
-      - name: Order-book replay suite
+      - name: Start the order-book replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start order-book -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: l2_book replay harness (sealed book payloads match the independent recording replay; mixed v3 runs keep every importer; tampered, truncated, unclosed, dropped, mislabeled and contradicted recordings refused)' \
             -- bash scripts/test_book_replay.sh
 
-      - name: Premium replay suite
+      - name: Start the premium replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start premium -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: premium replay harness (sealed quote/oracle payloads and decisions match the independent recording replay; premium-only, book-only and mixed v3 runs import by their typed contracts and kind/contract mismatches are refused; tampered, truncated and contradicted recordings refused)' \
             -- bash scripts/test_premium_replay.sh
 
-      - name: Quote replay suite
+      - name: Start the quote replay suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start quote-replay -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: quote replay harness (recorder output replays through the real quote coordinator with an equal independent ledger; resume reproduces records; the frozen study scores every split; depth-only, raw-trade-gap, tampered, altered, credentialed and archive-cache inputs refused or unscored; ordinary discovery unchanged)' \
             -- bash scripts/test_quote_replay.sh
 
-      - name: Feed parity audit suite
+      - name: Start the feed parity audit suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start feed-parity -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: feed-parity audit (per-key backup fills from one backup seal pass; wrong or unlogged backup seals, same-seal fill contradictions and every earlier failure rule fail)' \
             -- bash scripts/test_feed_parity.sh
 
-      - name: Shared feed conversion budget suite
+      - name: Start the shared feed conversion budget suite
         run: |
-          bash scripts/run_ci_shell_suite.sh \
+          bash scripts/ci_lane.sh start shared-feed-budget -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: shared-feed-convert budget (a new backup needs the full weight policy; an unsafe candidate fails the real probe with the config bytes unchanged and no SIGHUP; a calibration failure restores a byte-identical config; calibrate refuses a backup that is not steady, keeps room for the largest single read and refuses non-numeric /health values; a tree owned by another user is probed only as its owner; no root write follows a planted symlink or a symlinked parent; a consumer config symlink resolves only to the own config of that unit, or into its own go-trader StateDirectory, and a config another unit also uses is refused; switch and rollback refuse a config path that changed after it was recorded; the inventory reports a refused unit that is not selected and continues; a config path with a control character, a symlinked state folder or a shared state folder is refused; switch, its failure restore and rollback succeed on the migrated layout and a legacy tree, also through a root-owned folder symlink)' \
             -- env GO_TRADER_BIN="$RUNNER_TEMP/go-trader" bash scripts/test_shared_feed_convert_budget.sh
 
@@ -357,6 +356,10 @@ jobs:
             --marker 'PASS: egress enforcement (namespace rules, attestation, relay-only egress, controller loss, address refresh, refusal paths)' \
             --forbid 'NOTE: systemd is not running; the unit sandbox and the launcher are not checked' \
             -- sudo env GO_TRADER_BIN="$RUNNER_TEMP/go-trader" EGRESS_CONTROLLER_BIN="$RUNNER_TEMP/go-trader-egress-controller" EGRESS_FIXTURE_BIN="$RUNNER_TEMP/egress-fixture" EGRESS_VENV_PYTHON=/opt/egress/venv/bin/python3 EGRESS_FIXTURE_REQUIRE_RUN=1 EGRESS_REQUIRE_SYSTEMD=1 bash scripts/test_egress_enforcement.sh
+
+      - name: Wait for every lane
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci_lane.sh join
 
   shell-suites-migrate-1:
     needs: changes
@@ -551,10 +554,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-go@v7
+        if: ${{ matrix.suite == 'default' }}
+        with:
+          go-version: '1.26'
+          cache-dependency-path: |
+            scheduler/go.sum
+            pyproject.toml
+
       - uses: astral-sh/setup-uv@v10.3.3
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --compile-bytecode
 
       - name: Collect every test of the suite
         env:

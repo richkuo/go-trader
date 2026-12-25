@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import atr_sma_series
 
@@ -42,6 +40,9 @@ def _classify_buckets(
     range_eff_threshold: float,
     efficiency_threshold: float,
 ) -> np.ndarray:
+    import numpy as np
+    import pandas as pd
+
     close = htf["close"]
     high = htf["high"]
     low = htf["low"]
@@ -91,6 +92,8 @@ def _classify_buckets(
 
 
 def _confirm_labels(raw: np.ndarray, confirm_buckets: int) -> np.ndarray:
+    import numpy as np
+
     n = len(raw)
     confirmed = np.zeros(n, dtype=int)
     if confirm_buckets <= 1:
@@ -136,6 +139,9 @@ def regime_adaptive_htf_core(
     slow_veto_threshold: float = 0.05,
     allow_short: bool = False,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     htf_factor = max(int(htf_factor), 1)
     result = df.copy()
     n = len(result)

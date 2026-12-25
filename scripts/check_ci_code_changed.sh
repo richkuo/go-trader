@@ -14,6 +14,9 @@ g() { git -C "$tmp/repo" -c user.email=ci@example.invalid -c user.name=ci -c ini
 
 git init -q "$tmp/repo"
 g config core.fileMode true
+g config core.fsync none
+g config gc.auto 0
+g config maintenance.auto false
 mkdir -p "$tmp/repo/scheduler/cmd/egress-controller" "$tmp/repo/docs" "$tmp/repo/scripts/fixtures" "$tmp/repo/systemd" "$tmp/repo/.github/workflows" \
   "$tmp/repo/.claude/rules" "$tmp/repo/.claude/hooks"
 for f in CLAUDE.md SKILL.md README.md scheduler/executor.go docs/backtesting-registry.md scheduler/cmd/egress-controller/manifest.go \

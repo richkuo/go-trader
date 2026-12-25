@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from typing import TYPE_CHECKING
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 
 _INDICATORS_CORE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),

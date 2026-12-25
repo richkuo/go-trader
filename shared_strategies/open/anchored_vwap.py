@@ -1,8 +1,6 @@
 
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
 
 from indicators_core import atr_sma, wilder_rsi
 
@@ -17,6 +15,8 @@ def anchored_vwap_core(
     gate_rsi_level: float = 50.0,
     gate_ema_period: int = 0,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     n = len(result)
     result["signal"] = 0

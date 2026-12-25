@@ -1299,6 +1299,9 @@ func TestLiveATRStopLiveManualThroughTheScheduler(t *testing.T) {
 	})
 	daemon := e.startDaemon(cfgPath, 0, pyPath)
 	daemon.waitCycles(1)
+	if time.Now().Second() > 35 {
+		daemon.waitCycles(mrpCycles(daemon.output()) + 1)
+	}
 	route := mrpURL(port)
 	fills := map[string]float64{}
 	for _, c := range []struct {

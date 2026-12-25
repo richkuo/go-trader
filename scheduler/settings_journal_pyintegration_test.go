@@ -32,17 +32,14 @@ func sjStampedBinary(t *testing.T) string {
 			sjBinErr = fmt.Errorf("runtime.Caller failed")
 			return
 		}
-		dir, err := os.MkdirTemp("", "settings-journal-bin-")
-		if err != nil {
-			sjBinErr = err
-			return
-		}
-		sjBinPath = filepath.Join(dir, "go-trader")
-		cmd := exec.Command("go", "build", "-tags", "pyintegration", "-ldflags", "-X main.SourceCommit="+sjTestCommit, "-o", sjBinPath, ".")
-		cmd.Dir = filepath.Dir(thisFile)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			sjBinErr = fmt.Errorf("go build: %v: %s", err, out)
-		}
+		sjBinPath, sjBinErr = buildSharedTestBinary("settings-journal", func(out string) error {
+			cmd := exec.Command("go", "build", "-tags", "pyintegration", "-ldflags", "-X main.SourceCommit="+sjTestCommit, "-o", out, ".")
+			cmd.Dir = filepath.Dir(thisFile)
+			if msg, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("go build: %v: %s", err, msg)
+			}
+			return nil
+		})
 	})
 	if sjBinErr != nil {
 		t.Fatal(sjBinErr)

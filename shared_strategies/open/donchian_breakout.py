@@ -1,13 +1,12 @@
-
-import numpy as np
-import pandas as pd
-
+from __future__ import annotations
 
 def donchian_breakout_core(
     df: pd.DataFrame,
     entry_period: int = 20,
     exit_period: int = 10,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["signal"] = 0
 

@@ -1,6 +1,24 @@
+from __future__ import annotations
 
-import numpy as np
-import pandas as pd
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
+
+
+def _wilder_sum(values: np.ndarray, period: int) -> np.ndarray:
+    import numpy as np
+
+    out = np.zeros(len(values))
+    out[period] = np.sum(values[1 : period + 1])
+    value = float(out[period])
+    tail = [value]
+    for item in values[period + 1 :].tolist():
+        value = value - value / period + item
+        tail.append(value)
+    out[period:] = tail
+    return out
 
 
 def _compute_adx_components(
@@ -9,55 +27,37 @@ def _compute_adx_components(
     close: np.ndarray,
     period: int,
 ) -> dict:
+    import numpy as np
+
     n = len(high)
     tr = np.zeros(n)
     plus_dm = np.zeros(n)
     minus_dm = np.zeros(n)
 
-    for i in range(1, n):
-        h_l = high[i] - low[i]
-        h_pc = abs(high[i] - close[i - 1])
-        l_pc = abs(low[i] - close[i - 1])
-        tr[i] = max(h_l, h_pc, l_pc)
+    h_l = high[1:] - low[1:]
+    h_pc = np.abs(high[1:] - close[:-1])
+    l_pc = np.abs(low[1:] - close[:-1])
+    widest = np.where(h_pc > h_l, h_pc, h_l)
+    tr[1:] = np.where(l_pc > widest, l_pc, widest)
 
-        up_move = high[i] - high[i - 1]
-        down_move = low[i - 1] - low[i]
+    up_move = high[1:] - high[:-1]
+    down_move = low[:-1] - low[1:]
+    plus_dm[1:] = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm[1:] = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
 
-        if up_move > down_move and up_move > 0:
-            plus_dm[i] = up_move
-        else:
-            plus_dm[i] = 0.0
-
-        if down_move > up_move and down_move > 0:
-            minus_dm[i] = down_move
-        else:
-            minus_dm[i] = 0.0
-
-    smooth_tr = np.zeros(n)
-    smooth_plus_dm = np.zeros(n)
-    smooth_minus_dm = np.zeros(n)
-
-    smooth_tr[period] = np.sum(tr[1 : period + 1])
-    smooth_plus_dm[period] = np.sum(plus_dm[1 : period + 1])
-    smooth_minus_dm[period] = np.sum(minus_dm[1 : period + 1])
-
-    for i in range(period + 1, n):
-        smooth_tr[i] = smooth_tr[i - 1] - smooth_tr[i - 1] / period + tr[i]
-        smooth_plus_dm[i] = smooth_plus_dm[i - 1] - smooth_plus_dm[i - 1] / period + plus_dm[i]
-        smooth_minus_dm[i] = smooth_minus_dm[i - 1] - smooth_minus_dm[i - 1] / period + minus_dm[i]
+    smooth_tr = _wilder_sum(tr, period)
+    smooth_plus_dm = _wilder_sum(plus_dm, period)
+    smooth_minus_dm = _wilder_sum(minus_dm, period)
 
     plus_di = np.zeros(n)
     minus_di = np.zeros(n)
-    for i in range(period, n):
-        if smooth_tr[i] != 0:
-            plus_di[i] = 100.0 * smooth_plus_dm[i] / smooth_tr[i]
-            minus_di[i] = 100.0 * smooth_minus_dm[i] / smooth_tr[i]
-
     dx = np.zeros(n)
-    for i in range(period, n):
-        di_sum = plus_di[i] + minus_di[i]
-        if di_sum != 0:
-            dx[i] = 100.0 * abs(plus_di[i] - minus_di[i]) / di_sum
+    with np.errstate(all="ignore"):
+        moved = smooth_tr != 0
+        np.divide(100.0 * smooth_plus_dm, smooth_tr, out=plus_di, where=moved)
+        np.divide(100.0 * smooth_minus_dm, smooth_tr, out=minus_di, where=moved)
+        di_sum = plus_di + minus_di
+        np.divide(100.0 * np.abs(plus_di - minus_di), di_sum, out=dx, where=di_sum != 0)
 
     adx = np.zeros(n)
     adx_start = period * 2
@@ -65,12 +65,12 @@ def _compute_adx_components(
         return {"plus_di": plus_di, "minus_di": minus_di, "adx": adx, "adx_start": adx_start}
 
     adx_start = period * 2 - 1
-    if adx_start >= n:
-        return {"plus_di": plus_di, "minus_di": minus_di, "adx": adx, "adx_start": adx_start}
-
-    adx[adx_start] = np.mean(dx[period : adx_start + 1])
-    for i in range(adx_start + 1, n):
-        adx[i] = (adx[i - 1] * (period - 1) + dx[i]) / period
+    value = float(np.mean(dx[period : adx_start + 1]))
+    tail = [value]
+    for item in dx[adx_start + 1 :].tolist():
+        value = (value * (period - 1) + item) / period
+        tail.append(value)
+    adx[adx_start:] = tail
 
     return {"plus_di": plus_di, "minus_di": minus_di, "adx": adx, "adx_start": adx_start}
 

@@ -1,11 +1,12 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 _HTF_AGG = {"open": "first", "high": "max", "low": "min", "close": "last"}
 
 
 def _resample_htf(df: pd.DataFrame, htf_factor: int):
+    import numpy as np
+    import pandas as pd
+
     native_td = None
     if isinstance(df.index, pd.DatetimeIndex) and len(df) >= 3:
         diffs = df.index.to_series().diff().dropna()
@@ -49,6 +50,8 @@ def _resample_htf(df: pd.DataFrame, htf_factor: int):
 
 
 def _project_to_native(values: pd.Series, visible_at, native_index) -> pd.Series:
+    import pandas as pd
+
     proj = pd.Series(values.to_numpy(), index=visible_at)
     return proj.reindex(native_index, method="ffill")
 
@@ -64,6 +67,9 @@ def mtf_confluence_core(
     pullback_touch_buffer_pct: float = 0.0,
     allow_short: bool = False,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     htf_factor = max(int(htf_factor), 1)
     result = df.copy()
     result["signal"] = 0

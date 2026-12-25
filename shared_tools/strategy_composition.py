@@ -9,8 +9,6 @@ import sys
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 
-import pandas as pd
-
 
 CLOSE_OWNER_ON_CHAIN_TP = "on_chain_tp"
 VALID_CLOSE_OWNERS = {CLOSE_OWNER_ON_CHAIN_TP}
@@ -705,6 +703,8 @@ def evaluate_open_close(
     protection_df: Optional[pd.DataFrame] = None,
     protection_params: Optional[dict] = None,
 ) -> OpenCloseEvaluation:
+    import pandas as pd
+
     open_name = (open_strategy or positional_strategy).strip()
     close_names = effective_close_strategies(
         positional_strategy, open_name, close_strategies, close_owner

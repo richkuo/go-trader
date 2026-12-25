@@ -1,9 +1,9 @@
-
-import numpy as np
-import pandas as pd
-
+from __future__ import annotations
 
 def _find_swing_highs(highs: pd.Series, lookback: int) -> pd.Series:
+    import numpy as np
+    import pandas as pd
+
     swing = pd.Series(np.nan, index=highs.index)
     for i in range(lookback, len(highs) - lookback):
         window = highs.iloc[i - lookback : i + lookback + 1]
@@ -13,6 +13,9 @@ def _find_swing_highs(highs: pd.Series, lookback: int) -> pd.Series:
 
 
 def _find_swing_lows(lows: pd.Series, lookback: int) -> pd.Series:
+    import numpy as np
+    import pandas as pd
+
     swing = pd.Series(np.nan, index=lows.index)
     for i in range(lookback, len(lows) - lookback):
         window = lows.iloc[i - lookback : i + lookback + 1]
@@ -26,6 +29,8 @@ def liquidity_sweep_core(
     swing_lookback: int = 20,
     confirmation: int = 1,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["signal"] = 0
 

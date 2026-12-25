@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -69,6 +69,8 @@ FLAG_COLUMNS = ("smi_value_valid", "smi_prev_valid", "smi_valid")
 
 
 def _period(name: str, value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a positive integer, got {value!r}")
     as_float = float(value)
@@ -78,6 +80,8 @@ def _period(name: str, value) -> int:
 
 
 def _threshold(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a finite number, got {value!r}")
     as_float = float(value)
@@ -114,6 +118,8 @@ def smi_param_validator(params: dict) -> None:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -125,6 +131,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -141,6 +150,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if n < length or length < 1:
@@ -152,6 +163,8 @@ def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     if hi < lo:
         return None
     hits = np.flatnonzero(reasons[lo:hi + 1] != "")
@@ -162,6 +175,8 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 
 def range_inputs(high: np.ndarray, low: np.ndarray, close: np.ndarray, k: int) -> tuple:
+    import numpy as np
+
     n = len(close)
     relative = np.full(n, np.nan)
     width = np.full(n, np.nan)
@@ -177,6 +192,8 @@ def range_inputs(high: np.ndarray, low: np.ndarray, close: np.ndarray, k: int) -
 
 def endpoint_replays(relative: np.ndarray, width: np.ndarray, ends: np.ndarray, smooth: int, signal: int,
                      length: int) -> dict:
+    import numpy as np
+
     m = len(ends)
     keys = ("value", "signal_line", "relative_smoothed", "range_smoothed", "seed_relative", "seed_range")
     out = {key: np.full(m, np.nan) for key in keys}
@@ -224,6 +241,8 @@ def endpoint_replays(relative: np.ndarray, width: np.ndarray, ends: np.ndarray, 
 
 
 def _decision_time(attrs: dict):
+    import numpy as np
+
     if FRAME_DECISION_TIME_ATTR not in attrs:
         return None, None, False
     raw = attrs.get(FRAME_DECISION_TIME_ATTR)
@@ -240,6 +259,8 @@ def _decision_time(attrs: dict):
 
 
 def _attach_params(result: pd.DataFrame, params: tuple, interval) -> None:
+    import numpy as np
+
     n = len(result)
     k, smooth, signal, length, low, high = params
     result["smi_interval_ms"] = np.full(n, float(interval) if interval else np.nan)
@@ -254,6 +275,8 @@ def _attach_params(result: pd.DataFrame, params: tuple, interval) -> None:
 
 
 def _hold_all(result: pd.DataFrame, reason: str, params: tuple, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in VALUE_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -275,6 +298,9 @@ def stochastic_momentum_index_core(
     oversold: float = -40.0,
     overbought: float = 40.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     params = validate_smi_params(range_period, smoothing_period, signal_period, recursion_length, oversold,
                                  overbought)
     k, smooth, signal_n, length, low_level, high_level = params

@@ -1,8 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 WILDER_SPAN = 50
 STREAK_CAP = 20
@@ -67,6 +67,8 @@ def required_history_bars(rank_window: int) -> int:
 
 
 def wilder_span_weights(period: int, span: int = WILDER_SPAN) -> np.ndarray:
+    import numpy as np
+
     alpha = 1.0 / period
     decay = 1.0 - alpha
     weights = np.empty(span)
@@ -79,6 +81,8 @@ def wilder_span_weights(period: int, span: int = WILDER_SPAN) -> np.ndarray:
 
 
 def _shift(values: np.ndarray, lag: int, fill) -> np.ndarray:
+    import numpy as np
+
     if lag == 0:
         return values.copy()
     out = np.full(len(values), fill, dtype=values.dtype)
@@ -88,6 +92,8 @@ def _shift(values: np.ndarray, lag: int, fill) -> np.ndarray:
 
 
 def _window_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(flags)
     bad = np.concatenate([[0], np.cumsum(~flags, dtype=np.int64)])
     out = np.zeros(n, dtype=bool)
@@ -98,6 +104,8 @@ def _window_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _span_average(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     acc = np.zeros(len(values))
     for lag, w in enumerate(weights):
         acc = acc + w * _shift(values, lag, 0.0)
@@ -105,6 +113,8 @@ def _span_average(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 
 def _bounded_rsi(change: np.ndarray, change_ok: np.ndarray, period: int) -> tuple:
+    import numpy as np
+
     safe = np.where(change_ok, change, 0.0)
     gain = np.where(safe > 0, safe, 0.0)
     loss = np.where(safe < 0, -safe, 0.0)
@@ -121,6 +131,8 @@ def _bounded_rsi(change: np.ndarray, change_ok: np.ndarray, period: int) -> tupl
 
 
 def _capped_streak(delta: np.ndarray, delta_ok: np.ndarray) -> tuple:
+    import numpy as np
+
     n = len(delta)
     safe = np.where(delta_ok, delta, 0.0)
     up_alive = np.ones(n, dtype=bool)
@@ -139,6 +151,8 @@ def _capped_streak(delta: np.ndarray, delta_ok: np.ndarray) -> tuple:
 
 
 def _percent_rank(ret: np.ndarray, ret_ok: np.ndarray, window: int) -> tuple:
+    import numpy as np
+
     n = len(ret)
     safe = np.where(ret_ok, ret, 0.0)
     below = np.zeros(n, dtype=np.int64)
@@ -154,6 +168,9 @@ def _percent_rank(ret: np.ndarray, ret_ok: np.ndarray, window: int) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -183,6 +200,9 @@ def connors_rsi_reversion_core(
     oversold: float = 10.0,
     overbought: float = 90.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     price_period, streak_period, rank_window, oversold, overbought = validate_crsi_params(
         price_period, streak_period, rank_window, oversold, overbought
     )

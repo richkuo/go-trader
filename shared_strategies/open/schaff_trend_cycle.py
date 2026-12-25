@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -61,6 +61,8 @@ FLAG_COLUMNS = ("stc_value_valid", "stc_prev_valid", "stc_valid")
 
 
 def _period(name: str, value, lo: int, hi: int) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -73,6 +75,8 @@ def _period(name: str, value, lo: int, hi: int) -> int:
 
 
 def _number(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -106,6 +110,8 @@ def stc_param_validator(params: dict) -> None:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -117,6 +123,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -133,6 +142,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
+    import numpy as np
+
     n = len(bad)
     out = np.zeros(n, dtype=bool)
     if n < length:
@@ -144,6 +155,8 @@ def _window_clear(bad: np.ndarray, length: int) -> np.ndarray:
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     if hi < lo:
         return None
     hits = np.flatnonzero(reasons[lo:hi + 1] != "")
@@ -154,6 +167,8 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 
 def _endpoints(close: np.ndarray, ends: np.ndarray, fast: int, slow: int, cycle: int, smooth: float) -> dict:
+    import numpy as np
+
     m = len(ends)
     out = {key: np.full(m, np.nan) for key in ("macd", "stoch1_raw", "stoch1", "stoch2_raw", "value")}
     out["zero_range"] = np.zeros(m, dtype=bool)
@@ -219,6 +234,8 @@ def _endpoints(close: np.ndarray, ends: np.ndarray, fast: int, slow: int, cycle:
 
 
 def _decision_time(attrs: dict):
+    import numpy as np
+
     if FRAME_DECISION_TIME_ATTR not in attrs:
         return None, None, False
     raw = attrs.get(FRAME_DECISION_TIME_ATTR)
@@ -235,6 +252,8 @@ def _decision_time(attrs: dict):
 
 
 def _hold_all(result: pd.DataFrame, reason: str, params: tuple, interval) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in VALUE_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -248,6 +267,8 @@ def _hold_all(result: pd.DataFrame, reason: str, params: tuple, interval) -> pd.
 
 
 def _attach_params(result: pd.DataFrame, params: tuple, interval) -> None:
+    import numpy as np
+
     n = len(result)
     fast, slow, cycle, smooth, lower, upper = params
     result["stc_interval_ms"] = np.full(n, float(interval) if interval else np.nan)
@@ -270,6 +291,9 @@ def schaff_trend_cycle_core(
     lower_threshold: float = 25.0,
     upper_threshold: float = 75.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     params = validate_stc_params(fast_period, slow_period, cycle_length, smoothing, lower_threshold,
                                  upper_threshold)
     fast, slow, cycle, smooth, lower, upper = params

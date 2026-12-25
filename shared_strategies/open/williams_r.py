@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 LOOKBACK_MIN = 2
 LOOKBACK_MAX = 100
@@ -28,6 +27,8 @@ _NAME = "williams_r_reversal"
 
 
 def _validate_lookback(value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{_NAME}: lookback must be an integer, got {value!r}")
     as_float = float(value)
@@ -42,6 +43,8 @@ def _validate_lookback(value) -> int:
 
 
 def _validate_level(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{_NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -73,6 +76,9 @@ def required_history_bars(lookback: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -89,6 +95,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(flags)
     out = np.zeros(n, dtype=bool)
     if n < window:
@@ -98,6 +107,9 @@ def _trailing_all(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _trailing_extreme(values: np.ndarray, window: int, fn) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -118,6 +130,9 @@ def williams_r_reversal_core(
     oversold: float = -80.0,
     overbought: float = -20.0,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     lookback, oversold, overbought = validate_williams_r_params(lookback, oversold, overbought)
     result = df.copy()
     n = len(result)

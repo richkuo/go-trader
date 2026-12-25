@@ -1,7 +1,4 @@
-
-import numpy as np
-import pandas as pd
-
+from __future__ import annotations
 
 def _session_local(index: pd.DatetimeIndex, session_tz: str) -> pd.DatetimeIndex:
     if index.tz is None:
@@ -29,6 +26,9 @@ def amd_ifvg_core(
     sweep_threshold_pct: float = 0.01,
     session_tz: str = "America/New_York",
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     n = len(result)
 

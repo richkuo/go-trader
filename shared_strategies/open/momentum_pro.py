@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import atr_sma_series
 
@@ -22,6 +20,9 @@ def momentum_pro_core(
     vol_target_atr_period: int = 14,
     vol_target_min_fraction: float = 0.10,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     result["signal"] = 0
 

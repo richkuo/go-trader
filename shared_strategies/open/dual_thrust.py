@@ -1,11 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -73,6 +72,8 @@ RESULT_COLUMNS = NUMERIC_COLUMNS + ("dt_valid", "dt_reason", "dt_reason_code", "
 
 
 def _integral(name: str, value, low: int, high) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -86,6 +87,8 @@ def _integral(name: str, value, low: int, high) -> int:
 
 
 def _coefficient(name: str, value) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -131,6 +134,9 @@ def validate_dual_thrust_param_dict(params: dict) -> tuple:
 
 
 def _absolute_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         aware = idx.tz is not None
@@ -148,6 +154,8 @@ def _absolute_ms(df: pd.DataFrame):
 
 
 def _frame_open_ms(df: pd.DataFrame, interval: int):
+    import numpy as np
+
     declared = df.attrs.get(FRAME_INTERVAL_ATTR)
     if declared is not None:
         if (isinstance(declared, (bool, np.bool_)) or not isinstance(declared, (int, np.integer))
@@ -183,11 +191,15 @@ def _frame_open_ms(df: pd.DataFrame, interval: int):
 
 
 def _last_flag_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     pos = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(pos) if len(pos) else pos
 
 
 def _param_columns(result: pd.DataFrame, params: tuple) -> None:
+    import numpy as np
+
     n = len(result)
     lookback, kl, ks, hour, interval = params
     result["dt_lookback_sessions"] = np.full(n, float(lookback))
@@ -198,6 +210,8 @@ def _param_columns(result: pd.DataFrame, params: tuple) -> None:
 
 
 def _hold_all(result: pd.DataFrame, params: tuple, reason: str) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in NUMERIC_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -217,6 +231,10 @@ def dual_thrust_core(
     session_start_hour: int = 0,
     expected_interval_ms: int = HOUR_MS,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+    from numpy.lib.stride_tricks import sliding_window_view
+
     params = validate_dual_thrust_params(lookback_sessions, k_long, k_short, session_start_hour,
                                          expected_interval_ms)
     lookback, kl, ks, hour, interval = params

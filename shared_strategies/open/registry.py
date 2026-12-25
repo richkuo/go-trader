@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 import functools
 import inspect
@@ -6,8 +7,6 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
-import pandas as pd
 
 _THIS_DIR = os.path.dirname(__file__)
 for _p in (
@@ -588,6 +587,8 @@ def build_registry(platform: str, *, include_hidden: bool = False) -> Dict[str, 
     short_entries=False,
 )
 def sma_crossover_strategy(df: pd.DataFrame, fast_period: int = 20, slow_period: int = 50) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["sma_fast"] = sma(result["close"], fast_period)
     result["sma_slow"] = sma(result["close"], slow_period)
@@ -611,6 +612,8 @@ def sma_crossover_strategy(df: pd.DataFrame, fast_period: int = 20, slow_period:
     short_entries=False,
 )
 def ema_crossover_strategy(df: pd.DataFrame, fast_period: int = 12, slow_period: int = 26) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["ema_fast"] = ema(result["close"], fast_period)
     result["ema_slow"] = ema(result["close"], slow_period)
@@ -687,6 +690,8 @@ def bollinger_strategy(df: pd.DataFrame, period: int = 20, num_std: float = 2.0)
     short_entries=False,
 )
 def macd_strategy(df: pd.DataFrame, fast_period: int = 12, slow_period: int = 26, signal_period: int = 9) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     ema_fast = ema(result["close"], fast_period)
     ema_slow = ema(result["close"], slow_period)
@@ -792,6 +797,8 @@ def volume_weighted_strategy(df: pd.DataFrame, sma_period: int = 20, vol_multipl
     short_entries=False,
 )
 def triple_ema_strategy(df: pd.DataFrame, short_period: int = 8, mid_period: int = 21, long_period: int = 55) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["ema_short"] = ema(result["close"], short_period)
     result["ema_mid"] = ema(result["close"], mid_period)
@@ -819,6 +826,8 @@ def triple_ema_strategy(df: pd.DataFrame, short_period: int = 8, mid_period: int
     short_entries=True,
 )
 def triple_ema_bidir_strategy(df: pd.DataFrame, short_period: int = 8, mid_period: int = 21, long_period: int = 55) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["ema_short"] = ema(result["close"], short_period)
     result["ema_mid"] = ema(result["close"], mid_period)
@@ -846,6 +855,9 @@ def triple_ema_bidir_strategy(df: pd.DataFrame, short_period: int = 8, mid_perio
     short_entries=False,
 )
 def tema_cross_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: int = 13, long_period: int = 34) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     result["ema_short"] = ema(result["close"], short_period)
     result["ema_mid"] = ema(result["close"], mid_period)
@@ -882,6 +894,9 @@ def tema_cross_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: int
     short_entries=True,
 )
 def tema_cross_bd_strategy(df: pd.DataFrame, short_period: int = 5, mid_period: int = 13, long_period: int = 34) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     result["ema_short"] = ema(result["close"], short_period)
     result["ema_mid"] = ema(result["close"], mid_period)
@@ -992,6 +1007,9 @@ def stoch_rsi_strategy(df: pd.DataFrame,
     short_entries=False,
 )
 def supertrend_strategy(df: pd.DataFrame, atr_period: int = 10, multiplier: float = 3.0) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     atr = atr_sma(result, atr_period, round_large=False)
 
@@ -1054,6 +1072,8 @@ def supertrend_strategy(df: pd.DataFrame, atr_period: int = 10, multiplier: floa
     short_entries=False,
 )
 def ichimoku_cloud_strategy(df: pd.DataFrame, tenkan_period: int = 9, kijun_period: int = 26, senkou_b_period: int = 52) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     high, low, close = result["high"], result["low"], result["close"]
 
@@ -1132,6 +1152,8 @@ def squeeze_momentum_strategy(df: pd.DataFrame,
                               bb_period: int = 20, bb_std: float = 2.0,
                               kc_period: int = 20, kc_mult: float = 1.5,
                               mom_lookback: int = 12) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     bb_mid = sma(result["close"], bb_period)
     bb_stddev = result["close"].rolling(window=bb_period).std()
@@ -1244,6 +1266,8 @@ def amd_ifvg_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     short_entries=False,
 )
 def heikin_ashi_ema_strategy(df: pd.DataFrame, ema_period: int = 21, confirmation: int = 2) -> pd.DataFrame:
+    import pandas as pd
+
     result = df.copy()
     ha_close = (result["open"] + result["high"] + result["low"] + result["close"]) / 4
     ha_open = ha_close.copy()
@@ -1287,6 +1311,8 @@ def heikin_ashi_ema_strategy(df: pd.DataFrame, ema_period: int = 21, confirmatio
 def order_blocks_strategy(df: pd.DataFrame,
                           atr_period: int = 14, displacement_mult: float = 1.5,
                           ob_lookback: int = 20, max_ob_age: int = 50) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     close = result["close"].values
     high = result["high"].values
@@ -1358,6 +1384,8 @@ def order_blocks_strategy(df: pd.DataFrame,
     short_entries=False,
 )
 def vwap_reversion_strategy(df: pd.DataFrame, entry_std: float = 1.5, exit_std: float = 0.2) -> pd.DataFrame:
+    import pandas as pd
+
     result = df.copy()
     if result.empty:
         result["signal"] = 0
@@ -1430,6 +1458,9 @@ def liquidity_sweeps_strategy(df: pd.DataFrame, **params) -> pd.DataFrame:
     short_entries=False,
 )
 def parabolic_sar_strategy(df: pd.DataFrame, iaf: float = 0.02, af_step: float = 0.02, max_af: float = 0.2) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     high = result["high"].values
     low = result["low"].values
@@ -1578,6 +1609,8 @@ _DELTA_FUNDING_WINDOW_DAYS = 7.0
 
 
 def _funding_window_bars(index: pd.Index) -> int:
+    import pandas as pd
+
     bar_hours = 1.0
     if isinstance(index, pd.DatetimeIndex) and len(index) >= 2:
         deltas = index.to_series().diff().dropna()
@@ -1603,6 +1636,8 @@ def delta_neutral_funding_strategy(df: pd.DataFrame,
                                    drift_threshold: float = 2.0,
                                    current_funding_rate: float = 0.0,
                                    avg_funding_rate_7d: float = 0.0) -> pd.DataFrame:
+    import pandas as pd
+
     result = df.copy()
     result["delta_drift_pct"] = 0.0
     result["rebalance_needed"] = 0.0

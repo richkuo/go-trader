@@ -1,11 +1,10 @@
+from __future__ import annotations
+
 import math
 import os
 import sys
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 _TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared_tools"))
 if _TOOLS_DIR not in sys.path:
@@ -73,6 +72,8 @@ DIAGNOSTIC_COLUMNS = (
 
 
 def _validate_fit_window(value) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: fit_window must be an integer, got {value!r}")
     as_float = float(value)
@@ -85,6 +86,8 @@ def _validate_fit_window(value) -> int:
 
 
 def _validate_number(name: str, value, *, positive: bool) -> float:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{NAME}: {name} must be a number, got {value!r}")
     as_float = float(value)
@@ -124,6 +127,8 @@ def required_history_bars(fit_window: int) -> int:
 
 
 def frame_cadence(df: pd.DataFrame) -> tuple:
+    import numpy as np
+
     raw = df.attrs.get(FRAME_INTERVAL_ATTR)
     interval = None
     if not isinstance(raw, (bool, np.bool_)) and isinstance(raw, (int, np.integer)) and int(raw) > 0:
@@ -135,6 +140,9 @@ def frame_cadence(df: pd.DataFrame) -> tuple:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -151,6 +159,8 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _window_count(flags: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+
     n = len(flags)
     out = np.zeros(n, dtype=np.int64)
     if n < window:
@@ -161,6 +171,8 @@ def _window_count(flags: np.ndarray, window: int) -> np.ndarray:
 
 
 def _settings(result: pd.DataFrame, fit_window, band_multiplier, slope_ceiling, min_residual_std) -> None:
+    import numpy as np
+
     n = len(result)
     result["rcr_fit_window"] = np.full(n, fit_window, dtype=np.int64)
     result["rcr_band_multiplier"] = np.full(n, band_multiplier)
@@ -169,6 +181,8 @@ def _settings(result: pd.DataFrame, fit_window, band_multiplier, slope_ceiling, 
 
 
 def _hold_all(result: pd.DataFrame, reason: str, code: str, interval, settings: tuple) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in DIAGNOSTIC_COLUMNS:
         result[col] = np.full(n, np.nan)
@@ -183,6 +197,8 @@ def _hold_all(result: pd.DataFrame, reason: str, code: str, interval, settings: 
 
 
 def _last_defect(reasons: np.ndarray, lo: int, hi: int):
+    import numpy as np
+
     if hi < lo:
         return None
     seg = reasons[lo:hi + 1]
@@ -194,6 +210,9 @@ def _last_defect(reasons: np.ndarray, lo: int, hi: int):
 
 
 def _frozen_fits(close: np.ndarray, row_ok: np.ndarray, fit_window: int) -> dict:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(close)
     out = {key: np.full(n, np.nan) for key in ("slope", "intercept", "mean", "std", "forecast", "slope_norm")}
     if n <= fit_window:
@@ -228,6 +247,9 @@ def regression_channel_reversion_core(
     slope_ceiling: float = DEFAULT_SLOPE_CEILING,
     min_residual_std: float = DEFAULT_MIN_RESIDUAL_STD,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     settings = validate_rcr_params(fit_window, band_multiplier, slope_ceiling, min_residual_std)
     w, k, ceiling, floor = settings
     result = df.copy()

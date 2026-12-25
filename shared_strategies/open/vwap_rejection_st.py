@@ -1,11 +1,12 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import wilder_rsi
 
 
 def _session_vwap(df: pd.DataFrame) -> pd.Series:
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         day = df.index.date
     else:
@@ -28,6 +29,8 @@ def vwap_rejection_st_core(
     rally_window: int = 5,
     rally_touch_buffer_pct: float = 0.001,
 ) -> pd.DataFrame:
+    import numpy as np
+
     result = df.copy()
     result["signal"] = 0
 

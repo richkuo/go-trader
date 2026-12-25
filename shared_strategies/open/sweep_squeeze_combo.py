@@ -1,6 +1,4 @@
-
-import numpy as np
-import pandas as pd
+from __future__ import annotations
 
 from indicators_core import atr_sma, wilder_rsi
 
@@ -23,6 +21,9 @@ def _squeeze_signals(
     kc_mult: float = 1.5,
     mom_lookback: int = 12,
 ) -> pd.Series:
+    import numpy as np
+    import pandas as pd
+
     result = df.copy()
     bb_mid = _sma(result["close"], bb_period)
     bb_stddev = result["close"].rolling(window=bb_period).std()
@@ -72,6 +73,8 @@ def _stoch_rsi_signals(
     overbought: float = 80,
     oversold: float = 20,
 ) -> pd.Series:
+    import pandas as pd
+
     close = df["close"]
     rsi = wilder_rsi(close, rsi_period)
 

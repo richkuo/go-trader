@@ -1,9 +1,8 @@
 
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from datetime import datetime
 
-import ccxt
 import pandas as pd
 
 import egress_policy
@@ -11,11 +10,16 @@ from closed_bar import TIMESTAMP_KIND_OPEN, declare_frame_cadence
 from ohlcv_range import page_ccxt_ohlcv
 from storage import store_ohlcv, load_ohlcv
 
+if TYPE_CHECKING:
+    import ccxt
+
 
 OHLCV_TIMESTAMP_KIND = TIMESTAMP_KIND_OPEN
 
 
-def get_exchange(exchange_id: str = "binanceus") -> ccxt.Exchange:
+def get_exchange(exchange_id: str = "binanceus") -> "ccxt.Exchange":
+    import ccxt
+
     exchange_class = getattr(ccxt, exchange_id)
     exchange = egress_policy.pin_ccxt(exchange_class({
         "enableRateLimit": True,
@@ -93,6 +97,8 @@ def fetch_full_history(
     store: bool = True,
     limit: int = 500,
 ) -> pd.DataFrame:
+    import ccxt
+
     exchange = get_exchange(exchange_id)
     since_ts = exchange.parse8601(since + "T00:00:00Z")
     now_ts = exchange.milliseconds()

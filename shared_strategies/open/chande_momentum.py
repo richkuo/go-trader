@@ -1,9 +1,8 @@
+from __future__ import annotations
+
 import math
 from numbers import Real
 
-import numpy as np
-import pandas as pd
-from numpy.lib.stride_tricks import sliding_window_view
 
 PERIOD_MIN = 1
 PERIOD_MAX = 198
@@ -41,6 +40,8 @@ RESULT_COLUMNS = (
 
 
 def _integral(name: str, value, low, high) -> int:
+    import numpy as np
+
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"chande_momentum: {name} must be an integer, got {value!r}")
     as_float = float(value)
@@ -54,6 +55,8 @@ def _integral(name: str, value, low, high) -> int:
 
 
 def validate_cmo_params(period, threshold, expected_interval_ms) -> tuple:
+    import numpy as np
+
     period = _integral("period", period, PERIOD_MIN, PERIOD_MAX)
     if isinstance(threshold, (bool, np.bool_)) or not isinstance(threshold, Real):
         raise ValueError(f"chande_momentum: threshold must be a number, got {threshold!r}")
@@ -76,6 +79,9 @@ def required_history_bars(period: int) -> int:
 
 
 def _timestamps_ms(df: pd.DataFrame):
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -92,6 +98,9 @@ def _timestamps_ms(df: pd.DataFrame):
 
 
 def _ordered_window_sums(values: np.ndarray, window: int) -> np.ndarray:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
     n = len(values)
     out = np.full(n, np.nan)
     if n < window:
@@ -105,11 +114,15 @@ def _ordered_window_sums(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _last_flag_index(flags: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     pos = np.where(flags, np.arange(len(flags)), -1)
     return np.maximum.accumulate(pos) if len(pos) else pos
 
 
 def _hold_all(result: pd.DataFrame, reason: str, code: str, ts) -> pd.DataFrame:
+    import numpy as np
+
     n = len(result)
     for col in ("cmo_close", "cmo_gain_sum", "cmo_loss_sum", "cmo", "cmo_prev"):
         result[col] = np.full(n, np.nan)
@@ -127,6 +140,9 @@ def chande_momentum_core(
     threshold: float = DEFAULT_THRESHOLD,
     expected_interval_ms: int = DEFAULT_EXPECTED_INTERVAL_MS,
 ) -> pd.DataFrame:
+    import numpy as np
+    import pandas as pd
+
     period, threshold, interval = validate_cmo_params(period, threshold, expected_interval_ms)
     result = df.copy()
     n = len(result)
