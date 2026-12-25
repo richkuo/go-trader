@@ -630,7 +630,7 @@ def _assert_tier_close_matches_the_parity_case(case):
         assert result["close_fraction"] == pytest.approx(case["want"]["close_fraction"])
         assert result.get("tier_fill_price", 0.0) == pytest.approx(case["want"]["fill_price"])
         return
-    bt = Backtester(platform="hyperliquid", close_strategies=[{"name": ref["name"], "params": params}])
+    bt = Backtester(platform="hyperliquid", close_strategies=[{"name": ref["name"], "params": params}], regime_windows_spec=ref.get("regime_windows_spec"))
 
     fraction, _reason, fill = bt._evaluate_close_strategies(
         p["quantity"] if p["side"] == "long" else -p["quantity"],

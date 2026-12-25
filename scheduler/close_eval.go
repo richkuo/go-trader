@@ -321,12 +321,7 @@ func regimeCloseTiers(params map[string]interface{}, regime string) []hlProtecti
 		group, _ := regimeCloseDefaultGroup(regime)
 		return append([]hlProtectionTier(nil), regimeTPTierGroupDefaults[group]...)
 	}
-	// The Python evaluator reads the three adx labels only, so composite per-tier labels never resolve here (#2257).
-	specs, errs := parseRegimeTPTiers(raw, "tiered_tp_atr_regime", canonicalTrendRegimeLabels)
-	if len(errs) > 0 {
-		return nil
-	}
-	tiers := resolveRegimeTierSpecs(specs, regime)
+	tiers := resolveRegimeTPTiers(raw, regime)
 	sort.SliceStable(tiers, func(i, j int) bool { return tiers[i].Multiple < tiers[j].Multiple })
 	return tiers
 }
