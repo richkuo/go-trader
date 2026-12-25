@@ -147,36 +147,57 @@ func columnMismatch(got, want []float64, exact bool) string {
 }
 
 func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
-	frames, timings := map[string][][]float64{}, map[string]Timing{}
+	frames, timings, inputs := map[string][][]float64{}, map[string]Timing{}, map[string]any{}
 	type tally struct{ evaluated, refused, signals int }
 	seen := map[string]*tally{}
 	pythonCases(t, func(line []byte) {
 		var c struct {
-			Frame, Strategy, Error string
-			Platforms              []string
-			CaseFrame              string `json:"case_frame"`
-			Candles                [][]float64
-			Timing                 Timing
-			Decision               *DecisionTime
-			Overrides              Params
-			Extra                  map[string][]float64
-			Columns                map[string][]any
+			Frame, Strategy, Error, Input string
+			Platforms                     []string
+			CaseFrame                     string `json:"case_frame"`
+			Candles                       [][]float64
+			Timing                        *Timing
+			Decision                      *DecisionTime
+			Overrides                     Params
+			Value                         json.RawMessage
+			Inputs                        map[string]string
+			Extra                         map[string][]Cell
+			Columns                       map[string][]any
 		}
 		if err := json.Unmarshal(line, &c); err != nil {
 			t.Fatal(err)
 		}
-		if c.Frame != "" {
-			frames[c.Frame], timings[c.Frame] = c.Candles, c.Timing
+		if c.Input != "" {
+			value, err := DecodeSealed(c.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs[c.Input] = value
 			return
 		}
-		label := fmt.Sprintf("%s/%v on %s %v %v", c.Strategy, c.Platforms, c.CaseFrame, c.Overrides, c.Decision)
+		if c.Timing == nil {
+			c.Timing = &Timing{}
+			*c.Timing = timings[c.CaseFrame]
+		}
+		if c.Frame != "" {
+			frames[c.Frame], timings[c.Frame] = c.Candles, *c.Timing
+			return
+		}
+		label := fmt.Sprintf("%s/%v on %s %v %v %v", c.Strategy, c.Platforms, c.CaseFrame, c.Overrides, c.Inputs, c.Decision)
+		for name, id := range c.Inputs {
+			c.Overrides[name] = inputs[id]
+		}
+		extra := map[string][]float64{}
+		for name, col := range c.Extra {
+			extra[name] = CellValues(col)
+		}
 		if seen[c.Strategy] == nil {
 			seen[c.Strategy] = &tally{}
 		}
 		n := seen[c.Strategy]
-		timing := timings[c.CaseFrame]
+		timing := *c.Timing
 		timing.Decision = c.Decision
-		f, err := NewFrame(frames[c.CaseFrame], c.Extra, timing)
+		f, err := NewFrame(frames[c.CaseFrame], extra, timing)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,6 +244,9 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 				}
 			}
 			for name := range want {
+				if given, isInput := extra[name]; isInput && columnMismatch(given, values(want[name]), true) == "" {
+					continue // Python keeps an input column in its result, and Go returns only what the strategy writes.
+				}
 				t.Errorf("%s: Python returns column %s, Go does not", label, name)
 			}
 		}

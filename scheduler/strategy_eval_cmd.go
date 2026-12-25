@@ -36,6 +36,7 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 	var req strategyEvalRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
+	dec.UseNumber()
 	if err := dec.Decode(&req); err != nil {
 		return out, fmt.Errorf("request: %w", err)
 	}
@@ -43,6 +44,16 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 		return out, errors.New("request: more than one JSON value")
 	}
 	out.Strategy, out.Platform = req.Strategy, req.Platform
+	// A sealed market section keeps its JSON numbers, because a strategy refuses a float where it needs an integer.
+	for name, v := range req.Params {
+		if number, ok := v.(json.Number); ok {
+			f, err := number.Float64()
+			if err != nil {
+				return out, fmt.Errorf("params.%s: %w", name, err)
+			}
+			req.Params[name] = f
+		}
+	}
 	extra := make(map[string][]float64, len(req.Columns))
 	for name, column := range req.Columns {
 		extra[name] = strategyengine.CellValues(column)
