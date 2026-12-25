@@ -1,11 +1,51 @@
 package strategyengine
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"time"
 )
+
+// Cell is one JSON number. encoding/json leaves a plain float64 at 0 for null, so null decodes to NaN here.
+type Cell float64
+
+func (c *Cell) UnmarshalJSON(raw []byte) error {
+	switch string(bytes.TrimSpace(raw)) {
+	case "null":
+		*c = Cell(nan)
+		return nil
+	case `"inf"`:
+		*c = Cell(math.Inf(1))
+		return nil
+	case `"-inf"`:
+		*c = Cell(math.Inf(-1))
+		return nil
+	}
+	var v float64
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	*c = Cell(v)
+	return nil
+}
+
+func CellRows(rows [][]Cell) [][]float64 {
+	out := make([][]float64, len(rows))
+	for i, row := range rows {
+		out[i] = CellValues(row)
+	}
+	return out
+}
+
+func CellValues(row []Cell) []float64 {
+	out := make([]float64, len(row))
+	for i, v := range row {
+		out[i] = float64(v)
+	}
+	return out
+}
 
 type Frame struct {
 	TimeMS                         []int64

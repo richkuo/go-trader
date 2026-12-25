@@ -2663,9 +2663,9 @@ uv run --no-sync python shared_strategies/open/futures/strategies.py --list-json
 No trading path uses it yet: every check still runs Python.
 
 - `go-trader strategy-eval` reads one JSON request on stdin (`strategy`, `platform` `spot` or `futures`, `params`, `candles` rows of `[time_ms, open, high, low, close, volume]`, optional extra `columns`) and writes `columns` with `signal` and each indicator. A missing value is `null`; an infinite value is `"inf"` or `"-inf"`.
-- It refuses an unknown or unported strategy, an unregistered platform, an unknown or invalid parameter, and candles that are not finite and strictly increasing in time: exit 1 with a JSON `error`. `--list` prints the implemented strategies.
+- It refuses an unknown or unported strategy, an unregistered platform, an unknown or invalid parameter, and candles that are not finite and strictly increasing in time: exit 1 with a JSON `error`. A `null` candle field is refused by row and field; in an extra column `null` is a missing value and `"inf"`/`"-inf"` are infinite, as in the output. `--list` prints the implemented strategies.
 - `series.go` ports the pandas 3.1 window kernels (Kahan sums, the repeated-value rule, the Welford rebuild) because a textbook formula can move a crossover. Never replace them with a shorter formula.
-- A port registers with `registerOpen` and keeps the Python column names. The parity test then covers it with no extra code: `scripts/strategy_engine_cases.py` runs the Python function on eight candle sets, with the defaults and with one-parameter changes, and `go -C scheduler test -tags pyintegration -run TestStrategyEngine ./strategyengine` compares every row. `signal` must be equal; other columns agree within a relative 1e-9.
+- A port registers with `registerOpen` and keeps the Python column names. The parity test then covers it with no extra code: `scripts/strategy_engine_cases.py` runs the Python function on eight candle sets, with the defaults and with one-parameter changes, and `go -C scheduler test -tags pyintegration -run TestStrategyEngine ./strategyengine` compares every row. `signal` must be equal, and each other value agrees within 1e-9 relative to that value. The series functions must be bit-identical to pandas.
 
 ## Custom Platform Integration
 
