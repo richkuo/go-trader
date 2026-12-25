@@ -134,6 +134,9 @@ func sameNumber(got, want float64) bool {
 	if math.IsNaN(got) || math.IsNaN(want) {
 		return math.IsNaN(got) && math.IsNaN(want)
 	}
+	if math.IsInf(got, 0) || math.IsInf(want, 0) {
+		return got == want
+	}
 	return got == want || math.Abs(got-want) <= parityTolerance*math.Max(math.Abs(got), math.Abs(want))
 }
 
