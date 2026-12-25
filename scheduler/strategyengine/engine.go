@@ -13,6 +13,7 @@ var ErrNotPorted = errors.New("the Go strategy engine does not implement this st
 type openStrategy struct {
 	run      func(f *Frame, p Params) *Result
 	validate func(p Params) error
+	implicit Params
 }
 
 var openStrategies = map[string]openStrategy{}
@@ -61,6 +62,14 @@ func (p Params) integer(name string) int {
 	return int(v)
 }
 
+func (p Params) truncated(name string) int {
+	v := p.num(name)
+	if math.IsNaN(v) || math.Abs(v) > 1<<31 {
+		p.refuse(name, "a finite number")
+	}
+	return int(v)
+}
+
 func (p Params) span(name string) float64 {
 	v := p.num(name)
 	if !(v >= 1) {
@@ -103,11 +112,18 @@ func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result
 	if !ok {
 		return nil, nil, fmt.Errorf("%s: %w", name, ErrNotPorted)
 	}
-	params, err = entry.Resolve(platform, overrides)
+	given := impl.implicit.clone()
+	for k, v := range overrides {
+		given[k] = v
+	}
+	params, err = entry.Resolve(platform, given)
 	if err != nil {
 		return nil, nil, err
 	}
 	known := entry.knownParams()
+	for k := range impl.implicit {
+		known[k] = true
+	}
 	for k := range params {
 		if !known[k] {
 			return nil, nil, fmt.Errorf("%s: unknown parameter %q", name, k)
