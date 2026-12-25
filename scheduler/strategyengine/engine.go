@@ -100,18 +100,19 @@ func (p Params) text(name string) string {
 	return v
 }
 
-func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result, params Params, err error) {
+// ResolveParams returns the parameters that a run uses, or the reason that the strategy refuses them.
+func ResolveParams(name, platform string, overrides Params) (params Params, err error) {
 	catalog, err := DefaultCatalog()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	entry, err := catalog.Entry(KindOpen, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	impl, ok := openStrategies[name]
 	if !ok {
-		return nil, nil, fmt.Errorf("%s: %w", name, ErrNotPorted)
+		return nil, fmt.Errorf("%s: %w", name, ErrNotPorted)
 	}
 	given := impl.implicit.clone()
 	for k, v := range overrides {
@@ -119,7 +120,7 @@ func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result
 	}
 	params, err = entry.Resolve(platform, given)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	known := entry.knownParams()
 	for k := range impl.implicit {
@@ -127,23 +128,35 @@ func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result
 	}
 	for k := range params {
 		if !known[k] {
-			return nil, nil, fmt.Errorf("%s: unknown parameter %q", name, k)
+			return nil, fmt.Errorf("%s: unknown parameter %q", name, k)
 		}
 	}
-	defer func() {
-		switch r := recover().(type) {
-		case nil:
-		case *paramError:
-			result, err = nil, fmt.Errorf("%s: %w", name, r)
-		default:
-			result, err = nil, fmt.Errorf("%s: panic: %v\n%s", name, r, debug.Stack())
-		}
-	}()
-	if impl.validate != nil {
-		if err := impl.validate(params); err != nil {
-			return nil, params, fmt.Errorf("%s: %w", name, err)
-		}
+	if impl.validate == nil {
+		return params, nil
 	}
+	defer recoverRun(name, &err)
+	if err := impl.validate(params); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return params, nil
+}
+
+func recoverRun(name string, err *error) {
+	switch r := recover().(type) {
+	case nil:
+	case *paramError:
+		*err = fmt.Errorf("%s: %w", name, r)
+	default:
+		*err = fmt.Errorf("%s: panic: %v\n%s", name, r, debug.Stack())
+	}
+}
+
+func Evaluate(name, platform string, overrides Params, f *Frame) (result *Result, params Params, err error) {
+	if params, err = ResolveParams(name, platform, overrides); err != nil {
+		return nil, nil, err
+	}
+	impl := openStrategies[name]
+	defer recoverRun(name, &err)
 	run := impl.run
 	if platform == "spot" && impl.spot != nil {
 		run = impl.spot

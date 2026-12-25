@@ -554,7 +554,14 @@ func regimeLabelsFromTierRaw(raw interface{}) []string {
 
 func resolveRegimeTPTiers(raw interface{}, regime string) []hlProtectionTier {
 	specs, errs := parseRegimeTPTiers(raw, "tiered_tp_atr_regime", regimeLabelsFromTierRaw(raw))
-	if len(errs) > 0 || len(specs) == 0 || regime == "" {
+	if len(errs) > 0 {
+		return nil
+	}
+	return resolveRegimeTierSpecs(specs, regime)
+}
+
+func resolveRegimeTierSpecs(specs []regimeTierSpec, regime string) []hlProtectionTier {
+	if len(specs) == 0 || regime == "" {
 		return nil
 	}
 	out := make([]hlProtectionTier, 0, len(specs))
