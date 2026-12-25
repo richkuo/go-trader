@@ -157,10 +157,6 @@ func (e *engineCheck) sealedInputs(openName string, params map[string]interface{
 	case openInterestBreakoutStrategyName:
 		add("open_interest_observations", "observations", openInterestKeyFor(e.symbol).PayloadID(), feedObservationOpenInterest)
 	case cumulativeVolumeDeltaStrategyName, sweepAbsorptionStrategyName:
-		// Python gives a closed-bar decision of cumulative_volume_delta_divergence no trade flow, so that decision always holds (#2263).
-		if openName == cumulativeVolumeDeltaStrategyName && boundaryMs != 0 {
-			break
-		}
 		add("trade_flow_observations", "trade_flows", tradeFlowKeyFor(e.symbol).PayloadID(), feedObservationTradeFlow)
 		if openName == sweepAbsorptionStrategyName {
 			if boundaryMs == 0 {

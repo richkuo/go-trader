@@ -9,6 +9,13 @@ Before this change the evaluator behind `tiered_tp_atr_regime` and `tiered_tp_at
 Now the evaluator reads the labels from the tiers, as the plan does. A ladder where one tier lacks a label that another tier names, or that does not cover the regime of the position, still gives `noop:tier_resolution_failed`.
 Operator action: list the open paper positions with a composite ladder of this shape. A tier that the price is already past can close in the first cycle after the update. Rollback: restore the previous Go and Python release together.
 
+### Issue 2263: closed-bar decisions of `cumulative_volume_delta_divergence` read the trade flow
+
+Runtime default for one paper strategy; no key and no SQLite change.
+Before this change the strategy with `closed_bar_decisions: true` held each decision with `trade_flow_unavailable`, so it never opened a trade.
+Now the closed-bar decision reads the sealed trade flow, in Python and in Go.
+Operator action: none, unless a paper strategy uses this combination. It can open trades after the update. Pause it first if you do not want that.
+
 ### Issue 2244: Hyperliquid paper checks can run in Go, and a single check keeps its candle timing
 
 Runtime default for the timing fix; opt-in for the engine; new optional hot-reloadable key `strategy_engine` (root and per strategy); no SQLite change.
