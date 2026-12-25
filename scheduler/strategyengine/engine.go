@@ -63,6 +63,14 @@ func (p Params) integer(name string) int {
 	return int(v)
 }
 
+func (p Params) window(name string) int {
+	v := p.integer(name)
+	if v < 0 {
+		p.refuse(name, "0 or greater")
+	}
+	return v
+}
+
 func (p Params) truncated(name string) int {
 	v := p.num(name)
 	if math.IsNaN(v) || math.Abs(v) > 1<<31 {
