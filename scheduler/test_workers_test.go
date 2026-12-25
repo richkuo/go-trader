@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 
 func testWorkersApply() bool {
 	unset := map[string]string{
-		"test.list": "", "test.bench": "", "test.fuzz": "", "test.coverprofile": "", "test.cpuprofile": "",
+		"test.list": "", "test.bench": "", "test.fuzz": "", "test.coverprofile": "", "test.gocoverdir": "", "test.cpuprofile": "",
 		"test.memprofile": "", "test.blockprofile": "", "test.mutexprofile": "", "test.trace": "", "test.shuffle": "off",
 	}
 	for name, want := range unset {
