@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -71,6 +72,12 @@ func lastColumnValue(r *strategyengine.Result, name string) float64 {
 
 // evaluateEntryExit mirrors evaluate_open_close: the open strategy, then each configured close, and the open strategy as its own close when none is configured.
 func evaluateEntryExit(r entryExitRequest) (*entryExitEvaluation, error) {
+	if r.DecisionHeld && !r.Protection {
+		return nil, errors.New("evaluate_open_close needs a decision frame or a protection frame")
+	}
+	if r.Evaluate == nil || r.CheckParams == nil {
+		return nil, errors.New("the entry-exit composer needs an evaluator and a parameter check")
+	}
 	e := &entryExitEvaluation{request: r, openName: strings.TrimSpace(r.OpenStrategy), closeNames: []string{}}
 	if e.openName == "" {
 		e.openName = strings.TrimSpace(r.Strategy)
@@ -194,13 +201,5 @@ func (e *entryExitEvaluation) decide(signal int) (StrategyDecisionFields, int, e
 		}
 		out.CloseRestingFill = raw
 	}
-	switch {
-	case out.CloseFraction > 0 && side == "long":
-		return out, -1, nil
-	case out.CloseFraction > 0 && side == "short":
-		return out, 1, nil
-	case out.CloseFraction > 0 || side != "":
-		return out, 0, nil
-	}
-	return out, signal, nil
+	return out, composeOpenCloseSignal(out.OpenAction, out.CloseFraction, side), nil
 }

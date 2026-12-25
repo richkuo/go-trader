@@ -2674,7 +2674,7 @@ No trading path uses it yet: every check still runs Python.
   `strategy_engine_cases.py market` makes the cases. A change to one of these Python files needs the same change in Go.
 - The exits are in the scheduler package, beside the tier tables that the on-chain plan uses (#2243). `evaluateClose` (`close_eval.go`) has one function per registered close, `close_eval_resting.go` has the paper trade-through rule, and `evaluateEntryExit` with `decide` (`entry_exit_compose.go`) mirrors `evaluate_open_close` and `finalize_decision`.
   A tier default or tier parser belongs to the on-chain code (`hyperliquid_protection.go`, `regime_atr.go`, `trailing_tp_ratchet.go`); never add a second one. Hyperliquid prices are integers of 1e-6 in the trade-through rule, because Python uses exact decimals there.
-  The Python composer runs the open strategy on the protection frame for each configured close. Go does it only for `avwap_stop`, which is the only close that reads the result.
+  The Python composer runs the open strategy on the protection frame once when a close is configured. Go does it only for `avwap_stop`, which is the only close that reads the result.
   `strategy_engine_cases.py exits` makes the cases, with the `fill_rule` and `geometry` cases of `tp_tier_parity.json`.
 
 ## Custom Platform Integration

@@ -530,10 +530,10 @@ def _composer_cases(registry, frames: dict):
             cut, forming = f"{fid}:{end}", f"{fid}:{end - 1}"
             yield {"frame": cut, "candles": rows[:end]}
             yield {"frame": forming, "candles": rows[:end - 1]}
-            for open_name, params in (("anchored_vwap", None), ("rsi", {"period": 7}), ("rsi", {"period": -1}), ("rsi", {"unknown": 5})):
+            for open_name, params in (("anchored_vwap", None), ("rsi", {"period": 7}), ("rsi", {"period": -1}), ("rsi", {"unknown": 5}), ("trix_momentum", {"recursion_length": 20})):
                 for side in ("", "long", "short", "both"):
                     for closes, owner in [*((c, "") for c in exits), ([], "on_chain_tp"), ([], "other")]:
-                        for invert, held, protection in ((False, False, False), (True, False, False), (False, False, True), (False, True, True)):
+                        for invert, held, protection in ((False, False, False), (True, False, False), (False, False, True), (False, True, True), (False, True, False)):
                             if side == "both" and (owner or closes or held) or params and params != {"period": 7} and (side or invert):
                                 continue
                             mark = rows[end - 1][4]
