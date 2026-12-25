@@ -168,6 +168,29 @@ func signalCloseFraction(signal int, side string) float64 {
 	return 0
 }
 
+func (e *entryExitEvaluation) best() *namedCloseResult {
+	var best *namedCloseResult
+	for i := range e.closes {
+		if c := &e.closes[i]; c.CloseFraction > 0 && (best == nil || c.CloseFraction > best.CloseFraction) {
+			best = c
+		}
+	}
+	return best
+}
+
+// restingFill is the evidence of the winning close, or else the first evidence of any close.
+func (e *entryExitEvaluation) restingFill() *restingEvidence {
+	if best := e.best(); best != nil && best.RestingFill != nil {
+		return best.RestingFill
+	}
+	for _, c := range e.closes {
+		if c.RestingFill != nil {
+			return c.RestingFill
+		}
+	}
+	return nil
+}
+
 // decide mirrors finalize_decision for the entry signal that is left after the open-side and higher-timeframe rules.
 func (e *entryExitEvaluation) decide(signal int) (StrategyDecisionFields, int, error) {
 	side := strings.ToLower(strings.TrimSpace(e.request.PositionSide))
@@ -185,15 +208,10 @@ func (e *entryExitEvaluation) decide(signal int) (StrategyDecisionFields, int, e
 	case signal < 0:
 		out.OpenAction = "short"
 	}
-	var fill *restingEvidence
-	for _, c := range e.closes {
-		if c.CloseFraction > out.CloseFraction {
-			out.CloseFraction, out.CloseStrategy, out.CloseTierFillPrice, fill = c.CloseFraction, c.name, c.TierFillPrice, c.RestingFill
-		}
+	if best := e.best(); best != nil {
+		out.CloseFraction, out.CloseStrategy, out.CloseTierFillPrice = best.CloseFraction, best.name, best.TierFillPrice
 	}
-	for i := 0; i < len(e.closes) && fill == nil; i++ {
-		fill = e.closes[i].RestingFill
-	}
+	fill := e.restingFill()
 	if fill != nil {
 		raw, err := json.Marshal(fill)
 		if err != nil {

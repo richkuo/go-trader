@@ -599,10 +599,18 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 	}
 	errs := make([]error, len(reqs))
 	inputs := make([][]byte, len(reqs))
+	engines := make([]string, len(reqs))
 	runnable := make(map[regimeBundleKey]bool, len(reqs))
 	for i, req := range reqs {
 		if feed.ownsRegimeBundle(req) {
-			blob, perr := feed.regimeBundlePayload(req)
+			engines[i] = regimeBundleEngine(req, due, rc, feed)
+			var blob []byte
+			var perr error
+			if engines[i] == strategyEngineGo && feed.SharedKey == 0 {
+				_, perr = feed.engineCycle().frame(regimeBundleFrameSpec(req))
+			} else {
+				blob, perr = feed.regimeBundlePayload(req)
+			}
 			if perr != nil {
 				errs[i] = fmt.Errorf("regime bundle %s: sealed market frame unavailable: %w", req.Key, perr)
 				continue
@@ -630,7 +638,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 			go func() {
 				defer wg.Done()
 				defer store.retire(req.Key, gen)
-				bundle, err := runRegimeBundleCheckFn(popCtx, req, inputs[i])
+				bundle, err := runRegimeBundle(popCtx, req, inputs[i], engines[i], feed)
 				if err != nil {
 					errs[i] = err
 					store.set(&RegimeBundle{Key: req.Key, Err: err.Error(), At: time.Now().UTC()}, gen)

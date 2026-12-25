@@ -423,6 +423,15 @@ func ApplyRegimeOverride(v RegimeView, o *RegimeOverride, atrWindow string) (Reg
 	return v, echo
 }
 
+// MeasureRegime classifies one window. A metric that is not finite is an error, because the scheduler cannot store it.
+func MeasureRegime(f *Frame, spec RegimeSpec) (RegimeSnapshot, error) {
+	s := classifyWindow(f, spec)
+	if !s.finite() {
+		return s, errors.New("a regime metric is not finite")
+	}
+	return s, nil
+}
+
 func classifyWindow(f *Frame, spec RegimeSpec) RegimeSnapshot {
 	n, need := f.Len(), spec.need()
 	s := RegimeSnapshot{Metrics: coldMetrics(), Classifier: spec.Classifier, Ready: n >= need, Bars: n, Need: need, state: regimeMeasured}
@@ -527,6 +536,12 @@ func LatestATR(f *Frame, method string) float64 {
 	return positiveLast(atrSeries(f, 14, atrOptions{method: method}))
 }
 
+// LastATR is the newest value of the ATR column, which is NaN before the first full window.
+func LastATR(f *Frame, method string) float64 {
+	s := atrSeries(f, 14, atrOptions{method: method})
+	return s[len(s)-1]
+}
+
 func positiveLast(s []float64) float64 {
 	if v := s[len(s)-1]; v > 0 {
 		return v
@@ -535,6 +550,9 @@ func positiveLast(s []float64) float64 {
 }
 
 func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// RoundDigits rounds as Python round(v, digits) does.
+func RoundDigits(v float64, digits int) float64 { return roundDigits(v, digits) }
 
 func roundDigits(v float64, digits int) float64 {
 	if !isFinite(v) {

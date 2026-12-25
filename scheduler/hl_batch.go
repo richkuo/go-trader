@@ -772,7 +772,17 @@ func runHyperliquidBatchPrePass(due []StrategyConfig, state *AppState, mu *sync.
 	if !hyperliquidBatchEnabled() {
 		return nil
 	}
-	groups := partitionHyperliquidBatchGroups(due, cfg)
+	var rc *RegimeConfig
+	if cfg != nil {
+		rc = cfg.Regime
+	}
+	python := make([]StrategyConfig, 0, len(due))
+	for _, sc := range due {
+		if engine, _ := strategyEngineRuns(sc, rc, feed); engine != strategyEngineGo {
+			python = append(python, sc)
+		}
+	}
+	groups := partitionHyperliquidBatchGroups(python, cfg)
 	batchable := make([]hlBatchGroup, 0, len(groups))
 	for _, g := range groups {
 		if !g.Batchable() {
