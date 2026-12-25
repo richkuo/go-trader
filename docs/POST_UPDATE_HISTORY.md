@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2244: Hyperliquid paper checks can run in Go, and a single check keeps its candle timing
+
+Runtime default for the timing fix; opt-in for the engine; new optional hot-reloadable key `strategy_engine` (root and per strategy); no SQLite change.
+Before this change every Hyperliquid check started Python, alone or in a batch, although the scheduler already held the candles. Also, a check that ran alone and read one candle series for its signal and its regime lost the row timing of the signal, so its `live_atr_stop` observation and its paper `resting_tp_trade_through` scan held. A check in a batch did not have this defect.
+Now `strategy_engine: "go"` decides a Hyperliquid paper check in the scheduler process, and `"shadow"` runs both engines, uses Python and logs each difference. A strategy or option that Go does not support runs Python and states the reason. Live strategies refuse both values. The timing fix needs no setting and also applies to live strategies: a stop ATR observation or take-profit scan that held before runs from the first cycle after the update.
+Operator action: before the update, list the strategies with `live_atr_stop` or `resting_tp_trade_through` whose regime timeframe is their signal timeframe on `market_feed` `websocket` or `shared`, and expect their stop to follow the live ATR again. Remove `live_atr_stop` to keep a fixed stop. To opt in to the engine, set the root `strategy_engine` to `shadow` and send SIGHUP. Read `strategy_engine` in `/status`: `differences` counts the strategy checks and the regime bundles. When it and `go_errors` stay 0 through opens and closes, set `go`. Rollback: set `python` and send SIGHUP.
+
 ### Issue 2226: momentum warning on Hyperliquid manual strategies
 
 Opt-in; hot-reloadable; existing strategy key `di_momentum_alert`; no new key, table or endpoint; no runtime default change.

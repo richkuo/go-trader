@@ -565,6 +565,7 @@ type InitOptions struct {
 	HTFFilter                   bool
 	DisableCircuitBreaker       bool    `json:"disableCircuitBreaker,omitempty"`
 	ATRMethod                   string  `json:"atrMethod,omitempty"`
+	StrategyEngine              string  `json:"strategyEngine,omitempty"`
 	CBDrawdownCooldownMinutes   int     `json:"cbDrawdownCooldownMinutes,omitempty"`
 	CBLossStreakThreshold       int     `json:"cbLossStreakThreshold,omitempty"`
 	CBLossStreakCooldownMinutes int     `json:"cbLossStreakCooldownMinutes,omitempty"`
@@ -670,6 +671,8 @@ func generateConfig(opts InitOptions) *Config {
 		},
 		AutoUpdate: opts.AutoUpdate,
 		ATRMethod:  normalizeATRMethod(opts.ATRMethod),
+
+		StrategyEngine: normalizeStrategyEngine(opts.StrategyEngine),
 	}
 
 	assetSymbol := make(map[string]string)

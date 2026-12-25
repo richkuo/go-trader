@@ -53,7 +53,8 @@ func hurstExponent(closes []float64) float64 {
 
 func hurstScales(n int) []int {
 	top := max(hurstMinScale, n/4)
-	first, last := math.Log10(hurstMinScale), math.Log10(float64(top))
+	// The conversions stop a fused multiply on arm64.
+	first, last := float64(math.Log10(hurstMinScale)), float64(math.Log10(float64(top)))
 	scales := []int{hurstMinScale}
 	for i := 1; i < hurstNumScales; i++ {
 		scale := top
