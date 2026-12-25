@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2263: closed-bar decisions of `cumulative_volume_delta_divergence` read the trade flow
+
+Runtime default for one paper strategy; no key and no SQLite change.
+Before this change the strategy with `closed_bar_decisions: true` held each decision with `trade_flow_unavailable`, so it never opened a trade.
+Now the closed-bar decision reads the sealed trade flow, in Python and in Go.
+Operator action: none, unless a paper strategy uses this combination. It can open trades after the update. Pause it first if you do not want that.
+
 ### Issue 2244: Hyperliquid paper checks can run in Go, and a single check keeps its candle timing
 
 Runtime default for the timing fix; opt-in for the engine; new optional hot-reloadable key `strategy_engine` (root and per strategy); no SQLite change.

@@ -1150,8 +1150,9 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
                 decision_params["volume_profile_observations"] = _shared_volume_profile(shared, symbol)
             if funding_aware_name == PREMIUM_STRATEGY:
                 decision_params["premium_observations"] = _shared_premium(shared, symbol)
-            if funding_aware_name == SWEEP_ABSORPTION_STRATEGY:
+            if funding_aware_name in TRADE_FLOW_STRATEGIES:
                 decision_params["trade_flow_observations"] = _shared_trade_flow(shared, symbol)
+            if funding_aware_name == SWEEP_ABSORPTION_STRATEGY:
                 decision_params["htf_candles"] = _shared_htf_candles(shared, symbol, boundary)
         if not hold:
             regime_view = _shared_decision_regime(shared, selection)
