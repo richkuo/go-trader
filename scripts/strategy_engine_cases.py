@@ -112,6 +112,7 @@ def _malformed(hour: int) -> list:
     rows[120][5] = -5.0
     rows[160][5] = 0.0
     rows[240][0] = rows[239][0]
+    rows[361][0] = rows[360][0]
     for row in rows[480:640:3]:
         row[5] = 0.0
     for start, stop, price in ((650, 890, 100.0), (838, 839, 108.0), (850, 851, 104.0), (890, 930, 1.2e308), (895, 896, 100.0)):
@@ -155,7 +156,25 @@ def candle_frames() -> dict:
     }
 
 
+DECISION_TIME_STRATEGIES = ("schaff_trend_cycle", "stochastic_momentum_index", "klinger_divergence", "camarilla_pivot_reversal", "calendar_conditioned_entry")
+# Combinations and text values that one changed number does not reach.
+_CALENDAR = {"training_bars": 170, "refit_bars": 24, "min_effective_obs": 2, "confidence": 0.01, "cost_hurdle": 0.0}
+EXTRA_OVERRIDES = {
+    "mass_index_reversal": [{"upper_threshold": 25.3, "lower_threshold": 25.0}],
+    "mean_reversion_pro": [{"touch_entry": True}, {"turn_entry": False, "touch_entry": 0.5}, {"touch_entry": None}, {"turn_entry": True}],
+    "calendar_conditioned_entry": [{**_CALENDAR, "training_bars": 340}, _CALENDAR, {**_CALENDAR, "holding_bars": 169, "training_bars": 360},
+                                   {**_CALENDAR, "expected_interval_ms": 900_000},
+                                   {**_CALENDAR, "expected_interval_ms": 86_400_000, "training_bars": 150, "refit_bars": 7, "holding_bars": 10}],
+    "camarilla_pivot_reversal": [{"expected_interval_ms": 900_000}, {"expected_interval_ms": 1_200_000}],
+    "chart_pattern": [{"htf_gate_factor": 4}, {"htf_gate_factor": 4, "htf_gate_mode": "align", "htf_gate_ema_fast": 3, "htf_gate_ema_slow": 8},
+                      {"htf_gate_factor": 4, "htf_gate_ema_fast": 3, "htf_gate_ema_slow": 8}, {"htf_gate_mode": "other"}],
+    "amd_ifvg": [{"session_tz": "Europe/London", "asian_start_hour": 0, "asian_end_hour": 7, "london_start_hour": 7, "london_end_hour": 12}, {"session_tz": "No/Zone"}],
+    "analog_retrieval": [{"min_index": 60, "max_index": 90, "vol_baseline": 40, "min_t_stat": 1.0}, {"min_index": 60, "max_index": -1, "vol_baseline": 40}],
+    "regime_adaptive_htf": [{"htf_factor": 3, "period": 7, "trend_entry": entry, "allow_short": True, "trend_drift_confirm": 0.01, "fade_labels": fade}
+                            for entry, fade in (("breakout", "ranging"), ("pullback", "all_mr"), ("transition", "ranging"))],
+}
 FULL_SWEEP_FRAMES = ("mixed_1h", "small_price_15m", "flat_runs_5m")
+SLOW_SWEEP_FRAMES = {"sweep_squeeze_combo": ("mixed_1h",)}
 INPUT_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
 _BASE_FRAMES: dict = {}
 
@@ -174,6 +193,14 @@ def frame_of(candles: list, extra: dict, timing: dict) -> pd.DataFrame:
         if key in timing:
             df.attrs[attr] = timing[key]
     return df
+
+
+def decision_times(candles: list, timing: dict) -> list:
+    """The current closed bar, then a missing, mismatched, stale and future decision time."""
+    step = timing["interval_ms"]
+    end = candles[-1][0] + (1 if timing.get("timestamp_kind") == "native_close_inclusive" else step)
+    return [{"cutoff_ms": end + cut, "boundary_ms": end + boundary}
+            for cut, boundary in ((1000, 0), (1000, step), (step, 0), (-1, 0))] + [{}]
 
 
 def param_variations(defaults: dict):
@@ -226,13 +253,24 @@ def strategy_cases(names: list) -> None:
         emit({"frame": fid, "candles": candles, "timing": timings.get(fid, {})})
     built = {platform: registry.build_registry(platform, include_hidden=True) for platform in registry.VALID_PLATFORMS}
     for name in names:
-        for platforms, entry in shared_entries([(p, built[p][name]) for p in built if name in built[p]]):
+        swept = []
+        # Futures comes first, because its defaults allow shorts. A platform that differs only in allow_short gets no second sweep.
+        for platforms, entry in shared_entries([(p, built[p][name]) for p in sorted(built) if name in built[p]]):
+            sweep_key = (entry["fn"], {k: v for k, v in entry["default_params"].items() if k != "allow_short"}, entry["constraints"])
+            repeated = sweep_key in swept
+            swept.append(sweep_key)
             for fid, candles in frames.items():
-                sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if fid in FULL_SWEEP_FRAMES else ()
+                full = fid in SLOW_SWEEP_FRAMES.get(name, FULL_SWEEP_FRAMES) and not repeated
+                sweep = param_variations({**signature_defaults(registry, entry), **entry["default_params"]}) if full else ()
+                sweep = [*sweep, *EXTRA_OVERRIDES.get(name, ())]
                 for extra in extra_columns(name, candles):
-                    for overrides in [{}, *sweep]:
-                        row = {"strategy": name, "platforms": platforms, "case_frame": fid, "overrides": overrides, "extra": extra}
+                    decision_base = EXTRA_OVERRIDES["calendar_conditioned_entry"][0] if name == "calendar_conditioned_entry" else {}
+                    decisions = decision_times(candles, timings[fid]) if fid in FULL_SWEEP_FRAMES and name in DECISION_TIME_STRATEGIES else ()
+                    for overrides, decision in [({}, None), *((o, None) for o in sweep), *((decision_base, d) for d in decisions)]:
+                        row = {"strategy": name, "platforms": platforms, "case_frame": fid, "overrides": overrides, "extra": extra, "decision": decision}
                         df = frame_of(candles, extra, timings.get(fid, {}))
+                        if decision is not None:
+                            df.attrs[closed_bar.FRAME_DECISION_TIME_ATTR] = decision
                         try:
                             params = {**entry["default_params"], **overrides}
                             registry.validate_params(name, overrides, entry["default_params"])

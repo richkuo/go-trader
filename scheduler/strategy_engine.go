@@ -82,10 +82,33 @@ func strategyEngineUnsupported(sc StrategyConfig, rc *RegimeConfig, feed *market
 	case rc != nil && rc.Enabled && regimeConfigHasSpans(regimeConfigForStrategy(sc, rc)):
 		return "a regime window span is not resolved"
 	}
-	return strategyEngineNamesUnsupported(sc)
+	return strategyEngineNamesUnsupported(sc, rc)
 }
 
-func strategyEngineNamesUnsupported(sc StrategyConfig) string {
+var engineParamChecks sync.Map
+
+// acceptedByEngine keeps the answer for each strategy and parameter set, because every check asks. The count of candles is part of the key.
+func acceptedByEngine(name string, params map[string]interface{}, candles int) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("%s %d %s", name, candles, raw)
+	if cached, ok := engineParamChecks.Load(key); ok {
+		err, _ := cached.(error)
+		return err
+	}
+	err = strategyengine.AcceptsParams(name, "futures", params, candles)
+	if err == nil {
+		engineParamChecks.Store(key, true)
+		return nil
+	}
+	engineParamChecks.Store(key, err)
+	return err
+}
+
+func strategyEngineNamesUnsupported(sc StrategyConfig, rc *RegimeConfig) string {
+	candles := engineCandleLimit(sc, rc)
 	catalog, err := strategyengine.DefaultCatalog()
 	if err != nil {
 		return err.Error()
@@ -105,6 +128,9 @@ func strategyEngineNamesUnsupported(sc StrategyConfig) string {
 		}
 		resolved, err := strategyengine.ResolveParams(name, "futures", params)
 		if err != nil {
+			return fmt.Sprintf("%s strategy %v", role, err)
+		}
+		if err := acceptedByEngine(name, params, candles); err != nil {
 			return fmt.Sprintf("%s strategy %v", role, err)
 		}
 		if want, ok := resolved[fixedIntervalParam]; ok {
@@ -351,7 +377,11 @@ func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
 	if cfg != nil && cfg.MarketFeed != marketFeedWebsocket && cfg.MarketFeed != marketFeedShared {
 		return line + `; the check runs Python, because market_feed is not "websocket" or "shared"`
 	}
-	if why := strategyEngineNamesUnsupported(sc); why != "" {
+	var regime *RegimeConfig
+	if cfg != nil {
+		regime = cfg.Regime
+	}
+	if why := strategyEngineNamesUnsupported(sc, regime); why != "" {
 		return line + "; the check runs Python: " + why
 	}
 	return line

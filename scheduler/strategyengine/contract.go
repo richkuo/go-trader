@@ -2,6 +2,7 @@ package strategyengine
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -74,6 +75,16 @@ func stepReasons(f *Frame) []string {
 		}
 		return ""
 	})
+}
+
+// receivedReasons adds the rows that the venue sent out of order to the reasons of the rows.
+func (f *Frame) receivedReasons(rows []string) []string {
+	for i, ms := range f.TimeMS {
+		if rows[i] == "" && slices.Contains(f.ReceivedOrderDefects, ms) {
+			rows[i] = "timestamp_order"
+		}
+	}
+	return rows
 }
 
 func lastReason(reasons []string, lo, hi int) (int, string) {
@@ -220,4 +231,62 @@ func (r *Result) finish(prefix string, valid []bool, reasons []string, codes map
 func (r *Result) holdAll(prefix, reason string, codes map[string]float64) *Result {
 	n := len(r.Signal)
 	return r.finish(prefix, make([]bool, n), reasonSeries(n, func(int) string { return reason }), codes)
+}
+
+func lag(s []float64, ok []bool) []float64 {
+	out := newSeries(len(s), nan)
+	for i := 1; i < len(s); i++ {
+		if ok[i-1] {
+			out[i] = s[i-1]
+		}
+	}
+	return out
+}
+
+func keep(s []float64, ok []bool) []float64 {
+	out := newSeries(len(s), nan)
+	for i, v := range s {
+		if ok[i] {
+			out[i] = v
+		}
+	}
+	return out
+}
+
+func after(ok []bool, i int) bool { return i > 0 && ok[i-1] }
+
+// decisionHold reports why the last row cannot decide in a check at run time: the row must be the newest closed bar.
+func (r *Result) decisionHold(prefix string, f *Frame, valid []bool, reasons []string) {
+	c := r.empty(prefix, "decision_cutoff_ms", "decision_boundary_ms")
+	d, i := f.Decision, f.Len()-1
+	if d == nil {
+		return
+	}
+	if d.CutoffMS > 0 {
+		c[0][i] = float64(d.CutoffMS)
+	}
+	if d.BoundaryMS > 0 {
+		c[1][i] = float64(d.BoundaryMS)
+	}
+	if !valid[i] {
+		return
+	}
+	boundary := f.TimeMS[i] + 1
+	if f.TimestampKind == TimestampOpen {
+		boundary = f.TimeMS[i] + f.IntervalMS
+	}
+	held := ""
+	switch {
+	case d.CutoffMS <= 0 || d.BoundaryMS <= 0 || f.TimestampKind == "":
+		held = "decision_time_missing"
+	case boundary != d.BoundaryMS:
+		held = "decision_boundary_mismatch"
+	case d.CutoffMS < boundary:
+		held = "decision_bar_future"
+	case d.CutoffMS-boundary >= f.IntervalMS:
+		held = "decision_bar_stale"
+	default:
+		return
+	}
+	valid[i], r.Signal[i], reasons[i] = false, 0, held
 }

@@ -207,7 +207,8 @@ func timestampKind(rows [][]float64, timings []BarTiming) string {
 }
 
 func (s *ClosedSelection) Frame() (*Frame, error) {
-	return NewFrame(s.Rows, nil, Timing{IntervalMS: s.IntervalMS, TimestampKind: s.timestampKind})
+	return NewFrame(s.Rows, nil, Timing{IntervalMS: s.IntervalMS, TimestampKind: s.timestampKind,
+		Decision: &DecisionTime{CutoffMS: s.CutoffMS, BoundaryMS: s.BoundaryMS}})
 }
 
 // InputSHA256 is the digest that Python takes over its JSON text of the selected rows.

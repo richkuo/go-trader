@@ -523,3 +523,46 @@ func npStd(v []float64) float64 {
 	}
 	return math.Sqrt(npMean(sq))
 }
+
+// exactSum is math.fsum of Python: the correctly rounded sum, or +Inf when it overflows.
+func exactSum(values []float64) float64 {
+	var partials []float64
+	for _, x := range values {
+		kept := partials[:0]
+		for _, y := range partials {
+			if math.Abs(x) < math.Abs(y) {
+				x, y = y, x
+			}
+			hi := x + y
+			if lo := y - (hi - x); lo != 0 {
+				kept = append(kept, lo)
+			}
+			x = hi
+		}
+		if math.IsInf(x, 0) || isNaN(x) {
+			return math.Inf(1)
+		}
+		partials = append(kept, x)
+	}
+	n := len(partials)
+	if n == 0 {
+		return 0
+	}
+	hi, lo := partials[n-1], 0.0
+	n--
+	for n > 0 {
+		x, y := hi, partials[n-1]
+		n--
+		hi = x + y
+		if lo = y - (hi - x); lo != 0 {
+			break
+		}
+	}
+	if n > 0 && ((lo < 0 && partials[n-1] < 0) || (lo > 0 && partials[n-1] > 0)) {
+		y := lo * 2
+		if x := hi + y; y == x-hi {
+			hi = x
+		}
+	}
+	return hi
+}

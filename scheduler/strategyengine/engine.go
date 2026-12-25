@@ -63,6 +63,14 @@ func (p Params) integer(name string) int {
 	return int(v)
 }
 
+func (p Params) window(name string) int {
+	v := p.integer(name)
+	if v < 0 {
+		p.refuse(name, "0 or greater")
+	}
+	return v
+}
+
 func (p Params) truncated(name string) int {
 	v := p.num(name)
 	if math.IsNaN(v) || math.Abs(v) > 1<<31 {
@@ -90,6 +98,13 @@ func (p Params) flag(name string) bool {
 	}
 	p.refuse(name, "true or false")
 	return false
+}
+
+func (p Params) boolean(name string) bool {
+	if _, ok := p[name].(bool); !ok {
+		p.refuse(name, "true or false")
+	}
+	return p.flag(name)
 }
 
 func (p Params) text(name string) string {
@@ -139,6 +154,22 @@ func ResolveParams(name, platform string, overrides Params) (params Params, err 
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return params, nil
+}
+
+// AcceptsParams reports a parameter that the Go code refuses when it runs. ResolveParams knows the registry rules only, and Python can
+// accept a value type that Go does not read, such as true for a number. candles is the length of the frame that the check reads, because a
+// strategy can return before it reads a parameter when the frame is short.
+func AcceptsParams(name, platform string, overrides Params, candles int) error {
+	rows := make([][]float64, candles)
+	for i := range rows {
+		price := 100 + 5*math.Sin(float64(i)/7) + 2*math.Sin(float64(i)*1.7)
+		rows[i] = []float64{float64(int64(i) * hourMS), price - 0.5, price + 1, price - 1, price, 10 + float64(i%9)}
+	}
+	f, err := NewFrame(rows, nil, Timing{IntervalMS: hourMS, TimestampKind: TimestampOpen})
+	if err == nil {
+		_, _, err = Evaluate(name, platform, overrides, f)
+	}
+	return err
 }
 
 func recoverRun(name string, err *error) {
