@@ -57,9 +57,6 @@ jobs:
       - name: Copy the checkout before any Python setup
         run: cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/go-only"
 
-      - name: Start the remaining Go tests
-        run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
-
       - uses: astral-sh/setup-uv@v10.3.3
 
       - name: Install dependencies
@@ -71,8 +68,8 @@ jobs:
       - name: Start the feed and quote tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips feed-quotes -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestFeedWeightSharedProcesses|TestDashboardCandleIsolation[A-Za-z]*|TestCheckQuotePrecision[A-Za-z]*|TestRobinhoodOptionMarks[A-Za-z]*|TestIBKROptionMarks[A-Za-z]*)$' ./...
 
-      - name: Start the regime and update helper tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips regime-gates -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRegimeReadinessContractIntegration|TestRegimeSide[A-Za-z]*|TestUpdateHelpersEnvfileParsing790|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop|TestStrategyImprovementReal[A-Za-z]*)$' ./...
+      - name: Start the remaining Go tests
+        run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
 
       - name: Format check (every tracked Go file)
         run: |
@@ -152,9 +149,6 @@ jobs:
 
       - name: Start the check script tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips check-scripts -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHTFFilterIntegration[A-Za-z]*|TestTunerPreview[A-Za-z]*|TestClosedBarEntryAllowanceMatchesBacktesterWithRealCheckScript|TestFeedFundingProofRealCheckScript|TestChartPatternHTFGate[A-Za-z]*|TestOptionsLiveModeRealCheckScript[A-Za-z]*|TestQuoteVenuePython[A-Za-z]*|TestQuoteReplayPython[A-Za-z]*|TestRestingTPRuleGoAndCheckScanAcrossChecks|TestPaperOnlyConfig[A-Za-z]*|TestPaperResearchScheduler[A-Za-z]*)$' ./...
-
-      - name: Start the Robinhood tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRobinhoodAccountBinding[A-Za-z]*|TestRobinhoodScriptStdout[A-Za-z]*|TestRobinhoodTimeframe[A-Za-z]*|TestRobinhoodSpotCoinAdmission[A-Za-z]*|TestRobinhoodRegimeClasses[A-Za-z]*)$' ./...
 
       - name: Start the backtest drift tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips backtest-drift -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestBacktestDriftReal[A-Za-z]*$' ./...
@@ -252,7 +246,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync
+          uv sync --compile-bytecode
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update
           sudo apt-get "${apt_sources[@]}" install -y strace nftables iproute2
@@ -322,6 +316,15 @@ jobs:
           bash scripts/ci_lane.sh start shared-feed-budget -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: shared-feed-convert budget (a new backup needs the full weight policy; an unsafe candidate fails the real probe with the config bytes unchanged and no SIGHUP; a calibration failure restores a byte-identical config; calibrate refuses a backup that is not steady, keeps room for the largest single read and refuses non-numeric /health values; a tree owned by another user is probed only as its owner; no root write follows a planted symlink or a symlinked parent; a consumer config symlink resolves only to the own config of that unit, or into its own go-trader StateDirectory, and a config another unit also uses is refused; switch and rollback refuse a config path that changed after it was recorded; the inventory reports a refused unit that is not selected and continues; a config path with a control character, a symlinked state folder or a shared state folder is refused; switch, its failure restore and rollback succeed on the migrated layout and a legacy tree, also through a root-owned folder symlink)' \
             -- env GO_TRADER_BIN="$RUNNER_TEMP/go-trader" bash scripts/test_shared_feed_convert_budget.sh
+
+      - name: Build the Python-backed Go tests once for every lane
+        run: go -C scheduler test -tags pyintegration -run '^$' ./...
+
+      - name: Start the regime and update helper tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips regime-gates -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRegimeReadinessContractIntegration|TestRegimeSide[A-Za-z]*|TestUpdateHelpersEnvfileParsing790|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop|TestStrategyImprovementReal[A-Za-z]*)$' ./...
+
+      - name: Start the Robinhood tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRobinhoodAccountBinding[A-Za-z]*|TestRobinhoodScriptStdout[A-Za-z]*|TestRobinhoodTimeframe[A-Za-z]*|TestRobinhoodSpotCoinAdmission[A-Za-z]*|TestRobinhoodRegimeClasses[A-Za-z]*)$' ./...
 
       - name: Allow unprivileged user namespaces for the ledger capture worker
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
