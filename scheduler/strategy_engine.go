@@ -85,6 +85,28 @@ func strategyEngineUnsupported(sc StrategyConfig, rc *RegimeConfig, feed *market
 	return strategyEngineNamesUnsupported(sc)
 }
 
+var engineParamChecks sync.Map
+
+// acceptedByEngine keeps the answer for each strategy and parameter set, because every check asks.
+func acceptedByEngine(name string, params map[string]interface{}) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	key := name + " " + string(raw)
+	if cached, ok := engineParamChecks.Load(key); ok {
+		err, _ := cached.(error)
+		return err
+	}
+	err = strategyengine.AcceptsParams(name, "futures", params)
+	if err == nil {
+		engineParamChecks.Store(key, true)
+		return nil
+	}
+	engineParamChecks.Store(key, err)
+	return err
+}
+
 func strategyEngineNamesUnsupported(sc StrategyConfig) string {
 	catalog, err := strategyengine.DefaultCatalog()
 	if err != nil {
@@ -105,6 +127,9 @@ func strategyEngineNamesUnsupported(sc StrategyConfig) string {
 		}
 		resolved, err := strategyengine.ResolveParams(name, "futures", params)
 		if err != nil {
+			return fmt.Sprintf("%s strategy %v", role, err)
+		}
+		if err := acceptedByEngine(name, params); err != nil {
 			return fmt.Sprintf("%s strategy %v", role, err)
 		}
 		if want, ok := resolved[fixedIntervalParam]; ok {

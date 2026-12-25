@@ -48,7 +48,7 @@ func meanReversionPro(f *Frame, p Params) *Result {
 	r.set("adx", adx)
 	r.set("rsi", rsi)
 	entry, ceiling, oversold, overbought := p.num("entry_std"), p.num("adx_max"), p.num("rsi_oversold"), p.num("rsi_overbought")
-	touch, turn := p.num("touch_entry") != 0, p.num("turn_entry") != 0
+	touch, turn := p.flag("touch_entry"), p.flag("turn_entry")
 	wasOversold := recentlyTrue(n, window, func(i int) bool { return rsi[i] < oversold })
 	wasOverbought := recentlyTrue(n, window, func(i int) bool { return rsi[i] > overbought })
 	return r.signals(

@@ -148,6 +148,21 @@ func ResolveParams(name, platform string, overrides Params) (params Params, err 
 	return params, nil
 }
 
+// AcceptsParams reports a parameter that the Go code refuses when it runs. ResolveParams knows the registry rules only, and Python can
+// accept a value type that Go does not read, such as true for a number.
+func AcceptsParams(name, platform string, overrides Params) error {
+	rows := make([][]float64, 200)
+	for i := range rows {
+		price := 100 + 5*math.Sin(float64(i)/7) + 2*math.Sin(float64(i)*1.7)
+		rows[i] = []float64{float64(int64(i) * hourMS), price - 0.5, price + 1, price - 1, price, 10 + float64(i%9)}
+	}
+	f, err := NewFrame(rows, nil, Timing{IntervalMS: hourMS, TimestampKind: TimestampOpen})
+	if err == nil {
+		_, _, err = Evaluate(name, platform, overrides, f)
+	}
+	return err
+}
+
 func recoverRun(name string, err *error) {
 	switch r := recover().(type) {
 	case nil:

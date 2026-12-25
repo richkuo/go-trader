@@ -156,8 +156,11 @@ def candle_frames() -> dict:
 
 
 DECISION_TIME_STRATEGIES = ("schaff_trend_cycle", "stochastic_momentum_index", "klinger_divergence")
-# Combinations that one changed parameter does not reach: thresholds so close that one bulge falls below the lower one twice.
-EXTRA_OVERRIDES = {"mass_index_reversal": [{"upper_threshold": 25.3, "lower_threshold": 25.0}]}
+# Values that one changed number does not reach: thresholds so close that one bulge falls below the lower one twice, and flags of another type.
+EXTRA_OVERRIDES = {
+    "mass_index_reversal": [{"upper_threshold": 25.3, "lower_threshold": 25.0}],
+    "mean_reversion_pro": [{"touch_entry": True}, {"turn_entry": False, "touch_entry": 0.5}, {"touch_entry": None}, {"turn_entry": True}],
+}
 FULL_SWEEP_FRAMES = ("mixed_1h", "small_price_15m", "flat_runs_5m")
 INPUT_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
 _BASE_FRAMES: dict = {}
