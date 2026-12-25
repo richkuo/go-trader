@@ -287,7 +287,7 @@ def evaluated(registry, entry: dict, row: dict, candles: list, timing: dict, inp
     except Exception as exc:
         row["error"] = f"{type(exc).__name__}: {exc}"
     else:
-        row["columns"] = {str(c): cells(out[c]) for c in out.columns if c not in INPUT_COLUMNS and c not in row["extra"]}
+        row["columns"] = {str(c): cells(out[c]) for c in out.columns if c not in INPUT_COLUMNS}
     return row
 
 

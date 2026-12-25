@@ -154,8 +154,11 @@ func engineTestParams(name, timeframe string) map[string]interface{} {
 	interval, _ := hlCandleIntervalMs(timeframe)
 	params := map[string]interface{}{}
 	if catalog, err := strategyengine.DefaultCatalog(); err == nil {
-		if entry, err := catalog.Entry(strategyengine.KindOpen, name); err == nil && entry.DefaultParams[fixedIntervalParam] != nil {
-			params[fixedIntervalParam] = float64(interval)
+		if entry, err := catalog.Entry(strategyengine.KindOpen, name); err == nil {
+			// A strategy whose default interval fits keeps its bare and missing refs.
+			if want, ok := strategyengine.PythonFloat(entry.DefaultParams[fixedIntervalParam]); ok && want != float64(interval) {
+				params[fixedIntervalParam] = float64(interval)
+			}
 		}
 	}
 	more := map[string]map[string]interface{}{

@@ -227,9 +227,6 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 			delete(want, "signal")
 			for _, col := range result.Columns {
 				cells, ok := want[col.Name]
-				if _, given := c.Extra[col.Name]; given {
-					continue
-				}
 				if !ok {
 					t.Errorf("%s: Go returns column %s, Python does not", label, col.Name)
 					continue
@@ -247,6 +244,9 @@ func TestStrategyEngineStrategiesMatchPython(t *testing.T) {
 				}
 			}
 			for name := range want {
+				if given, isInput := extra[name]; isInput && columnMismatch(given, values(want[name]), true) == "" {
+					continue // Python keeps an input column in its result, and Go returns only what the strategy writes.
+				}
 				t.Errorf("%s: Python returns column %s, Go does not", label, name)
 			}
 		}
