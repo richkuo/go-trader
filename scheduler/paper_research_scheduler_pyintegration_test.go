@@ -26,7 +26,7 @@ func paperResearchOwnerDoc(source string) map[string]any {
 
 func paperResearchPremiumDoc() map[string]any {
 	return map[string]any{
-		"id": "hl-premrev-btc", "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript,
+		"id": "hl-premrev-btc", "type": "perps", "platform": "hyperliquid", "strategy_engine": "python", "script": hyperliquidCheckScript,
 		"args": []any{perpetualPremiumStrategyName, "BTC", "1m", "--mode=paper"}, "capital": 100, "max_drawdown_pct": 10,
 		"interval_seconds": 60, "leverage": 1, "direction": "both", "margin_mode": "isolated", "stop_loss_atr_mult": 1,
 		"close_strategy": map[string]any{"name": "tiered_tp_pct", "params": researchTPPct()},

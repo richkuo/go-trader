@@ -118,7 +118,7 @@ func pcpGate(t *testing.T, strategies []StrategyConfig, increment int) string {
 
 func pcpStrategy(id, mode string) map[string]any {
 	return map[string]any{
-		"id": id, "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript,
+		"id": id, "type": "perps", "platform": "hyperliquid", "strategy_engine": "python", "script": hyperliquidCheckScript,
 		"args": []any{"breakout", "BTC", "1h", "--mode=" + mode}, "capital": 1000, "leverage": 1, "max_drawdown_pct": 90,
 		"close_strategy": map[string]any{"name": "tiered_tp_pct"},
 	}
