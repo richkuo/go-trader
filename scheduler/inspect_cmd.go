@@ -544,6 +544,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if sc.ClosedBarDecisions {
 		fmt.Fprintf(&b, "  closed_bar_decisions: true (signals, entry ATR and entry sizing use the last closed bar)\n")
 	}
+	if line := formatStrategyEngineInspect(sc, cfg); line != "" {
+		fmt.Fprintf(&b, "  strategy_engine:     %s\n", line)
+	}
 	if sc.RestingTPTradeThrough {
 		fmt.Fprintf(&b, "  resting_tp_trade_through: true (paper tier take-profits fill only after a completed bar trades %d tick past the rounded limit)\n", restingTPTradeThroughTicks)
 	}
@@ -784,6 +787,9 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	}
 	if sc.RestingTPTradeThrough {
 		out["resting_tp_trade_through"] = true
+	}
+	if strategyEngineApplies(sc) {
+		out["strategy_engine"] = strategyEngineMode(sc)
 	}
 	if sc.RiskPerTradePct != nil {
 		out["risk_per_trade_pct"] = *sc.RiskPerTradePct

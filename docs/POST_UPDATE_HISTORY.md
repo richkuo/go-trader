@@ -2,6 +2,14 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2244: Hyperliquid paper checks can run in Go
+
+Opt-in; hot-reloadable; new optional key `strategy_engine` (root and per strategy); no SQLite change; no runtime default change.
+Before this change every Hyperliquid check started Python, alone or in a batch, although the scheduler already held the candles.
+Now `strategy_engine: "go"` decides a Hyperliquid paper check in the scheduler process, and `"shadow"` runs both engines, uses Python and logs each difference. A strategy or option that Go does not support runs Python and states the reason. Live strategies refuse both values.
+A single check that reads one candle series for its signal and its regime now gets the row timing that the signal needs; before, the regime request could remove it and the paper take-profit rule or live stop ATR held.
+Operator action: none to stay as before. To opt in, use `market_feed` `websocket` or `shared`, set the root `strategy_engine` to `shadow` and send SIGHUP. Read `strategy_engine` in `/status`; when `differences` stays 0 through opens and closes, set `go`. Rollback: set `python` and send SIGHUP.
+
 ### Issue 2226: momentum warning on Hyperliquid manual strategies
 
 Opt-in; hot-reloadable; existing strategy key `di_momentum_alert`; no new key, table or endpoint; no runtime default change.

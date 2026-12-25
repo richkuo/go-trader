@@ -53,6 +53,10 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		addChange("atr_method: %q -> %q", cfg.ATRMethod, next.ATRMethod)
 		cfg.ATRMethod = next.ATRMethod
 	}
+	if normalizeStrategyEngine(cfg.StrategyEngine) != normalizeStrategyEngine(next.StrategyEngine) {
+		addChange("strategy_engine: %q -> %q (Hyperliquid paper checks without their own strategy_engine)", cfg.StrategyEngine, next.StrategyEngine)
+		cfg.StrategyEngine = next.StrategyEngine
+	}
 	if cfg.AlertThrottleInterval != next.AlertThrottleInterval {
 		addChange("alert_throttle_interval: %q -> %q", cfg.AlertThrottleInterval, next.AlertThrottleInterval)
 		cfg.AlertThrottleInterval = next.AlertThrottleInterval
@@ -178,6 +182,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		sc.leverageDefaulted = ns.leverageDefaulted
 		sc.stopLossATRMultDefaulted = ns.stopLossATRMultDefaulted
 		sc.paperCircuitBreakerOff = ns.paperCircuitBreakerOff
+		sc.strategyEngineRoot = ns.strategyEngineRoot
 		if sc.Leverage != ns.Leverage {
 			addChange("strategy[%s].leverage: %.2fx -> %.2fx", sc.ID, sc.Leverage, ns.Leverage)
 			sc.Leverage = ns.Leverage
@@ -257,6 +262,10 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		if normalizeATRMethod(sc.ATRMethod) != normalizeATRMethod(ns.ATRMethod) {
 			addChange("strategy[%s].atr_method: %q -> %q", sc.ID, sc.ATRMethod, ns.ATRMethod)
 			sc.ATRMethod = ns.ATRMethod
+		}
+		if normalizeStrategyEngine(sc.StrategyEngine) != normalizeStrategyEngine(ns.StrategyEngine) {
+			addChange("strategy[%s].strategy_engine: %q -> %q", sc.ID, sc.StrategyEngine, ns.StrategyEngine)
+			sc.StrategyEngine = ns.StrategyEngine
 		}
 		if !floatPtrEqual(sc.TrailingStopPct, ns.TrailingStopPct) {
 			addChange("strategy[%s].trailing_stop_pct: %s -> %s", sc.ID, formatFloatPtrPct(sc.TrailingStopPct), formatFloatPtrPct(ns.TrailingStopPct))
@@ -880,6 +889,8 @@ func strategyRestartShape(sc StrategyConfig) StrategyConfig {
 	sc.Leverage = 0
 	sc.leverageDefaulted = false
 	sc.paperCircuitBreakerOff = false
+	sc.strategyEngineRoot = ""
+	sc.StrategyEngine = ""
 	sc.closeProfile = nil
 	sc.SizingLeverage = 0
 	sc.MarginPerTradeUSD = nil

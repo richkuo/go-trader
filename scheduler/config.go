@@ -322,6 +322,7 @@ type Config struct {
 	RiskFreeRate             *float64                     `json:"risk_free_rate,omitempty"`
 	DefaultStopLossATRMult   *float64                     `json:"default_stop_loss_atr_mult,omitempty"`
 	ATRMethod                string                       `json:"atr_method,omitempty"`
+	StrategyEngine           string                       `json:"strategy_engine,omitempty"`
 	NotifyTPSLFills          *bool                        `json:"notify_tp_sl_fills,omitempty"`
 	NotifyRatchetTriggers    *bool                        `json:"notify_ratchet_triggers,omitempty"`
 	AlertThrottleInterval    string                       `json:"alert_throttle_interval,omitempty"`
@@ -822,6 +823,7 @@ type StrategyConfig struct {
 	leverageDefaulted           bool                     `json:"-"`
 	stopLossATRMultDefaulted    bool                     `json:"-"`
 	paperCircuitBreakerOff      bool                     `json:"-"`
+	strategyEngineRoot          string                   `json:"-"`
 	closeProfile                *closeProfileResolution  `json:"-"`
 	MaxDrawdownPct              float64                  `json:"max_drawdown_pct"`
 	CircuitBreaker              *bool                    `json:"circuit_breaker,omitempty"`
@@ -837,6 +839,7 @@ type StrategyConfig struct {
 	ClosedBarDecisions          bool                     `json:"closed_bar_decisions,omitempty"`
 	RestingTPTradeThrough       bool                     `json:"resting_tp_trade_through,omitempty"`
 	ATRMethod                   string                   `json:"atr_method,omitempty"`
+	StrategyEngine              string                   `json:"strategy_engine,omitempty"`
 	InvertSignal                bool                     `json:"invert_signal,omitempty"`
 	RegimeSide                  bool                     `json:"regime_side,omitempty"`
 	RegimeOverrideAllowed       bool                     `json:"regime_override_allowed,omitempty"`
@@ -1392,6 +1395,7 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 			cfg.Strategies[i].Leverage = 1
 			cfg.Strategies[i].leverageDefaulted = true
 		}
+		cfg.Strategies[i].strategyEngineRoot = normalizeStrategyEngine(cfg.StrategyEngine)
 		cfg.Strategies[i].paperCircuitBreakerOff = !cfg.PaperCircuitBreakersEnabled() && portfolioScopeFor(cfg.Strategies[i]) == ScopePaper
 		if cfg.Strategies[i].Type == "perps" && cfg.Strategies[i].SizingLeverage == 0 && cfg.Strategies[i].RiskPerTradePct == nil {
 			cfg.Strategies[i].SizingLeverage = cfg.Strategies[i].Leverage
@@ -2120,6 +2124,8 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	errs = append(errs, robinhoodTimeframeConfigErrors(cfg)...)
 
 	errs = append(errs, restingTPTradeThroughConfigErrors(cfg)...)
+
+	errs = append(errs, strategyEngineConfigErrors(cfg)...)
 
 	if !validATRMethodValue(cfg.ATRMethod) {
 		errs = append(errs, fmt.Sprintf("atr_method must be %q or %q, got %q", ATRMethodSimple, ATRMethodWilder, cfg.ATRMethod))

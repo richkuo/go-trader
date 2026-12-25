@@ -3866,7 +3866,17 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			clearHLOnChainTPUnplaceable(sc.ID, hyperliquidSymbol(sc.Args))
 		}
 	}
-	if outcome, ok := batch.lookup(sc.ID); ok {
+	engine := observeStrategyEngine(*sc, regime, feed, logger)
+	engineMark := 0.0
+	if mid := prices[hyperliquidSymbol(sc.Args)]; mid > 0 {
+		engineMark = mid
+	}
+	shadow := func(result *HyperliquidResult, errMsg string) {
+		if engine == strategyEngineShadow {
+			compareStrategyEngineCheck(*sc, posCtx, regime, atrMethod, engineMark, sentSide, feed, result, errMsg, logger)
+		}
+	}
+	if outcome, ok := batch.lookup(sc.ID); ok && engine != strategyEngineGo {
 		fp, fpErr := hyperliquidBatchSlotFingerprintWithSide(*sc, posCtx, regime, sentSide)
 		if fpErr == nil && fp == outcome.Fingerprint && outcome.RegimeSide == sentSide {
 			result := outcome.Result
@@ -3882,6 +3892,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			if outcome.Err == "" && result != nil && result.Degraded == "" && feed.covers(*sc) {
 				feed.clearDegradedFor(notifier, sc.ID)
 			}
+			shadow(result, outcome.Err)
 			return finishHyperliquidCheckWithSide(sc, prices, posCtx, regime, notifier, logger,
 				result, outcome.Stderr, outcome.Err, outcome.Mode, sentInvert, outcome.RegimeSide)
 		}
@@ -3896,10 +3907,12 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			degradedReason, degradedKey = hold.Reason, hold.Key
 		} else if sym := hyperliquidSymbol(sc.Args); feed.sharedMarkMissing(prices, sym) {
 			degradedReason = fmt.Sprintf("no verified mark for %s: the sealed mid is older than %s and the REST mark fallback returned none", sym, feedMidStaleAfter)
-		} else if blob, err := feed.singleCheckPayload(*sc); err != nil {
+		} else if payload, err := feed.singleCheckMarket(*sc, engine == strategyEngineGo); err != nil {
 			degradedReason = err.Error()
-		} else {
-			marketStdin = blob
+		} else if engine != strategyEngineGo {
+			if marketStdin, err = marketStdinJSON(payload); err != nil {
+				degradedReason = err.Error()
+			}
 		}
 		if degradedReason != "" {
 			logger.Warn("Market feed: %s - this evaluation is degraded, so no candle-derived signal runs; verified protection continues (#1524)", degradedReason)
@@ -3913,6 +3926,15 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			return finishHyperliquidCheckWithSide(sc, prices, posCtx, regime, notifier, logger, result, "", "", scriptFailureError, sentInvert, sentSide)
 		}
 		feed.clearDegradedFor(notifier, sc.ID)
+	}
+	if engine == strategyEngineGo {
+		result, notes, err := runStrategyEngineCheck(*sc, posCtx, regime, atrMethod, engineMark, sentSide, feed)
+		strategyEngineStatus.checked(sc.ID, err != nil)
+		errMsg := ""
+		if err != nil {
+			errMsg, result = "strategy engine: "+err.Error(), nil
+		}
+		return finishHyperliquidCheckWithSide(sc, prices, posCtx, regime, notifier, logger, result, notes, errMsg, scriptFailureError, sentInvert, sentSide)
 	}
 	args := append([]string{}, sc.Args...)
 	args = appendOpenCloseArgs(args, *sc, posCtx)
@@ -3973,6 +3995,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	case result.Error != "":
 		errMsg, mode, result = result.Error, scriptFailureError, nil
 	}
+	shadow(result, errMsg)
 	if errMsg != "" {
 		logger.RunningOnFailure(sc.Script, args)
 	}

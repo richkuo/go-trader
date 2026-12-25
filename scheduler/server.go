@@ -484,6 +484,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		EngineHold                     *engineHoldView              `json:"engine_hold,omitempty"`
 		SettingsJournal                *settingsJournalStrategyView `json:"settings_journal,omitempty"`
 		DIMomentum                     []diMomentumProfileView      `json:"di_momentum,omitempty"`
+		StrategyEngine                 *strategyEngineView          `json:"strategy_engine,omitempty"`
 	}
 
 	type PaperSourceStatus struct {
@@ -523,6 +524,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		DashboardCandles     dashboardCandlesStatus          `json:"dashboard_candles"`
 		SettingsJournal      *settingsJournalStatus          `json:"settings_journal,omitempty"`
 		BacktestDrift        map[string]any                  `json:"backtest_drift,omitempty"`
+		StrategyEngine       *strategyEngineSummary          `json:"strategy_engine,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -610,6 +612,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Correlation = ss.state.partitionCorrelation(legacyScope)
 	resp.BacktestDrift = backtestDrift
+	resp.StrategyEngine = strategyEngineStatus.summary()
 
 	for id, s := range ss.state.Strategies {
 		pv := displayStrategyValue(s, prices)
@@ -669,6 +672,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			st.EngineHold = engineHoldViewFor(sc)
 			st.SettingsJournal = ss.settingsJournal.strategyView(id)
 			st.DIMomentum = ss.diMomentumViews(r, id, sc, s)
+			st.StrategyEngine = strategyEngineStatus.view(id)
 			resp.Strategies[id] = st
 		}
 	}

@@ -19,6 +19,9 @@ type marketFeedContext struct {
 	SharedKey    int64
 	SharedPrices map[string]float64
 	StdinRun     func(script string, args []string, stdin []byte) ([]byte, []byte, error)
+
+	engineMu sync.Mutex
+	engine   *engineCycle
 }
 
 func (c *marketFeedContext) logSharedPayload(kind, owner string, specs []marketPayloadFrameSpec, coins []string, payload *marketPayload) {
@@ -82,16 +85,16 @@ func (c *marketFeedContext) frameSpecs(sc StrategyConfig) ([]marketPayloadFrameS
 	}
 	specs := []marketPayloadFrameSpec{{Key: entry.Signal, Required: entry.SignalLookback, Timing: entry.Timed}}
 	if entry.HasHTF {
-		specs = append(specs, marketPayloadFrameSpec{Key: entry.HTF, Required: entry.HTFLookback, Timing: entry.ClosedBar})
+		specs = mergeFrameSpec(specs, marketPayloadFrameSpec{Key: entry.HTF, Required: entry.HTFLookback, Timing: entry.ClosedBar})
 	}
 	if entry.HasRegime {
-		specs = append(specs, marketPayloadFrameSpec{Key: entry.Regime, Required: entry.RegimeLookback, Timing: entry.ClosedBar})
+		specs = mergeFrameSpec(specs, marketPayloadFrameSpec{Key: entry.Regime, Required: entry.RegimeLookback, Timing: entry.ClosedBar})
 	}
 	if entry.HasLeader {
-		specs = mergeLeaderFrameSpec(specs, entry.Leader, entry.LeaderLookback)
+		specs = mergeFrameSpec(specs, marketPayloadFrameSpec{Key: entry.Leader, Required: entry.LeaderLookback, Timing: true})
 	}
 	if entry.HasResearchHTF {
-		specs = mergeOptionalFrameSpec(specs, entry.ResearchHTF, entry.ResearchHTFRow)
+		specs = mergeFrameSpec(specs, marketPayloadFrameSpec{Key: entry.ResearchHTF, Required: entry.ResearchHTFRow, Timing: true, Optional: true})
 	}
 	for i := range specs {
 		specs[i].ClosedOnly = entry.readsClosedOnly(specs[i].Key)
@@ -99,36 +102,33 @@ func (c *marketFeedContext) frameSpecs(sc StrategyConfig) ([]marketPayloadFrameS
 	return specs, entry.Coin, true
 }
 
-func mergeOptionalFrameSpec(specs []marketPayloadFrameSpec, key marketFeedKey, required int) []marketPayloadFrameSpec {
+// mergeFrameSpec keeps one request per candle series. Two readers of one series get the longer history and the row timing that either needs.
+func mergeFrameSpec(specs []marketPayloadFrameSpec, spec marketPayloadFrameSpec) []marketPayloadFrameSpec {
 	for i := range specs {
-		if specs[i].Key == key {
-			if required > specs[i].Required {
-				specs[i].Required = required
-			}
-			specs[i].Timing = true
+		if specs[i].Key == spec.Key {
+			specs[i].Required = max(specs[i].Required, spec.Required)
+			specs[i].Timing = specs[i].Timing || spec.Timing
+			specs[i].Optional = specs[i].Optional && spec.Optional
 			return specs
 		}
 	}
-	return append(specs, marketPayloadFrameSpec{Key: key, Required: required, Timing: true, Optional: true})
+	return append(specs, spec)
 }
 
-func mergeLeaderFrameSpec(specs []marketPayloadFrameSpec, key marketFeedKey, required int) []marketPayloadFrameSpec {
-	for i := range specs {
-		if specs[i].Key == key {
-			if required > specs[i].Required {
-				specs[i].Required = required
-			}
-			specs[i].Timing = true
-			return specs
-		}
-	}
-	return append(specs, marketPayloadFrameSpec{Key: key, Required: required, Timing: true})
-}
-
-func (c *marketFeedContext) singleCheckPayload(sc StrategyConfig) ([]byte, error) {
+// singleCheckMarket seals the inputs of one check. For a check that runs in this process it proves that every frame is available, and
+// builds the payload only when a shared cycle logs its digest.
+func (c *marketFeedContext) singleCheckMarket(sc StrategyConfig, inProcess bool) (*marketPayload, error) {
 	specs, coin, ok := c.frameSpecs(sc)
 	if !ok {
 		return nil, fmt.Errorf("strategy %s is outside the market feed contract", sc.ID)
+	}
+	if inProcess && c.SharedKey == 0 {
+		for _, spec := range specs {
+			if _, err := c.engineCycle().frame(spec); err != nil && !spec.Optional {
+				return nil, err
+			}
+		}
+		return nil, nil
 	}
 	payload, err := marketPayloadFor(c.Snapshot, specs, []string{coin})
 	if err != nil {
@@ -140,6 +140,14 @@ func (c *marketFeedContext) singleCheckPayload(sc StrategyConfig) ([]byte, error
 	attachMacroPayloads(payload, c.Snapshot, entry.macroNeeds())
 	attachL2BookPayloads(payload, c.Snapshot, entry.bookNeeds(), feedBookSingleReserveBytes)
 	c.logSharedPayload("single", sc.ID, specs, []string{coin}, payload)
+	return payload, nil
+}
+
+func (c *marketFeedContext) singleCheckPayload(sc StrategyConfig) ([]byte, error) {
+	payload, err := c.singleCheckMarket(sc, false)
+	if err != nil {
+		return nil, err
+	}
 	return marketStdinJSON(payload)
 }
 
@@ -248,8 +256,7 @@ func (c *marketFeedContext) batchPayload(key hlBatchKey, members []StrategyConfi
 }
 
 func (c *marketFeedContext) regimeBundlePayload(req regimeBundleRequest) ([]byte, error) {
-	key := feedKeyFor(req.Key.Symbol, req.Key.Timeframe)
-	specs := []marketPayloadFrameSpec{{Key: key, Required: req.OhlcvLimit, Timing: req.ClosedHistory}}
+	specs := []marketPayloadFrameSpec{regimeBundleFrameSpec(req)}
 	payload, err := marketPayloadFor(c.Snapshot, specs, nil)
 	if err != nil {
 		return nil, err
