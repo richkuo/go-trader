@@ -232,11 +232,8 @@ jobs:
       - name: Start the paper manual tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips paper-manual -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestPaperManualVenueGuard[A-Za-z]*$' ./...
 
-      - name: Start the strategy engine parity tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips strategy-engine -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestStrategyEngine[A-Za-z]*$' ./...
-
-      - name: Start the momentum advisory and live ATR stop tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips momentum-atr-stop -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestDIMomentum[A-Za-z]*|TestLiveATRStop[A-Za-z]*)$' ./...
+      - name: Start the momentum advisory, live ATR stop and strategy engine tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips momentum-atr-stop -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestDIMomentum[A-Za-z]*|TestLiveATRStop[A-Za-z]*|TestStrategyEngine[A-Za-z]*)$' ./...
 
       - name: Wait for every lane
         if: ${{ !cancelled() }}
