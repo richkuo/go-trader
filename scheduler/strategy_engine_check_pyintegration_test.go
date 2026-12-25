@@ -9,6 +9,8 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,105 @@ import (
 
 	"trading-scheduler/strategyengine"
 )
+
+type strategyEngineDifference struct{ Field, Python, Go string }
+
+const strategyEngineTolerance = 1e-9
+
+func strategyEngineSameNumber(a, b float64) bool {
+	return a == b || math.Abs(a-b) <= strategyEngineTolerance*math.Max(math.Abs(a), math.Abs(b))
+}
+
+func strategyEngineNumberText(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	if len(raw) > 200 {
+		raw = append(raw[:200:200], "..."...)
+	}
+	return string(raw)
+}
+
+// strategyEngineFieldDifferences lists the fields where two JSON values differ. A number may differ in its last digits only.
+func strategyEngineFieldDifferences(path string, python, engine any, add func(field string, python, engine any)) {
+	switch p := python.(type) {
+	case map[string]any:
+		if g, ok := engine.(map[string]any); ok {
+			keys := make(map[string]bool, len(p))
+			for k := range p {
+				keys[k] = true
+			}
+			for k := range g {
+				keys[k] = true
+			}
+			for _, k := range sortedStringKeys(keys) {
+				strategyEngineFieldDifferences(strings.TrimPrefix(path+"."+k, "."), p[k], g[k], add)
+			}
+			return
+		}
+	case []any:
+		if g, ok := engine.([]any); ok && len(g) == len(p) {
+			for i := range p {
+				strategyEngineFieldDifferences(fmt.Sprintf("%s[%d]", path, i), p[i], g[i], add)
+			}
+			return
+		}
+	case float64:
+		if g, ok := engine.(float64); ok && strategyEngineSameNumber(p, g) {
+			return
+		}
+	}
+	if !reflect.DeepEqual(python, engine) {
+		add(path, python, engine)
+	}
+}
+
+func strategyEngineDocument(v any) (map[string]any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	err = json.Unmarshal(raw, &out)
+	delete(out, "timestamp")
+	return out, err
+}
+
+func strategyEngineDifferences(python, engine any) []strategyEngineDifference {
+	var out []strategyEngineDifference
+	add := func(field string, p, g any) {
+		out = append(out, strategyEngineDifference{Field: field, Python: strategyEngineNumberText(p), Go: strategyEngineNumberText(g)})
+	}
+	p, perr := strategyEngineDocument(python)
+	g, gerr := strategyEngineDocument(engine)
+	if perr != nil || gerr != nil {
+		add("result", fmt.Sprint(perr), fmt.Sprint(gerr))
+		return out
+	}
+	strategyEngineFieldDifferences("", p, g, add)
+	return out
+}
+
+type regimeBundleComparison struct {
+	Regime  json.RawMessage
+	Views   map[string]RegimeBundleViews
+	BarTime string
+	History *regimeBundleHistory
+}
+
+var regimeInputAge = regexp.MustCompile(`cutoff is \d+ ms old`)
+
+// comparableRegimeBundle leaves out the input age, because each engine measures it at its own instant.
+func comparableRegimeBundle(b *RegimeBundle) regimeBundleComparison {
+	history := b.History
+	if history != nil {
+		h := *history
+		h.Gap = regimeInputAge.ReplaceAllString(h.Gap, "cutoff is old")
+		history = &h
+	}
+	return regimeBundleComparison{json.RawMessage(b.RawRegimeJSON), b.Views, b.BarTime, history}
+}
 
 type engineMarketShape struct {
 	name    string
@@ -200,7 +301,7 @@ func engineTestCases(coin, timeframe, seedText string, rc *RegimeConfig, seed in
 	for i, name := range strategyengine.Ported() {
 		n := i + seed
 		sc := StrategyConfig{ID: fmt.Sprintf("%s-%s-%d", seedText, name, n), Type: "perps", Platform: "hyperliquid", Script: hyperliquidCheckScript,
-			Args: []string{name, coin, timeframe, "--mode=paper"}, StrategyEngine: strategyEngineShadow, HTFFilter: n%2 == 0, ClosedBarDecisions: n%3 == 0,
+			Args: []string{name, coin, timeframe, "--mode=paper"}, StrategyEngine: strategyEngineGo, HTFFilter: n%2 == 0, ClosedBarDecisions: n%3 == 0,
 			CloseStrategy: closes[n%len(closes)], InvertSignal: n%7 == 1, RegimeOverrideAllowed: rc != nil && n%4 == 1}
 		if _, refused := closedBarUnsupportedOpenStrategies[name]; refused {
 			sc.ClosedBarDecisions = false
@@ -308,7 +409,7 @@ func TestStrategyEngineCheckMatchesPythonCheck(t *testing.T) {
 				if perr != nil || gerr != nil {
 					t.Fatalf("%s: regime bundle: Python %v, Go %v", label, perr, gerr)
 				}
-				for _, d := range strategyEngineDifferences(label, comparableRegimeBundle(python), comparableRegimeBundle(engine)) {
+				for _, d := range strategyEngineDifferences(comparableRegimeBundle(python), comparableRegimeBundle(engine)) {
 					t.Errorf("%s: regime bundle %s: Python %s, Go %s", label, d.Field, d.Python, d.Go)
 				}
 				if i%2 == 0 {
@@ -335,7 +436,7 @@ func TestStrategyEngineCheckMatchesPythonCheck(t *testing.T) {
 			request := hlBatchRequest{Version: hlBatchProtocolVersionMarket}
 			for n, c := range cases {
 				members[n] = c.sc
-				if got, why := strategyEngineRuns(c.sc, rc, feed); got != strategyEngineShadow {
+				if got, why := strategyEngineRuns(c.sc, rc, feed); got != strategyEngineGo {
 					t.Fatalf("%s %s: runs %s: %s", label, c.sc.ID, got, why)
 				}
 				slot, err := buildHyperliquidBatchSlotWithSide(c.sc, c.pos, rc, c.side)
@@ -387,7 +488,7 @@ func TestStrategyEngineCheckMatchesPythonCheck(t *testing.T) {
 				if python.CloseTierFillPrice > 0 {
 					fills++
 				}
-				for _, d := range strategyEngineDifferences(label, python, engine) {
+				for _, d := range strategyEngineDifferences(python, engine) {
 					t.Errorf("%s %s: %s: Python %s, Go %s", label, c.sc.ID, d.Field, d.Python, d.Go)
 				}
 			}

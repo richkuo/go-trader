@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"regexp"
 	"runtime/debug"
 	"time"
 
@@ -17,41 +15,26 @@ func regimeBundleFrameSpec(req regimeBundleRequest) marketPayloadFrameSpec {
 }
 
 // regimeBundleEngine is "go" when every due consumer of a bundle runs the Go engine. One Python consumer keeps the Python bundle for all of
-// them, and the Go bundle is then only compared.
+// them.
 func regimeBundleEngine(req regimeBundleRequest, due []StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) string {
-	python, compare := false, false
+	engine := strategyEnginePython
 	for _, sc := range due {
 		if got, ok := strategyRegimeBundleRequest(sc, rc); !ok || got.Key != req.Key {
 			continue
 		}
-		switch engine, _ := strategyEngineRuns(sc, rc, feed); engine {
-		case strategyEngineGo:
-			compare = true
-		case strategyEngineShadow:
-			python, compare = true, true
-		default:
-			python = true
+		if engine, _ = strategyEngineRuns(sc, rc, feed); engine != strategyEngineGo {
+			return engine
 		}
 	}
-	switch {
-	case !compare:
-		return strategyEnginePython
-	case python:
-		return strategyEngineShadow
-	}
-	return strategyEngineGo
+	return engine
 }
 
 func runRegimeBundle(ctx context.Context, req regimeBundleRequest, marketStdin []byte, engine string, feed *marketFeedContext) (*RegimeBundle, error) {
-	if engine == strategyEngineGo {
-		bundle, err := runRegimeBundleEngine(req, feed)
-		strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
-		return bundle, err
+	if engine != strategyEngineGo {
+		return runRegimeBundleCheckFn(ctx, req, marketStdin)
 	}
-	bundle, err := runRegimeBundleCheckFn(ctx, req, marketStdin)
-	if engine == strategyEngineShadow && ctx.Err() == nil {
-		compareRegimeBundle(req, feed, bundle, err)
-	}
+	bundle, err := runRegimeBundleEngine(req, feed)
+	strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
 	return bundle, err
 }
 
@@ -180,41 +163,4 @@ func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map
 		"bar_open_ms": selection.BarOpenMS, "boundary_ms": selection.BoundaryMS, "forming_rows_dropped": selection.FormingRows,
 		"rows": len(selection.Rows), "windows": windows}
 	return doc
-}
-
-type regimeBundleComparison struct {
-	Regime  json.RawMessage
-	Views   map[string]RegimeBundleViews
-	BarTime string
-	History *regimeBundleHistory
-}
-
-var regimeInputAge = regexp.MustCompile(`cutoff is \d+ ms old`)
-
-// comparableRegimeBundle leaves out the input age, because each engine measures it at its own instant.
-func comparableRegimeBundle(b *RegimeBundle) regimeBundleComparison {
-	history := b.History
-	if history != nil {
-		h := *history
-		h.Gap = regimeInputAge.ReplaceAllString(h.Gap, "cutoff is old")
-		history = &h
-	}
-	return regimeBundleComparison{json.RawMessage(b.RawRegimeJSON), b.Views, b.BarTime, history}
-}
-
-func compareRegimeBundle(req regimeBundleRequest, feed *marketFeedContext, python *RegimeBundle, pythonErr error) {
-	engine, err := runRegimeBundleEngine(req, feed)
-	strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
-	bar := req.Key.Symbol + "|" + req.Key.Timeframe
-	var diffs []strategyEngineDifference
-	switch {
-	case (err != nil) != (pythonErr != nil):
-		diffs = []strategyEngineDifference{{At: time.Now().UTC(), Bar: bar, Field: "error", Python: fmt.Sprint(pythonErr), Go: fmt.Sprint(err)}}
-	case err == nil:
-		diffs = strategyEngineDifferences(python.BarTime, comparableRegimeBundle(python), comparableRegimeBundle(engine))
-	}
-	strategyEngineStatus.compared(strategyEngineRegimeID, diffs)
-	logStrategyEngineDifferences("regime["+bar+"]", diffs, func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "[WARN] "+format+"\n", args...)
-	})
 }

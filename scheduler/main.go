@@ -3871,11 +3871,6 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	if mid := prices[hyperliquidSymbol(sc.Args)]; mid > 0 {
 		engineMark = mid
 	}
-	shadow := func(result *HyperliquidResult, errMsg string) {
-		if engine == strategyEngineShadow {
-			compareStrategyEngineCheck(*sc, posCtx, regime, atrMethod, engineMark, sentSide, feed, result, errMsg, logger)
-		}
-	}
 	if outcome, ok := batch.lookup(sc.ID); ok && engine != strategyEngineGo {
 		fp, fpErr := hyperliquidBatchSlotFingerprintWithSide(*sc, posCtx, regime, sentSide)
 		if fpErr == nil && fp == outcome.Fingerprint && outcome.RegimeSide == sentSide {
@@ -3892,7 +3887,6 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			if outcome.Err == "" && result != nil && result.Degraded == "" && feed.covers(*sc) {
 				feed.clearDegradedFor(notifier, sc.ID)
 			}
-			shadow(result, outcome.Err)
 			return finishHyperliquidCheckWithSide(sc, prices, posCtx, regime, notifier, logger,
 				result, outcome.Stderr, outcome.Err, outcome.Mode, sentInvert, outcome.RegimeSide)
 		}
@@ -3995,7 +3989,6 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	case result.Error != "":
 		errMsg, mode, result = result.Error, scriptFailureError, nil
 	}
-	shadow(result, errMsg)
 	if errMsg != "" {
 		logger.RunningOnFailure(sc.Script, args)
 	}
