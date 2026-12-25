@@ -64,6 +64,8 @@ type Timing struct {
 	IntervalMS           int64   `json:"interval_ms"`
 	TimestampKind        string  `json:"timestamp_kind"`
 	ReceivedOrderDefects []int64 `json:"received_order_defect_ms"`
+	// NoTimeZone says that the times carry no time zone. A strategy that needs exact times then wants a declared TimestampKind.
+	NoTimeZone bool `json:"no_time_zone"`
 
 	Decision *DecisionTime `json:"decision_time"`
 }

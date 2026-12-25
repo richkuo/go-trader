@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from storage import store_backtest_result
+from strategy_engine import frame_engine
 from atr import standard_atr
 
 _close_registry = None
@@ -3439,6 +3440,7 @@ class Backtester:
             warmup_prefix: Optional[pd.DataFrame] = None,
             terminal_funding_accrual: Optional[float] = None,
             research_trace: bool = False) -> dict:
+        signal_engine = frame_engine(df)
         self._stop_observer = stop_observer
         if research_trace and warmup_prefix is not None:
             raise ValueError("research_trace samples one scored window from a flat start; "
@@ -5755,6 +5757,7 @@ class Backtester:
         if funding_block is not None:
             metrics["funding"] = funding_block
             metrics["funding_unpriced_held_hours"] = int(funding_unpriced_held_hours)
+        metrics["strategy_engine"] = signal_engine
         if save and charge_funding_rejected(metrics):
             raise FundingIncompleteError(metrics)
         if save:

@@ -23,6 +23,12 @@ const (
 //go:embed catalog.json
 var catalogJSON []byte
 
+// CatalogJSON is the strategy catalog that this build carries. The caller must not change it.
+func CatalogJSON() []byte { return catalogJSON }
+
+// ExtraColumns names the frame columns, apart from the candles, that a strategy can read.
+func ExtraColumns() []string { return []string{"close_b", "funding_rate"} }
+
 type Params map[string]any
 
 func (p Params) clone() Params {

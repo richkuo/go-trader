@@ -26,6 +26,7 @@ from eval_windows import (
     parse_dataset_arg,
 )
 from exit_diagnostics import trade_metrics
+from strategy_engine import engine_identity
 
 DEFAULT_BOOTSTRAP_RESAMPLES = 10000
 DEFAULT_CI = 0.95
@@ -1544,6 +1545,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.json_out:
         payload = {
+            "strategy_engine": engine_identity(),
             "open": {"name": spec["open_name"], "params": spec["params"],
                      "direction": spec["direction"]},
             "incumbent_close": spec["incumbent_close"],

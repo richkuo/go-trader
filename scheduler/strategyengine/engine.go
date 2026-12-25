@@ -15,6 +15,8 @@ type openStrategy struct {
 	spot     func(f *Frame, p Params) *Result
 	validate func(p Params) error
 	implicit Params
+	// sealed names the parameters that carry a section of the market payload.
+	sealed []string
 }
 
 var openStrategies = map[string]openStrategy{}
@@ -141,6 +143,9 @@ func ResolveParams(name, platform string, overrides Params) (params Params, err 
 	for k := range impl.implicit {
 		known[k] = true
 	}
+	for _, k := range impl.sealed {
+		known[k] = true
+	}
 	for k := range params {
 		if !known[k] {
 			return nil, fmt.Errorf("%s: unknown parameter %q", name, k)
@@ -169,6 +174,9 @@ func AcceptsParams(name, platform string, overrides Params, candles int) error {
 	if err == nil {
 		_, _, err = Evaluate(name, platform, overrides, f)
 	}
+	if errors.Is(err, errInputMissing) {
+		return nil
+	}
 	return err
 }
 
@@ -177,6 +185,12 @@ func recoverRun(name string, err *error) {
 	case nil:
 	case *paramError:
 		*err = fmt.Errorf("%s: %w", name, r)
+	case error:
+		if errors.Is(r, errInputMissing) {
+			*err = fmt.Errorf("%s: %w", name, r)
+			return
+		}
+		*err = fmt.Errorf("%s: panic: %v\n%s", name, r, debug.Stack())
 	default:
 		*err = fmt.Errorf("%s: panic: %v\n%s", name, r, debug.Stack())
 	}

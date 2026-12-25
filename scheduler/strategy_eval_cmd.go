@@ -36,6 +36,7 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 	var req strategyEvalRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
+	dec.UseNumber()
 	if err := dec.Decode(&req); err != nil {
 		return out, fmt.Errorf("request: %w", err)
 	}
@@ -43,6 +44,9 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 		return out, errors.New("request: more than one JSON value")
 	}
 	out.Strategy, out.Platform = req.Strategy, req.Platform
+	if err := floatParams(req.Params); err != nil {
+		return out, err
+	}
 	extra := make(map[string][]float64, len(req.Columns))
 	for name, column := range req.Columns {
 		extra[name] = strategyengine.CellValues(column)
@@ -55,13 +59,48 @@ func evaluateStrategyRequest(raw []byte) (strategyEvalResponse, error) {
 	return out, err
 }
 
+// floatParams makes each number a float64. A sealed market section keeps its JSON numbers, because a strategy refuses a float where it needs
+// an integer.
+func floatParams(params strategyengine.Params) error {
+	for name, v := range params {
+		if number, ok := v.(json.Number); ok {
+			f, err := number.Float64()
+			if err != nil {
+				return fmt.Errorf("params.%s: %w", name, err)
+			}
+			params[name] = f
+		}
+	}
+	return nil
+}
+
 func runStrategyEval(args []string) int {
 	if len(args) == 1 && args[0] == "--list" {
 		json.NewEncoder(os.Stdout).Encode(map[string]any{"engine": "go", "strategies": strategyengine.Ported()})
 		return 0
 	}
+	if len(args) == 1 && args[0] == "--serve" {
+		if err := serveStrategyEval(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "strategy-eval --serve:", err)
+			return 1
+		}
+		return 0
+	}
+	if len(args) == 2 && args[0] == "--engines" {
+		cfg, err := loadTuningValidateConfig(args[1])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "strategy-eval --engines: %v\n", err)
+			return 1
+		}
+		engines := make(map[string]string, len(cfg.Strategies))
+		for _, sc := range cfg.Strategies {
+			engines[sc.ID], _ = strategyEngineByConfig(sc, cfg)
+		}
+		json.NewEncoder(os.Stdout).Encode(engines)
+		return 0
+	}
 	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list] (reads one JSON request on stdin: strategy, platform, params, candles, columns, timing)")
+		fmt.Fprintln(os.Stderr, "usage: go-trader strategy-eval [--list | --serve | --engines CONFIG] (without an option it reads one JSON request on stdin: strategy, platform, params, candles, columns, timing)")
 		return 2
 	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, strategyEvalMaxInput+1))

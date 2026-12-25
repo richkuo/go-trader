@@ -99,6 +99,7 @@ def _attach_funding_if_needed(df, strategy_name, symbol, since,
 from htf_filter import get_default_htf, apply_htf_filter
 from htf_trend import htf_trend_from_candles
 from registry_loader import load_registry, refuse_quote_capability
+from strategy_engine import EngineUnavailable, MixedEngines, add_engine_arguments, select_engine
 from lead_lag_history import (LEADER_INPUT_STRATEGIES, LeaderDataUnavailable, cached_leader_params,
                               manifest_leader_params, refuse_leader_input_strategy)
 from backtester import (Backtester, CapabilityContext, CloseCapabilityError,
@@ -3106,6 +3107,7 @@ def run_walk_forward(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Crypto Trading Bot — Backtester")
+    add_engine_arguments(parser)
     parser.add_argument("--strategy", "-s", default="all",
                         help="Strategy name or 'all'")
     parser.add_argument("--registry", choices=["spot", "futures"], default="spot",
@@ -3319,9 +3321,22 @@ def _resolve_defaults_mode(args) -> str:
     return "user" if args.config else "system"
 
 
+def _engine_config(path: Optional[str]) -> Optional[dict]:
+    if not path:
+        return None
+    try:
+        with open(path) as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return cfg if isinstance(cfg, dict) else None
+
+
 def main():
     try:
         _main()
+    except (EngineUnavailable, MixedEngines) as exc:
+        raise SystemExit(f"strategy engine: {exc}")
     except CloseCapabilityError as exc:
         print(str(exc))
         print(json.dumps(exc.to_dict(), sort_keys=True))
@@ -3331,6 +3346,7 @@ def main():
 def _main():
     args = _build_parser().parse_args()
     args.defaults = _resolve_defaults_mode(args)
+    select_engine(args, args.config, _engine_config(args.config), args.strategy)
 
     if args.mode != "single":
         manifest_flags = [

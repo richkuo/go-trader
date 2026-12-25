@@ -881,9 +881,12 @@ func dualThrust(f *Frame, p Params) *Result {
 	}
 	codes := map[string]float64{"entry_long": 1, "entry_short": -1, "inside_range": 0, "threshold_equal": 2, "long_consumed": 3, "short_consumed": 4,
 		"insufficient_history": 10, "duplicate_timestamp": 12, "cadence_gap": 14, "grid_misaligned": 15, "nonpositive_price": 17,
-		"inconsistent_candle": 18, "zero_range": 19, "nonfinite_derived": 20, "timing_contradiction": 23}
+		"inconsistent_candle": 18, "zero_range": 19, "nonfinite_derived": 20, "timing_contradiction": 23, "undeclared_timing": 24}
 	if f.IntervalMS != 0 && f.IntervalMS != interval {
 		return r.holdAll("dt_", "timing_contradiction", codes)
+	}
+	if f.TimestampKind == "" && f.NoTimeZone {
+		return r.holdAll("dt_", "undeclared_timing", codes)
 	}
 	opens := make([]int64, n)
 	rows := reasonSeries(n, func(i int) string {

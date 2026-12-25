@@ -23,6 +23,7 @@ from eval_windows import (
     run_leg,
 )
 from registry_loader import load_registry
+from strategy_engine import engine_identity
 
 SKIP_STRATEGIES = {"hold"}
 
@@ -467,6 +468,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.json_out:
         payload = {
+            "strategy_engine": engine_identity(),
             "registry": args.registry,
             "windows": {w: list(WINDOWS[w]) for w in window_names},
             "datasets": [dataset_key(s, t) for s, t in datasets],

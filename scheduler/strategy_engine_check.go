@@ -28,9 +28,11 @@ type engineFrameKey struct {
 
 // engineFrame is one sealed candle frame. Every check of a cycle shares it, so nothing may change it.
 type engineFrame struct {
-	id     string
-	rows   [][]float64
-	timing *strategyengine.SealedTiming
+	id           string
+	rows         [][]float64
+	timing       *strategyengine.SealedTiming
+	stale        bool
+	lastRecvAtMs int64
 }
 
 type engineSignalKey struct {
@@ -55,13 +57,15 @@ type engineCycle struct {
 	mu       sync.Mutex
 	frames   map[engineFrameKey]*engineFrame
 	signals  map[engineSignalKey]*engineSignalState
+	sections map[string]map[string]any
 }
 
 func (c *marketFeedContext) engineCycle() *engineCycle {
 	c.engineMu.Lock()
 	defer c.engineMu.Unlock()
 	if c.engine == nil || c.engine.snapshot != c.Snapshot {
-		c.engine = &engineCycle{snapshot: c.Snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{}}
+		c.engine = &engineCycle{snapshot: c.Snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
+			sections: map[string]map[string]any{}}
 	}
 	return c.engine
 }
@@ -83,7 +87,7 @@ func (c *engineCycle) frame(spec marketPayloadFrameSpec) (*engineFrame, error) {
 }
 
 func newEngineFrame(id string, sealed marketFrame) *engineFrame {
-	f := &engineFrame{id: id, rows: make([][]float64, len(sealed.Rows))}
+	f := &engineFrame{id: id, rows: make([][]float64, len(sealed.Rows)), stale: sealed.Stale, lastRecvAtMs: sealed.LastRecvAtMs}
 	cells := make([]float64, 0, 6*len(sealed.Rows))
 	for i, r := range sealed.Rows {
 		cells = append(cells, float64(r.TimestampMs), r.Open, r.High, r.Low, r.Close, r.Volume)
@@ -170,6 +174,9 @@ type engineCheck struct {
 	mark   float64
 	signal *engineSignalState
 	notes  []string
+	entry  feedStrategyRequirement
+	// closedFunding is the funding history that a closed-bar decision reads.
+	closedFunding []any
 }
 
 func (e *engineCheck) note(format string, args ...any) {
@@ -206,9 +213,14 @@ func runStrategyEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeCon
 			return nil, "", fmt.Errorf("strategy refs: %w", err)
 		}
 	}
+	e.entry, _ = feed.entryFor(sc.ID)
 	for _, spec := range specs {
-		if e.frames[spec.Key], err = e.cycle.frame(spec); err != nil {
+		f, err := e.cycle.frame(spec)
+		if err != nil {
 			return nil, "", err
+		}
+		if !spec.Optional || len(f.rows) > 0 {
+			e.frames[spec.Key] = f
 		}
 	}
 	if e.mark <= 0 {
@@ -267,12 +279,19 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 		}
 		out.DecisionRegime = decisionRegime
 	}
+	openParams, decision, err := e.openInputs(openName, frame, decision)
+	if err != nil {
+		return nil, err
+	}
+	if !e.slot.ClosedBar && e.mark <= 0 {
+		out.Price = decision.Close[decision.Len()-1]
+	}
 	resting := e.restingObservation()
 	market := closeEvalMarket{MarkPrice: markPrice, ATR: atrNow, Regime: view.LiveATR}
 	if resting != nil {
 		market.RestingRule = &resting.rule
 	}
-	evaluation, last, signal, err := e.evaluate(openName, frame, decision, market)
+	evaluation, last, signal, err := e.evaluate(openName, openParams, frame, decision, market)
 	if err != nil {
 		return nil, err
 	}
@@ -372,6 +391,11 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 	if err != nil {
 		return nil, nil, err
 	}
+	if htf.openName == fundingRecordsStrategyName {
+		if e.closedFunding, err = e.fundingRecords(int64(selection.Rows[0][0]), selection.BoundaryMS); err != nil {
+			return held("funding history: " + err.Error())
+		}
+	}
 	var payload *RegimePayload
 	if e.rc != nil && e.rc.Enabled {
 		regimeFrame := frame
@@ -427,7 +451,7 @@ func (e *engineCheck) closedFrame(timeframe string, limit int, cutoffMs int64, m
 }
 
 // evaluate runs the open strategy and the configured closes. Without strategy refs it runs the open strategy alone.
-func (e *engineCheck) evaluate(openName string, frame, decision *strategyengine.Frame, market closeEvalMarket) (*entryExitEvaluation, *strategyengine.Result, int, error) {
+func (e *engineCheck) evaluate(openName string, params map[string]interface{}, frame, decision *strategyengine.Frame, market closeEvalMarket) (*entryExitEvaluation, *strategyengine.Result, int, error) {
 	run := func(name string, params map[string]interface{}, protection bool) (*strategyengine.Result, error) {
 		on := decision
 		if protection {
@@ -439,10 +463,6 @@ func (e *engineCheck) evaluate(openName string, frame, decision *strategyengine.
 	checkParams := func(name string, params map[string]interface{}) error {
 		_, err := strategyengine.ResolveParams(name, "futures", params)
 		return err
-	}
-	var params map[string]interface{}
-	if e.refs.Open != nil {
-		params = e.refs.Open.Params
 	}
 	if len(e.slot.StrategyRefs) == 0 {
 		if decision == nil {
@@ -475,10 +495,16 @@ func (e *engineCheck) indicators(out map[string]interface{}, last *strategyengin
 	hasATR := false
 	for _, c := range last.Columns {
 		hasATR = hasATR || c.Name == "atr"
-		if c.Text != nil || c.Name == "position" {
-			continue
+		switch {
+		case c.Name == "position":
+		case c.Text != nil:
+			// Python also reports a text cell that reads as a number, such as a quote price.
+			if v, ok := strategyengine.PythonFloat(c.Text[len(c.Text)-1]); ok {
+				putEngineIndicator(out, c.Name, v)
+			}
+		default:
+			putEngineIndicator(out, c.Name, c.Values[len(c.Values)-1])
 		}
-		putEngineIndicator(out, c.Name, c.Values[len(c.Values)-1])
 	}
 	if !hasATR {
 		putEngineIndicator(out, "atr", strategyengine.LastATR(decision, e.atr))
@@ -497,6 +523,7 @@ func putEngineIndicator(out map[string]interface{}, name string, v float64) {
 
 type engineHTF struct {
 	check      *engineCheck
+	openName   string
 	enabled    bool
 	applies    bool
 	timeframe  string
@@ -506,7 +533,7 @@ type engineHTF struct {
 }
 
 func (e *engineCheck) newHTF(openName string) *engineHTF {
-	h := &engineHTF{check: e, enabled: e.slot.HTFFilter, timeframe: strategyengine.HigherTimeframe(e.tf)}
+	h := &engineHTF{check: e, openName: openName, enabled: e.slot.HTFFilter, timeframe: strategyengine.HigherTimeframe(e.tf)}
 	h.applies = h.enabled && !slices.Contains(engineHTFExcluded, openName)
 	if h.enabled && !h.applies {
 		block := strategyengine.HTFSkipped(e.tf, openName)

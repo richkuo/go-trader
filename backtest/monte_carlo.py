@@ -16,6 +16,7 @@ if _THIS_DIR not in sys.path:
 sys.path.insert(0, os.path.join(_THIS_DIR, "..", "shared_tools"))
 
 from exit_policy_ab import DEFAULT_SEED
+from strategy_engine import engine_identity, evidence_engine
 
 DEFAULT_N_PATHS = 10000
 DEFAULT_PERCENTILES = (5.0, 50.0, 95.0)
@@ -639,6 +640,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if args.json_out:
             payload = {
+                "strategy_engine": engine_identity(),
                 "source": source, "returns": args.returns, "seed": args.seed,
                 "n_paths": args.n_paths, "percentiles": percentiles,
                 "kill_switch_pct": kill_switch,
@@ -657,6 +659,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     window = args.window or "is"
     dataset = args.dataset or "BTC/USDT:1h"
     funding_flags = {"incomplete": False}
+    engine = None
 
     if args.trades_json:
         try:
@@ -670,6 +673,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"--trades-json {args.trades_json!r} is not valid JSON: {exc}")
         try:
             trades = trades_from_json_payload(payload)
+            engine = {"engine": evidence_engine(payload)}
             values = trade_returns(trades, returns=args.returns)
         except ValueError as exc:
             raise SystemExit(str(exc))
@@ -709,6 +713,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.json_out:
         payload = {
+            "strategy_engine": engine or engine_identity(),
             "source": source,
             "returns": args.returns,
             "n_trades": len(values),
