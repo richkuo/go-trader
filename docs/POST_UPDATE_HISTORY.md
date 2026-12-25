@@ -15,7 +15,7 @@ Operator action: none to use it. Read `strategy_engine` in `/status` after the f
 Opt-in; no config key; adds the column `strategy_engine_json` to the backtest results database at its next use; no change to a scheduler database.
 Before this change each backtest, tuning run and study evaluated the Python strategies, also for a paper strategy that runs on Go.
 Now a run can evaluate the strategies on the Go engine, and each result records its engine. A tool with `--config` uses the engine that the scheduler uses for the strategy, so a config with a strategy in `go` mode needs a built scheduler binary (`./go-trader`, or `GO_TRADER_SCHEDULER_BIN`). A run on the other engine is refused without `--allow-mixed-engines`.
-Operator action: none while no strategy uses `strategy_engine: "go"`. Rollback: use `--engine python --allow-mixed-engines`.
+Operator action: with the default of issue 2246, a Hyperliquid paper strategy on the websocket or shared feed counts as Go, so build the binary before a run with `--config`. Rollback: use `--engine python --allow-mixed-engines`.
 
 ### Issue 2257: composite labels in each take-profit tier now close
 
