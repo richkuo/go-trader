@@ -2700,6 +2700,23 @@ def normalize_venue_margin(raw) -> Optional[dict]:
     }
 
 
+class _BarRow(dict):
+    __slots__ = ()
+
+    @property
+    def index(self):
+        return self.keys()
+
+
+def _bar_rows(df: pd.DataFrame):
+    if not df.columns.is_unique:
+        yield from df.iterrows()
+        return
+    columns = list(df.columns)
+    for idx, values in zip(df.index, df.values):
+        yield idx, _BarRow(zip(columns, values))
+
+
 class Backtester:
 
     def __init__(self, initial_capital: float = 1000.0,
@@ -4406,7 +4423,7 @@ class Backtester:
                 "risk_blocked": bool(risk_entry_blocked), "executed": bool(executed),
             })
 
-        for i, (idx, row) in enumerate(df.iterrows()):
+        for i, (idx, row) in enumerate(_bar_rows(df)):
             if trace is not None and i > 0:
                 trace["equity"].append(cash + position * trace_mark)
             if handoff_at and i == handoff_at:

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import math
 from functools import lru_cache
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import numpy as np
-import pandas as pd
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
 
 
 def wilder_rsi(close: pd.Series, period: int) -> pd.Series:
@@ -22,9 +23,17 @@ def wilder_rsi(close: pd.Series, period: int) -> pd.Series:
 def true_range_series(
     high: pd.Series, low: pd.Series, close: pd.Series
 ) -> pd.Series:
+    import numpy as np
+    import pandas as pd
+
     high = high.astype(float)
     low = low.astype(float)
-    prev_close = close.astype(float).shift(1)
+    close = close.astype(float)
+    if high.index.is_(low.index) and high.index.is_(close.index):
+        h, l, prev = high.to_numpy(), low.to_numpy(), np.full(len(close), np.nan)
+        prev[1:] = close.to_numpy()[:-1]
+        return pd.Series(np.fmax(np.fmax(h - l, np.abs(h - prev)), np.abs(l - prev)), index=high.index)
+    prev_close = close.shift(1)
     return pd.concat(
         [high - low, (high - prev_close).abs(), (low - prev_close).abs()],
         axis=1,
@@ -52,7 +61,13 @@ def normalize_atr_method(method: Optional[str]) -> str:
 
 
 def round_atr_large(atr: pd.Series) -> pd.Series:
-    return atr.where(atr < 100, atr.round(0))
+    import numpy as np
+    import pandas as pd
+
+    values = atr.to_numpy()
+    if values.dtype.kind != "f":
+        return atr.where(atr < 100, atr.round(0))
+    return pd.Series(np.where(values < 100, values, np.round(values)), index=atr.index, name=atr.name)
 
 
 def atr_from_true_range(
@@ -112,6 +127,8 @@ def atr_sma(
 
 
 def fixed_length_ema(values, period: int, length: int) -> np.ndarray:
+    import numpy as np
+
     if isinstance(period, bool) or isinstance(length, bool):
         raise ValueError("fixed_length_ema: period and length must be integers")
     period = int(period)
@@ -141,6 +158,8 @@ _HURST_DFA_NUM_SCALES = 12
 
 
 def _hurst_dfa_scales(n_points: int) -> np.ndarray:
+    import numpy as np
+
     max_scale = max(_HURST_DFA_MIN_SCALE, n_points // 4)
     if max_scale <= _HURST_DFA_MIN_SCALE:
         return np.array([max_scale], dtype=int)
@@ -149,6 +168,8 @@ def _hurst_dfa_scales(n_points: int) -> np.ndarray:
 
 
 def _hurst_dfa_fluctuation(profile: np.ndarray, scale: int) -> float:
+    import numpy as np
+
     n = len(profile)
     n_segments = n // scale
     if n_segments < 1:
@@ -175,6 +196,8 @@ _HURST_RS_NUM_BLOCKS = 12
 
 
 def _hurst_rs_block_sizes(n_points: int) -> np.ndarray:
+    import numpy as np
+
     max_block = max(_HURST_RS_MIN_BLOCK, n_points // 4)
     if max_block <= _HURST_RS_MIN_BLOCK:
         return np.array([max_block], dtype=int)
@@ -183,6 +206,8 @@ def _hurst_rs_block_sizes(n_points: int) -> np.ndarray:
 
 
 def _hurst_rs_statistic(series: np.ndarray, block: int) -> float:
+    import numpy as np
+
     n = len(series)
     n_blocks = n // block
     if n_blocks < 1:
@@ -209,6 +234,8 @@ def _hurst_rs_statistic(series: np.ndarray, block: int) -> float:
 
 @lru_cache(maxsize=None)
 def _anis_lloyd_expected_rs(block: int) -> float:
+    import numpy as np
+
     n = int(block)
     if n < 2:
         return float("nan")
@@ -226,6 +253,8 @@ def _anis_lloyd_expected_rs(block: int) -> float:
 def hurst_rescaled_range(close: pd.Series, *,
                          min_points: int = HURST_RS_MIN_POINTS,
                          corrected: bool = True) -> float:
+    import numpy as np
+
     prices = close.astype(float).to_numpy()
     prices = prices[np.isfinite(prices)]
     if len(prices) < min_points + 1 or np.any(prices <= 0):
@@ -258,6 +287,8 @@ def hurst_rescaled_range(close: pd.Series, *,
 
 
 def hurst_exponent(close: pd.Series, *, min_points: int = HURST_DFA_MIN_POINTS) -> float:
+    import numpy as np
+
     prices = close.astype(float).to_numpy()
     prices = prices[np.isfinite(prices)]
     if len(prices) < min_points + 1 or np.any(prices <= 0):

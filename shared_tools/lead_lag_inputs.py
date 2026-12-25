@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import math
+from typing import TYPE_CHECKING
 
-import numpy as np
-import pandas as pd
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
 
 from closed_bar import (
     FIXED_DURATION_MS,
@@ -203,6 +207,9 @@ def rows_digest(rows, timings) -> str:
 
 
 def frame_open_ms(df: pd.DataFrame, interval: int) -> np.ndarray:
+    import numpy as np
+    import pandas as pd
+
     if isinstance(df.index, pd.DatetimeIndex):
         idx = df.index
         if idx.tz is not None:
@@ -224,6 +231,9 @@ def series_digest(opens, closes) -> str:
 
 def prepare_historical_inputs(follower_df: pd.DataFrame, leader_df: pd.DataFrame, follower_symbol: str,
                               timeframe: str, *, source: dict = None) -> dict:
+    import numpy as np
+    import pandas as pd
+
     follower = coin_of(follower_symbol)
     if follower == LEADER_COIN:
         return unavailable("follower_is_leader", "the follower is the BTC leader", follower=follower)

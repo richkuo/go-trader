@@ -26,22 +26,18 @@ func pyintegrationBinary(t *testing.T) string {
 			pyintegrationBinErr = fmt.Errorf("runtime.Caller failed")
 			return
 		}
-		dir, err := os.MkdirTemp("", "pyintegration-bin-")
-		if err != nil {
-			pyintegrationBinErr = err
-			return
-		}
-		pyintegrationBinPath = filepath.Join(dir, "go-trader")
-		args := []string{"build", "-tags", "pyintegration", "-o", pyintegrationBinPath, "."}
+		name, args := "pyintegration", []string{"build"}
 		if raceBuildEnabled {
-			args = []string{"build", "-race", "-tags", "pyintegration", "-o", pyintegrationBinPath, "."}
+			name, args = "pyintegration-race", []string{"build", "-race"}
 		}
-		cmd := exec.Command("go", args...)
-		cmd.Dir = filepath.Dir(thisFile)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			pyintegrationBinErr = fmt.Errorf("go build: %v: %s", err, out)
-		}
+		pyintegrationBinPath, pyintegrationBinErr = buildSharedTestBinary(name, func(out string) error {
+			cmd := exec.Command("go", append(args, "-tags", "pyintegration", "-o", out, ".")...)
+			cmd.Dir = filepath.Dir(thisFile)
+			if msg, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("go build: %v: %s", err, msg)
+			}
+			return nil
+		})
 	})
 	if pyintegrationBinErr != nil {
 		t.Fatal(pyintegrationBinErr)

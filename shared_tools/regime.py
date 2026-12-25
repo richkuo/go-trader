@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 
 try:
     from .atr import standard_atr
@@ -280,6 +281,8 @@ def latest_regime_composite(
     period: int,
     thresholds: dict[str, float] | None = None,
 ) -> dict:
+    import pandas as pd
+
     th = normalize_composite_thresholds(thresholds)
     if len(df) < required_regime_bars(period, CLASSIFIER_COMPOSITE):
         return _cold_snapshot(len(df), period, CLASSIFIER_COMPOSITE)
@@ -374,20 +377,23 @@ def compute_regime(
     result["plus_di"] = plus_di
     result["minus_di"] = minus_di
 
-    for i in range(max(adx_start, need - 1), n):
-        adx_val = adx_arr[i]
-        score = min(adx_val / 100.0, 1.0)
-        result.iat[i, result.columns.get_loc("regime_score")] = score
-
+    first = max(adx_start, need - 1)
+    if first >= n:
+        return result
+    labels = [""] * first
+    scores = [0.0] * first
+    for adx_val, plus, minus in zip(adx_arr[first:].tolist(), plus_di[first:].tolist(), minus_di[first:].tolist()):
+        scores.append(min(adx_val / 100.0, 1.0))
         if adx_val < adx_threshold:
-            label = "ranging"
-        elif plus_di[i] > minus_di[i]:
-            label = "trending_up"
-        elif minus_di[i] > plus_di[i]:
-            label = "trending_down"
+            labels.append("ranging")
+        elif plus > minus:
+            labels.append("trending_up")
+        elif minus > plus:
+            labels.append("trending_down")
         else:
-            label = "ranging"
-        result.iat[i, result.columns.get_loc("regime")] = label
+            labels.append("ranging")
+    result["regime_score"] = scores
+    result["regime"] = labels
 
     return result
 
@@ -460,17 +466,20 @@ def compute_regime_composite(
     result["minus_di"] = adx_df["minus_di"].values
 
     atr_series = standard_atr(result, period=period, method="simple")
+    labels = [""] * n
+    scores = [0.0] * n
     for i in range(max(need - 1, first), n):
         window = result.iloc[i - period + 1 : i + 1]
         atr_val = float(atr_series.iloc[i]) if i < len(atr_series) else 0.0
         if not (atr_val > 0):
-            result.iat[i, result.columns.get_loc("regime")] = "ranging_quiet"
+            labels[i] = "ranging_quiet"
             continue
         eff = _composite_efficiency_metrics(window, atr_val, period)
         adx_val = float(result["adx"].iloc[i])
-        label = map_composite_label(eff["return_eff"], adx_val, eff["range_eff"], eff["efficiency"], th)
-        result.iat[i, result.columns.get_loc("regime")] = label
-        result.iat[i, result.columns.get_loc("regime_score")] = min(adx_val / 100.0, 1.0)
+        labels[i] = map_composite_label(eff["return_eff"], adx_val, eff["range_eff"], eff["efficiency"], th)
+        scores[i] = min(adx_val / 100.0, 1.0)
+    result["regime"] = labels
+    result["regime_score"] = scores
     return result if tail is None else result.iloc[first:]
 
 
@@ -482,6 +491,8 @@ def composite_feature_matrix(
     adx_period_cap: int | None = COMPOSITE_ADX_PERIOD_CAP,
     tail: int | None = None,
 ) -> pd.DataFrame:
+    import pandas as pd
+
     th = normalize_composite_thresholds(thresholds)
     first = _composite_tail_start(len(df), tail)
     cols = ["return_eff", "range_eff", "efficiency", "adx"]
