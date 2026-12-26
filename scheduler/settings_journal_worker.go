@@ -58,6 +58,7 @@ type settingsJournalOwnerState struct {
 	ctlLast      *settingsJournalControlView
 	ctlLost      int64
 	ctlLastLoss  string
+	engTail      settingsJournalEngineTail
 }
 
 type settingsJournalPendingCash struct {
@@ -621,6 +622,12 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 				CoveredTo: at, Passes: ctl.Passes, Status: crow.values["status"].(string), Acted: ctl.acted()}
 			json.Unmarshal([]byte(crow.values["breaks"].(string)), &ctlView.Breaks)
 		}
+		var engTail settingsJournalEngineTail
+		if bo.Engine != nil {
+			erow, tail := w.engineRow(o, bo.Engine, seq, at, digest)
+			rows = append(rows, erow)
+			engTail = tail
+		}
 		if !extends && len(o.pendingCash) > 0 {
 			rows = append(rows, w.cashRows(o, seq, anchor.Status == settingsJournalAnchorProven, "cash anchor unknown: "+anchor.Reason)...)
 		}
@@ -646,6 +653,7 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 				oo.ctlPrevHash = digest
 				oo.ctlLast = ctlView
 			}
+			oo.engTail = engTail
 		}, fail: func(err error) {
 			if errors.Is(err, errSettingsJournalConflict) {
 				oo.pendingGap = nil

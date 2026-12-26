@@ -2941,6 +2941,7 @@ func main() {
 					manualEvalResult, closeFraction, manualEvalPrice, manualOK, manualStopATRSent := runManualCloseEval(sc, stratState, cfg, notifier, logger, feedCtx)
 					manualRegime := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 					if manualOK {
+						settingsJournalRun.noteEngineDecision(sc.ID, manualEvalResult)
 						mu.Lock()
 						syncStrategyRegimeState(stratState, manualRegime, cfg.Regime)
 						mu.Unlock()
@@ -3877,6 +3878,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			result := outcome.Result
 			if result != nil {
 				res := *result
+				res.StrategyEngine = engine
 				if sym := hyperliquidSymbol(sc.Args); sym != "" {
 					if mid, ok := prices[sym]; ok && mid > 0 {
 						res.Price = mid
@@ -3927,6 +3929,8 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		errMsg := ""
 		if err != nil {
 			errMsg, result = "strategy engine: "+err.Error(), nil
+		} else if result != nil {
+			result.StrategyEngine = engine
 		}
 		return finishHyperliquidCheckWithSide(sc, prices, posCtx, regime, notifier, logger, result, notes, errMsg, scriptFailureError, sentInvert, sentSide)
 	}
@@ -3988,6 +3992,8 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		errMsg, result = err.Error(), nil
 	case result.Error != "":
 		errMsg, mode, result = result.Error, scriptFailureError, nil
+	default:
+		result.StrategyEngine = engine
 	}
 	if errMsg != "" {
 		logger.RunningOnFailure(sc.Script, args)

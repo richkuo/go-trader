@@ -6,7 +6,8 @@ Two subcommands operate strictly inside ``--strategy-dir``:
     existing ``ledger_evidence`` derivations, and discovers a covering frozen
     manifest under an optional ``--frozen-dir``.
   - ``compare``: packages staged market inputs via ``offline_manifest.package_staged``,
-    builds version 6 inputs (version 5 from a version 3 export) via ``ledger_evidence.build_input``, and runs
+    builds version 7 inputs (version 6 from a version 4 export, version 5 from a version 3 export) via
+    ``ledger_evidence.build_input``, replays each window on the engine that made its decisions, and runs
     ``ledger_compare.compare`` + ``write_report`` for each candidate attempt.
 
 Never performs network I/O, never reads credentials, never modifies trading state
@@ -32,11 +33,13 @@ import ledger_compare as lc
 import ledger_evidence as le
 import ledger_export_contract as contract
 import offline_manifest as om
+import strategy_engine
 
 SCHEMA_VERSION = 1
 MAX_CANDIDATES_TESTED = 64
 MAX_FROZEN_MANIFESTS = 256
 PENDING_DECISION_REASON = "boundary_pending_decision_unmodeled"
+ENGINE_UNAVAILABLE_REASON = "strategy_engine_unavailable"
 
 
 class DriftRunError(ValueError):
@@ -608,6 +611,12 @@ def _collect_reasons(report: dict) -> tuple[list[str], list[dict]]:
     return codes, reasons
 
 
+def _select_recorded_engine(inp_doc: dict, fixed: bool) -> None:
+    engines = (inp_doc.get("decision_engines") or {}).get("engines") or ["python"]
+    if not fixed and len(engines) == 1:
+        strategy_engine.set_engine(engines[0])
+
+
 def run_compare(strategy_dir: str) -> dict:
     strategy_dir = os.path.abspath(strategy_dir)
     job = _load_json(os.path.join(strategy_dir, "job.json"), "job.json")
@@ -651,6 +660,46 @@ def run_compare(strategy_dir: str) -> dict:
         sha = _write_json_atomic(res_path, result_doc)
         return {"status": "ok", "file": "result.json", "sha256": sha, "result": result_doc}
 
+    engine_fixed = bool(os.environ.get(strategy_engine.ENGINE_ENV, "").strip())
+    attempts = []
+
+    def _refuse(code: str, detail: str, cand: dict) -> dict:
+        return _finish({
+            "schema_version": SCHEMA_VERSION,
+            "strategy_id": strategy_id,
+            "partition": partition,
+            "verdict": "refused",
+            "mode": mode,
+            "approximate": approximate,
+            "reason_codes": [code],
+            "reasons": [{"code": code, "detail": detail}],
+            "interval": {
+                "kind": interval_kind,
+                "start": cand["start"],
+                "end": cand["end"],
+                "start_inclusive": True,
+                "end_inclusive": False,
+                "cutoff": plan["cutoff"],
+                "attempts": attempts,
+            },
+            "coverage": plan.get("coverage"),
+            "market": {
+                "source": acq.get("source"),
+                "interval": interval,
+                "warmup_bars": warmup_bars,
+                "bars": 0,
+                "manifest_sha256": None,
+                "candles_sha256": None,
+                "funding_sha256": None,
+                "venue_meta_sha256": None,
+                "requests": acq.get("requests", 0),
+                "weight": acq.get("weight", 0),
+                "costs": acq.get("costs"),
+            },
+            "summary": None,
+            "report": None,
+        })
+
     windows = {
         f"attempt_{idx}": {
             "start": c["start"],
@@ -678,42 +727,7 @@ def run_compare(strategy_dir: str) -> dict:
             code = "market_data_stale"
         elif "grid gap" in msg or "missing" in msg:
             code = "market_data_missing"
-        res_doc = {
-            "schema_version": SCHEMA_VERSION,
-            "strategy_id": strategy_id,
-            "partition": partition,
-            "verdict": "refused",
-            "mode": mode,
-            "approximate": approximate,
-            "reason_codes": [code],
-            "reasons": [{"code": code, "detail": msg}],
-            "interval": {
-                "kind": interval_kind,
-                "start": candidates[0]["start"],
-                "end": candidates[0]["end"],
-                "start_inclusive": True,
-                "end_inclusive": False,
-                "cutoff": plan["cutoff"],
-                "attempts": [],
-            },
-            "coverage": plan.get("coverage"),
-            "market": {
-                "source": acq.get("source"),
-                "interval": interval,
-                "warmup_bars": warmup_bars,
-                "bars": 0,
-                "manifest_sha256": None,
-                "candles_sha256": None,
-                "funding_sha256": None,
-                "venue_meta_sha256": None,
-                "requests": acq.get("requests", 0),
-                "weight": acq.get("weight", 0),
-                "costs": acq.get("costs"),
-            },
-            "summary": None,
-            "report": None,
-        }
-        return _finish(res_doc)
+        return _refuse(code, msg, candidates[0])
 
     manifest_path = manifest["path"]
     manifest_sha = _sha256_file(manifest_path)
@@ -721,7 +735,6 @@ def run_compare(strategy_dir: str) -> dict:
     dataset_key = ds["key"]
     candles_df = om.load_candles(ds)
 
-    attempts = []
     final_report = None
     final_cand = candidates[0]
     final_report_meta = None
@@ -734,7 +747,11 @@ def run_compare(strategy_dir: str) -> dict:
         report_path = os.path.join(strategy_dir, report_name)
         inp_doc = le.build_input(export_path, manifest_path, dataset_key, win_name, input_path, tolerances)
         _write_json_atomic(input_path, inp_doc)
-        report = lc.compare(export_path, input_path, mode=mode)
+        try:
+            _select_recorded_engine(inp_doc, engine_fixed)
+            report = lc.compare(export_path, input_path, mode=mode)
+        except strategy_engine.EngineUnavailable as exc:
+            return _refuse(ENGINE_UNAVAILABLE_REASON, f"the replay of this window needs its recorded strategy engine: {exc}", cand)
         lc.write_report(report, report_path)
         rep_sha = _sha256_file(report_path)
         rep_bytes = os.path.getsize(report_path)

@@ -488,8 +488,8 @@ func TestSettingsJournalControlProofBindsIdenticallyInBothExportPaths(t *testing
 		if err := json.Unmarshal(data, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if doc.Version != 4 {
-			t.Fatalf("export version %d, want 4", doc.Version)
+		if doc.Version != 5 {
+			t.Fatalf("export version %d, want 5", doc.Version)
 		}
 		return doc.Controls, doc.Adopted
 	}

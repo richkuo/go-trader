@@ -26,7 +26,8 @@ import ledger_export_contract as contract
 import offline_manifest as om
 from ledger_drift import build_drift_summary
 from regime_context import SIZING_REASON_CODES, configuration_sha256, resolve_regime_context
-from strategy_engine import EngineUnavailable, MixedEngines, add_engine_arguments, engine_identity, select_engine
+from strategy_engine import (EngineUnavailable, MixedEngines, add_engine_arguments, current_engine, engine_identity,
+                             require_same_engine, select_engine)
 from backtester import (
     COMPARISON_MODE_APPROXIMATE,
     COMPARISON_MODE_STRICT,
@@ -63,9 +64,10 @@ from backtester import (
 REPORT_SCHEMA = "go-trader.ledger-reconciliation-report"
 REPORT_SCHEMA_VERSION = 3
 INPUT_SCHEMA = "go-trader.ledger-comparison-input"
-SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4, 5, 6)
+SUPPORTED_INPUT_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 ADOPTED_INPUT_VERSION = 5
 CONTROL_INPUT_VERSION = evidence_builder.CONTROL_INPUT_VERSION
+ENGINE_INPUT_VERSION = evidence_builder.ENGINE_INPUT_VERSION
 EXPORT_SCHEMA = contract.EXPORT_SCHEMA
 SUPPORTED_EXPORT_VERSIONS = contract.SUPPORTED_EXPORT_VERSIONS
 EXIT_STRICT_SUCCESS = 0
@@ -115,8 +117,12 @@ ADOPTED_STARTING_RULES = STARTING_RULES + evidence_builder.JOURNAL_RULES
 ADOPTED_EXPORT_BINDING_KEYS = ("schema", "schema_version", "source_kind", "artifact_sha256", "booked_sections_sha256",
                                "adopted_evidence_sha256", "capture_manifest_sha256", "selection", "owner")
 CONTROL_EXPORT_BINDING_KEYS = ADOPTED_EXPORT_BINDING_KEYS + ("control_evidence_sha256",)
+ENGINE_EXPORT_BINDING_KEYS = CONTROL_EXPORT_BINDING_KEYS + ("engine_evidence_sha256",)
 ADOPTED_SELECTION_KEYS = ("partition", "process_strategy_id", "storage_strategy_id", "source_role")
 DERIVED_SECTIONS = ("historical_configuration", "starting_state", "capability_evidence")
+ENGINE_DERIVED_SECTIONS = DERIVED_SECTIONS + ("decision_engines",)
+ENGINE_MISMATCH = "strategy_engine_mismatch"
+ENGINE_UNPROVEN = "strategy_engine_unproven"
 HIGHER_TIMEFRAME_STRATEGIES = frozenset({"mtf_confluence", "regime_adaptive_htf"})
 OBSERVATION_VALIDITY_COLUMNS = {"open_interest_breakout": "oib_oi_valid"}
 PROTECTION_FIELDS = (
@@ -439,6 +445,8 @@ def validate_export(doc) -> None:
             contract.validate_v3_source(doc)
             if doc["schema_version"] >= contract.CONTROL_EVIDENCE_VERSION:
                 contract.validate_control_evidence(doc)
+            if doc["schema_version"] >= contract.ENGINE_EVIDENCE_VERSION:
+                contract.validate_engine_evidence(doc)
         except contract.ExportContractError as exc:
             raise LedgerInputError(str(exc))
     seen = set()
@@ -500,6 +508,46 @@ def _require(obj, key, kind, label):
     return value
 
 
+def export_binding_keys(version: int) -> tuple:
+    if version >= ENGINE_INPUT_VERSION:
+        return ENGINE_EXPORT_BINDING_KEYS
+    return CONTROL_EXPORT_BINDING_KEYS if version >= CONTROL_INPUT_VERSION else ADOPTED_EXPORT_BINDING_KEYS
+
+
+def check_decision_engines(recorded: dict, allow_mixed: bool) -> dict:
+    replay = current_engine()
+    out = {"replay": replay, "recorded": recorded, "match": False, "mixed_allowed": False, "refusals": [], "approximations": []}
+    if recorded["status"] == evidence_builder.ENGINE_UNPROVEN:
+        out["refusals"].append({"reason": ENGINE_UNPROVEN, "reason_code": ENGINE_UNPROVEN, "field": "decision_engines",
+                                "detail": "the export does not prove which strategy engine made the decisions of this window: "
+                                          + ", ".join(recorded["reasons"])})
+        return out
+    names = " and ".join(recorded["engines"])
+    basis = "assumed" if recorded["status"] == evidence_builder.ENGINE_ASSUMED else "recorded"
+    mismatches = []
+    for engine in recorded["engines"]:
+        try:
+            require_same_engine(f"the ledger window ({basis} engines: {names})", engine)
+        except MixedEngines as exc:
+            mismatches.append(str(exc))
+    out["match"] = not mismatches
+    if mismatches and allow_mixed:
+        out["mixed_allowed"] = True
+        out["approximations"].append({
+            "feature": "strategy_engine", "category": "strategy_engine", "reason_code": ENGINE_MISMATCH,
+            "assumption": f"--allow-mixed-engines: {names} ({basis}) made the booked decisions and {replay} replays them",
+            "effect": "a difference can come from the engine; the result is never strict success"})
+    elif mismatches:
+        detail = mismatches[0]
+        if len(recorded["engines"]) > 1:
+            steps = ", ".join(f"{c['engine']} from {c['from']}" for c in recorded["timeline"])
+            detail = (f"more than one strategy engine made the decisions of the ledger window ({basis} engines: {steps}), so no "
+                      f"single engine can replay it; choose a window on one engine, or use --allow-mixed-engines on purpose")
+        out["refusals"].append({"reason": ENGINE_MISMATCH, "reason_code": ENGINE_MISMATCH, "field": "decision_engines",
+                                "detail": detail})
+    return out
+
+
 def validate_comparison_input(doc, base_dir: str) -> dict:
     if not isinstance(doc, dict):
         raise LedgerInputError("comparison input is not a JSON object")
@@ -509,13 +557,16 @@ def validate_comparison_input(doc, base_dir: str) -> dict:
             f"comparison input must be {INPUT_SCHEMA!r} version {list(SUPPORTED_INPUT_VERSIONS)}")
     exp = doc.get("export")
     if version >= ADOPTED_INPUT_VERSION:
-        keys = CONTROL_EXPORT_BINDING_KEYS if version >= CONTROL_INPUT_VERSION else ADOPTED_EXPORT_BINDING_KEYS
+        keys = export_binding_keys(version)
         if not isinstance(exp, dict) or set(exp) != set(keys):
             raise LedgerInputError(f"export must bind exactly {list(keys)} in a version {version} input")
         for key in ("schema", "source_kind", "artifact_sha256", "booked_sections_sha256", "adopted_evidence_sha256"):
             _require(exp, key, str, "export")
         if version >= CONTROL_INPUT_VERSION:
             _require(exp, "control_evidence_sha256", str, "export")
+        if version >= ENGINE_INPUT_VERSION:
+            _require(exp, "engine_evidence_sha256", str, "export")
+            _require(doc, "decision_engines", dict, "input")
         if exp["capture_manifest_sha256"] is not None and not isinstance(exp["capture_manifest_sha256"], str):
             raise LedgerInputError("export.capture_manifest_sha256 must be a string or null")
         if exp["owner"] is not None and not isinstance(exp["owner"], dict):
@@ -2961,7 +3012,8 @@ def _decision_class(rows: list) -> tuple:
     return refusals, [r for r in rows if r["decision"] == "requires_evidence_verified"]
 
 
-def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRICT) -> dict:
+def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRICT,
+            allow_mixed_engines: bool = False) -> dict:
     if mode not in (COMPARISON_MODE_STRICT, COMPARISON_MODE_APPROXIMATE):
         raise LedgerInputError(f"mode must be strict or approximate, got {mode!r}")
     export_bytes, doc = load_export(export_path)
@@ -2980,11 +3032,13 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
     input_version = parsed["input_version"]
     if input_version >= ADOPTED_INPUT_VERSION:
         expected = evidence_builder.export_binding(doc, export_bytes, input_version)
-        keys = CONTROL_EXPORT_BINDING_KEYS if input_version >= CONTROL_INPUT_VERSION else ADOPTED_EXPORT_BINDING_KEYS
+        keys = export_binding_keys(input_version)
         binding = {k: cin["export"][k] == expected.get(k) for k in keys}
         binding["schema"] = binding["schema"] and binding.pop("schema_version")
         if input_version >= CONTROL_INPUT_VERSION:
             binding["schema"] = binding["schema"] and doc["schema_version"] >= contract.CONTROL_EVIDENCE_VERSION
+        if input_version >= ENGINE_INPUT_VERSION:
+            binding["schema"] = binding["schema"] and doc["schema_version"] >= contract.ENGINE_EVIDENCE_VERSION
     else:
         binding = {
             "schema": cin["export"]["schema"] == doc["schema"] and cin["export"]["schema_version"] == doc["schema_version"],
@@ -2994,27 +3048,33 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
             "selection": (cin["export"]["selection"]["partition"] == doc["selection"]["partition"]
                           and cin["export"]["selection"]["process_strategy_id"] == doc["selection"]["process_strategy_id"]),
         }
+    if doc["schema_version"] >= contract.ENGINE_EVIDENCE_VERSION and input_version < ENGINE_INPUT_VERSION:
+        binding["engine_evidence"] = False
     for k, ok in sorted(binding.items()):
         if not ok:
             detail = f"the comparison input is not bound to this export ({k})"
             if k == "source_kind":
                 detail = (f"{contract.IN_PROCESS_UNSUPPORTED}: a version {input_version} comparison input reads capture "
                           f"exports only; an in-process export needs input version {ADOPTED_INPUT_VERSION}")
+            if k == "engine_evidence":
+                detail = (f"a version {input_version} comparison input cannot bind the engine history of a version "
+                          f"{doc['schema_version']} export; build a version {ENGINE_INPUT_VERSION} input with ledger_evidence.py")
             refusals.append({"reason": "input_binding", "field": k, "detail": detail})
     adopted = None
+    bar_seconds = evidence_builder.manifest_bar_seconds_from_path(parsed["manifest_path"])
     if input_version >= ADOPTED_INPUT_VERSION:
         adopted = {"bound": all(binding.values()), "derived_sections_match": None, "coverage": None}
         derived = None
         if adopted["bound"]:
             derived = evidence_builder.json_roundtrip(evidence_builder.derive_sections(
-                doc, start, end,
-                evidence_builder.manifest_bar_seconds_from_path(parsed["manifest_path"]), tol, input_version))
+                doc, start, end, bar_seconds, tol, input_version))
             adopted["derived_sections_match"] = all(
-                contract.canonical(derived[k]) == contract.canonical(cin.get(k)) for k in DERIVED_SECTIONS)
+                contract.canonical(derived[k]) == contract.canonical(cin.get(k))
+                for k in (ENGINE_DERIVED_SECTIONS if input_version >= ENGINE_INPUT_VERSION else DERIVED_SECTIONS))
             if not adopted["derived_sections_match"]:
                 refusals.append({"reason": "input_binding", "field": "derived_sections",
-                                 "detail": f"the version {input_version} historical configuration, starting state or "
-                                           "capability evidence differs from the sections re-derived from the bound "
+                                 "detail": f"the version {input_version} historical configuration, starting state, "
+                                           "capability evidence or decision engines differ from the sections re-derived from the bound "
                                            "export"})
         if not (adopted["bound"] and adopted["derived_sections_match"]):
             cin["historical_configuration"] = {"timeline": []}
@@ -3025,6 +3085,15 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
         else:
             cin["capability_evidence"]["portfolio_controls"] = derived["capability_evidence"]["portfolio_controls"]
             adopted["coverage"] = derived["historical_configuration"]["coverage"]
+
+    recorded = evidence_builder.json_roundtrip(evidence_builder.derive_decision_engines(doc, start, end, bar_seconds))
+    if doc["schema_version"] >= contract.ENGINE_EVIDENCE_VERSION and not (
+            adopted is not None and adopted["bound"] and adopted["derived_sections_match"]):
+        recorded.update(status=evidence_builder.ENGINE_UNPROVEN, engines=[], timeline=[], chain=None,
+                        reasons=["comparison_input_not_bound"])
+    engine_check = check_decision_engines(recorded, allow_mixed_engines)
+    refusals.extend(engine_check["refusals"])
+    approximations.extend(engine_check["approximations"])
 
     hist = select_historical_configuration(cin["historical_configuration"]["timeline"], start, end)
     if hist["status"] == "refused":
@@ -3149,7 +3218,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
     open_ref = strategy.get("open_strategy") or {}
     open_name = open_ref.get("name") or ((strategy.get("args") or [None])[0])
     signal_refused = any(r["field"] in ("type", "platform", "args", "open_strategy") for r in cap_refusals)
-    if "dataset" in market and not manual and not signal_refused and open_name:
+    if "dataset" in market and not manual and not signal_refused and open_name and not engine_check["refusals"]:
         try:
             strategy_checks = market_strategy_checks(
                 market, open_name, open_ref.get("params") or {},
@@ -3436,16 +3505,21 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
         "initial_stop_geometry_consistent": initial_geometry is None or all(
             r["status"] in ("agreement", "unavailable") for r in initial_geometry["positions"]),
         "resting_tier_closes_verified": resting_fill["verified"],
+        "strategy_engines_match": engine_check["match"],
     }
     strict_success = all(strict_checks.values())
     if strict_success:
         outcome = "strict_success"
+    elif engine_check["refusals"]:
+        outcome = "refused"
     elif mode == COMPARISON_MODE_APPROXIMATE:
         outcome = "incomplete"
     elif refusals:
         outcome = "refused"
     elif unverified:
         outcome = "unverified"
+    elif engine_check["mixed_allowed"]:
+        outcome = "incomplete"
     else:
         outcome = "mismatch"
 
@@ -3478,6 +3552,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
         "schema": REPORT_SCHEMA,
         "schema_version": REPORT_SCHEMA_VERSION,
         "strategy_engine": engine_identity(),
+        "decision_engines": {k: engine_check[k] for k in ("replay", "recorded", "match", "mixed_allowed")},
         "mode": mode,
         "outcome": outcome,
         "strict_success": strict_success,
@@ -3491,6 +3566,7 @@ def compare(export_path: str, input_path: str, mode: str = COMPARISON_MODE_STRIC
             "capture_manifest_sha256": contract.capture_manifest_sha256(doc),
             "booked_sections_sha256": booked_sections_sha256(doc),
             "adopted_evidence_sha256": contract.adopted_evidence_sha256(doc),
+            "engine_evidence_sha256": contract.engine_evidence_sha256(doc),
             "inspected_revision": doc["inspected_revision"],
             "capture": contract.capture_info(doc),
             "snapshot_files": contract.snapshot_files(doc),
@@ -3661,7 +3737,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         select_engine(args)
-        report = compare(args.export, args.comparison_input, args.mode)
+        report = compare(args.export, args.comparison_input, args.mode, args.allow_mixed_engines)
         write_report(report, args.output)
     except (LedgerInputError, OSError, EngineUnavailable, MixedEngines) as exc:
         print(f"ledger_compare: {exc}", file=sys.stderr)
@@ -3674,7 +3750,12 @@ def main(argv=None) -> int:
           f"matched={len(report['matching']['matched'])} ambiguous={len(report['matching']['ambiguous'])} "
           f"unmatched_booked={len(report['matching']['unmatched_booked'])} "
           f"unmatched_simulated={len(report['matching']['unmatched_simulated'])} "
-          f"refusals={len(report['eligibility']['refusals'])} report={args.output}")
+          f"refusals={len(report['eligibility']['refusals'])} "
+          f"decision_engines={','.join(report['decision_engines']['recorded']['engines']) or 'unproven'} "
+          f"replay_engine={report['decision_engines']['replay']} report={args.output}")
+    for refusal in report["eligibility"]["refusals"]:
+        if refusal["reason"] in (ENGINE_MISMATCH, ENGINE_UNPROVEN):
+            print(f"ledger_compare: refused: {refusal['detail']}", file=sys.stderr)
     return report["exit_code"]
 
 

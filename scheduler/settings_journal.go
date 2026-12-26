@@ -73,6 +73,7 @@ type settingsJournalBoundaryOwner struct {
 	BookCash         float64
 	Unstable         string
 	Control          *settingsJournalControlSpan
+	Engine           *settingsJournalEngineSpan
 }
 
 type settingsJournalBoundaryInput struct {
@@ -226,6 +227,7 @@ type settingsJournal struct {
 
 	worker   *settingsJournalWorker
 	controls *controlObserver
+	engines  *engineObserver
 }
 
 func settingsJournalSourceCommit() string {
@@ -253,6 +255,7 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 		retired:  make(map[string]bool),
 		view:     make(map[string]settingsJournalStrategyView),
 		controls: newControlObserver(),
+		engines:  newEngineObserver(settingsJournalNow()),
 	}
 	if store != nil {
 		for _, role := range store.order {
@@ -510,6 +513,9 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 			owner.Unstable = settingsGapMidCycleChange
 		}
 		owner.Control = j.controls.freeze(sc, at, j.generation)
+		if engineHistoryApplies(cur.ref.Platform, cur.ref.Type) {
+			owner.Engine = j.engines.freeze(id, at)
+		}
 		in.Owners = append(in.Owners, owner)
 		if j.worker.wantsAnchor(id, j.seq[id]) {
 			plan.pinRole[cur.ref.Role] = true
