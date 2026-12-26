@@ -14,7 +14,6 @@ import resting_tp_fill_study
 BACKTEST = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 FIXTURE = os.path.join(BACKTEST, "testdata", "ledger_export")
 V5 = os.path.join(FIXTURE, "v5")
-HOUR = 3600.0
 ENGINE_CODES = {lc.ENGINE_MISMATCH, lc.ENGINE_UNPROVEN}
 
 
@@ -57,25 +56,6 @@ def _compare(work, export, cin, *options):
 
 def _refusals(rep):
     return {r["reason"]: r["detail"] for r in rep["eligibility"]["refusals"] if r["reason"] in ENGINE_CODES}
-
-
-def _engines(doc, start, end):
-    got = le.derive_decision_engines(doc, le.parse_instant(start, "start"), le.parse_instant(end, "end"), HOUR)
-    return got["status"], got["engines"]
-
-
-@pytest.mark.parametrize("start,end,want", [
-    ("2026-01-04T05:00:00Z", "2026-01-05T00:00:00Z", ["go"]),
-    ("2026-01-04T05:00:00Z", "2026-01-05T02:00:00Z", ["go"]),
-    ("2026-01-04T05:00:00Z", "2026-01-05T02:00:01Z", ["go", "python"]),
-    ("2026-01-05T02:59:59Z", "2026-01-05T09:00:00Z", ["go", "python"]),
-    ("2026-01-05T03:00:00Z", "2026-01-05T10:00:00Z", ["python"]),
-    ("2026-01-05T03:00:00Z", "2026-01-05T10:00:01Z", ["go", "python"]),
-    ("2026-01-05T10:30:00Z", "2026-01-06T20:00:00Z", ["go", "python"]),
-    ("2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z", ["go"]),
-])
-def test_a_window_names_the_engine_at_its_start_and_each_change_before_its_end(start, end, want):
-    assert _engines(_adopted("engine_switch"), start, end) == ("verified", want)
 
 
 @pytest.mark.parametrize("mode", ["strict", "approximate"])
@@ -195,23 +175,37 @@ def test_missing_stale_incomplete_altered_or_foreign_history_is_refused_with_the
     assert set(_refusals(rep)) == {lc.ENGINE_UNPROVEN} and why in _refusals(rep)[lc.ENGINE_UNPROVEN]
 
 
-def test_a_failed_save_and_an_unknown_start_break_the_history():
-    gap = _adopted("journal_gap")
-    assert len(gap["engine_evidence"]["chains"]) == 2
-    assert _engines(gap, "2026-01-04T23:00:00Z", "2026-01-05T09:00:00Z") == ("unproven", [])
-    assert _engines(gap, "2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z") == ("verified", ["python"])
-    got = le.derive_decision_engines(_adopted("clean"), le.parse_instant("2026-01-04T02:00:00Z", "s"),
-                                     le.parse_instant("2026-01-05T00:00:00Z", "e"), HOUR)
-    assert got["status"] == "unproven" and got["reasons"] == ["engine_unknown_at_window_start"]
-
-
-def test_a_truncated_history_proves_only_the_part_that_it_keeps():
-    doc = _adopted("engine_switch")
+def _truncate(doc):
     del doc["engine_evidence"]["changes"][0]
-    assert _engines(doc, "2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z") == ("unproven", [])
     doc["engine_evidence"]["truncated"] = True
-    assert _engines(doc, "2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z") == ("verified", ["go"])
-    assert _engines(doc, "2026-01-04T05:00:00Z", "2026-01-05T00:00:00Z") == ("unproven", [])
+
+
+@pytest.mark.parametrize("scenario,start,end,status,engines", [
+    ("engine_switch", "2026-01-04T22:00:00Z", "2026-01-05T02:00:00Z", "verified", ["go"]),
+    ("engine_switch", "2026-01-04T22:00:00Z", "2026-01-05T03:00:00Z", "verified", ["go", "python"]),
+    ("engine_switch", "2026-01-05T02:00:00Z", "2026-01-05T10:00:00Z", "verified", ["go", "python"]),
+    ("engine_switch", "2026-01-05T03:00:00Z", "2026-01-05T10:00:00Z", "verified", ["python"]),
+    ("engine_switch", "2026-01-05T03:00:00Z", "2026-01-05T11:00:00Z", "verified", ["go", "python"]),
+    ("engine_switch", "2026-01-05T10:00:00Z", "2026-01-06T20:00:00Z", "verified", ["go", "python"]),
+    ("engine_switch", "2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z", "verified", ["go"]),
+    ("journal_gap", "2026-01-04T23:00:00Z", "2026-01-05T09:00:00Z", "unproven", []),
+    ("journal_gap", "2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z", "verified", ["python"]),
+    ("clean", "2026-01-04T02:00:00Z", "2026-01-05T00:00:00Z", "unproven", []),
+    ("truncated", "2026-01-05T11:00:00Z", "2026-01-06T20:00:00Z", "verified", ["go"]),
+    ("truncated", "2026-01-04T22:00:00Z", "2026-01-05T02:00:00Z", "unproven", []),
+])
+def test_the_built_input_and_the_report_agree_on_the_engines_at_the_window_edges(work, scenario, start, end, status, engines):
+    manifest = _load(work / "market" / "manifest.json")
+    manifest["warmup_bars"] = 48
+    manifest["windows"]["comparison"].update(start=start, end=end)
+    _dump(work / "market" / "manifest.json", manifest)
+    doc = _adopted("engine_switch" if scenario == "truncated" else scenario)
+    if scenario == "truncated":
+        _truncate(doc)
+    rep = _compare(work, *_build(work, doc, "edge"), "--mode", "approximate")
+    assert (rep["decision_engines"]["recorded"]["status"], rep["decision_engines"]["recorded"]["engines"]) == (status, engines)
+    want = {lc.ENGINE_UNPROVEN} if status == "unproven" else set() if engines == ["python"] else {lc.ENGINE_MISMATCH}
+    assert set(_refusals(rep)) == want
 
 
 def test_an_input_that_cannot_bind_the_history_or_was_edited_is_refused(work):

@@ -192,7 +192,7 @@ func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 	bin := pyintegrationBinary(t)
 	for scenario, want := range map[string]string{"clean": strategyEnginePython, "engine_go": strategyEngineGo} {
 		t.Run("drift_"+scenario, func(t *testing.T) {
-			driftRealChildFixture(t, scenario, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+			driftRealChildFixture(t, driftScenario(t, scenario), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
 				for _, mode := range []string{"strict", "approximate"} {
 					det := runAndWait(t, mode)
 					sr := det.Summary.Strategies[0]
@@ -232,12 +232,48 @@ func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 		})
 	}
 	t.Run("drift_engine_switch", func(t *testing.T) {
-		driftRealChildFixture(t, "engine_switch", func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+		driftRealChildFixture(t, driftScenario(t, "engine_switch"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
 			for _, mode := range []string{"strict", "approximate"} {
 				sr := runAndWait(t, mode).Summary.Strategies[0]
 				if sr.Verdict != "refused" || !containsString(sr.ReasonCodes, "strategy_engine_mismatch") {
 					t.Fatalf("%s: a window on two engines must be refused, got %q %v", mode, sr.Verdict, sr.ReasonCodes)
 				}
+			}
+		})
+	})
+	t.Run("drift_auto_start_after_the_switch", func(t *testing.T) {
+		switched := lvScenario{name: "engine_switch_back", run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvBaseline(h, clk, nil, false)
+			h.engine = strategyEnginePython
+			lvCycle(h, clk, "2026-01-05T02:00:00Z")
+			h.engine = strategyEngineGo
+			lvCycle(h, clk, "2026-01-05T04:00:00Z")
+			lvFinish(h, clk, false)
+		}}
+		driftRealChildFixture(t, switched, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+			det := runAndWait(t, "approximate")
+			sr := det.Summary.Strategies[0]
+			raw, _, err := mgr.readReport(det.Run.ID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rep struct {
+				Decisions struct {
+					Replay   string `json:"replay"`
+					Match    bool   `json:"match"`
+					Recorded struct {
+						Status  string   `json:"status"`
+						Engines []string `json:"engines"`
+					} `json:"recorded"`
+				} `json:"decision_engines"`
+			}
+			if err := json.Unmarshal(raw, &rep); err != nil {
+				t.Fatal(err)
+			}
+			d := rep.Decisions
+			if sr.Verdict == "refused" || sr.Interval == nil || sr.Interval.Start != "2026-01-05T10:00:00Z" || d.Replay != strategyEngineGo || !d.Match || d.Recorded.Status != "verified" || len(d.Recorded.Engines) != 1 {
+				t.Fatalf("an automatic run must select the flat start after the switch, got %q %v interval=%+v %+v", sr.Verdict, sr.ReasonCodes, sr.Interval, d)
 			}
 		})
 	})

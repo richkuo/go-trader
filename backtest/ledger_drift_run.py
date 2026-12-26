@@ -473,6 +473,7 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
 
         last_cov_reasons = []
         last_inv_reasons = []
+        engine_refused = None
         for s_ms in ordered_starts:
             s_ns, e_ns = _ms_to_ns(s_ms), _ms_to_ns(end_ms)
             sections = le.derive_sections(doc, s_ns, e_ns, bar_seconds, tolerances)
@@ -495,10 +496,17 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
                 else:
                     last_inv_reasons.extend(inv.get("reasons") or [str(inv.get("status") or "inventory_unverified")])
                 continue
-            candidates.append({"start": le.iso(s_ns), "end": le.iso(e_ns), "start_ms": s_ms, "end_ms": end_ms})
+            cand = {"start": le.iso(s_ns), "end": le.iso(e_ns), "start_ms": s_ms, "end_ms": end_ms}
+            engines = sections.get("decision_engines")
+            if engines is not None and (engines["status"] != le.ENGINE_VERIFIED or len(engines["engines"]) != 1):
+                engine_refused = engine_refused or cand
+                continue
+            candidates.append(cand)
             if len(candidates) >= max_attempts:
                 break
 
+        if not candidates and engine_refused:
+            candidates.append(engine_refused)
         if not candidates:
             all_reasons = sorted(set(last_cov_reasons + last_inv_reasons))
             base["coverage"]["journal_reasons"] = sorted(set(last_cov_reasons))
