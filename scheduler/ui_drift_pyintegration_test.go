@@ -223,6 +223,7 @@ func driftRealChildFixture(t *testing.T, scenario string, check func(t *testing.
 		Clock:        func() time.Time { return lvAt("2026-01-09T00:00:00Z") },
 		ScriptPath:   filepath.Join(root, "backtest", "ledger_drift_run.py"),
 		ChildTimeout: 60 * time.Second,
+		SchedulerBin: pyintegrationBinary(t),
 	}
 	mgr.runner = makeDriftWorkerRunner(deps)
 	ctx, cancel := context.WithCancel(context.Background())

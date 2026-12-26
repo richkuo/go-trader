@@ -178,6 +178,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 	var detail string
 	var hlStep *hlStepTradeAlerts
 	if result, signalStr, price, ok := runHyperliquidCheck(&sc, prices, hlPosCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger, hlBatchResults, feedCtx); ok {
+		x.journal.noteEngineDecision(sc.ID, result)
 		validatedRegime := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 		result.Regime = &validatedRegime
 		prices[result.Symbol] = price

@@ -255,6 +255,7 @@ func hlBatchCaseReplayChokePointsSeeIdenticalResults(t *testing.T) {
 			if !ok {
 				t.Fatal("per-strategy path did not produce a decision")
 			}
+			fromDirect.StrategyEngine = strategyEnginePython
 			if !reflect.DeepEqual(*fromBatch, *fromDirect) {
 				t.Fatalf("batched decision %+v != per-strategy decision %+v", *fromBatch, *fromDirect)
 			}

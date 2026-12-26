@@ -202,9 +202,10 @@ var settingsJournalControlTables = []settingsJournalTableSpec{
 }
 
 func settingsJournalAllTables() []settingsJournalTableSpec {
-	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables))
+	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables)+len(settingsJournalEngineTables))
 	out = append(out, settingsJournalTables...)
-	return append(out, settingsJournalControlTables...)
+	out = append(out, settingsJournalControlTables...)
+	return append(out, settingsJournalEngineTables...)
 }
 
 func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
@@ -225,6 +226,10 @@ func settingsJournalTriggerNames() []string {
 
 func settingsJournalControlTriggerNames() []string {
 	return settingsJournalTriggerNamesFor(settingsJournalControlTables)
+}
+
+func settingsJournalEngineTriggerNames() []string {
+	return settingsJournalTriggerNamesFor(settingsJournalEngineTables)
 }
 
 func settingsJournalTriggerNamesFor(tables []settingsJournalTableSpec) []string {
@@ -401,6 +406,9 @@ func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (
 	if err := validateSettingsJournalControlSchemaTx(ctx, tx); err != nil {
 		return "", err
 	}
+	if err := validateSettingsJournalEngineSchemaTx(ctx, tx); err != nil {
+		return "", err
+	}
 	now := formatTime(time.Now().UTC())
 	meta := map[string]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM settings_journal_meta`)
@@ -454,6 +462,10 @@ func validateSettingsJournalSchemaTx(ctx context.Context, q settingsJournalQuery
 
 func validateSettingsJournalControlSchemaTx(ctx context.Context, q settingsJournalQueryer) error {
 	return validateSettingsJournalTablesTx(ctx, q, settingsJournalControlTables, settingsJournalControlTriggerNames())
+}
+
+func validateSettingsJournalEngineSchemaTx(ctx context.Context, q settingsJournalQueryer) error {
+	return validateSettingsJournalTablesTx(ctx, q, settingsJournalEngineTables, settingsJournalEngineTriggerNames())
 }
 
 func validateSettingsJournalTablesTx(ctx context.Context, q settingsJournalQueryer, tables []settingsJournalTableSpec, triggers []string) error {
