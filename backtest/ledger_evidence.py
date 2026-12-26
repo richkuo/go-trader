@@ -14,11 +14,13 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import ledger_export_contract as contract
+from strategy_engine import ENGINES
 
 INPUT_SCHEMA = "go-trader.ledger-comparison-input"
-INPUT_VERSION = 6
+INPUT_VERSION = 7
 LEGACY_INPUT_VERSION = 5
 CONTROL_INPUT_VERSION = 6
+ENGINE_INPUT_VERSION = 7
 BUILDER = "backtest/ledger_evidence.py"
 JOURNAL_ANCHOR_RULE = "journal_anchor_replay"
 JOURNAL_SEED_RULE = "journal_seed_replay"
@@ -45,6 +47,13 @@ CONTROL_MISSING = "control_observation_missing"
 CONTROL_UNCOVERED = "control_evaluation_uncovered"
 CONTROL_INCOMPLETE = "control_span_incomplete"
 CONTROL_CODE_PRIORITY = (CONTROL_ACTED, CONTROL_INCOMPLETE, CONTROL_UNCOVERED, CONTROL_MISSING)
+ENGINE_RULE = ("the engine in effect at the window start, one bar before the interval start, and each change after it and before "
+               "the interval end")
+ENGINE_LEGACY_RULE = "an export before version 5 has no engine history; Python is an assumption"
+ENGINE_VERIFIED = "verified"
+ENGINE_ASSUMED = "assumed"
+ENGINE_UNPROVEN = "unproven"
+ENGINE_ROW_INTS = ("boundary_seq", "span_seq", "chain_start_seq", "evaluations", "change_count", "changes_total")
 CONTROLS = ("cb_cooldown", "cb_drawdown", "cb_loss_streak", "cb_pending_close", "daily_loss", "exposure",
             "kill_switch", "kill_switch_reset", "notional", "pause")
 CONTROL_ADMISSIBLE = ("clear", "no_opportunity", "disabled")
@@ -642,6 +651,8 @@ def derive_starting_state(doc: dict, coverage: dict, start: int, tolerances: dic
 
 
 def input_version_for(doc: dict) -> int:
+    if doc["schema_version"] >= contract.ENGINE_EVIDENCE_VERSION:
+        return ENGINE_INPUT_VERSION
     return CONTROL_INPUT_VERSION if doc["schema_version"] >= contract.CONTROL_EVIDENCE_VERSION else LEGACY_INPUT_VERSION
 
 
@@ -833,11 +844,132 @@ def derive_sections(doc: dict, start, end, bar_seconds: Optional[float], toleran
     if input_version is None:
         input_version = input_version_for(doc)
     coverage = derive_coverage(doc, start, end, bar_seconds)
-    return {
+    sections = {
         "historical_configuration": derive_historical_configuration(doc, coverage),
         "starting_state": derive_starting_state(doc, coverage, start, tolerances),
         "capability_evidence": derive_capability_evidence(doc, coverage, end, input_version),
     }
+    if input_version >= ENGINE_INPUT_VERSION:
+        sections["decision_engines"] = derive_decision_engines(doc, start, end, bar_seconds)
+    return sections
+
+
+def _engine_record(raw: dict, owner_key: str, partition: str, run_id: str) -> dict:
+    row, boundary = raw["row"], raw["boundary"]
+    for key in ENGINE_ROW_INTS:
+        if _control_int(row, key) is None:
+            raise EvidenceError("engine_record_malformed")
+    if contract.journal_row_digest(contract.ENGINE_SPAN_TABLE, row) != row.get("record_digest"):
+        raise EvidenceError("engine_record_altered")
+    if row.get("owner_key") != owner_key or row.get("partition") != partition or row.get("run_id") != run_id:
+        raise EvidenceError("foreign_engine_record")
+    if boundary is None:
+        raise EvidenceError("engine_boundary_missing")
+    for bkey, rkey in (("record_digest", "boundary_digest"), ("owner_key", "owner_key"), ("run_id", "run_id"),
+                       ("boundary_seq", "boundary_seq"), ("boundary_at", "covered_to")):
+        if boundary.get(bkey) != row.get(rkey):
+            raise EvidenceError("engine_boundary_mismatch")
+    if row.get("status") != "complete":
+        raise EvidenceError("engine_span_incomplete")
+    changes = [(parse_instant(c["at"], "engine change"), c["engine"]) for c in json.loads(row["changes"])]
+    if len(changes) != row["change_count"]:
+        raise EvidenceError("engine_record_malformed")
+    return {"row": row, "seq": row["boundary_seq"], "from": parse_instant(row["covered_from"], "covered_from"),
+            "to": parse_instant(row["covered_to"], "covered_to"), "changes": changes}
+
+
+def _engine_chain_timeline(ev: dict, chain: dict, owner_key: str, partition: str) -> dict:
+    if not chain["valid"]:
+        raise EvidenceError(chain["invalid_reason"] or "engine_chain_invalid")
+    run_id, start_seq = chain["run_id"], chain["chain_start_seq"]
+    first = _engine_record(chain["first"], owner_key, partition, run_id)
+    last = _engine_record(chain["last"], owner_key, partition, run_id)
+    if (first["seq"] != start_seq or chain["min_boundary_seq"] != start_seq or last["seq"] != chain["max_boundary_seq"]
+            or chain["boundaries"] != last["seq"] - first["seq"] + 1 or first["row"]["chain_start_seq"] != start_seq
+            or last["row"]["chain_start_seq"] != start_seq or first["row"]["previous_boundary_digest"] != ""):
+        raise EvidenceError("engine_chain_mismatch")
+    timeline = [(first["from"], first["row"]["engine_from"])] if first["row"]["engine_from"] else []
+    seen, total, at = set(), 0, first["from"]
+    spans = sorted((_engine_record(raw, owner_key, partition, run_id) for raw in ev["changes"]
+                    if raw["row"].get("run_id") == run_id and raw["row"].get("chain_start_seq") == start_seq),
+                   key=lambda r: r["seq"])
+    covered_from = first["from"]
+    if spans and ev["truncated"]:
+        total = spans[0]["row"]["changes_total"] - spans[0]["row"]["change_count"]
+        if total > 0:
+            covered_from = at = spans[0]["from"]
+            timeline = [(covered_from, spans[0]["row"]["engine_from"])]
+    for span in spans:
+        before = timeline[-1][1] if timeline else ""
+        total += len(span["changes"])
+        if span["seq"] in seen or not first["seq"] <= span["seq"] <= last["seq"] or span["row"]["engine_from"] != before:
+            raise EvidenceError("engine_change_missing")
+        if span["row"]["changes_total"] != total or not span["changes"]:
+            raise EvidenceError("engine_change_missing")
+        seen.add(span["seq"])
+        for change_at, engine in span["changes"]:
+            if engine not in ENGINES or engine == (timeline[-1][1] if timeline else ""):
+                raise EvidenceError("engine_change_invalid")
+            if not max(at, span["from"]) <= change_at <= span["to"]:
+                raise EvidenceError("engine_change_out_of_order")
+            timeline.append((change_at, engine))
+            at = change_at
+        if span["row"]["engine_to"] != timeline[-1][1]:
+            raise EvidenceError("engine_change_missing")
+    if last["row"]["changes_total"] != total or chain["changes"] != total or last["row"]["engine_to"] != (
+            timeline[-1][1] if timeline else ""):
+        raise EvidenceError("engine_change_missing")
+    return {"from": covered_from, "to": last["to"], "timeline": timeline}
+
+
+def derive_decision_engines(doc: dict, start, end, bar_seconds: Optional[float]) -> dict:
+    start, end = to_ns(start), to_ns(end)
+    bar_known = bar_seconds is not None and bar_seconds > 0
+    window_start = start - int(round(bar_seconds * NS)) if bar_known else start
+    out = {"status": ENGINE_UNPROVEN, "engines": [], "timeline": [], "reasons": [], "window_start": iso(window_start),
+           "window_end": iso(end), "rule": ENGINE_RULE, "chain": None}
+    ev = contract.engine_evidence(doc)
+    if ev is None:
+        out.update(status=ENGINE_ASSUMED, engines=["python"], reasons=["export_has_no_engine_history"], rule=ENGINE_LEGACY_RULE)
+        return out
+
+    def unproven(*reasons) -> dict:
+        out["reasons"] = sorted(set(reasons))
+        return out
+
+    if not bar_known:
+        return unproven("warmup_bar_unknown")
+    if ev["status"] != "available":
+        return unproven(ev["reason"])
+    if ev["row_digests"] != "verified":
+        return unproven("engine_row_digests_unverified")
+    owner_row = ((contract.adopted_evidence(doc) or {}).get("owner") or {}).get("row") or {}
+    owner_key, sel = owner_row.get("owner_key"), doc["selection"]
+    if (not owner_key or ev["owner_key"] != owner_key or owner_row.get("partition") != sel["partition"]
+            or owner_row.get("storage_strategy_id") != sel["storage_strategy_id"]):
+        return unproven("foreign_engine_evidence")
+    reasons = set()
+    for chain in ev["chains"]:
+        try:
+            got = _engine_chain_timeline(ev, chain, owner_key, sel["partition"])
+        except EvidenceError as exc:
+            reasons.add(str(exc))
+            continue
+        except (KeyError, TypeError, ValueError):
+            reasons.add("engine_record_malformed")
+            continue
+        if got["from"] > window_start or got["to"] < end:
+            continue
+        before = [e for e in got["timeline"] if e[0] <= window_start]
+        if not before:
+            return unproven("engine_unknown_at_window_start")
+        timeline = [(window_start, before[-1][1])] + [e for e in got["timeline"] if window_start < e[0] < end]
+        out.update(status=ENGINE_VERIFIED, engines=sorted({engine for _, engine in timeline}),
+                   timeline=[{"from": iso(at), "engine": engine} for at, engine in timeline],
+                   chain={"run_id": chain["run_id"], "chain_start_seq": chain["chain_start_seq"],
+                          "covered_from": iso(got["from"]), "covered_to": iso(got["to"])})
+        return out
+    return unproven("no_covering_engine_history", *reasons)
 
 
 def json_roundtrip(obj):
@@ -863,6 +995,8 @@ def export_binding(doc: dict, export_bytes: bytes, input_version: int = LEGACY_I
     }
     if input_version >= CONTROL_INPUT_VERSION:
         out["control_evidence_sha256"] = contract.control_evidence_sha256(doc)
+    if input_version >= ENGINE_INPUT_VERSION:
+        out["engine_evidence_sha256"] = contract.engine_evidence_sha256(doc)
     return out
 
 
@@ -902,8 +1036,8 @@ def build_input(export_path: str, manifest_path: str, dataset: str, window: str,
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build a ledger comparison input from a booked-ledger export's adopted evidence: version 6 from a "
-                    "version 4 export (with control proof), version 5 from a version 3 export.")
+        description="Build a ledger comparison input from a booked-ledger export's adopted evidence: version 7 from a "
+                    "version 5 export (with the engine history), version 6 from a version 4 export (with control proof), version 5 from a version 3 export.")
     parser.add_argument("--export", required=True)
     parser.add_argument("--market-manifest", required=True)
     parser.add_argument("--dataset", required=True)
@@ -929,8 +1063,10 @@ def main(argv=None) -> int:
     hist = doc["historical_configuration"]["coverage"]
     cash = doc["starting_state"]["cash_usd"]
     controls = doc["capability_evidence"]["portfolio_controls"]
+    engines = doc.get("decision_engines") or {}
     print(f"input_version={doc['schema_version']} historical_configuration={hist['status']} cash={cash['status']} "
-          f"inventory={doc['starting_state']['inventory']['status']} portfolio_controls={controls['status']}")
+          f"inventory={doc['starting_state']['inventory']['status']} portfolio_controls={controls['status']}"
+          + (f" decision_engines={engines['status']}:{','.join(engines['engines']) or 'none'}" if engines else ""))
     return 0
 
 

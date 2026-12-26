@@ -262,10 +262,14 @@ def engines_for(args, config_path=None, cfg=None, strategy_ids=()) -> dict:
     return engines
 
 
-def use_engine(engine: str) -> None:
-    """Choose the engine of the next `load_registry` calls and of the child processes."""
+def set_engine(engine: str) -> None:
     if engine != current_engine():
         os.environ[ENGINE_ENV] = engine
+
+
+def use_engine(engine: str) -> None:
+    """Choose the engine of the next `load_registry` calls and of the child processes."""
+    set_engine(engine)
     if engine == "go":
         go_engine()
     if engine == "go" or os.environ.get(ENGINE_ENV):

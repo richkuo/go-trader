@@ -33,6 +33,7 @@ type driftWorkerDeps struct {
 	Clock        func() time.Time
 	ScriptPath   string
 	ChildTimeout time.Duration
+	SchedulerBin string
 }
 
 type driftChildStdout struct {
@@ -295,11 +296,18 @@ func executeDriftStrategy(
 		childTimeout = driftDefaultChildTimeout
 	}
 
+	schedulerBin := deps.SchedulerBin
+	if schedulerBin == "" {
+		if exe, err := tuningSchedulerExecutable(); err == nil {
+			schedulerBin = exe
+		}
+	}
+
 	planArgs := []string{"plan", "--strategy-dir", absStratDir}
 	if job.Spec.FrozenInputsDir != "" {
 		planArgs = append(planArgs, "--frozen-dir", job.Spec.FrozenInputsDir)
 	}
-	planBytes, err := runDriftPythonChild(ctx, childTimeout, scriptPath, planArgs, absWorkDir, stratRoot, driftStrategyPlanFile)
+	planBytes, err := runDriftPythonChild(ctx, childTimeout, scriptPath, planArgs, absWorkDir, schedulerBin, stratRoot, driftStrategyPlanFile)
 	if err != nil {
 		if ctx.Err() != nil {
 			return finish(string(driftRunCancelled), []string{"cancelled"}, nil, "")
@@ -360,7 +368,7 @@ func executeDriftStrategy(
 
 	// Phase D: invoke Python compare child and validate result.json + report hash.
 	cmpArgs := []string{"compare", "--strategy-dir", absStratDir}
-	resBytes, err := runDriftPythonChild(ctx, childTimeout, scriptPath, cmpArgs, absWorkDir, stratRoot, driftStrategyResultFile)
+	resBytes, err := runDriftPythonChild(ctx, childTimeout, scriptPath, cmpArgs, absWorkDir, schedulerBin, stratRoot, driftStrategyResultFile)
 	if err != nil {
 		if ctx.Err() != nil {
 			return finish(string(driftRunCancelled), []string{"cancelled"}, nil, "")
@@ -485,6 +493,7 @@ func runDriftPythonChild(
 	scriptPath string,
 	args []string,
 	workDir string,
+	schedulerBin string,
 	stratRoot *os.Root,
 	expectedFile string,
 ) ([]byte, error) {
@@ -499,7 +508,7 @@ func runDriftPythonChild(
 		args,
 		nil,
 		timeout,
-		pythonAllowlistEnv{WorkDir: workDir},
+		pythonAllowlistEnv{WorkDir: workDir, SchedulerBin: schedulerBin},
 		pythonOutputLimits{Stdout: 256 << 10, Stderr: 512 << 10},
 	)
 	if err != nil {

@@ -71,6 +71,7 @@ type HyperliquidResult struct {
 	PaperPartialCloseHold           string                 `json:"-"`
 	EntrySubmitGate                 hlEntrySubmitGate      `json:"-"`
 	RegimeSide                      regimeSideResolution   `json:"-"`
+	StrategyEngine                  string                 `json:"-"`
 }
 
 type hlEntryOrderTags struct {
@@ -241,7 +242,8 @@ func spawnPythonProcessWithEnvLimited(parentCtx context.Context, script string, 
 }
 
 type pythonAllowlistEnv struct {
-	WorkDir string
+	WorkDir      string
+	SchedulerBin string
 }
 
 func (e pythonAllowlistEnv) mapValues() map[string]string {
@@ -261,6 +263,9 @@ func (e pythonAllowlistEnv) mapValues() map[string]string {
 		"PYTHONHASHSEED":           "0",
 		"OMP_NUM_THREADS":          "1",
 		"OPENBLAS_NUM_THREADS":     "1",
+	}
+	if e.SchedulerBin != "" {
+		m[tuningValidatorEnv] = e.SchedulerBin
 	}
 	for k, v := range processEgress.childPolicyEnv() {
 		m[k] = v

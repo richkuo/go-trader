@@ -55,10 +55,10 @@ func (e *ledgerControlEvidence) unavailable(reason, detail string) *ledgerContro
 	return e
 }
 
-func ledgerControlSchemaGaps(ctx context.Context, q ledgerCtxQueryer) (bool, []string, error) {
+func ledgerJournalTableGaps(ctx context.Context, q ledgerCtxQueryer, tables []settingsJournalTableSpec, triggers []string) (bool, []string, error) {
 	var missing []string
 	present := false
-	for _, t := range settingsJournalControlTables {
+	for _, t := range tables {
 		cols, ok, err := ledgerTableColumnsCtx(ctx, q, t.name)
 		if err != nil {
 			return false, nil, err
@@ -76,25 +76,25 @@ func ledgerControlSchemaGaps(ctx context.Context, q ledgerCtxQueryer) (bool, []s
 	if !present {
 		return false, nil, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'settings_journal_control_%'`)
+	rows, err := q.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'settings_journal_%'`)
 	if err != nil {
-		return true, nil, fmt.Errorf("inspect control guards: %w", err)
+		return true, nil, fmt.Errorf("inspect journal guards: %w", err)
 	}
 	have := map[string]bool{}
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			rows.Close()
-			return true, nil, fmt.Errorf("inspect control guards: %w", err)
+			return true, nil, fmt.Errorf("inspect journal guards: %w", err)
 		}
 		have[name] = true
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return true, nil, fmt.Errorf("inspect control guards: %w", err)
+		return true, nil, fmt.Errorf("inspect journal guards: %w", err)
 	}
-	for _, name := range settingsJournalControlTriggerNames() {
+	for _, name := range triggers {
 		if !have[name] {
 			missing = append(missing, "trigger "+name)
 		}
@@ -104,7 +104,7 @@ func ledgerControlSchemaGaps(ctx context.Context, q ledgerCtxQueryer) (bool, []s
 
 func readLedgerControlEvidence(ctx context.Context, q ledgerCtxQueryer, journal *ledgerAdoptedEvidence, budget *ledgerRowBudget) (*ledgerControlEvidence, error) {
 	ev := newLedgerControlEvidence()
-	present, gaps, err := ledgerControlSchemaGaps(ctx, q)
+	present, gaps, err := ledgerJournalTableGaps(ctx, q, settingsJournalControlTables, settingsJournalControlTriggerNames())
 	if err != nil {
 		return nil, err
 	}

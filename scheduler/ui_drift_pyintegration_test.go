@@ -171,21 +171,23 @@ print(json.dumps({
 	})
 }
 
-func driftRealChildFixture(t *testing.T, scenario string, check func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail)) {
+func driftScenario(t *testing.T, name string) lvScenario {
+	t.Helper()
+	for _, c := range lvScenarios() {
+		if c.name == name {
+			return c
+		}
+	}
+	t.Fatalf("no adopted scenario %q", name)
+	return lvScenario{}
+}
+
+func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail)) {
 	t.Helper()
 	egressPythonRepoRoot(t)
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
-	}
-	var sc lvScenario
-	for _, c := range lvScenarios() {
-		if c.name == scenario {
-			sc = c
-		}
-	}
-	if sc.run == nil {
-		t.Fatalf("no adopted scenario %q", scenario)
 	}
 	sjSetSource(t, sjTestCommit)
 	clk := lvUseClock(t, "2026-01-04T00:00:00Z")
@@ -223,6 +225,7 @@ func driftRealChildFixture(t *testing.T, scenario string, check func(t *testing.
 		Clock:        func() time.Time { return lvAt("2026-01-09T00:00:00Z") },
 		ScriptPath:   filepath.Join(root, "backtest", "ledger_drift_run.py"),
 		ChildTimeout: 60 * time.Second,
+		SchedulerBin: pyintegrationBinary(t),
 	}
 	mgr.runner = makeDriftWorkerRunner(deps)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -273,7 +276,7 @@ func driftRealChildFixture(t *testing.T, scenario string, check func(t *testing.
 }
 
 func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
-	driftRealChildFixture(t, "clean", func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+	driftRealChildFixture(t, driftScenario(t, "clean"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
 		t.Run("StrictRefusesWithConcreteReasons", func(t *testing.T) {
 			det := runAndWait(t, "strict")
 			if det.Summary == nil || len(det.Summary.Strategies) != 1 {
@@ -322,7 +325,7 @@ func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 }
 
 func TestBacktestDriftRealChildReportsControlProofReasons(t *testing.T) {
-	driftRealChildFixture(t, "control_acted", func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+	driftRealChildFixture(t, driftScenario(t, "control_acted"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
 		det := runAndWait(t, "strict")
 		sr := det.Summary.Strategies[0]
 		if sr.Verdict != "refused" || !containsString(sr.ReasonCodes, "control_acted") {

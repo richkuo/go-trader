@@ -81,6 +81,7 @@ type ledgerView struct {
 	Wallet          *ledgerWalletRead
 	Journal         *ledgerAdoptedEvidence
 	Controls        *ledgerControlEvidence
+	Engines         *ledgerEngineEvidence
 	DataVersion     int64
 	ReadStartedAt   time.Time
 	ReadCompletedAt time.Time
@@ -262,5 +263,10 @@ func readLedgerView(ctx context.Context, q ledgerCtxQueryer, role storageRole, i
 		return nil, err
 	}
 	view.Controls = controls
+	engines, err := readLedgerEngineEvidence(ctx, q, journal, budget)
+	if err != nil {
+		return nil, err
+	}
+	view.Engines = engines
 	return view, nil
 }

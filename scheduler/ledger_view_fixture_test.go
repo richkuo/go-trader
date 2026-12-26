@@ -13,7 +13,7 @@ import (
 
 const lvAdoptedFixtureCommand = "GO_TRADER_REGENERATE_LEDGER_EXPORT_FIXTURE=1 go -C scheduler test -run '^TestLedgerInProcessAdoptedFixtures$' -count=1 ."
 
-var lvAdoptedDir = filepath.Join(ledgerFixtureDir, "v4", "adopted")
+var lvAdoptedDir = filepath.Join(ledgerFixtureDir, "v5", "adopted")
 
 type lvClock struct{ ns atomic.Int64 }
 
@@ -211,6 +211,19 @@ func lvScenarios() []lvScenario {
 			prs := h.state.partitionRisk(partitionFor(h.cfg.Strategies[0]))
 			prs.KillSwitchActive = true
 			prs.KillSwitchAt = lvAt("2026-01-05T09:30:00Z")
+			lvFinish(h, clk, false)
+		}, check: lvCheckCut(true)},
+		{name: "engine_go", run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvBaseline(h, clk, nil, false)
+			lvFinish(h, clk, false)
+		}, check: lvCheckCut(true)},
+		{name: "engine_switch", run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvBaseline(h, clk, nil, false)
+			h.engine = strategyEnginePython
+			lvCycle(h, clk, "2026-01-05T02:00:00Z")
+			h.engine = strategyEngineGo
 			lvFinish(h, clk, false)
 		}, check: lvCheckCut(true)},
 		{name: "non_flat_start", run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {

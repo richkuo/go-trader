@@ -828,6 +828,10 @@ func buildLedgerExportDocument(kind string, source any, view *ledgerView, sc Str
 	if controls == nil {
 		controls = newLedgerControlEvidence().unavailable(ledgerJournalReasonAbsent, "no control evidence read")
 	}
+	engines := view.Engines
+	if engines == nil {
+		engines = newLedgerEngineEvidence().unavailable(ledgerJournalReasonAbsent, "no engine evidence read")
+	}
 	return ledgerExportDocument{
 		Schema:            LedgerExportSchema,
 		SchemaVersion:     LedgerExportSchemaVersion,
@@ -851,6 +855,7 @@ func buildLedgerExportDocument(kind string, source any, view *ledgerView, sc Str
 		WalletOrphanContext:           walletCtx,
 		AdoptedEvidence:               journal,
 		ControlEvidence:               controls,
+		EngineEvidence:                engines,
 	}, nil
 }
 

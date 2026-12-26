@@ -296,6 +296,18 @@ func TestSettingsJournalControlProofRealSchedulerCarriedState(t *testing.T) {
 	}
 	waitProof(d, port, "hl-b", "a sealed span of the slower owner", func(v *settingsJournalControlView) bool { return v.SpanSeq >= 2 })
 	d.stop()
+	for id, file := range map[string]string{"hl-a": "state.db", "hl-b": "state.db", "hl-c": "alt.db"} {
+		var spans, evaluations, changes int64
+		var engine string
+		if err := sjOpenRaw(t, filepath.Join(dir, file)).QueryRow(`SELECT COUNT(*), SUM(evaluations), MAX(changes_total), MAX(engine_to) FROM settings_journal_engine_spans
+			WHERE owner_key LIKE '%|' || ? || '|%'`, id).Scan(&spans, &evaluations, &changes, &engine); err != nil {
+			t.Fatalf("%s: read the engine history of the real daemon: %v", id, err)
+		}
+		t.Logf("%s: %d engine spans, %d accepted holds, engine %s", id, spans, evaluations, engine)
+		if spans < 2 || evaluations < 1 || changes != 1 || engine != strategyEngineGo {
+			t.Fatalf("%s: the real daemon must record its default Go holds, got spans=%d evaluations=%d changes=%d engine=%q", id, spans, evaluations, changes, engine)
+		}
+	}
 
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {

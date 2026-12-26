@@ -20,6 +20,8 @@ type settingsJournalInspectOwner struct {
 	ControlSpans      int64  `json:"control_spans"`
 	LastControlStatus string `json:"last_control_status,omitempty"`
 	LastControlBreaks string `json:"last_control_breaks,omitempty"`
+	EngineSpans       int64  `json:"engine_spans"`
+	LastEngine        string `json:"last_engine,omitempty"`
 }
 
 type settingsJournalInspection struct {
@@ -29,6 +31,7 @@ type settingsJournalInspection struct {
 	FileID    string                        `json:"file_id,omitempty"`
 	RowTotals map[string]int64              `json:"row_totals,omitempty"`
 	Controls  string                        `json:"control_proof,omitempty"`
+	Engines   string                        `json:"engine_history,omitempty"`
 	Owners    []settingsJournalInspectOwner `json:"owners,omitempty"`
 }
 
@@ -70,9 +73,24 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 			controls = true
 		}
 	}
-	tables := settingsJournalTables
+	out.Engines = "absent"
+	engines := false
+	if present, err := tableExists(db, "settings_journal_engine_spans"); err != nil {
+		out.Engines = "unavailable: " + err.Error()
+	} else if present {
+		if err := validateSettingsJournalEngineSchemaTx(ctx, db.db); err != nil {
+			out.Engines = "incomplete: " + err.Error()
+		} else {
+			out.Engines = "present"
+			engines = true
+		}
+	}
+	tables := append([]settingsJournalTableSpec(nil), settingsJournalTables...)
 	if controls {
-		tables = settingsJournalAllTables()
+		tables = append(tables, settingsJournalControlTables...)
+	}
+	if engines {
+		tables = append(tables, settingsJournalEngineTables...)
 	}
 	out.RowTotals = make(map[string]int64)
 	for _, t := range tables {
@@ -113,6 +131,16 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		return out
 	}
 	rows.Close()
+	if engines {
+		for i := range out.Owners {
+			o := &out.Owners[i]
+			if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE((SELECT engine_to FROM settings_journal_engine_spans WHERE owner_key = ? ORDER BY id DESC LIMIT 1), '')
+				FROM settings_journal_engine_spans WHERE owner_key = ?`, o.OwnerKey, o.OwnerKey).Scan(&o.EngineSpans, &o.LastEngine); err != nil {
+				out.Engines = "unavailable: " + err.Error()
+				break
+			}
+		}
+	}
 	if !controls {
 		return out
 	}
@@ -171,13 +199,13 @@ func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
 	if !sj.Present {
 		return []string{"  settings journal: absent (valid on a file the daemon has not opened since the journal shipped)"}
 	}
-	totals := make([]string, 0, len(settingsJournalTables)+len(settingsJournalControlTables))
+	totals := make([]string, 0, len(settingsJournalAllTables()))
 	for _, t := range settingsJournalAllTables() {
 		if n, ok := sj.RowTotals[t.name]; ok {
 			totals = append(totals, fmt.Sprintf("%s=%d", strings.TrimPrefix(t.name, "settings_journal_"), n))
 		}
 	}
-	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s, control proof %s", sj.FileID, strings.Join(totals, " "), sj.Controls)}
+	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s, control proof %s, engine history %s", sj.FileID, strings.Join(totals, " "), sj.Controls, sj.Engines)}
 	for _, o := range sj.Owners {
 		state := "active"
 		if o.Retired {
@@ -187,9 +215,12 @@ func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
 		if proc == "" {
 			proc = "(not in roster)"
 		}
-		line := fmt.Sprintf("    %s#%d [%s] -> %s %s: revisions=%d boundaries=%d gaps=%d cash_events=%d control_spans=%d", o.StorageID, o.Incarnation, o.Partition, proc, state, o.Revisions, o.Boundaries, o.Gaps, o.CashEvents, o.ControlSpans)
+		line := fmt.Sprintf("    %s#%d [%s] -> %s %s: revisions=%d boundaries=%d gaps=%d cash_events=%d control_spans=%d engine_spans=%d", o.StorageID, o.Incarnation, o.Partition, proc, state, o.Revisions, o.Boundaries, o.Gaps, o.CashEvents, o.ControlSpans, o.EngineSpans)
 		if o.LastControlStatus != "" {
 			line += fmt.Sprintf(" last_control=%s %s", o.LastControlStatus, o.LastControlBreaks)
+		}
+		if o.LastEngine != "" {
+			line += " last_engine=" + o.LastEngine
 		}
 		lines = append(lines, line)
 	}

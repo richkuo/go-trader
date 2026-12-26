@@ -2,9 +2,10 @@ import hashlib
 import json
 
 EXPORT_SCHEMA = "go-trader.booked-ledger"
-SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4)
+SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4, 5)
 SOURCE_KIND_VERSION = 3
 CONTROL_EVIDENCE_VERSION = 4
+ENGINE_EVIDENCE_VERSION = 5
 SOURCE_CAPTURE = "capture_snapshot"
 SOURCE_IN_PROCESS = "in_process_read"
 SOURCE_KINDS = (SOURCE_CAPTURE, SOURCE_IN_PROCESS)
@@ -21,6 +22,13 @@ V3_SECTIONS = (
     "adopted_evidence",
 )
 V4_SECTIONS = V3_SECTIONS + ("control_evidence",)
+V5_SECTIONS = V4_SECTIONS + ("engine_evidence",)
+ENGINE_EVIDENCE_KEYS = ("status", "reason", "detail", "row_digests", "owner_key", "truncated", "max_changes", "chains", "changes", "rule")
+ENGINE_CHAIN_KEYS = ("run_id", "chain_start_seq", "boundaries", "min_boundary_seq", "max_boundary_seq", "changes", "valid",
+                     "invalid_reason", "first", "last")
+ENGINE_RECORD_KEYS = ("row", "boundary")
+ENGINE_SPAN_TABLE = "settings_journal_engine_spans"
+JOURNAL_DIGEST_PREFIX = "go-trader/settings-journal/v1/{table}\n"
 CONTROL_EVIDENCE_KEYS = ("status", "reason", "detail", "row_digests", "owner_key", "truncated", "max_records",
                          "controls", "records", "rule")
 CONTROL_RECORD_KEYS = ("row", "boundary", "binding")
@@ -53,6 +61,8 @@ def schema_version(doc: dict) -> int:
 
 
 def export_sections(version: int) -> tuple:
+    if version >= ENGINE_EVIDENCE_VERSION:
+        return V5_SECTIONS
     if version >= CONTROL_EVIDENCE_VERSION:
         return V4_SECTIONS
     return V3_SECTIONS if version >= SOURCE_KIND_VERSION else LEGACY_SECTIONS
@@ -108,6 +118,56 @@ def control_evidence(doc: dict):
 def control_evidence_sha256(doc: dict):
     ev = control_evidence(doc)
     return None if ev is None else sha256_hex(canonical(ev))
+
+
+def engine_evidence(doc: dict):
+    if schema_version(doc) < ENGINE_EVIDENCE_VERSION:
+        return None
+    return doc["engine_evidence"]
+
+
+def engine_evidence_sha256(doc: dict):
+    ev = engine_evidence(doc)
+    return None if ev is None else sha256_hex(canonical(ev))
+
+
+def journal_row_digest(table: str, row: dict) -> str:
+    text = JOURNAL_DIGEST_PREFIX.format(table=table)
+    for key in sorted(k for k in row if k != "record_digest"):
+        raw = json.dumps(row[key], ensure_ascii=False, separators=(",", ":"))
+        for char in "<>&\u2028\u2029":
+            raw = raw.replace(char, f"\\u{ord(char):04x}")
+        text += f"{key}={raw}\n"
+    return sha256_hex(text.encode("utf-8"))
+
+
+def _validate_engine_record(rec, label: str) -> None:
+    if not isinstance(rec, dict) or set(rec) != set(ENGINE_RECORD_KEYS):
+        raise ExportContractError(f"{label} must have exactly the keys {list(ENGINE_RECORD_KEYS)}")
+    if not isinstance(rec["row"], dict) or (rec["boundary"] is not None and not isinstance(rec["boundary"], dict)):
+        raise ExportContractError(f"{label} row or boundary is malformed")
+
+
+def validate_engine_evidence(doc: dict) -> None:
+    ev = doc.get("engine_evidence")
+    if not isinstance(ev, dict) or set(ev) != set(ENGINE_EVIDENCE_KEYS):
+        raise ExportContractError(f"export engine_evidence must have exactly the keys {list(ENGINE_EVIDENCE_KEYS)}")
+    if ev["status"] not in ADOPTED_STATUSES:
+        raise ExportContractError(f"export engine_evidence.status {ev['status']!r} is unknown")
+    if ev["status"] == "unavailable" and not (isinstance(ev["reason"], str) and ev["reason"]):
+        raise ExportContractError("export engine_evidence is unavailable without a reason")
+    if not isinstance(ev["truncated"], bool):
+        raise ExportContractError("export engine_evidence.truncated is not a boolean")
+    if not isinstance(ev["chains"], list) or not isinstance(ev["changes"], list):
+        raise ExportContractError("export engine_evidence.chains or changes is not a list")
+    for i, chain in enumerate(ev["chains"]):
+        label = f"export engine_evidence.chains[{i}]"
+        if not isinstance(chain, dict) or set(chain) != set(ENGINE_CHAIN_KEYS):
+            raise ExportContractError(f"{label} must have exactly the keys {list(ENGINE_CHAIN_KEYS)}")
+        _validate_engine_record(chain["first"], f"{label}.first")
+        _validate_engine_record(chain["last"], f"{label}.last")
+    for i, rec in enumerate(ev["changes"]):
+        _validate_engine_record(rec, f"export engine_evidence.changes[{i}]")
 
 
 def validate_control_evidence(doc: dict) -> None:

@@ -29,6 +29,7 @@ type sjHarness struct {
 	observe  bool
 	prices   map[string]float64
 	skipRisk map[string]bool
+	engine   string
 }
 
 func sjStrategy(id string, capital float64, extra map[string]interface{}) map[string]interface{} {
@@ -182,6 +183,11 @@ func (h *sjHarness) observeDue(due []StrategyConfig) {
 		h.j.noteControlRisk(sc.ID, allowed, reason)
 		if allowed || circuitBreakerPermitsManagement(reason, sc.Platform, sc.Type, 0) {
 			h.j.noteControlEvaluated(sc.ID)
+			engine := h.engine
+			if engine == "" {
+				engine = strategyEnginePython
+			}
+			h.j.noteEngineDecision(sc.ID, &HyperliquidResult{StrategyEngine: engine})
 		}
 	}
 }

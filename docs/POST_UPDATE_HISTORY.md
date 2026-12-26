@@ -2,6 +2,14 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2268: ledger comparisons replay the engine that made the decisions
+
+Runtime default; no config key; adds the append-only table `settings_journal_engine_spans` to each state file at the next daemon start; ledger export version 5 and comparison input version 7.
+Before this change a comparison replayed on the engine of its own command, Python by default, also for a paper strategy that decided on Go, and it gave no warning.
+Now the settings journal records the engine of each accepted Hyperliquid check, and both export paths carry that history. `ledger_compare.py` refuses a window that another engine or two engines decided. A dashboard drift run replays on the recorded engine, through the installed scheduler binary when that engine is Go.
+The history starts with the first check after the update, so a new export refuses a window that starts before it (`strategy_engine_unproven`). Exports made before the update still load, and their engine is labelled Python by assumption.
+Operator action: none for trading. For a manual comparison of a Go window, add `--engine go`; use `--allow-mixed-engines` only to compare the two engines on purpose. Rollback: restore the previous Go and Python release together; the older release ignores the table.
+
 ### Issue 2246: Go is the default engine of Hyperliquid paper checks
 
 Runtime default; hot-reloadable key `strategy_engine`; no SQLite change.

@@ -381,3 +381,21 @@ def test_verdict_from_report_strict_incomplete_and_no_trades():
         },
     }
     assert ldr._verdict_from_report(no_trades_report) == "no_trades"
+
+
+@pytest.mark.parametrize("env,scenario,mode,code", [
+    ("python", "engine_go", "strict", lc.ENGINE_MISMATCH),
+    ("python", "engine_go", "approximate", lc.ENGINE_MISMATCH),
+    ("", "engine_switch", "approximate", lc.ENGINE_MISMATCH),
+    ("", "engine_go", "strict", ldr.ENGINE_UNAVAILABLE_REASON),
+])
+def test_compare_refuses_a_mismatch_a_mixed_window_and_a_missing_go_engine(tmp_path, monkeypatch, env, scenario, mode, code):
+    monkeypatch.setenv("GO_TRADER_STRATEGY_ENGINE", env)
+    monkeypatch.setenv("GO_TRADER_SCHEDULER_BIN", str(tmp_path / "absent"))
+    export = FIXTURE_ROOT / "v5" / "adopted" / f"{scenario}.json"
+    sdir = _setup_strategy_dir(tmp_path, export, mode=mode, warmup_bars=48)
+    plan = ldr.run_plan(str(sdir), frozen_dir=str(_setup_frozen_dir(tmp_path)))["plan"]
+    _stage_from_frozen_match(sdir, plan["frozen_match"])
+    res = ldr.run_compare(str(sdir))["result"]
+    assert res["verdict"] == "refused" and code in res["reason_codes"]
+    assert next(r["detail"] for r in res["reasons"] if r["code"] == code)
