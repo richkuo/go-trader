@@ -127,6 +127,7 @@ func (j *settingsJournal) noteEngineDecision(id string, result *HyperliquidResul
 
 type settingsJournalEngineTail struct {
 	spanSeq      int64
+	input        int64
 	boundarySeq  int64
 	chainStart   int64
 	changesTotal int64
@@ -134,10 +135,11 @@ type settingsJournalEngineTail struct {
 	overflow     bool
 }
 
-func (w *settingsJournalWorker) engineRow(o *settingsJournalOwnerState, e *settingsJournalEngineSpan, seq int64, at, boundaryDigest string) (settingsJournalRow, settingsJournalEngineTail) {
-	tail := settingsJournalEngineTail{spanSeq: e.SpanSeq, boundarySeq: seq, chainStart: seq, digest: boundaryDigest, overflow: e.Overflow}
+func (w *settingsJournalWorker) engineRow(o *settingsJournalOwnerState, h *settingsJournalHeld, prev settingsJournalEngineTail, seq int64, at, boundaryDigest string) (settingsJournalRow, settingsJournalEngineTail) {
+	e := h.engine
+	tail := settingsJournalEngineTail{spanSeq: prev.spanSeq + e.SpanSeq - prev.input, input: h.engineLast, boundarySeq: seq, chainStart: seq, digest: boundaryDigest, overflow: e.Overflow}
 	previous := ""
-	if prev := o.engTail; !e.Overflow && !prev.overflow && prev.spanSeq > 0 && e.SpanSeq == prev.spanSeq+1 && seq == prev.boundarySeq+1 {
+	if !e.Overflow && !prev.overflow && prev.spanSeq > 0 && e.SpanSeq == prev.input+1 && seq == prev.boundarySeq+1 {
 		tail.chainStart, tail.changesTotal, previous = prev.chainStart, prev.changesTotal, prev.digest
 	}
 	tail.changesTotal += int64(len(e.Changes))
@@ -150,7 +152,7 @@ func (w *settingsJournalWorker) engineRow(o *settingsJournalOwnerState, e *setti
 		changes = settingsJournalJSON(e.Changes)
 	}
 	return newSettingsJournalRow("settings_journal_engine_spans", map[string]interface{}{
-		"owner_key": o.ownerKey, "run_id": w.j.runID, "boundary_seq": seq, "span_seq": e.SpanSeq, "chain_start_seq": tail.chainStart,
+		"owner_key": o.ownerKey, "run_id": w.j.runID, "boundary_seq": seq, "span_seq": tail.spanSeq, "chain_start_seq": tail.chainStart,
 		"partition": o.ref.Partition, "covered_from": formatTime(e.CoveredFrom), "covered_to": at, "evaluations": e.Evaluations,
 		"engine_from": e.EngineFrom, "engine_to": e.EngineTo, "change_count": len(e.Changes), "changes_total": tail.changesTotal,
 		"changes": changes, "status": status, "boundary_digest": boundaryDigest, "previous_boundary_digest": previous,

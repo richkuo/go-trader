@@ -2,6 +2,15 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2274: the settings journal merges unchanged cycles and removes old runs
+
+Runtime default; restart-required root key `settings_journal_retention_days` (absent or `0` selects 30 days); adds the append-only table `settings_journal_prunes` and replaces three delete triggers in each state file at the next daemon start; no change to the ledger export or comparison input version.
+Before this change every due strategy wrote one boundary, one control span and one engine span at every cycle save, and nothing removed them. On one host five paper state files held about 15 GB and grew by an estimated 0.6 GB per day, the disk filled, and state saves failed.
+Now unchanged cycles merge into one record per hour and strategy. An action, a break, an engine change, a settings change, a cash change and a failed save are still recorded in their own cycle with the same time range. An in-process export or a dashboard drift run first writes the held record, so it still ends at the newest cycle. An external capture can end up to one hour earlier, and a killed process loses at most one hour of coverage.
+The daemon also removes the boundaries and spans of a finished run when they are older than the retention period, in small batches that give way to a cycle save. The first large removal comes 30 days after the last run of the older release ended. A comparison of a removed window is refused as uncovered.
+Operator action: none to use it. To keep older comparison evidence, set a larger period before the update. A smaller period frees space earlier. The state files do not shrink; removed space is used again by the same file.
+Rollback: restore the previous Go and Python release together. The older release ignores the new table, opens the file and writes one record per cycle again. Removed rows do not come back.
+
 ### Issue 2268: ledger comparisons replay the engine that made the decisions
 
 Runtime default; no config key; adds the append-only table `settings_journal_engine_spans` to each state file at the next daemon start; ledger export version 5 and comparison input version 7.

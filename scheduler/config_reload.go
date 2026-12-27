@@ -562,6 +562,9 @@ func validateHotReloadCompatible(cfg, next *Config) error {
 	if !reflect.DeepEqual(cfg.Correlation, next.Correlation) {
 		errs = append(errs, "correlation changed (restart required)")
 	}
+	if prev, nextRaw := settingsJournalRetentionRaw(cfg), settingsJournalRetentionRaw(next); prev != nextRaw {
+		errs = append(errs, fmt.Sprintf("settings_journal_retention_days changed (%s -> %s; restart required)", prev, nextRaw))
+	}
 	if prev, nextRaw := regimeHistoryRetentionRaw(cfg.Regime), regimeHistoryRetentionRaw(next.Regime); prev != nextRaw {
 		errs = append(errs, fmt.Sprintf("regime.history_retention_days changed (%s -> %s; restart required)", prev, nextRaw))
 	}

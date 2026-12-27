@@ -24,6 +24,14 @@ type settingsJournalInspectOwner struct {
 	LastEngine        string `json:"last_engine,omitempty"`
 }
 
+type settingsJournalInspectPruned struct {
+	OwnerRuns    int64  `json:"owner_runs"`
+	Boundaries   int64  `json:"boundaries"`
+	ControlSpans int64  `json:"control_spans"`
+	EngineSpans  int64  `json:"engine_spans"`
+	LastAt       string `json:"last_pruned_at,omitempty"`
+}
+
 type settingsJournalInspection struct {
 	Present   bool                          `json:"present"`
 	Complete  bool                          `json:"complete"`
@@ -32,6 +40,8 @@ type settingsJournalInspection struct {
 	RowTotals map[string]int64              `json:"row_totals,omitempty"`
 	Controls  string                        `json:"control_proof,omitempty"`
 	Engines   string                        `json:"engine_history,omitempty"`
+	Retention string                        `json:"retention,omitempty"`
+	Pruned    *settingsJournalInspectPruned `json:"pruned,omitempty"`
 	Owners    []settingsJournalInspectOwner `json:"owners,omitempty"`
 }
 
@@ -83,6 +93,21 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		} else {
 			out.Engines = "present"
 			engines = true
+		}
+	}
+	out.Retention = "absent"
+	if present, err := tableExists(db, "settings_journal_prunes"); err != nil {
+		out.Retention = "unavailable: " + err.Error()
+	} else if present {
+		var p settingsJournalInspectPruned
+		if err := validateSettingsJournalPruneSchemaTx(ctx, db.db); err != nil {
+			out.Retention = "incomplete: " + err.Error()
+		} else if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(boundaries), 0), COALESCE(SUM(control_spans), 0), COALESCE(SUM(engine_spans), 0),
+			COALESCE((SELECT pruned_at FROM settings_journal_prunes ORDER BY id DESC LIMIT 1), '') FROM settings_journal_prunes`).Scan(&p.OwnerRuns, &p.Boundaries, &p.ControlSpans, &p.EngineSpans, &p.LastAt); err != nil {
+			out.Retention = "unavailable: " + err.Error()
+		} else {
+			out.Retention = "present"
+			out.Pruned = &p
 		}
 	}
 	tables := append([]settingsJournalTableSpec(nil), settingsJournalTables...)
@@ -205,7 +230,10 @@ func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
 			totals = append(totals, fmt.Sprintf("%s=%d", strings.TrimPrefix(t.name, "settings_journal_"), n))
 		}
 	}
-	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s, control proof %s, engine history %s", sj.FileID, strings.Join(totals, " "), sj.Controls, sj.Engines)}
+	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s, control proof %s, engine history %s, retention %s", sj.FileID, strings.Join(totals, " "), sj.Controls, sj.Engines, sj.Retention)}
+	if p := sj.Pruned; p != nil && p.OwnerRuns > 0 {
+		lines = append(lines, fmt.Sprintf("    retention removed: owner_runs=%d boundaries=%d control_spans=%d engine_spans=%d last=%s", p.OwnerRuns, p.Boundaries, p.ControlSpans, p.EngineSpans, p.LastAt))
+	}
 	for _, o := range sj.Owners {
 		state := "active"
 		if o.Retired {

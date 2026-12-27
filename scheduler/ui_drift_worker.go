@@ -431,6 +431,7 @@ func exportDriftStrategyWithRetry(
 		if ctx.Err() != nil {
 			return ledgerInProcessBuild{}, ctx.Err()
 		}
+		deps.Journal.writePending(ctx, strategyID)
 		// Lock order: StateMu (mu) -> StrategiesMu. Never hold locks across SQLite or disk I/O.
 		if deps.StateMu != nil {
 			deps.StateMu.RLock()

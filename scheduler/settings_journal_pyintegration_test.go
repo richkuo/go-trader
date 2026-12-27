@@ -168,7 +168,7 @@ func TestSettingsJournalRealSchedulerStartupReloadAndRestart(t *testing.T) {
 	d, port := start()
 	d.waitCycles(2)
 	v := waitView(d, port, "the first sealed segment", func(v *settingsJournalStrategyView, st settingsJournalStatus) bool {
-		return v.RevisionStatus == "current" && v.OpenSegment != nil && v.OpenSegment.Boundaries >= 2 && st.SourceCommit == sjTestCommit
+		return v.RevisionStatus == "current" && v.OpenSegment != nil && v.PendingTail != nil && st.SourceCommit == sjTestCommit
 	})
 	if v.RevisionSeq != 1 || v.RevisionCause != "startup" || v.OpenSegment.Anchor != settingsJournalAnchorProven {
 		t.Fatalf("writable startup must adopt one revision and anchor its first segment, got %+v %+v", v, v.OpenSegment)
@@ -213,6 +213,23 @@ func TestSettingsJournalRealSchedulerStartupReloadAndRestart(t *testing.T) {
 	})
 	if v.RevisionSeq != 2 || v.OwnerBinding != "continued" || v.LastGap.Reason != settingsJournalGapRestart || v.LastGap.Cause != settingsJournalCauseShutdown {
 		t.Fatalf("an unchanged restart must continue the owner with no new revision and report the clean restart, got %+v %+v", v, v.LastGap)
+	}
+	v = waitView(d, port, "an unwritten boundary", func(v *settingsJournalStrategyView, _ settingsJournalStatus) bool {
+		return v.PendingTail != nil && v.LastSealed != nil
+	})
+	d.cmd.Process.Kill()
+	<-d.exited
+	rows := sjBoundaries(t, filepath.Join(dir, "state.db"), id)
+	if last := rows[len(rows)-1]; last.RunID != v.LastSealed.RunID || last.Seq != v.LastSealed.BoundarySeq {
+		t.Fatalf("a killed daemon must leave coverage at the last written boundary, got %+v want %+v", last, v.LastSealed)
+	}
+	d, port = start()
+	d.waitCycles(1)
+	v = waitView(d, port, "the segment after the kill", func(v *settingsJournalStrategyView, _ settingsJournalStatus) bool {
+		return v.RevisionStatus == "current" && v.OpenSegment != nil && v.LastGap != nil
+	})
+	if v.LastGap.Reason != settingsJournalGapRestart || v.LastGap.Cause != settingsJournalCauseUnknown || v.OpenSegment.StartSeq != 1 {
+		t.Fatalf("a kill must start a new segment with an unknown cause, got %+v %+v", v.OpenSegment, v.LastGap)
 	}
 	d.stop()
 

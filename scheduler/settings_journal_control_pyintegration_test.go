@@ -265,14 +265,15 @@ func TestSettingsJournalControlProofRealSchedulerCarriedState(t *testing.T) {
 		}
 		return out
 	}
-	waitProof := func(d *mrpDaemon, port int, id, what string, ok func(*settingsJournalControlView) bool) *settingsJournalControlView {
+	held := func(v *settingsJournalStrategyView) bool { return v.ControlProof.SpanSeq >= 2 || v.PendingTail != nil }
+	waitProof := func(d *mrpDaemon, port int, id, what string, ok func(*settingsJournalStrategyView) bool) *settingsJournalControlView {
 		t.Helper()
 		deadline := time.Now().Add(240 * time.Second)
 		var last *settingsJournalControlView
 		for time.Now().Before(deadline) {
 			if v := status(port).Strategies[id].SettingsJournal; v != nil && v.ControlProof != nil {
 				last = v.ControlProof
-				if ok(last) {
+				if ok(v) {
 					return last
 				}
 			}
@@ -289,12 +290,12 @@ func TestSettingsJournalControlProofRealSchedulerCarriedState(t *testing.T) {
 	d, port := start()
 	d.waitCycles(1)
 	for _, id := range []string{"hl-a", "hl-c"} {
-		p := waitProof(d, port, id, "two clean sealed spans", func(v *settingsJournalControlView) bool { return v.SpanSeq >= 2 })
+		p := waitProof(d, port, id, "a clean sealed span and a clean held one", held)
 		if p.Status != controlSpanComplete || len(p.Acted) != 0 || len(p.Breaks) != 0 || p.LostSpans != 0 {
 			t.Fatalf("%s: real cycles with no intervention must seal complete spans, got %+v", id, p)
 		}
 	}
-	waitProof(d, port, "hl-b", "a sealed span of the slower owner", func(v *settingsJournalControlView) bool { return v.SpanSeq >= 2 })
+	waitProof(d, port, "hl-b", "a held span of the slower owner", held)
 	d.stop()
 	for id, file := range map[string]string{"hl-a": "state.db", "hl-b": "state.db", "hl-c": "alt.db"} {
 		var spans, evaluations, changes int64
@@ -343,7 +344,7 @@ func TestSettingsJournalControlProofRealSchedulerCarriedState(t *testing.T) {
 	d, port = start()
 	d.waitCycles(1)
 	for _, id := range []string{"hl-a", "hl-b", "hl-c"} {
-		waitProof(d, port, id, "two spans after the restart", func(v *settingsJournalControlView) bool { return v.SpanSeq >= 2 })
+		waitProof(d, port, id, "two spans after the restart", held)
 	}
 	d.stop()
 	firstOfLatestRun := func(path, id string) (ctlSpanRow, []ctlSpanRow) {

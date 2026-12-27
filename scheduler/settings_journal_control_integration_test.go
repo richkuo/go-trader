@@ -124,6 +124,7 @@ func ctlConfig(t *testing.T, dir string) string {
 }
 
 func TestSettingsJournalControlProofRecordsInterventionsAcrossOwnersAndPartitions(t *testing.T) {
+	sjCoalesce(t, 0)
 	sjSetSource(t, sjTestCommit)
 	dir := t.TempDir()
 	cfgPath := ctlConfig(t, dir)
@@ -300,6 +301,7 @@ func jsonFloat(v float64) string {
 }
 
 func TestSettingsJournalControlWriteFailureLeavesTradingUnchanged(t *testing.T) {
+	sjCoalesce(t, 0)
 	sjSetSource(t, sjTestCommit)
 	type run struct {
 		h   *sjHarness

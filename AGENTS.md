@@ -47,7 +47,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Storage:identity map immutable;1 distinct file/partition;lock+save primary>paper>sources by id
   - EVERY DB caller via `StateStore`(`dbForStrategy`,live-only `liveFile`);ids translate INSIDE `StateDB`;load maps(file,scope)->partition;diagnostics route by `SourceRole`,NEVER scope
   - New table=SKILL.md Storage Ownership row
-  - `settings_journal*`:never gates trading/saves;writes ONLY via `StateDB` pool;seal ONLY `SaveAllCycle`
+  - `settings_journal*`:no trading/save gate;`StateDB` pool ONLY;seal ONLY `SaveAllCycle`;prune=old runs
   - Manual acks by ROW ID in-tx,NEVER high-water;book+queued row=ONE tx;failing rows end;unknown ownership errs pre mutation;combined reads fail whole
 - `risk.go`:`CheckRisk` skips `manual`
   - Corrupt pos(qty/avgCost<=0)=zero-PnL `*_corrupt` leg,cash untouched

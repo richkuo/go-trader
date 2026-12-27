@@ -202,10 +202,11 @@ var settingsJournalControlTables = []settingsJournalTableSpec{
 }
 
 func settingsJournalAllTables() []settingsJournalTableSpec {
-	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables)+len(settingsJournalEngineTables))
+	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables)+len(settingsJournalEngineTables)+len(settingsJournalPruneTables))
 	out = append(out, settingsJournalTables...)
 	out = append(out, settingsJournalControlTables...)
-	return append(out, settingsJournalEngineTables...)
+	out = append(out, settingsJournalEngineTables...)
+	return append(out, settingsJournalPruneTables...)
 }
 
 func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
@@ -213,11 +214,38 @@ func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
 	for i, k := range t.key {
 		conds[i] = fmt.Sprintf("%s = NEW.%s", k, k)
 	}
-	return []string{
-		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_no_update BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name),
-		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_no_delete BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name),
-		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_no_replace BEFORE INSERT ON %s WHEN EXISTS (SELECT 1 FROM %s WHERE %s) BEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name, t.name, strings.Join(conds, " AND ")),
+	deletable := ""
+	if sjContainsString(settingsJournalPrunableTables, t.name) {
+		deletable = "WHEN NOT EXISTS (SELECT 1 FROM settings_journal_prunes p WHERE p.owner_key = OLD.owner_key AND p.run_id = OLD.run_id AND OLD.boundary_seq BETWEEN p.first_boundary_seq AND p.last_boundary_seq) "
 	}
+	return []string{
+		fmt.Sprintf(`CREATE TRIGGER %s_no_update BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name),
+		fmt.Sprintf(`CREATE TRIGGER %s_no_delete BEFORE DELETE ON %s %sBEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name, deletable),
+		fmt.Sprintf(`CREATE TRIGGER %s_no_replace BEFORE INSERT ON %s WHEN EXISTS (SELECT 1 FROM %s WHERE %s) BEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name, t.name, strings.Join(conds, " AND ")),
+	}
+}
+
+func ensureSettingsJournalGuards(ctx context.Context, tx *sql.Tx, t settingsJournalTableSpec) error {
+	names := settingsJournalTriggerNamesFor([]settingsJournalTableSpec{t})
+	for i, want := range settingsJournalGuardDDL(t) {
+		var have string
+		err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?`, names[i]).Scan(&have)
+		if err == nil && have == want {
+			continue
+		}
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil {
+			if _, err := tx.ExecContext(ctx, "DROP TRIGGER "+names[i]); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, want); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func settingsJournalTriggerNames() []string {
@@ -394,10 +422,8 @@ func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (
 		if _, err := tx.ExecContext(ctx, t.ddl); err != nil {
 			return "", fmt.Errorf("create %s: %w", t.name, err)
 		}
-		for _, g := range settingsJournalGuardDDL(t) {
-			if _, err := tx.ExecContext(ctx, g); err != nil {
-				return "", fmt.Errorf("guard %s: %w", t.name, err)
-			}
+		if err := ensureSettingsJournalGuards(ctx, tx, t); err != nil {
+			return "", fmt.Errorf("guard %s: %w", t.name, err)
 		}
 	}
 	if err := validateSettingsJournalSchemaTx(ctx, tx); err != nil {
@@ -407,6 +433,9 @@ func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (
 		return "", err
 	}
 	if err := validateSettingsJournalEngineSchemaTx(ctx, tx); err != nil {
+		return "", err
+	}
+	if err := validateSettingsJournalPruneSchemaTx(ctx, tx); err != nil {
 		return "", err
 	}
 	now := formatTime(time.Now().UTC())
@@ -564,42 +593,49 @@ func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
 		return err
 	}
 	for _, r := range rows {
-		spec, ok := settingsJournalTable(r.table)
-		if !ok {
-			return fmt.Errorf("unknown journal table %q", r.table)
-		}
-		conds := make([]string, len(spec.key))
-		keyArgs := make([]interface{}, len(spec.key))
-		for i, k := range spec.key {
-			conds[i] = k + " = ?"
-			keyArgs[i] = r.values[k]
-		}
-		var existing string
-		err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT record_digest FROM %s WHERE %s", spec.name, strings.Join(conds, " AND ")), keyArgs...).Scan(&existing)
-		if err == nil {
-			if existing == r.values["record_digest"] {
-				continue
-			}
-			return fmt.Errorf("%s: %w", spec.name, errSettingsJournalConflict)
-		}
-		if err != sql.ErrNoRows {
-			return fmt.Errorf("probe %s: %w", spec.name, err)
-		}
-		if err := settingsJournalFault("append_row:"+spec.name, jf.role); err != nil {
+		if err := insertSettingsJournalRow(ctx, tx, jf.role, r); err != nil {
 			return err
-		}
-		marks := make([]string, len(spec.columns))
-		args := make([]interface{}, len(spec.columns))
-		for i, c := range spec.columns {
-			marks[i] = "?"
-			args[i] = r.values[c]
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", spec.name, strings.Join(spec.columns, ", "), strings.Join(marks, ", ")), args...); err != nil {
-			return fmt.Errorf("insert %s: %w", spec.name, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit journal append: %w", err)
+	}
+	return nil
+}
+
+func insertSettingsJournalRow(ctx context.Context, tx *sql.Tx, role storageRole, r settingsJournalRow) error {
+	spec, ok := settingsJournalTable(r.table)
+	if !ok {
+		return fmt.Errorf("unknown journal table %q", r.table)
+	}
+	conds := make([]string, len(spec.key))
+	keyArgs := make([]interface{}, len(spec.key))
+	for i, k := range spec.key {
+		conds[i] = k + " = ?"
+		keyArgs[i] = r.values[k]
+	}
+	var existing string
+	err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT record_digest FROM %s WHERE %s", spec.name, strings.Join(conds, " AND ")), keyArgs...).Scan(&existing)
+	if err == nil {
+		if existing == r.values["record_digest"] {
+			return nil
+		}
+		return fmt.Errorf("%s: %w", spec.name, errSettingsJournalConflict)
+	}
+	if err != sql.ErrNoRows {
+		return fmt.Errorf("probe %s: %w", spec.name, err)
+	}
+	if err := settingsJournalFault("append_row:"+spec.name, role); err != nil {
+		return err
+	}
+	marks := make([]string, len(spec.columns))
+	args := make([]interface{}, len(spec.columns))
+	for i, c := range spec.columns {
+		marks[i] = "?"
+		args[i] = r.values[c]
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", spec.name, strings.Join(spec.columns, ", "), strings.Join(marks, ", ")), args...); err != nil {
+		return fmt.Errorf("insert %s: %w", spec.name, err)
 	}
 	return nil
 }
@@ -778,6 +814,20 @@ func (jf *settingsJournalFile) recentBoundaries(ownerKey string, limit int) ([]s
 	return scanSettingsJournalBoundaries(rows)
 }
 
+func (jf *settingsJournalFile) prunedThrough(ownerKey string) (string, error) {
+	ctx, cancel, err := jf.readCtx()
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	var at string
+	err = jf.db.QueryRowContext(ctx, `SELECT last_boundary_at FROM settings_journal_prunes WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey).Scan(&at)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return at, err
+}
+
 type settingsJournalGapRow struct {
 	RunID           string `json:"run_id"`
 	GapSeq          int64  `json:"gap_seq"`
@@ -796,7 +846,7 @@ func (jf *settingsJournalFile) recentGaps(ownerKey string, limit int) ([]setting
 		return nil, err
 	}
 	defer cancel()
-	rows, err := jf.db.QueryContext(ctx, `SELECT run_id, gap_seq, at, reason, last_boundary_seq, detail FROM settings_journal_gaps WHERE owner_key = ? ORDER BY id DESC LIMIT ?`, ownerKey, limit)
+	rows, err := jf.db.QueryContext(ctx, `SELECT run_id, gap_seq, at, reason, last_boundary_seq, detail FROM settings_journal_gaps WHERE owner_key = ? AND reason <> ? ORDER BY id DESC LIMIT ?`, ownerKey, settingsGapRetentionPruned, limit)
 	if err != nil {
 		return nil, err
 	}
