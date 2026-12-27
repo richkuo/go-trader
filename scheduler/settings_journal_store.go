@@ -375,8 +375,8 @@ func openSettingsJournalFile(sdb *StateDB, runID string) *settingsJournalFile {
 	return jf
 }
 
-func borrowSettingsJournalWriter(writer *sql.DB, wait time.Duration) (*sql.Conn, func(), error) {
-	waitCtx, cancel := context.WithTimeout(context.Background(), wait)
+func borrowSettingsJournalWriter(ctx context.Context, writer *sql.DB, wait time.Duration) (*sql.Conn, func(), error) {
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	conn, err := writer.Conn(waitCtx)
 	if err != nil {
@@ -403,7 +403,7 @@ func discardSettingsJournalWriter(conn *sql.Conn) {
 }
 
 func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (string, error) {
-	conn, release, err := borrowSettingsJournalWriter(writer, settingsJournalInitTimeout)
+	conn, release, err := borrowSettingsJournalWriter(context.Background(), writer, settingsJournalInitTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -575,7 +575,7 @@ func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
 	if err := settingsJournalFault("append", jf.role); err != nil {
 		return err
 	}
-	conn, release, err := borrowSettingsJournalWriter(jf.writer, settingsJournalAppendTimeout)
+	conn, release, err := borrowSettingsJournalWriter(context.Background(), jf.writer, settingsJournalAppendTimeout)
 	if err != nil {
 		return fmt.Errorf("journal append: %w", err)
 	}
@@ -652,13 +652,24 @@ type settingsJournalOwnerRow struct {
 }
 
 func (jf *settingsJournalFile) readCtx() (context.Context, context.CancelFunc, error) {
+	return jf.readCtxWithin(context.Background(), settingsJournalReadTimeout)
+}
+
+func settingsJournalReadError(ctx context.Context, err error) error {
+	if cause := ctx.Err(); err != nil && cause != nil && !errors.Is(err, cause) {
+		return fmt.Errorf("%w (%w)", cause, err)
+	}
+	return err
+}
+
+func (jf *settingsJournalFile) readCtxWithin(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc, error) {
 	if jf == nil || !jf.available {
 		return nil, nil, fmt.Errorf("journal unavailable: %s", jf.unavailableReason())
 	}
 	if err := settingsJournalFault("read", jf.role); err != nil {
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout)
+	ctx, cancel := context.WithTimeout(parent, limit)
 	return ctx, cancel, nil
 }
 

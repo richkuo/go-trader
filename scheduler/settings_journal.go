@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -271,6 +272,7 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 		pruneLimits: settingsJournalPruneTuning,
 		pruned:      make(map[storageRole]settingsJournalPruneStatus),
 	}
+	j.pruneGate.life, j.pruneGate.halt = context.WithCancel(context.Background())
 	if store != nil {
 		for _, role := range store.order {
 			jf := openSettingsJournalFile(store.file(role), runID)
@@ -606,6 +608,7 @@ func (j *settingsJournal) close() {
 	if j == nil || j.closed.Load() {
 		return
 	}
+	j.pruneGate.halt()
 	done := make(chan struct{})
 	select {
 	case j.queue <- settingsJournalInput{kind: settingsInputFlush, done: done}:

@@ -443,8 +443,8 @@ func TestSettingsJournalRetentionAtScale(t *testing.T) {
 	sjSetSource(t, sjTestCommit)
 	sjPruneLimits(t, func(l *settingsJournalPruneLimits) {
 		first := l.first
-		*l = settingsJournalPruneLimits{first: first, every: time.Hour, pause: 20 * time.Millisecond, hold: 250 * time.Millisecond, fast: 50 * time.Millisecond,
-			yield: 5 * time.Second, startBatch: 64, minBatch: 4, maxBatch: 256, walGrowth: 32 << 20}
+		*l = settingsJournalPruneTuning
+		l.first, l.pause = first, 20*time.Millisecond
 	})
 	clk := lvUseClock(t, "2026-01-01T00:00:00Z")
 	dir := t.TempDir()

@@ -15,6 +15,7 @@ const (
 	settingsJournalDefaultRetentionDays = 30
 	settingsGapRetentionPruned          = "retention_pruned"
 	settingsJournalPruneEndedWAL        = "wal_limit"
+	settingsJournalPruneEndedShutdown   = "shutdown"
 )
 
 type settingsJournalPruneLimits struct {
@@ -23,16 +24,21 @@ type settingsJournalPruneLimits struct {
 	pause      time.Duration
 	hold       time.Duration
 	fast       time.Duration
+	read       time.Duration
+	fastRead   time.Duration
 	yield      time.Duration
 	startBatch int64
 	minBatch   int64
 	maxBatch   int64
+	startCount int64
+	minCount   int64
 	walGrowth  int64
 }
 
 var settingsJournalPruneTuning = settingsJournalPruneLimits{
 	first: time.Minute, every: time.Hour, pause: time.Second, hold: 250 * time.Millisecond,
-	fast: 50 * time.Millisecond, yield: 5 * time.Second, startBatch: 64, minBatch: 4, maxBatch: 256, walGrowth: 32 << 20,
+	fast: 50 * time.Millisecond, read: settingsJournalReadTimeout, fastRead: settingsJournalReadTimeout / 4, yield: 5 * time.Second,
+	startBatch: 64, minBatch: 4, maxBatch: 256, startCount: 16384, minCount: 256, walGrowth: 32 << 20,
 }
 
 var settingsJournalPruneTables = []settingsJournalTableSpec{
@@ -96,6 +102,8 @@ func validateSettingsJournalConfig(c *Config) []string {
 }
 
 type settingsJournalPruneGate struct {
+	life    context.Context
+	halt    context.CancelFunc
 	mu      sync.Mutex
 	blocked time.Time
 	cancel  context.CancelFunc
@@ -121,10 +129,10 @@ func (g *settingsJournalPruneGate) resume() {
 func (g *settingsJournalPruneGate) begin() (context.Context, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if time.Now().Before(g.blocked) {
+	if g.life.Err() != nil || time.Now().Before(g.blocked) {
 		return nil, false
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(g.life)
 	g.cancel = cancel
 	g.yielded = false
 	return ctx, true
@@ -144,10 +152,12 @@ type settingsJournalPruneStatus struct {
 	Cutoff        string `json:"cutoff"`
 	RunID         string `json:"run_id"`
 	OwnerRuns     int64  `json:"owner_runs"`
+	SkippedRuns   int64  `json:"skipped_owner_runs"`
 	Boundaries    int64  `json:"boundaries"`
 	ControlSpans  int64  `json:"control_spans"`
 	EngineSpans   int64  `json:"engine_spans"`
 	LongestHoldMS int64  `json:"longest_hold_ms"`
+	LongestReadMS int64  `json:"longest_read_ms"`
 	Ended         string `json:"ended,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
@@ -161,7 +171,13 @@ type settingsJournalPruneUnit struct {
 	firstAt  string
 	lastAt   string
 	rows     [3]int64
+	table    int
+	counted  int64
 	recorded bool
+}
+
+func (u *settingsJournalPruneUnit) totalled() bool {
+	return u.recorded || u.table == len(settingsJournalPrunableTables)
 }
 
 type settingsJournalPruneFile struct {
@@ -172,6 +188,8 @@ type settingsJournalPruneFile struct {
 	owners   []string
 	unit     *settingsJournalPruneUnit
 	batch    int64
+	count    int64
+	skipped  error
 	walStart int64
 	out      settingsJournalPruneStatus
 }
@@ -211,6 +229,11 @@ func (p *settingsJournalPruner) step() (wait time.Duration) {
 			wait = p.limits.pause
 		}
 	}()
+	life := p.j.pruneGate.life
+	if life.Err() != nil {
+		p.endFile(nil)
+		return p.limits.every
+	}
 	days := p.j.retentionDays.Load()
 	if days <= 0 {
 		return p.limits.first
@@ -227,21 +250,21 @@ func (p *settingsJournalPruner) step() (wait time.Duration) {
 		role := p.roles[0]
 		p.roles = p.roles[1:]
 		if jf := p.j.files[role]; jf != nil && jf.available {
-			p.file = &settingsJournalPruneFile{jf: jf, cutoff: p.cutoff, batch: p.limits.startBatch, walStart: jf.walSize(),
+			p.file = &settingsJournalPruneFile{jf: jf, cutoff: p.cutoff, batch: p.limits.startBatch, count: p.limits.startCount, walStart: jf.walSize(),
 				out: settingsJournalPruneStatus{Cutoff: formatTime(p.cutoff), RunID: p.j.runID, Running: true}}
 		}
 		return 0
 	}
 	f := p.file
 	switch {
+	case f.unit != nil && !f.unit.totalled():
+		p.total(life, f)
 	case f.unit != nil:
-		return p.batch(f)
+		return p.batch(life, f)
 	case len(f.owners) > 0:
-		if err := f.plan(p.j.runID); err != nil {
-			p.endFile(err)
-		}
+		p.plan(life, f)
 	default:
-		if more, err := f.discover(p.j.runID); err != nil || !more {
+		if more, err := f.discover(life, p.j.runID, p.limits.read); err != nil || !more {
 			p.endFile(err)
 		}
 	}
@@ -256,11 +279,18 @@ func (p *settingsJournalPruner) endFile(err error) {
 	}
 	f.out.At = formatTime(settingsJournalNow())
 	f.out.Running = false
+	if p.j.pruneGate.life.Err() != nil {
+		f.out.Ended = settingsJournalPruneEndedShutdown
+		err = nil
+	}
 	if err != nil {
 		f.out.Error = err.Error()
 		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s retention pass stopped (%v); its transaction rolled back, trading is unaffected and the next pass tries again\n", f.jf.role, err)
 	} else if f.out.Boundaries > 0 {
 		fmt.Printf("[settings-journal] %s retention removed %d boundaries, %d control spans and %d engine spans older than %s (longest hold %d ms)\n", f.jf.role, f.out.Boundaries, f.out.ControlSpans, f.out.EngineSpans, f.out.Cutoff, f.out.LongestHoldMS)
+	}
+	if f.out.SkippedRuns > 0 {
+		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s retention skipped %d finished owner runs that are too slow to read (first: %v); the next pass tries them again\n", f.jf.role, f.out.SkippedRuns, f.skipped)
 	}
 	p.publish(f)
 }
@@ -271,10 +301,93 @@ func (p *settingsJournalPruner) publish(f *settingsJournalPruneFile) {
 	p.j.pruned[f.jf.role] = f.out
 }
 
-func (p *settingsJournalPruner) batch(f *settingsJournalPruneFile) time.Duration {
+func (p *settingsJournalPruner) noteRead(f *settingsJournalPruneFile, began time.Time) time.Duration {
+	took := time.Since(began)
+	f.out.LongestReadMS = max(f.out.LongestReadMS, took.Milliseconds())
+	return took
+}
+
+func (p *settingsJournalPruner) skip(life context.Context, f *settingsJournalPruneFile, owner string, err error) {
+	if life.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		p.endFile(err)
+		return
+	}
+	f.unit = nil
+	f.out.SkippedRuns++
+	if f.skipped == nil {
+		f.skipped = fmt.Errorf("run %s of owner %s: %w", f.run, owner, err)
+	}
+	p.publish(f)
+}
+
+func (p *settingsJournalPruner) plan(life context.Context, f *settingsJournalPruneFile) {
+	owner := f.owners[0]
+	f.owners = f.owners[1:]
+	ctx, cancel, err := f.jf.readCtxWithin(life, p.limits.read)
+	if err != nil {
+		p.endFile(err)
+		return
+	}
+	defer cancel()
+	began := time.Now()
+	u, err := planSettingsJournalPrune(ctx, f.jf.db, owner, f.run, p.j.runID, f.cutoff)
+	p.noteRead(f, began)
+	switch {
+	case err == nil:
+		u.counted = u.first - 1
+		f.unit = &u
+	case errors.Is(err, errSettingsJournalPruneProtected):
+	default:
+		p.skip(life, f, owner, settingsJournalReadError(ctx, err))
+	}
+}
+
+func (p *settingsJournalPruner) total(life context.Context, f *settingsJournalPruneFile) {
+	u := f.unit
+	span := min(f.count, u.last-u.counted)
+	table := settingsJournalPrunableTables[u.table]
+	ctx, cancel, err := f.jf.readCtxWithin(life, p.limits.read)
+	if err != nil {
+		p.endFile(err)
+		return
+	}
+	defer cancel()
+	began := time.Now()
+	var n int64
+	err = f.jf.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE owner_key = ? AND run_id = ? AND boundary_seq BETWEEN ? AND ?`,
+		u.owner, u.run, u.counted+1, u.counted+span).Scan(&n)
+	took := p.noteRead(f, began)
+	if err != nil {
+		err = settingsJournalReadError(ctx, fmt.Errorf("total %s: %w", table, err))
+		if life.Err() == nil && errors.Is(err, context.DeadlineExceeded) && span > p.limits.minCount {
+			f.count = max(p.limits.minCount, span/2)
+			return
+		}
+		p.skip(life, f, u.owner, err)
+		return
+	}
+	u.rows[u.table] += n
+	u.counted += span
+	if u.counted == u.last {
+		u.table++
+		u.counted = u.first - 1
+	}
+	if took <= p.limits.fastRead {
+		f.count = min(p.limits.startCount, f.count*2)
+	}
+}
+
+func (p *settingsJournalPruner) batch(life context.Context, f *settingsJournalPruneFile) time.Duration {
 	u := f.unit
 	from := max(u.first, u.upto-f.batch+1)
-	if err := f.jf.warmPruneRows(u, from); err != nil {
+	began := time.Now()
+	err := f.jf.warmPruneRows(life, u, from, p.limits.read)
+	read := p.noteRead(f, began)
+	if err != nil {
+		if rows := u.upto - from + 1; life.Err() == nil && errors.Is(err, context.DeadlineExceeded) && rows > p.limits.minBatch {
+			f.batch = max(p.limits.minBatch, rows/2)
+			return p.limits.pause
+		}
 		p.endFile(err)
 		return 0
 	}
@@ -287,6 +400,9 @@ func (p *settingsJournalPruner) batch(f *settingsJournalPruneFile) time.Duration
 	f.out.LongestHoldMS = max(f.out.LongestHoldMS, hold.Milliseconds())
 	switch {
 	case err == nil:
+	case life.Err() != nil:
+		p.endFile(err)
+		return 0
 	case yielded || errors.Is(err, errSettingsJournalPruneBusy):
 		return p.limits.pause
 	case errors.Is(err, context.DeadlineExceeded) && f.batch > p.limits.minBatch:
@@ -308,7 +424,7 @@ func (p *settingsJournalPruner) batch(f *settingsJournalPruneFile) time.Duration
 		f.unit = nil
 		f.out.OwnerRuns++
 	}
-	if hold <= p.limits.fast {
+	if hold <= p.limits.fast && read <= p.limits.fastRead {
 		f.batch = min(p.limits.maxBatch, f.batch*2)
 	}
 	if f.jf.walSize()-f.walStart > p.limits.walGrowth {
@@ -333,8 +449,8 @@ func (jf *settingsJournalFile) walSize() int64 {
 	return info.Size()
 }
 
-func (f *settingsJournalPruneFile) discover(currentRun string) (bool, error) {
-	ctx, cancel, err := f.jf.readCtx()
+func (f *settingsJournalPruneFile) discover(life context.Context, currentRun string, limit time.Duration) (bool, error) {
+	ctx, cancel, err := f.jf.readCtxWithin(life, limit)
 	if err != nil {
 		return false, err
 	}
@@ -351,7 +467,7 @@ func (f *settingsJournalPruneFile) discover(currentRun string) (bool, error) {
 		return false, fmt.Errorf("find the oldest run: %w", err)
 	}
 	var top int64
-	if err := f.jf.db.QueryRowContext(ctx, `SELECT MAX(id) FROM settings_journal_boundaries`).Scan(&top); err != nil {
+	if err := f.jf.db.QueryRowContext(ctx, `SELECT id FROM settings_journal_boundaries ORDER BY id DESC LIMIT 1`).Scan(&top); err != nil {
 		return false, fmt.Errorf("find the newest boundary: %w", err)
 	}
 	end, lo, hi := start, start+1, top
@@ -387,30 +503,6 @@ func (f *settingsJournalPruneFile) discover(currentRun string) (bool, error) {
 	return true, owners.Err()
 }
 
-func (f *settingsJournalPruneFile) plan(currentRun string) error {
-	owner := f.owners[0]
-	f.owners = f.owners[1:]
-	ctx, cancel, err := f.jf.readCtx()
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	u, err := planSettingsJournalPrune(ctx, f.jf.db, owner, f.run, currentRun, f.cutoff)
-	if errors.Is(err, errSettingsJournalPruneProtected) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for i, table := range settingsJournalPrunableTables {
-		if err := f.jf.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE owner_key = ? AND run_id = ?`, owner, f.run).Scan(&u.rows[i]); err != nil {
-			return fmt.Errorf("total %s: %w", table, err)
-		}
-	}
-	f.unit = &u
-	return nil
-}
-
 func settingsJournalOlder(at string, cutoff time.Time) (bool, error) {
 	ts, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil {
@@ -425,18 +517,20 @@ type settingsJournalRowQueryer interface {
 
 func planSettingsJournalPrune(ctx context.Context, q settingsJournalRowQueryer, owner, run, currentRun string, cutoff time.Time) (settingsJournalPruneUnit, error) {
 	u := settingsJournalPruneUnit{owner: owner, run: run}
+	var lastID int64
 	if run == currentRun {
 		return u, errSettingsJournalPruneProtected
 	}
-	edge := `SELECT boundary_seq, boundary_at FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? ORDER BY boundary_seq `
-	err := q.QueryRowContext(ctx, edge+"DESC LIMIT 1", owner, run).Scan(&u.last, &u.lastAt)
+	edge := `SELECT id, boundary_seq, boundary_at FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? ORDER BY boundary_seq `
+	err := q.QueryRowContext(ctx, edge+"DESC LIMIT 1", owner, run).Scan(&lastID, &u.last, &u.lastAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, errSettingsJournalPruneProtected
 	}
 	if err != nil {
 		return u, fmt.Errorf("last boundary of run %s: %w", run, err)
 	}
-	if err := q.QueryRowContext(ctx, edge+"ASC LIMIT 1", owner, run).Scan(&u.first, &u.firstAt); err != nil {
+	var firstID int64
+	if err := q.QueryRowContext(ctx, edge+"ASC LIMIT 1", owner, run).Scan(&firstID, &u.first, &u.firstAt); err != nil {
 		return u, fmt.Errorf("first boundary of run %s: %w", run, err)
 	}
 	u.upto = u.last
@@ -447,13 +541,14 @@ func planSettingsJournalPrune(ctx context.Context, q settingsJournalRowQueryer, 
 	if !old {
 		return u, errSettingsJournalPruneProtected
 	}
-	var newestRun string
-	var retired bool
-	if err := q.QueryRowContext(ctx, `SELECT run_id, EXISTS (SELECT 1 FROM settings_journal_owner_events e WHERE e.owner_key = b.owner_key AND e.event = 'retired')
-		FROM settings_journal_boundaries b WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, owner).Scan(&newestRun, &retired); err != nil {
-		return u, fmt.Errorf("newest boundary of owner %s: %w", owner, err)
+	var superseded bool
+	if err := q.QueryRowContext(ctx, `SELECT CASE
+		WHEN EXISTS (SELECT 1 FROM settings_journal_owner_events WHERE owner_key = ?1 AND event = 'retired') THEN 1
+		WHEN EXISTS (SELECT 1 FROM settings_journal_boundaries WHERE owner_key = ?1 AND run_id > ?2 AND id > ?3) THEN 1
+		ELSE EXISTS (SELECT 1 FROM settings_journal_boundaries WHERE owner_key = ?1 AND run_id < ?2 AND id > ?3) END`, owner, run, lastID).Scan(&superseded); err != nil {
+		return u, fmt.Errorf("later run of owner %s: %w", owner, err)
 	}
-	if newestRun == run && !retired {
+	if !superseded {
 		return u, errSettingsJournalPruneProtected
 	}
 	var recorded int
@@ -465,8 +560,8 @@ func planSettingsJournalPrune(ctx context.Context, q settingsJournalRowQueryer, 
 	return u, nil
 }
 
-func (jf *settingsJournalFile) warmPruneRows(u *settingsJournalPruneUnit, from int64) error {
-	ctx, cancel, err := jf.readCtx()
+func (jf *settingsJournalFile) warmPruneRows(life context.Context, u *settingsJournalPruneUnit, from int64, limit time.Duration) error {
+	ctx, cancel, err := jf.readCtxWithin(life, limit)
 	if err != nil {
 		return err
 	}
@@ -475,14 +570,14 @@ func (jf *settingsJournalFile) warmPruneRows(u *settingsJournalPruneUnit, from i
 		var bytes sql.NullInt64
 		if err := jf.db.QueryRowContext(ctx, `SELECT SUM(LENGTH(record_digest)) FROM `+table+` WHERE owner_key = ? AND run_id = ? AND boundary_seq BETWEEN ? AND ?`,
 			u.owner, u.run, from, u.upto).Scan(&bytes); err != nil {
-			return fmt.Errorf("read rows before removal: %w", err)
+			return settingsJournalReadError(ctx, fmt.Errorf("read rows before removal: %w", err))
 		}
 	}
 	return nil
 }
 
 func (jf *settingsJournalFile) pruneBatch(gate context.Context, currentRun string, u settingsJournalPruneUnit, from int64, cutoff time.Time, limit time.Duration) (removed [3]int64, hold time.Duration, err error) {
-	conn, release, err := borrowSettingsJournalWriter(jf.writer, limit)
+	conn, release, err := borrowSettingsJournalWriter(gate, jf.writer, limit)
 	if err != nil {
 		return removed, 0, errors.Join(errSettingsJournalPruneBusy, err)
 	}
