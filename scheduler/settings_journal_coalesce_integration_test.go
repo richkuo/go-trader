@@ -313,6 +313,91 @@ func TestSettingsJournalCoalescingKeepsEveryEvent(t *testing.T) {
 	}
 }
 
+func TestSettingsJournalLostHeldBoundaryKeepsTheEventReason(t *testing.T) {
+	sjSetSource(t, sjTestCommit)
+	const id = "hl-ev"
+	events := map[string]func(t *testing.T, h *sjHarness, write func(float64), cycle func()){
+		settingsGapSaveFailed: func(t *testing.T, h *sjHarness, write func(float64), cycle func()) {
+			storeCommitHook = func(storageRole) error { return errors.New("injected commit failure") }
+			defer func() { storeCommitHook = nil }()
+			cycle()
+		},
+		settingsGapSettingsChanged: func(t *testing.T, h *sjHarness, write func(float64), cycle func()) {
+			if err := h.reload(func(string) { write(1500) }); err != nil {
+				t.Fatal(err)
+			}
+		},
+		settingsGapCashChange: func(t *testing.T, h *sjHarness, write func(float64), cycle func()) {
+			before := h.state.Strategies[id].Cash
+			h.state.Strategies[id].Cash += 7
+			h.j.noteCash(h.cfg.Strategies[0], "startup_other_adjustment", &before, before+7)
+		},
+		settingsGapOwnerRetired: func(t *testing.T, h *sjHarness, write func(float64), cycle func()) {
+			h.j.retire(h.cfg.Strategies[0], "removed")
+		},
+	}
+	for reason, event := range events {
+		t.Run(reason, func(t *testing.T) {
+			clk := lvUseClock(t, "2026-01-04T00:00:00Z")
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.json")
+			write := func(capital float64) {
+				sjWriteConfig(t, cfgPath, dir, nil, sjStrategy(id, capital, nil), sjStrategy("hl-keep", capital, nil))
+			}
+			write(1000)
+			h := sjStart(t, dir, cfgPath)
+			defer h.stop()
+			h.observe = true
+			at := settingsJournalNow()
+			cycle := func() {
+				at = at.Add(time.Minute)
+				clk.ns.Store(at.UnixNano())
+				h.runCycle()
+			}
+			for i := 0; i < 4; i++ {
+				cycle()
+			}
+			h.settle()
+			if h.j.strategyView(id).PendingTail == nil {
+				t.Fatal("the fixture must hold an unwritten boundary")
+			}
+			prev := settingsJournalFault
+			settingsJournalFault = func(point string, role storageRole) error {
+				if point == "append_row:settings_journal_boundaries" {
+					return errors.New("injected append failure")
+				}
+				return nil
+			}
+			defer func() { settingsJournalFault = prev }()
+			event(t, h, write, cycle)
+			h.settle()
+			settingsJournalFault = prev
+			lost := h.j.strategyView(id).ControlProof.LostSpans
+			if reason != settingsGapOwnerRetired {
+				cycle()
+				h.settle()
+			}
+			path := filepath.Join(dir, "state.db")
+			var got, detail string
+			var last, gaps int
+			if err := sjOpenRaw(t, path).QueryRow(`SELECT g.reason, g.detail, g.last_boundary_seq, COUNT(*) OVER () FROM settings_journal_gaps g JOIN settings_journal_owners o ON o.owner_key = g.owner_key WHERE o.storage_strategy_id = ?`, id).Scan(&got, &detail, &last, &gaps); err != nil {
+				t.Fatal(err)
+			}
+			if got != reason || gaps != 1 || last != 1 || !strings.Contains(detail, "pending boundary: ") || !strings.Contains(detail, "injected append failure") {
+				t.Fatalf("the gap must keep the reason of its event and report the lost boundary, got %d gaps, %q after boundary %d: %q", gaps, got, last, detail)
+			}
+			if lost < 3 {
+				t.Fatalf("each span of the lost boundary must be reported, got %d", lost)
+			}
+			if reason != settingsGapOwnerRetired {
+				if seal := h.j.strategyView(id).LastSealed; seal == nil || seal.BoundaryAt != formatTime(at) {
+					t.Fatalf("the next cycle must start a new segment, got %+v", seal)
+				}
+			}
+		})
+	}
+}
+
 func TestSettingsJournalCleanStopWritesEveryHeldBoundary(t *testing.T) {
 	sjSetSource(t, sjTestCommit)
 	clk := lvUseClock(t, "2026-01-04T00:00:00Z")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -234,20 +235,25 @@ func (w *settingsJournalWorker) loseHeld(o *settingsJournalOwnerState, h *settin
 	o.ctlLastLoss = reason
 }
 
-func (w *settingsJournalWorker) flushTail(o *settingsJournalOwnerState) bool {
+func (w *settingsJournalWorker) writeTail(o *settingsJournalOwnerState) error {
 	h := o.tail
 	if h == nil {
-		return true
+		return nil
 	}
 	o.tail = nil
 	wr := w.buildHeld(o, h, o.links, o.segStartSeq)
 	if err := o.file.append(wr.rows); err != nil {
 		w.loseHeld(o, h, settingsGapAppendFailed)
-		w.breakSegment(o, settingsGapAppendFailed, "pending boundary: "+err.Error())
-		return false
+		return fmt.Errorf("pending boundary: %w", err)
 	}
 	w.commitWritten(o, wr)
-	return true
+	return nil
+}
+
+func (w *settingsJournalWorker) flushTail(o *settingsJournalOwnerState) {
+	if err := w.writeTail(o); err != nil {
+		w.openGap(o, settingsGapAppendFailed, err.Error(), nil)
+	}
 }
 
 func (w *settingsJournalWorker) dropTail(o *settingsJournalOwnerState) {

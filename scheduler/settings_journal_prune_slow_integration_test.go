@@ -137,21 +137,22 @@ func sjRequireWholeBoundaries(t *testing.T, path, id string, want int) {
 }
 
 func TestSettingsJournalRetentionContinuesOnSlowReads(t *testing.T) {
-	sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.startBatch, l.maxBatch = 64, 256 })
+	sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.startBatch, l.maxBatch, l.hold = 256, 256, 5*time.Second })
 	const rows = 600
 	h, _ := sjSlowFixture(t, rows, nil, sjStrategy("hl-a", 1000, nil))
 	defer h.stop()
 	path := h.j.files[storageRolePrimary].path
 	var slow atomic.Bool
+	var batches atomic.Int32
 	sjSlowReads(t, h, func(_ string, seq int64) time.Duration {
-		if slow.Load() && seq <= rows-64-128 {
+		if slow.Load() && seq <= rows-256 {
 			return 3 * time.Millisecond
 		}
 		return 0
 	})
 	prev := settingsJournalFault
 	settingsJournalFault = func(point string, role storageRole) error {
-		if point == "prune_batch" {
+		if point == "prune_batch" && batches.Add(1) == 2 {
 			slow.Store(true)
 		}
 		return nil
@@ -170,18 +171,18 @@ func TestSettingsJournalRetentionContinuesOnSlowReads(t *testing.T) {
 
 func TestSettingsJournalRetentionSkipsAnUnreadableUnit(t *testing.T) {
 	sjPruneLimits(t, func(l *settingsJournalPruneLimits) {
-		l.startBatch, l.maxBatch, l.read, l.fastRead, l.every = 64, 64, 200*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
+		l.startBatch, l.maxBatch, l.minCount, l.read, l.fastRead, l.every = 64, 64, 16, 400*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
 	})
-	const rows = 600
+	const rows = 420
 	h, clk := sjSlowFixture(t, rows, nil, sjStrategy("hl-a", 1000, nil), sjStrategy("hl-b", 1000, nil), sjStrategy("hl-c", 1000, nil))
 	defer h.stop()
 	path := h.j.files[storageRolePrimary].path
 	sjSlowReads(t, h, func(owner string, _ int64) time.Duration {
 		switch {
 		case strings.Contains(owner, "|hl-a|"):
-			return 10 * time.Millisecond
+			return 30 * time.Millisecond
 		case strings.Contains(owner, "|hl-b|"):
-			return 400 * time.Microsecond
+			return time.Millisecond
 		}
 		return 0
 	})
@@ -210,7 +211,7 @@ func TestSettingsJournalRetentionSkipsAnUnreadableUnit(t *testing.T) {
 
 func TestSettingsJournalRetentionEndsWhenTheSmallestBatchIsUnreadable(t *testing.T) {
 	sjPruneLimits(t, func(l *settingsJournalPruneLimits) {
-		l.startBatch, l.maxBatch, l.read, l.fastRead = 64, 64, 200*time.Millisecond, 50*time.Millisecond
+		l.startBatch, l.maxBatch, l.read, l.fastRead, l.hold = 64, 64, 800*time.Millisecond, 50*time.Millisecond, 5*time.Second
 	})
 	const rows = 200
 	h, _ := sjSlowFixture(t, rows, nil, sjStrategy("hl-a", 1000, nil), sjStrategy("hl-b", 1000, nil))
@@ -314,7 +315,7 @@ func TestSettingsJournalShutdownDoesNotWaitForRetention(t *testing.T) {
 	const rows = 300
 
 	t.Run("warm read", func(t *testing.T) {
-		sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.startBatch, l.maxBatch = 64, 256 })
+		sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.startBatch, l.maxBatch, l.hold = 256, 256, 5*time.Second })
 		h, clk := sjSlowFixture(t, rows, nil, many(70, nil)...)
 		defer h.stop()
 		at := hold(h, clk)

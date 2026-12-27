@@ -341,8 +341,11 @@ func (w *settingsJournalWorker) resyncRevision(o *settingsJournalOwnerState) {
 func (w *settingsJournalWorker) breakSegment(o *settingsJournalOwnerState, reason, detail string) {
 	if reason == settingsGapAppendFailed {
 		w.dropTail(o)
-	} else {
-		w.flushTail(o)
+	} else if err := w.writeTail(o); err != nil {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += err.Error()
 	}
 	w.openGap(o, reason, detail, nil)
 }
