@@ -1,12 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"sync"
+	"time"
 )
 
 type settingsJournalPendingGap struct {
@@ -51,14 +51,13 @@ type settingsJournalOwnerState struct {
 	resync       bool
 	gen          int64
 	gapOpen      bool
+	links        settingsJournalLinks
+	tail         *settingsJournalHeld
+	lastRow      *settingsJournalHeld
 	ctlSeen      int64
-	ctlPrevSpan  int64
-	ctlPrevSeq   int64
-	ctlPrevHash  string
 	ctlLast      *settingsJournalControlView
 	ctlLost      int64
 	ctlLastLoss  string
-	engTail      settingsJournalEngineTail
 }
 
 type settingsJournalPendingCash struct {
@@ -108,16 +107,36 @@ func (w *settingsJournalWorker) noteProgress(id string, seq int64, needAnchor bo
 
 func (w *settingsJournalWorker) run() {
 	defer close(w.j.stopped)
-	for in := range w.j.queue {
-		w.handle(in)
-		if in.kind == settingsInputFlush {
-			return
+	pruner := newSettingsJournalPruner(w.j)
+	timer := time.NewTimer(w.j.pruneLimits.first)
+	defer timer.Stop()
+	for {
+		select {
+		case in := <-w.j.queue:
+			w.handle(in)
+			if in.kind == settingsInputFlush {
+				return
+			}
+			continue
+		default:
+		}
+		timer.Reset(pruner.step())
+		select {
+		case in := <-w.j.queue:
+			w.handle(in)
+			if in.kind == settingsInputFlush {
+				return
+			}
+		case <-timer.C:
 		}
 	}
 }
 
 func (w *settingsJournalWorker) handle(in settingsJournalInput) {
 	defer in.release()
+	if in.kind == settingsInputSync {
+		defer close(in.done)
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: worker recovered from %v; affected evidence shows a gap\n", r)
@@ -138,6 +157,8 @@ func (w *settingsJournalWorker) handle(in settingsJournalInput) {
 		w.handleCash(in.cash)
 	case settingsInputRetire:
 		w.handleRetire(in.retire)
+	case settingsInputSync:
+		w.handleSync(in.sync)
 	case settingsInputFlush:
 		w.handleFlush()
 		if in.done != nil {
@@ -151,6 +172,7 @@ func (w *settingsJournalWorker) owner(ref settingsJournalOwnerRef) *settingsJour
 	if o == nil || o.ref != ref {
 		o = &settingsJournalOwnerState{ref: ref, file: w.j.files[ref.Role]}
 		if prev := w.owners[ref.StrategyID]; prev != nil {
+			w.flushTail(prev)
 			o.lastSeq = prev.lastSeq
 		}
 		w.owners[ref.StrategyID] = o
@@ -317,11 +339,26 @@ func (w *settingsJournalWorker) resyncRevision(o *settingsJournalOwnerState) {
 }
 
 func (w *settingsJournalWorker) breakSegment(o *settingsJournalOwnerState, reason, detail string) {
+	if reason == settingsGapAppendFailed {
+		w.dropTail(o)
+	} else if err := w.writeTail(o); err != nil {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += err.Error()
+	}
+	w.openGap(o, reason, detail, nil)
+}
+
+func (w *settingsJournalWorker) openGap(o *settingsJournalOwnerState, reason, detail string, ending *settingsJournalWritten) {
 	if o.pendingGap == nil && !o.gapOpen {
 		o.gapOpen = true
 		o.gapCtr++
 		last := int64(0)
-		if o.lastSeal != nil && o.lastSeal.RunID == w.j.runID {
+		switch {
+		case ending != nil:
+			last = ending.seal.BoundarySeq
+		case o.lastSeal != nil && o.lastSeal.RunID == w.j.runID:
 			last = o.lastSeal.BoundarySeq
 		}
 		o.pendingGap = &settingsJournalPendingGap{seq: o.gapCtr, reason: reason, at: w.now(), lastBoundarySeq: last, detail: detail}
@@ -481,28 +518,6 @@ func (w *settingsJournalWorker) loseControlSpan(o *settingsJournalOwnerState, c 
 	o.ctlLastLoss = reason
 }
 
-func (w *settingsJournalWorker) controlRow(o *settingsJournalOwnerState, c *settingsJournalControlSpan, in *settingsJournalBoundaryInput, seq int64, at, boundaryDigest string) settingsJournalRow {
-	breaks := append([]string(nil), c.Breaks...)
-	if c.Partition != o.ref.Partition && !sjContainsString(breaks, controlBreakPartition) {
-		breaks = append(breaks, controlBreakPartition)
-	}
-	if c.Generation != in.Generation && !sjContainsString(breaks, controlBreakGeneration) {
-		breaks = append(breaks, controlBreakGeneration)
-	}
-	sort.Strings(breaks)
-	span := *c
-	span.Breaks = breaks
-	return newSettingsJournalRow("settings_journal_control_spans", map[string]interface{}{
-		"owner_key": o.ownerKey, "run_id": w.j.runID, "boundary_seq": seq, "span_seq": c.SpanSeq,
-		"partition": o.ref.Partition, "generation": in.Generation, "revision_seq": o.revSeq,
-		"projection_digest": o.revDigest, "from_cycle": c.FromCycle, "to_cycle": in.Cycle,
-		"covered_from": formatTime(c.CoveredFrom), "covered_to": at, "run_start": boolToInt(c.RunStart),
-		"passes": c.Passes, "status": span.status(), "breaks": span.breaksJSON(), "controls": span.controlsJSON(),
-		"boundary_digest": boundaryDigest, "previous_span_seq": o.ctlPrevSpan, "previous_boundary_seq": o.ctlPrevSeq,
-		"previous_boundary_digest": o.ctlPrevHash,
-	})
-}
-
 func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput) {
 	type pendingWrite struct {
 		o    *settingsJournalOwnerState
@@ -567,77 +582,76 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			}})
 			continue
 		}
-		o.boundaryCtr++
-		seq := o.boundaryCtr
-		at := formatTime(in.At)
-		receipt := settingsJournalSaveReceipt{Role: string(bo.Ref.Role), FileID: o.file.fileID, RunID: w.j.runID, Generation: in.Generation, Cycle: in.Cycle, Committed: true}
-		extends := o.segOpen && o.pendingGap == nil
-		startSeq := o.segStartSeq
-		anchorJSON := ""
-		var anchor settingsJournalCashAnchor
-		var rows []settingsJournalRow
-		if !extends {
-			startSeq = seq
+		held := newSettingsJournalHeld(o, bo, in)
+		held.receipt = settingsJournalSaveReceipt{Role: string(bo.Ref.Role), FileID: o.file.fileID, RunID: w.j.runID, Generation: in.Generation, Cycle: in.Cycle, Committed: true}
+		held.starts = !(o.segOpen && o.pendingGap == nil)
+		writes := []*settingsJournalHeld{held}
+		var gapRows []settingsJournalRow
+		if held.starts {
 			view := in.Views[bo.Ref.Role]
-			anchor = settingsJournalCashAnchor{Status: settingsJournalAnchorUnknown}
+			held.anchor = settingsJournalCashAnchor{Status: settingsJournalAnchorUnknown}
 			if view == nil {
-				receipt.ReadView = in.ViewReason[bo.Ref.Role]
-				if receipt.ReadView == "" {
-					receipt.ReadView = "no_pinned_view"
+				held.receipt.ReadView = in.ViewReason[bo.Ref.Role]
+				if held.receipt.ReadView == "" {
+					held.receipt.ReadView = "no_pinned_view"
 				}
-				anchor.Reason = receipt.ReadView
+				held.anchor.Reason = held.receipt.ReadView
 			} else {
-				receipt.ReadView = "pinned"
-				receipt.DataVersion = view.dataVersion
-				cash, cut, why := anchorFromView(view, bo.Ref.StorageID, at)
+				held.receipt.ReadView = "pinned"
+				held.receipt.DataVersion = view.dataVersion
+				cash, cut, why := anchorFromView(view, bo.Ref.StorageID, formatTime(in.At))
 				if why == "" {
-					anchor.Status = settingsJournalAnchorProven
-					anchor.Cash = cash
-					anchor.Ledger = cut
+					held.anchor.Status = settingsJournalAnchorProven
+					held.anchor.Cash = cash
+					held.anchor.Ledger = cut
 				} else {
-					anchor.Reason = why
+					held.anchor.Reason = why
 				}
 			}
-			anchor.Receipt = receipt
-			anchorJSON = settingsJournalJSON(anchor)
+			held.anchor.Receipt = held.receipt
 			if o.pendingGap != nil {
-				rows = append(rows, w.gapRow(o))
+				gapRows = append(gapRows, w.gapRow(o))
 			}
 		} else {
-			receipt.ReadView = "segment_continues"
+			held.receipt.ReadView = "segment_continues"
+			tail := o.tail
+			prev := tail
+			if prev == nil {
+				prev = o.lastRow
+			}
+			switch {
+			case w.j.coalesce > 0 && prev.accepts(held, tail != nil):
+				if tail != nil {
+					held = tail.merge(held)
+				}
+				if held.at.Sub(o.lastRow.at) < w.j.coalesce {
+					o.tail = held
+					continue
+				}
+				writes = []*settingsJournalHeld{held}
+			case tail != nil:
+				writes = []*settingsJournalHeld{tail, held}
+			}
+			o.tail = nil
 		}
-		rows = append(rows, newSettingsJournalRow("settings_journal_boundaries", map[string]interface{}{
-			"owner_key": o.ownerKey, "run_id": w.j.runID, "boundary_seq": seq, "generation": in.Generation,
-			"cycle": in.Cycle, "boundary_at": at, "revision_seq": o.revSeq, "projection_digest": o.revDigest,
-			"source_commit": w.j.source, "segment_start_seq": startSeq, "extends_previous": boolToInt(extends),
-			"book_cash": bo.BookCash, "save_receipt": settingsJournalJSON(receipt), "cash_anchor": anchorJSON,
-		}))
-		digest := rows[len(rows)-1].values["record_digest"].(string)
-		ctl := bo.Control
-		var ctlView *settingsJournalControlView
-		if ctl != nil {
-			crow := w.controlRow(o, ctl, in, seq, at, digest)
-			rows = append(rows, crow)
-			ctlView = &settingsJournalControlView{SpanSeq: ctl.SpanSeq, BoundarySeq: seq, CoveredFrom: crow.values["covered_from"].(string),
-				CoveredTo: at, Passes: ctl.Passes, Status: crow.values["status"].(string), Acted: ctl.acted()}
-			json.Unmarshal([]byte(crow.values["breaks"].(string)), &ctlView.Breaks)
+		rows := gapRows
+		links, startSeq := o.links, o.segStartSeq
+		var written []settingsJournalWritten
+		for _, h := range writes {
+			wr := w.buildHeld(o, h, links, startSeq)
+			links = wr.links
+			rows = append(rows, wr.rows...)
+			written = append(written, wr)
 		}
-		var engTail settingsJournalEngineTail
-		if bo.Engine != nil {
-			erow, tail := w.engineRow(o, bo.Engine, seq, at, digest)
-			rows = append(rows, erow)
-			engTail = tail
-		}
-		if !extends && len(o.pendingCash) > 0 {
-			rows = append(rows, w.cashRows(o, seq, anchor.Status == settingsJournalAnchorProven, "cash anchor unknown: "+anchor.Reason)...)
+		if held.starts && len(o.pendingCash) > 0 {
+			rows = append(rows, w.cashRows(o, written[0].seal.BoundarySeq, held.anchor.Status == settingsJournalAnchorProven, "cash anchor unknown: "+held.anchor.Reason)...)
 		}
 		oo := o
 		byRole[o.ref.Role] = append(byRole[o.ref.Role], pendingWrite{o: o, rows: rows, post: func() {
-			if !extends {
-				oo.segStartSeq = seq
-				oo.segStartAt = at
-				oo.segAnchor = anchor.Status
-				oo.segAnchorWhy = anchor.Reason
+			for _, wr := range written {
+				w.commitWritten(oo, wr)
+			}
+			if held.starts {
 				oo.pendingCash = nil
 				if oo.pendingGap != nil && oo.lastGap != nil {
 					oo.lastGap.Persisted = true
@@ -646,20 +660,14 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			}
 			oo.segOpen = true
 			oo.gapOpen = false
-			oo.lastSeal = &settingsJournalSealView{RunID: w.j.runID, BoundarySeq: seq, BoundaryAt: at, SegmentStartSeq: startSeq, Generation: in.Generation, RecordDigest: digest}
-			if ctl != nil {
-				oo.ctlPrevSpan = ctl.SpanSeq
-				oo.ctlPrevSeq = seq
-				oo.ctlPrevHash = digest
-				oo.ctlLast = ctlView
-			}
-			oo.engTail = engTail
 		}, fail: func(err error) {
 			if errors.Is(err, errSettingsJournalConflict) {
 				oo.pendingGap = nil
 				oo.pendingCash = nil
 			}
-			w.loseControlSpan(oo, ctl, settingsGapAppendFailed)
+			for _, wr := range written {
+				w.loseHeld(oo, wr.held, settingsGapAppendFailed)
+			}
 			w.breakSegment(oo, settingsGapAppendFailed, err.Error())
 		}})
 	}
@@ -690,23 +698,13 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 	}
 }
 
-func (w *settingsJournalWorker) handleFlush() {
+func (w *settingsJournalWorker) ownerIDs() []string {
 	ids := make([]string, 0, len(w.owners))
 	for id := range w.owners {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	for _, id := range ids {
-		o := w.owners[id]
-		if !o.bound {
-			continue
-		}
-		if o.segOpen {
-			w.breakSegment(o, settingsJournalCauseShutdown, "clean shutdown")
-		}
-		w.flushGap(o)
-		w.publish(o)
-	}
+	return ids
 }
 
 func (w *settingsJournalWorker) publish(o *settingsJournalOwnerState) {
@@ -741,6 +739,7 @@ func (w *settingsJournalWorker) publish(o *settingsJournalOwnerState) {
 			Anchor:     o.segAnchor, AnchorReason: o.segAnchorWhy,
 		}
 	}
+	v.PendingTail = o.pendingTailView()
 	v.PendingCashEvents = len(o.pendingCash)
 	if o.ctlLast != nil || o.ctlLost > 0 {
 		cv := settingsJournalControlView{LostSpans: o.ctlLost, LastLoss: o.ctlLastLoss}

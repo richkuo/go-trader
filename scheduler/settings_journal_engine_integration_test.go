@@ -112,6 +112,7 @@ func TestLedgerEngineHistorySeparatesOwnersFilesAndRuns(t *testing.T) {
 }
 
 func TestLedgerEngineHistoryRefusesDamageAndNeverStopsASave(t *testing.T) {
+	sjCoalesce(t, 0)
 	sjSetSource(t, sjTestCommit)
 	dir := t.TempDir()
 	cfgPath := ctlConfig(t, dir)

@@ -46,6 +46,7 @@ const (
 	controlBreakNoPass          = "no_pass_observed"
 	controlBreakOwnerAdded      = "owner_added_mid_run"
 	controlBreakPartition       = "partition_changed"
+	controlBreakLanePrefix      = "unobserved_lane:"
 	controlBreakPlatform        = "unobserved_lane:unsupported_platform"
 	controlBreakQuote           = "unobserved_lane:quote_owner"
 	controlBreakMirror          = "unobserved_lane:replay_mirror"

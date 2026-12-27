@@ -73,6 +73,13 @@ func sjSetSource(t *testing.T, commit string) {
 	t.Cleanup(func() { SourceCommit = prev })
 }
 
+func sjCoalesce(t *testing.T, interval time.Duration) {
+	t.Helper()
+	prev := settingsJournalCoalesceInterval
+	settingsJournalCoalesceInterval = interval
+	t.Cleanup(func() { settingsJournalCoalesceInterval = prev })
+}
+
 func sjLoad(t *testing.T, path string) *Config {
 	t.Helper()
 	cfg, err := LoadConfig(path)

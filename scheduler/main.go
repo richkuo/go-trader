@@ -656,6 +656,9 @@ func main() {
 		settingsJournalRun.adoptStartup(cfg, persistedStrategyIDs)
 		startupCash = append(startupCash, settingsStartupCashStage{reason: "startup_other_adjustment", cash: snapshotStrategyCash(state)})
 		recordStartupCashEvents(settingsJournalRun, cfg, startupCash)
+		if !*once {
+			settingsJournalRun.startRetention(cfg.settingsJournalRetentionDays())
+		}
 		defer settingsJournalRun.close()
 	}
 

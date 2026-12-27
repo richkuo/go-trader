@@ -37,6 +37,7 @@ type settingsJournalHistory struct {
 	Gaps       []settingsJournalDerivedGap    `json:"gaps"`
 	GapRows    []settingsJournalGapRow        `json:"gap_rows"`
 	Truncated  bool                           `json:"truncated"`
+	Pruned     string                         `json:"pruned_through,omitempty"`
 }
 
 func settingsAnchorStatus(raw string) (string, string) {
@@ -120,8 +121,12 @@ func (j *settingsJournal) history(id string, limit int) (*settingsJournalHistory
 	if err != nil {
 		return nil, http.StatusServiceUnavailable, "journal read failed: " + err.Error()
 	}
+	pruned, err := jf.prunedThrough(v.OwnerKey)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, "journal read failed: " + err.Error()
+	}
 	segs, gaps := deriveSettingsJournalHistory(rows, gapRows)
-	out := &settingsJournalHistory{StrategyID: id, OwnerKey: v.OwnerKey, StateFile: v.Role, Segments: segs, Gaps: gaps, GapRows: gapRows, Truncated: len(rows) >= limit}
+	out := &settingsJournalHistory{StrategyID: id, OwnerKey: v.OwnerKey, StateFile: v.Role, Segments: segs, Gaps: gaps, GapRows: gapRows, Truncated: len(rows) >= limit, Pruned: pruned}
 	if out.Segments == nil {
 		out.Segments = []settingsJournalSegmentRecord{}
 	}

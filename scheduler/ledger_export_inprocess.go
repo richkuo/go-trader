@@ -186,6 +186,7 @@ func exportLedgerInProcess(ctx context.Context, req ledgerInProcessRequest) (led
 	if err != nil {
 		return ledgerInProcessResult{}, err
 	}
+	req.Journal.writePending(ctx, sel.Strategy.ID)
 	cand := req.Journal.exportCandidate(sel.Strategy.ID)
 	built, err := buildLedgerInProcess(ctx, ledgerInProcessBuildRequest{
 		Store:     req.Store,

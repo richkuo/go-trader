@@ -343,6 +343,8 @@ type Config struct {
 	Egress                   *EgressConfig                `json:"egress,omitempty"`
 	PaperOnly                bool                         `json:"paper_only,omitempty"`
 
+	SettingsJournalRetentionDays *int `json:"settings_journal_retention_days,omitempty"`
+
 	NotifyPaperCircuitBreakers *bool `json:"notify_paper_circuit_breakers,omitempty"`
 	PaperCircuitBreakers       *bool `json:"paper_circuit_breakers,omitempty"`
 
@@ -2814,6 +2816,7 @@ func validateConfig(cfg *Config, skipLiveCredentialChecks bool) error {
 	if cfg.Tuning != nil && cfg.Tuning.MaxRetainedRuns < 0 {
 		errs = append(errs, fmt.Sprintf("tuning.max_retained_runs must be >= 0 (0 = keep-all), got %d", cfg.Tuning.MaxRetainedRuns))
 	}
+	errs = append(errs, validateSettingsJournalConfig(cfg)...)
 	errs = append(errs, validateBacktestDriftConfig(cfg.BacktestDrift)...)
 
 	for k, v := range cfg.TradingViewExport.SymbolOverrides {

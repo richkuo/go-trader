@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -44,6 +45,7 @@ const (
 	settingsInputRetire
 	settingsInputRoster
 	settingsInputFlush
+	settingsInputSync
 )
 
 type settingsJournalOwnerRef struct {
@@ -109,6 +111,7 @@ type settingsJournalInput struct {
 	cash     *settingsJournalCashInput
 	retire   *settingsJournalRetireInput
 	roster   map[storageRole]map[string]bool
+	sync     string
 	done     chan struct{}
 }
 
@@ -127,9 +130,10 @@ type settingsJournalCurrent struct {
 }
 
 type settingsJournalFileStatus struct {
-	Role      string `json:"role"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
+	Role      string                      `json:"role"`
+	Available bool                        `json:"available"`
+	Reason    string                      `json:"reason,omitempty"`
+	LastPrune *settingsJournalPruneStatus `json:"last_prune,omitempty"`
 }
 
 type settingsJournalSegmentView struct {
@@ -174,23 +178,24 @@ type settingsJournalControlView struct {
 }
 
 type settingsJournalStrategyView struct {
-	Available         bool                        `json:"available"`
-	Unavailable       string                      `json:"unavailable_reason,omitempty"`
-	Role              string                      `json:"state_file,omitempty"`
-	OwnerKey          string                      `json:"owner_key,omitempty"`
-	OwnerBinding      string                      `json:"owner_binding,omitempty"`
-	RevisionSeq       int64                       `json:"revision_seq,omitempty"`
-	ProjectionDigest  string                      `json:"projection_digest,omitempty"`
-	RevisionCause     string                      `json:"revision_cause,omitempty"`
-	RevisionAdoptedAt string                      `json:"revision_adopted_at,omitempty"`
-	RevisionStatus    string                      `json:"revision_status,omitempty"`
-	OpenSegment       *settingsJournalSegmentView `json:"open_segment,omitempty"`
-	LastSealed        *settingsJournalSealView    `json:"last_sealed,omitempty"`
-	LastGap           *settingsJournalGapView     `json:"last_gap,omitempty"`
-	PendingCashEvents int                         `json:"pending_cash_events,omitempty"`
-	ControlProof      *settingsJournalControlView `json:"control_proof,omitempty"`
-	Generation        int64                       `json:"generation,omitempty"`
-	ProcessedSeq      int64                       `json:"-"`
+	Available         bool                            `json:"available"`
+	Unavailable       string                          `json:"unavailable_reason,omitempty"`
+	Role              string                          `json:"state_file,omitempty"`
+	OwnerKey          string                          `json:"owner_key,omitempty"`
+	OwnerBinding      string                          `json:"owner_binding,omitempty"`
+	RevisionSeq       int64                           `json:"revision_seq,omitempty"`
+	ProjectionDigest  string                          `json:"projection_digest,omitempty"`
+	RevisionCause     string                          `json:"revision_cause,omitempty"`
+	RevisionAdoptedAt string                          `json:"revision_adopted_at,omitempty"`
+	RevisionStatus    string                          `json:"revision_status,omitempty"`
+	OpenSegment       *settingsJournalSegmentView     `json:"open_segment,omitempty"`
+	LastSealed        *settingsJournalSealView        `json:"last_sealed,omitempty"`
+	PendingTail       *settingsJournalPendingTailView `json:"pending_tail,omitempty"`
+	LastGap           *settingsJournalGapView         `json:"last_gap,omitempty"`
+	PendingCashEvents int                             `json:"pending_cash_events,omitempty"`
+	ControlProof      *settingsJournalControlView     `json:"control_proof,omitempty"`
+	Generation        int64                           `json:"generation,omitempty"`
+	ProcessedSeq      int64                           `json:"-"`
 }
 
 type settingsJournalStatus struct {
@@ -201,18 +206,20 @@ type settingsJournalStatus struct {
 	ProjectionVer   int                         `json:"projection_version"`
 	Files           []settingsJournalFileStatus `json:"files"`
 	DroppedInputs   int64                       `json:"dropped_inputs,omitempty"`
+	RetentionDays   int64                       `json:"retention_days,omitempty"`
 }
 
 type settingsJournal struct {
-	store   *StateStore
-	runID   string
-	source  string
-	files   map[storageRole]*settingsJournalFile
-	order   []storageRole
-	queue   chan settingsJournalInput
-	stopped chan struct{}
-	closed  atomic.Bool
-	dropped atomic.Int64
+	store    *StateStore
+	runID    string
+	source   string
+	coalesce time.Duration
+	files    map[storageRole]*settingsJournalFile
+	order    []storageRole
+	queue    chan settingsJournalInput
+	stopped  chan struct{}
+	closed   atomic.Bool
+	dropped  atomic.Int64
 
 	cmu        sync.Mutex
 	generation int64
@@ -228,6 +235,11 @@ type settingsJournal struct {
 	worker   *settingsJournalWorker
 	controls *controlObserver
 	engines  *engineObserver
+
+	retentionDays atomic.Int64
+	pruneLimits   settingsJournalPruneLimits
+	pruneGate     settingsJournalPruneGate
+	pruned        map[storageRole]settingsJournalPruneStatus
 }
 
 func settingsJournalSourceCommit() string {
@@ -243,20 +255,24 @@ func newSettingsJournalRunID() string {
 
 func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 	j := &settingsJournal{
-		store:    store,
-		runID:    runID,
-		source:   settingsJournalSourceCommit(),
-		files:    make(map[storageRole]*settingsJournalFile),
-		queue:    make(chan settingsJournalInput, settingsJournalQueueSize),
-		stopped:  make(chan struct{}),
-		seq:      make(map[string]int64),
-		current:  make(map[string]settingsJournalCurrent),
-		retry:    make(map[string]*settingsJournalRevisionInput),
-		retired:  make(map[string]bool),
-		view:     make(map[string]settingsJournalStrategyView),
-		controls: newControlObserver(),
-		engines:  newEngineObserver(settingsJournalNow()),
+		store:       store,
+		runID:       runID,
+		source:      settingsJournalSourceCommit(),
+		coalesce:    settingsJournalCoalesceInterval,
+		files:       make(map[storageRole]*settingsJournalFile),
+		queue:       make(chan settingsJournalInput, settingsJournalQueueSize),
+		stopped:     make(chan struct{}),
+		seq:         make(map[string]int64),
+		current:     make(map[string]settingsJournalCurrent),
+		retry:       make(map[string]*settingsJournalRevisionInput),
+		retired:     make(map[string]bool),
+		view:        make(map[string]settingsJournalStrategyView),
+		controls:    newControlObserver(),
+		engines:     newEngineObserver(settingsJournalNow()),
+		pruneLimits: settingsJournalPruneTuning,
+		pruned:      make(map[storageRole]settingsJournalPruneStatus),
 	}
+	j.pruneGate.life, j.pruneGate.halt = context.WithCancel(context.Background())
 	if store != nil {
 		for _, role := range store.order {
 			jf := openSettingsJournalFile(store.file(role), runID)
@@ -470,6 +486,7 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 	if !j.active() || cfg == nil || state == nil {
 		return nil
 	}
+	j.pruneGate.yield(j.pruneLimits.yield)
 	at := settingsJournalNow()
 	j.controls.endPass(cfg, state, at)
 	j.cmu.Lock()
@@ -552,6 +569,7 @@ func (p *settingsJournalCyclePlan) finish(outcomes map[RiskPartition]error) {
 		return
 	}
 	j := p.j
+	j.pruneGate.resume()
 	for part, err := range outcomes {
 		role := j.store.layout.roleForPartition(part)
 		msg := ""
@@ -590,6 +608,7 @@ func (j *settingsJournal) close() {
 	if j == nil || j.closed.Load() {
 		return
 	}
+	j.pruneGate.halt()
 	done := make(chan struct{})
 	select {
 	case j.queue <- settingsJournalInput{kind: settingsInputFlush, done: done}:
@@ -622,9 +641,10 @@ func (j *settingsJournal) status() settingsJournalStatus {
 		out.SourceCommit = "unknown"
 	}
 	out.DroppedInputs = j.dropped.Load()
+	out.RetentionDays = j.retentionDays.Load()
 	for _, role := range j.order {
 		jf := j.files[role]
-		out.Files = append(out.Files, settingsJournalFileStatus{Role: string(role), Available: jf.available, Reason: jf.unavailableReason()})
+		out.Files = append(out.Files, settingsJournalFileStatus{Role: string(role), Available: jf.available, Reason: jf.unavailableReason(), LastPrune: j.lastPrune(role)})
 	}
 	return out
 }
