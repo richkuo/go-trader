@@ -1,0 +1,87 @@
+diff --git a/scheduler/diag_2295.go b/scheduler/diag_2295.go
+new file mode 100644
+index 00000000..d7aeff26
+--- /dev/null
++++ b/scheduler/diag_2295.go
+@@ -0,0 +1,53 @@
++package main
++
++import (
++	"fmt"
++	"os"
++	"strconv"
++	"strings"
++	"syscall"
++	"time"
++)
++
++func diag2295(format string, args ...any) {
++	path := os.Getenv("DIAG_2295_LOG")
++	if path == "" {
++		return
++	}
++	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666)
++	if err != nil {
++		return
++	}
++	defer f.Close()
++	f.WriteString(fmt.Sprintf(format, args...) + "\n")
++}
++
++func diag2295Pressure(kind string) int64 {
++	blob, err := os.ReadFile("/proc/pressure/" + kind)
++	if err != nil {
++		return -1
++	}
++	_, total, ok := strings.Cut(strings.SplitN(string(blob), "\n", 2)[0], "total=")
++	if !ok {
++		return -1
++	}
++	n, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
++	if err != nil {
++		return -1
++	}
++	return n
++}
++
++func diag2295Child(start time.Time, cpu0, io0 int64, cmdArgs []string, state *os.ProcessState, ctxErr error) {
++	if os.Getenv("DIAG_2295_LOG") == "" || state == nil {
++		return
++	}
++	ru, ok := state.SysUsage().(*syscall.Rusage)
++	if !ok {
++		return
++	}
++	diag2295("child pid=%d start_ms=%d wall_ms=%d user_ms=%d sys_ms=%d majflt=%d inblock=%d nivcsw=%d nvcsw=%d psi_cpu_ms=%d psi_io_ms=%d ctx_err=%v args=%q sched=%q",
++		os.Getpid(), start.UnixMilli(), time.Since(start).Milliseconds(), state.UserTime().Milliseconds(), state.SystemTime().Milliseconds(),
++		int64(ru.Majflt), int64(ru.Inblock), int64(ru.Nivcsw), int64(ru.Nvcsw),
++		(diag2295Pressure("cpu")-cpu0)/1000, (diag2295Pressure("io")-io0)/1000, ctxErr != nil, strings.Join(cmdArgs, " "), strings.Join(os.Args, " "))
++}
+diff --git a/scheduler/executor.go b/scheduler/executor.go
+index d3ef8d46..b62c903c 100644
+--- a/scheduler/executor.go
++++ b/scheduler/executor.go
+@@ -183,7 +183,9 @@ func runPython(parentCtx context.Context, script string, args []string, stdinDat
+ }
+ 
+ func runPythonWithTimeout(parentCtx context.Context, script string, args []string, stdinData []byte, timeout time.Duration) ([]byte, []byte, error) {
++	diagWait := time.Now()
+ 	pythonSemaphore <- struct{}{}
++	diag2295("slot pid=%d wait_ms=%d script=%s", os.Getpid(), time.Since(diagWait).Milliseconds(), script)
+ 	defer func() { <-pythonSemaphore }()
+ 	return spawnPythonProcess(parentCtx, script, args, stdinData, timeout)
+ }
+@@ -330,11 +332,13 @@ func spawnPythonProcessRawLimited(parentCtx context.Context, python string, cmdA
+ 	cmd.Stdout = stdout
+ 	cmd.Stderr = stderr
+ 
++	diagStart, diagCPU, diagIO := time.Now(), diag2295Pressure("cpu"), diag2295Pressure("io")
+ 	if err := cmd.Start(); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	applyPythonChildPriority(ctx, cmd.Process.Pid)
+ 	err := cmd.Wait()
++	diag2295Child(diagStart, diagCPU, diagIO, cmdArgs, cmd.ProcessState, ctx.Err())
+ 	if ctx.Err() != nil {
+ 		if cmd.Process != nil {
+ 			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

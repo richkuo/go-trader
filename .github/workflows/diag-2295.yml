@@ -1,0 +1,44 @@
+name: Diagnostic 2295
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache-dependency-path: scheduler/go.sum
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install dependencies
+        run: uv sync --compile-bytecode
+
+      - name: Build the Python-backed Go tests once for every lane
+        run: go -C scheduler test -tags pyintegration -run '^$' ./...
+
+      - name: Run the arms
+        run: bash diag/run.sh ${{ matrix.replica }}
+
+      - name: Print the records
+        if: always()
+        run: bash diag/report.sh ${{ matrix.replica }}
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: diag-2295-${{ matrix.replica }}
+          path: ${{ runner.temp }}/diag-out/
+          retention-days: 7

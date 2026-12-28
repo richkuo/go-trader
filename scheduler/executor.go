@@ -183,7 +183,9 @@ func runPython(parentCtx context.Context, script string, args []string, stdinDat
 }
 
 func runPythonWithTimeout(parentCtx context.Context, script string, args []string, stdinData []byte, timeout time.Duration) ([]byte, []byte, error) {
+	diagWait := time.Now()
 	pythonSemaphore <- struct{}{}
+	diag2295("slot pid=%d wait_ms=%d script=%s", os.Getpid(), time.Since(diagWait).Milliseconds(), script)
 	defer func() { <-pythonSemaphore }()
 	return spawnPythonProcess(parentCtx, script, args, stdinData, timeout)
 }
@@ -330,11 +332,13 @@ func spawnPythonProcessRawLimited(parentCtx context.Context, python string, cmdA
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
+	diagStart, diagCPU, diagIO := time.Now(), diag2295Pressure("cpu"), diag2295Pressure("io")
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
 	applyPythonChildPriority(ctx, cmd.Process.Pid)
 	err := cmd.Wait()
+	diag2295Child(diagStart, diagCPU, diagIO, cmdArgs, cmd.ProcessState, ctx.Err())
 	if ctx.Err() != nil {
 		if cmd.Process != nil {
 			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
