@@ -423,6 +423,9 @@ func TestSettingsJournalRealSchedulerSplitKeepsTheSchedulerAccount(t *testing.T)
 		if err := os.Remove(o.db + "-wal"); err != nil {
 			t.Fatal(err)
 		}
+		o.mustSudo("sh", "-c", "mv "+o.lab+" "+o.lab+".real && ln -s "+o.lab+".real "+o.lab+" && chown -h nobody "+o.lab)
+		o.requireRefusal("correct the owner first", reset...)
+		o.mustSudo("sh", "-c", "rm "+o.lab+" && mv "+o.lab+".real "+o.lab)
 		o.mustSudo("chown", "nobody", o.lab)
 		o.requireRefusal("one account must own every state file", reset...)
 		o.mustSudo("chown", "root", o.db, o.lab)

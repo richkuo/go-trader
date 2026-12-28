@@ -106,21 +106,21 @@ func (s settingsJournalPathStep) controlledBy(uid int, last bool) error {
 	if err != nil {
 		return err
 	}
-	if dir.uid != 0 {
-		if dir.uid != uid {
-			return fmt.Errorf("the directory %s belongs to %s", s.dir, dir)
-		}
-		return nil
+	if dir.uid != 0 && dir.uid != uid {
+		return fmt.Errorf("the directory %s belongs to %s", s.dir, dir)
 	}
-	if perm := s.dirInfo.Mode().Perm(); perm&0o002 == 0 && (perm&0o020 == 0 || dir.gid == 0) {
-		return nil
-	}
-	if s.dirInfo.Mode()&fs.ModeSticky != 0 && !last && s.entryInfo != nil {
-		if entry, err := settingsJournalAccountOf(s.entryInfo); err != nil {
+	if s.entryInfo != nil {
+		entry, err := settingsJournalAccountOf(s.entryInfo)
+		if err != nil {
 			return err
-		} else if entry.uid == 0 || entry.uid == uid {
-			return nil
 		}
+		if entry.uid != 0 && entry.uid != uid {
+			return fmt.Errorf("%s belongs to %s", s.entry, entry)
+		}
+	}
+	perm := s.dirInfo.Mode().Perm()
+	if uid != 0 || (perm&0o002 == 0 && (perm&0o020 == 0 || dir.gid == 0)) || (!last && s.dirInfo.Mode()&fs.ModeSticky != 0) {
+		return nil
 	}
 	return fmt.Errorf("other accounts can write in the directory %s", s.dir)
 }
@@ -128,7 +128,7 @@ func (s settingsJournalPathStep) controlledBy(uid int, last bool) error {
 func (c *settingsJournalCommand) stateAccount() (settingsJournalAccount, error) {
 	var chosen settingsJournalAccount
 	var from string
-	paths := map[string][]settingsJournalPathStep{}
+	var paths [][]settingsJournalPathStep
 	for _, f := range c.layout.Files {
 		if f.InMemory || (c.action == "inspect" && c.role != "" && c.role != f.Role) {
 			continue
@@ -138,7 +138,7 @@ func (c *settingsJournalCommand) stateAccount() (settingsJournalAccount, error) 
 			if err != nil {
 				return chosen, err
 			}
-			paths[p] = steps
+			paths = append(paths, steps)
 			last := steps[len(steps)-1]
 			if last.entryInfo == nil {
 				continue
