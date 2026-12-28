@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 )
@@ -124,27 +122,7 @@ func (sdb *StateDB) ledgerViewHandle() (*sql.DB, func(), error) {
 	if isInMemoryDBPath(sdb.path) {
 		return nil, nil, fmt.Errorf("an in-process ledger read needs a state file on disk; an in-memory state file has only the writer connection")
 	}
-	abs, err := filepath.Abs(sdb.path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve state file %q: %w", sdb.path, err)
-	}
-	q := url.Values{}
-	q.Add("mode", "ro")
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", ledgerViewBusyMillis))
-	q.Add("_pragma", "query_only(1)")
-	dsn := (&url.URL{Scheme: "file", Path: abs, RawQuery: q.Encode()}).String()
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open the ledger read handle: %w", err)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	ledgerViewOpenHandles.Add(1)
-	ledgerViewHandlesOpened.Add(1)
-	return db, func() {
-		db.Close()
-		ledgerViewOpenHandles.Add(-1)
-	}, nil
+	return openLedgerReadHandle(sdb.path)
 }
 
 func ledgerViewMapError(parent, txCtx context.Context, err error) error {
@@ -208,12 +186,17 @@ func (st *StateStore) ReadLedgerView(ctx context.Context, req ledgerViewRequest)
 	txCtx, cancelTx := context.WithTimeout(ctx, limits.TxAge)
 	defer cancelTx()
 	started := req.now()
+	journal := st.openLedgerJournal(ctx, txCtx, db.storageRoleOf(), req.Kind, limits)
+	defer journal.close()
+	if err := ledgerViewFault(ledgerViewFaultBetweenViews); err != nil {
+		return nil, err
+	}
 	tx, err := conn.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, ledgerViewMapError(ctx, txCtx, fmt.Errorf("begin ledger read: %w", err))
 	}
 	budget := &ledgerRowBudget{max: limits.MaxRows}
-	view, err := readLedgerView(txCtx, tx, db.storageRoleOf(), ident, req, budget)
+	view, err := readLedgerView(txCtx, tx, journal, db.storageRoleOf(), ident, req, budget)
 	rbErr := tx.Rollback()
 	if err != nil {
 		return nil, ledgerViewMapError(ctx, txCtx, err)
@@ -227,7 +210,7 @@ func (st *StateStore) ReadLedgerView(ctx context.Context, req ledgerViewRequest)
 	return view, nil
 }
 
-func readLedgerView(ctx context.Context, q ledgerCtxQueryer, role storageRole, ident storageIdentity, req ledgerViewRequest, budget *ledgerRowBudget) (*ledgerView, error) {
+func readLedgerView(ctx context.Context, q ledgerCtxQueryer, jr *ledgerJournalRead, role storageRole, ident storageIdentity, req ledgerViewRequest, budget *ledgerRowBudget) (*ledgerView, error) {
 	if role != ident.Role {
 		return nil, fmt.Errorf("%w: the %s state file handle is bound to role %s", errLedgerViewOwnership, ident.Role, role)
 	}
@@ -253,20 +236,17 @@ func readLedgerView(ctx context.Context, q ledgerCtxQueryer, role storageRole, i
 	if err := ledgerViewFault(ledgerViewFaultBeforeJournal); err != nil {
 		return nil, err
 	}
-	journal, err := readLedgerJournalEvidence(ctx, q, role, ident, req, budget)
+	src, err := resolveLedgerJournal(ctx, q, jr)
 	if err != nil {
 		return nil, err
 	}
-	view.Journal = journal
-	controls, err := readLedgerControlEvidence(ctx, q, journal, budget)
+	view.Journal, view.Controls, view.Engines, err = readLedgerJournalSet(ctx, q, src, role, ident, req, budget)
+	if err != nil && src.pair.Basis == journalBasisCompanion && ctx.Err() == nil && ledgerJournalFault(err) {
+		src.withhold(err)
+		view.Journal, view.Controls, view.Engines, err = readLedgerJournalSet(ctx, q, src, role, ident, req, budget)
+	}
 	if err != nil {
 		return nil, err
 	}
-	view.Controls = controls
-	engines, err := readLedgerEngineEvidence(ctx, q, journal, budget)
-	if err != nil {
-		return nil, err
-	}
-	view.Engines = engines
 	return view, nil
 }

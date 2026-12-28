@@ -1719,6 +1719,8 @@ mkdir -p "$rec_test/deploy/custom_logs"
 printf 'secret=1\n' >"$rec_test/deploy/.env"
 printf 'db1\n' >"$rec_test/deploy/sub/nested/primary.db"
 printf 'wal1\n' >"$rec_test/deploy/sub/nested/primary.db-wal"
+printf 'journal1\n' >"$rec_test/deploy/sub/nested/primary.db.settings-journal.db"
+printf 'journal-wal1\n' >"$rec_test/deploy/sub/nested/primary.db.settings-journal.db-wal"
 printf 'db2\n' >"$rec_test/deploy/scheduler/paper.db"
 printf 'db3\n' >"$rec_test/deploy/sub/nested/btc.db"
 printf 'log1\n' >"$rec_test/deploy/logs/app.log"
@@ -1780,6 +1782,7 @@ printf '{"version":1,"seq":1}\n' >"$rec_test/shared/feed-weight/authority.json"
 UPDATE_NO_FREEZE_EXCLUDES=1 GO_TRADER_SIGNAL_LOG="$rec_test/deploy/custom-signal.log" update_take_snapshot "$rec_test/deploy" "$rec_test/rec/$rkey" "" "" "" \
     || { echo "FAIL: update_take_snapshot failed" >&2; exit 1; }
 printf '{"version":1,"seq":2}\n' >"$rec_test/shared/feed-weight/authority.json"
+[[ -z "$(find "$rec_test/rec/$rkey" -name '*.settings-journal.db*')" ]] || { echo "FAIL: the snapshot copied a settings journal file" >&2; exit 1; }
 
 printf 'mutated-readme\n' >"$rec_test/deploy/README.md"
 printf 'added-by-failed-update\n' >"$rec_test/deploy/added_new.py"
@@ -1789,6 +1792,7 @@ printf 'extra-pkg\n' >"$rec_test/deploy/.venv/pkg/extra.py"
 printf 'bin-v2\n' >"$rec_test/deploy/go-trader"
 printf 'bin-prev\n' >"$rec_test/deploy/go-trader.prev"
 printf 'db1-runtime-write\n' >"$rec_test/deploy/sub/nested/primary.db"
+printf 'journal1-runtime-write\n' >"$rec_test/deploy/sub/nested/primary.db.settings-journal.db"
 git -C "$rec_test/deploy" -c user.email=t@example.invalid -c user.name=t commit -am "bad-commit" -q
 
 UPDATE_NO_FREEZE_EXCLUDES=1 GO_TRADER_SIGNAL_LOG="$rec_test/deploy/custom-signal.log" update_restore_snapshot_files "$rec_test/deploy" "$rec_test/rec/$rkey" "" \
@@ -1808,6 +1812,7 @@ assert_eq "$(cat "$rec_test/deploy/.venv/pkg/mod.py")" "pkg-v1" ".venv modified 
 assert_eq "$(cat "$rec_test/deploy/go-trader")" "bin-v1" "binary restored from snapshot"
 [[ ! -e "$rec_test/deploy/go-trader.prev" ]] || { echo "FAIL: absent go-trader.prev was not removed" >&2; exit 1; }
 assert_eq "$(cat "$rec_test/deploy/sub/nested/primary.db")" "db1-runtime-write" "excluded nested runtime DB write survived restore"
+assert_eq "$(cat "$rec_test/deploy/sub/nested/primary.db.settings-journal.db" "$rec_test/deploy/sub/nested/primary.db.settings-journal.db-wal")" $'journal1-runtime-write\njournal-wal1' "the settings journal beside a state file survived restore"
 assert_eq "$(cat "$rec_test/deploy/custom_logs/app.log")" "log2" "custom log_dir survived restore"
 assert_eq "$(cat "$rec_test/deploy/custom-signal.log")" "sig1" "custom signal log survived restore"
 assert_eq "$(cat "$rec_test/shared/feed-weight/authority.json")" '{"version":1,"seq":2}' "a binary/config rollback keeps the shared feed weight record a peer advanced during the update"

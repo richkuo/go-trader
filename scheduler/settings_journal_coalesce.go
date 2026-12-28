@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -332,6 +333,19 @@ func (w *settingsJournalWorker) handleFlush() {
 				w.publish(it.o)
 			}
 		}
+		w.recordCommitRun(w.j.files[role])
+	}
+}
+
+func (w *settingsJournalWorker) recordCommitRun(jf *settingsJournalFile) {
+	if !jf.isAvailable() {
+		return
+	}
+	if c := jf.stamper.committed.Load(); c == nil || c.RunID == jf.newest.CommitRun {
+		return
+	}
+	if err := jf.appendPoint("shutdown"); err != nil {
+		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal could not record the last state commit (%v); the next start reports an unobserved run\n", jf.role, err)
 	}
 }
 

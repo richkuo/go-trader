@@ -21,7 +21,7 @@ mkdir -p "$tmp/repo/scheduler/cmd/egress-controller" "$tmp/repo/docs" "$tmp/repo
   "$tmp/repo/.claude/rules" "$tmp/repo/.claude/hooks"
 for f in CLAUDE.md SKILL.md README.md scheduler/executor.go docs/backtesting-registry.md scheduler/cmd/egress-controller/manifest.go \
   scheduler/quote_coordinator.go scripts/ci_lane.sh scripts/merge-paper-instance.sh scripts/update.sh scripts/migrate-service-layout.py \
-  scheduler/server.go scheduler/risk.go scheduler/state_presence.go scheduler/update_sh_feature_test.go \
+  scheduler/server.go scheduler/risk.go scheduler/state_presence.go scheduler/settings_journal_store.go scheduler/state_commit.go scheduler/update_sh_feature_test.go \
   scheduler/main.go scheduler/probe_cmd.go scheduler/storage_inspect.go scheduler/singleton_lock.go scheduler/inspect_cmd.go \
   scheduler/market_feed_role.go scheduler/version.go .github/workflows/ci.yml scripts/shared-feed-convert.sh \
   scheduler/market_feed_ws.go scheduler/hyperliquid_balance.go scripts/fixtures/shared_feed_venue.py \
@@ -197,6 +197,8 @@ check "version source, pull request" pull_request merge "code=true quote=false e
 check "probe source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=false update=true migrate=true shared_feed=true" 'echo x >>scheduler/probe_cmd.go'
 check "storage-inspect source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=true update=false migrate=true shared_feed=false" 'echo x >>scheduler/storage_inspect.go'
 check "lock holder source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=true update=false migrate=true shared_feed=false" 'echo x >>scheduler/singleton_lock.go'
+check "settings journal source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=true update=false migrate=true shared_feed=false" 'echo x >>scheduler/settings_journal_store.go'
+check "state commit source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=true update=false migrate=true shared_feed=false" 'echo x >>scheduler/state_commit.go'
 check "inspect source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=true update=false migrate=true shared_feed=false" 'echo x >>scheduler/inspect_cmd.go'
 check "feed health source, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=false update=true migrate=false shared_feed=true" 'echo x >>scheduler/market_feed_role.go'
 check "latch hook, pull request" pull_request merge "code=true quote=false egress_docker=false merge_paper=false update=false migrate=true shared_feed=false" 'echo x >>scheduler/risk.go'

@@ -10,12 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +25,7 @@ const (
 	settingsJournalReadTimeout   = 2 * time.Second
 	settingsJournalBusyMillis    = 250
 	settingsJournalMaxReadRows   = 500
+	settingsJournalPointWindow   = 1024
 )
 
 type settingsJournalTableSpec struct {
@@ -272,13 +271,34 @@ var settingsJournalFault = func(point string, role storageRole) error { return n
 
 type settingsJournalFile struct {
 	role      storageRole
+	statePath string
 	path      string
-	db        *sql.DB
-	writer    *sql.DB
-	fileID    string
-	available bool
-	reason    string
-	writeMu   sync.Mutex
+	specs     []settingsJournalFileSpec
+	prep      settingsJournalStatePrep
+	stamper   *stateCommitStamper
+	pins      *sql.DB
+	open      atomic.Pointer[settingsJournalOpenState]
+	blocked   atomic.Pointer[settingsJournalUnavailable]
+	relation  atomic.Pointer[settingsJournalPairResult]
+	lost      atomic.Bool
+
+	writeMu        sync.Mutex
+	lock           *stateDBLock
+	db             *sql.DB
+	writer         *sql.DB
+	stamp          ledgerFileStamp
+	newest         settingsJournalPoint
+	pending        settingsJournalPoint
+	fileID         string
+	phase          string
+	nextCheckpoint time.Time
+
+	prepare   func() error
+	reported  string
+	stopped   bool
+	attempted bool
+	nextOpen  time.Time
+	roster    map[string]bool
 }
 
 type settingsJournalRow struct {
@@ -326,75 +346,56 @@ func randomSettingsJournalID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func openSettingsJournalFile(sdb *StateDB, runID string) *settingsJournalFile {
-	jf := &settingsJournalFile{}
+func newSettingsJournalFile(st *StateStore, role storageRole) *settingsJournalFile {
+	jf := &settingsJournalFile{role: role, stopped: true}
+	sdb := st.file(role)
 	if sdb == nil {
-		jf.reason = "state file unavailable"
+		jf.setUnavailable(journalUnavailable(journalReasonUnavailable, "state file unavailable"))
 		return jf
 	}
-	jf.role = sdb.storageRoleOf()
-	jf.path = sdb.path
 	if sdb.readOnly {
-		jf.reason = "state file is open read-only"
+		jf.setUnavailable(journalUnavailable(journalReasonUnavailable, "state file is open read-only"))
 		return jf
 	}
-	if isInMemoryDBPath(sdb.path) {
-		jf.reason = "in-memory state file"
-		return jf
-	}
-	if err := settingsJournalFault("init", jf.role); err != nil {
-		jf.reason = "initialization failed: " + err.Error()
-		return jf
-	}
-	abs, err := filepath.Abs(sdb.path)
-	if err != nil {
-		jf.reason = "resolve path: " + err.Error()
-		return jf
-	}
-	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", settingsJournalBusyMillis))
-	q.Add("_pragma", "query_only(1)")
-	dsn := (&url.URL{Scheme: "file", Path: abs, RawQuery: q.Encode()}).String()
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		jf.reason = "open: " + err.Error()
-		return jf
-	}
-	db.SetMaxOpenConns(6)
-	db.SetMaxIdleConns(6)
-	fileID, err := initSettingsJournalSchema(sdb.db, jf.role, runID)
-	if err != nil {
-		db.Close()
-		jf.reason = "initialization failed: " + err.Error()
-		return jf
-	}
-	jf.db = db
-	jf.writer = sdb.db
-	jf.fileID = fileID
-	jf.available = true
-	return jf
-}
-
-func borrowSettingsJournalWriter(ctx context.Context, writer *sql.DB, wait time.Duration) (*sql.Conn, func(), error) {
-	waitCtx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	conn, err := writer.Conn(waitCtx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("state file connection unavailable: %w", err)
-	}
-	if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", settingsJournalBusyMillis)); err != nil {
-		discardSettingsJournalWriter(conn)
-		return nil, nil, fmt.Errorf("bound the journal busy wait: %w", err)
-	}
-	release := func() {
-		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", stateDBBusyTimeoutMillis)); err != nil {
-			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: the state file connection's busy timeout was not restored (%v); the connection is replaced\n", err)
-			discardSettingsJournalWriter(conn)
-			return
+	jf.specs = st.JournalLayout()
+	for _, spec := range jf.specs {
+		if spec.Role == role {
+			jf.path, jf.statePath = spec.Path, spec.StatePath
 		}
-		conn.Close()
 	}
-	return conn, release, nil
+	if jf.path == "" {
+		jf.setUnavailable(journalUnavailable(journalReasonUnavailable, "in-memory state file"))
+		return jf
+	}
+	jf.stamper = newStateCommitStamper(role)
+	st.stampers[role] = jf.stamper
+	pins, err := openSettingsJournalReaders(jf.statePath, 3)
+	if err != nil {
+		jf.setUnavailable(journalUnavailable(journalReasonUnavailable, "open the state reader: %v", err))
+		return jf
+	}
+	jf.pins = pins
+	jf.prepare = func() (err error) {
+		if err := settingsJournalFault("init", role); err != nil {
+			return journalUnavailable(journalReasonUnavailable, "initialization failed: %v", err)
+		}
+		if jf.prep, err = prepareSettingsJournalState(sdb, pins, jf.specs, role); err != nil {
+			jf.prep = settingsJournalStatePrep{}
+			if _, ok := journalUnavailableCode(err); !ok && sqlitePrimaryCode(err) == 0 && !errors.Is(err, context.DeadlineExceeded) {
+				return journalUnavailable(journalReasonUnavailable, "initialization failed: %v", err)
+			}
+			return classifySettingsJournalError(err)
+		}
+		return nil
+	}
+	if err := jf.prepare(); err != nil {
+		jf.setUnavailable(err)
+		jf.stopped = !settingsJournalRetryable(err)
+		jf.nextOpen = time.Now().Add(settingsJournalCapacity.retry)
+		return jf
+	}
+	jf.stopped = false
+	return jf
 }
 
 func discardSettingsJournalWriter(conn *sql.Conn) {
@@ -402,83 +403,25 @@ func discardSettingsJournalWriter(conn *sql.Conn) {
 	conn.Close()
 }
 
-func initSettingsJournalSchema(writer *sql.DB, role storageRole, runID string) (string, error) {
-	conn, release, err := borrowSettingsJournalWriter(context.Background(), writer, settingsJournalInitTimeout)
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalInitTimeout)
-	defer cancel()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return "", fmt.Errorf("begin: %w", err)
-	}
-	defer tx.Rollback()
-	if err := settingsJournalFault("init_tx", role); err != nil {
-		return "", err
-	}
+func ensureSettingsJournalSchema(ctx context.Context, tx *sql.Tx) error {
 	for _, t := range settingsJournalAllTables() {
 		if _, err := tx.ExecContext(ctx, t.ddl); err != nil {
-			return "", fmt.Errorf("create %s: %w", t.name, err)
+			return fmt.Errorf("create %s: %w", t.name, err)
 		}
 		if err := ensureSettingsJournalGuards(ctx, tx, t); err != nil {
-			return "", fmt.Errorf("guard %s: %w", t.name, err)
+			return fmt.Errorf("guard %s: %w", t.name, err)
 		}
 	}
-	if err := validateSettingsJournalSchemaTx(ctx, tx); err != nil {
-		return "", err
-	}
-	if err := validateSettingsJournalControlSchemaTx(ctx, tx); err != nil {
-		return "", err
-	}
-	if err := validateSettingsJournalEngineSchemaTx(ctx, tx); err != nil {
-		return "", err
-	}
-	if err := validateSettingsJournalPruneSchemaTx(ctx, tx); err != nil {
-		return "", err
-	}
-	now := formatTime(time.Now().UTC())
-	meta := map[string]string{}
-	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM settings_journal_meta`)
-	if err != nil {
-		return "", fmt.Errorf("read meta: %w", err)
-	}
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			rows.Close()
-			return "", fmt.Errorf("scan meta: %w", err)
-		}
-		meta[k] = v
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return "", err
-	}
-	rows.Close()
-	if v, ok := meta["schema_version"]; ok && v != settingsJournalSchemaVersion {
-		return "", fmt.Errorf("journal schema version %q is not %q", v, settingsJournalSchemaVersion)
-	}
-	if _, ok := meta["schema_version"]; !ok {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings_journal_meta (key, value, created_at) VALUES ('schema_version', ?, ?)`, settingsJournalSchemaVersion, now); err != nil {
-			return "", fmt.Errorf("write schema version: %w", err)
+	return validateSettingsJournalSchemaAll(ctx, tx)
+}
+
+func validateSettingsJournalSchemaAll(ctx context.Context, q settingsJournalQueryer) error {
+	for _, check := range []func(context.Context, settingsJournalQueryer) error{validateSettingsJournalSchemaTx, validateSettingsJournalControlSchemaTx, validateSettingsJournalEngineSchemaTx, validateSettingsJournalPruneSchemaTx} {
+		if err := check(ctx, q); err != nil {
+			return err
 		}
 	}
-	fileID, ok := meta["file_id"]
-	if !ok || fileID == "" {
-		fileID = randomSettingsJournalID()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings_journal_meta (key, value, created_at) VALUES ('file_id', ?, ?)`, fileID, now); err != nil {
-			return "", fmt.Errorf("write file identity: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings_journal_meta (key, value, created_at) VALUES ('created_run', ?, ?)`, runID, now); err != nil {
-			return "", fmt.Errorf("write creating run: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit: %w", err)
-	}
-	return fileID, nil
+	return nil
 }
 
 type settingsJournalQueryer interface {
@@ -515,9 +458,12 @@ func validateSettingsJournalTablesTx(ctx context.Context, q settingsJournalQuery
 			have[name] = true
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("inspect %s: %w", t.name, err)
+		}
 		for _, c := range t.columns {
 			if !have[c] {
-				return fmt.Errorf("journal table %s is incomplete: column %s is missing", t.name, c)
+				return journalUnavailable(journalReasonDamaged, "journal table %s is incomplete: column %s is missing", t.name, c)
 			}
 		}
 	}
@@ -535,38 +481,21 @@ func validateSettingsJournalTablesTx(ctx context.Context, q settingsJournalQuery
 		have[name] = true
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("inspect guards: %w", err)
+	}
 	for _, name := range triggers {
 		if !have[name] {
-			return fmt.Errorf("journal guard %s is missing", name)
+			return journalUnavailable(journalReasonDamaged, "journal guard %s is missing", name)
 		}
 	}
 	return nil
 }
 
-func (jf *settingsJournalFile) close() {
-	if jf == nil || jf.db == nil {
-		return
-	}
-	jf.db.Close()
-}
-
-func (jf *settingsJournalFile) unavailableReason() string {
-	if jf == nil {
-		return "no journal for this file"
-	}
-	if jf.available {
-		return ""
-	}
-	if jf.reason == "" {
-		return "journal unavailable"
-	}
-	return jf.reason
-}
-
 var errSettingsJournalConflict = errors.New("a journal row with the same key holds different contents")
 
 func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
-	if jf == nil || !jf.available {
+	if !jf.isAvailable() {
 		return fmt.Errorf("journal unavailable: %s", jf.unavailableReason())
 	}
 	if len(rows) == 0 {
@@ -575,31 +504,60 @@ func (jf *settingsJournalFile) append(rows []settingsJournalRow) error {
 	if err := settingsJournalFault("append", jf.role); err != nil {
 		return err
 	}
-	conn, release, err := borrowSettingsJournalWriter(context.Background(), jf.writer, settingsJournalAppendTimeout)
-	if err != nil {
-		return fmt.Errorf("journal append: %w", err)
+	if n := settingsJournalRowsBytes(rows); n > settingsJournalCapacity.batchBytes {
+		return journalUnavailable(journalReasonBatchLimit, "one journal write holds %d bytes, the limit is %d", n, settingsJournalCapacity.batchBytes)
 	}
-	defer release()
-	jf.writeMu.Lock()
-	defer jf.writeMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalAppendTimeout)
-	defer cancel()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin journal append: %w", err)
-	}
-	defer tx.Rollback()
-	if err := settingsJournalFault("append_tx", jf.role); err != nil {
-		return err
-	}
-	for _, r := range rows {
-		if err := insertSettingsJournalRow(ctx, tx, jf.role, r); err != nil {
+	return jf.write(context.Background(), settingsJournalAppendTimeout, settingsJournalRowsCritical(rows), settingsJournalRowsDigest(rows, ""), int64(len(rows)), func(w settingsJournalWriteTx) error {
+		if err := settingsJournalFault("append_tx", jf.role); err != nil {
 			return err
 		}
+		for _, r := range rows {
+			if err := insertSettingsJournalRow(w.ctx, w.tx, jf.role, r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (jf *settingsJournalFile) appendPoint(note string) error {
+	if !jf.isAvailable() {
+		return fmt.Errorf("journal unavailable: %s", jf.unavailableReason())
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit journal append: %w", err)
+	return jf.write(context.Background(), settingsJournalAppendTimeout, true, settingsJournalRowsDigest(nil, note), 0, func(settingsJournalWriteTx) error { return nil })
+}
+
+func settingsJournalRowsDigest(rows []settingsJournalRow, note string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "go-trader/settings-journal/rows/v1\n%s\n", note)
+	for _, r := range rows {
+		fmt.Fprintf(h, "%s=%v\n", r.table, r.values["record_digest"])
 	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (jf *settingsJournalFile) addPoint(ctx context.Context, tx *sql.Tx, rows int64, digest string, commit *stateCommitRef) error {
+	prev, err := newestSettingsJournalPoint(ctx, tx)
+	if err != nil {
+		return err
+	}
+	p := settingsJournalPoint{JournalID: jf.prep.JournalID, Seq: 1, Rows: rows, RowsDigest: digest, At: formatTime(time.Now().UTC())}
+	if prev != nil {
+		p.Seq, p.Prev = prev.Seq+1, prev.Head
+		p.CommitSeq, p.CommitRun, p.CommitID = prev.CommitSeq, prev.CommitRun, prev.CommitID
+	}
+	if commit != nil {
+		p.CommitSeq, p.CommitRun, p.CommitID = commit.Seq, commit.RunID, commit.ID
+	}
+	p.Head = p.digest()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO journal_points (append_seq, previous_head, rows, rows_digest, commit_seq, commit_run_id, commit_id, at, head) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Seq, p.Prev, p.Rows, p.RowsDigest, p.CommitSeq, p.CommitRun, p.CommitID, p.At, p.Head); err != nil {
+		return fmt.Errorf("write journal point %d: %w", p.Seq, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM journal_points WHERE append_seq <= ? AND append_seq < ?`, p.Seq-settingsJournalPointWindow, jf.stamper.written.Load()); err != nil {
+		return fmt.Errorf("trim journal points: %w", err)
+	}
+	jf.pending = p
 	return nil
 }
 
@@ -640,6 +598,8 @@ func insertSettingsJournalRow(ctx context.Context, tx *sql.Tx, role storageRole,
 	return nil
 }
 
+func (jf *settingsJournalFile) reader() *sql.DB { return jf.current().db }
+
 type settingsJournalOwnerRow struct {
 	OwnerKey    string
 	Partition   string
@@ -663,7 +623,7 @@ func settingsJournalReadError(ctx context.Context, err error) error {
 }
 
 func (jf *settingsJournalFile) readCtxWithin(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc, error) {
-	if jf == nil || !jf.available {
+	if !jf.isAvailable() {
 		return nil, nil, fmt.Errorf("journal unavailable: %s", jf.unavailableReason())
 	}
 	if err := settingsJournalFault("read", jf.role); err != nil {
@@ -679,10 +639,10 @@ func (jf *settingsJournalFile) latestOwner(storageID string) (*settingsJournalOw
 		return nil, err
 	}
 	defer cancel()
-	row := jf.db.QueryRowContext(ctx, `SELECT o.owner_key, o.partition, o.storage_strategy_id, o.incarnation, o.platform, o.strategy_type,
+	row := jf.reader().QueryRowContext(ctx, `SELECT o.owner_key, o.partition, o.storage_strategy_id, o.incarnation, o.platform, o.strategy_type,
 		EXISTS (SELECT 1 FROM settings_journal_owner_events e WHERE e.owner_key = o.owner_key AND e.event = 'retired'),
 		COALESCE((SELECT e.reason FROM settings_journal_owner_events e WHERE e.owner_key = o.owner_key AND e.event = 'retired'), '')
-		FROM settings_journal_owners o WHERE o.file_id = ? AND o.storage_strategy_id = ? ORDER BY o.incarnation DESC LIMIT 1`, jf.fileID, storageID)
+		FROM settings_journal_owners o WHERE o.file_id = ? AND o.storage_strategy_id = ? ORDER BY o.incarnation DESC LIMIT 1`, jf.current().fileID, storageID)
 	var o settingsJournalOwnerRow
 	var retired int
 	if err := row.Scan(&o.OwnerKey, &o.Partition, &o.StorageID, &o.Incarnation, &o.Platform, &o.Type, &retired, &o.RetireNote); err != nil {
@@ -701,10 +661,10 @@ func (jf *settingsJournalFile) liveOwners() ([]settingsJournalOwnerRow, error) {
 		return nil, err
 	}
 	defer cancel()
-	rows, err := jf.db.QueryContext(ctx, `SELECT o.owner_key, o.partition, o.storage_strategy_id, o.incarnation, o.platform, o.strategy_type
+	rows, err := jf.reader().QueryContext(ctx, `SELECT o.owner_key, o.partition, o.storage_strategy_id, o.incarnation, o.platform, o.strategy_type
 		FROM settings_journal_owners o
 		WHERE o.file_id = ? AND NOT EXISTS (SELECT 1 FROM settings_journal_owner_events e WHERE e.owner_key = o.owner_key AND e.event = 'retired')
-		ORDER BY o.storage_strategy_id, o.incarnation LIMIT ?`, jf.fileID, settingsJournalMaxReadRows*20)
+		ORDER BY o.storage_strategy_id, o.incarnation LIMIT ?`, jf.current().fileID, settingsJournalMaxReadRows*20)
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +694,7 @@ func (jf *settingsJournalFile) latestRevision(ownerKey string) (*settingsJournal
 	}
 	defer cancel()
 	var h settingsJournalRevisionHead
-	err = jf.db.QueryRowContext(ctx, `SELECT revision_seq, projection_digest, source_commit, adopted_at FROM settings_journal_revisions WHERE owner_key = ? ORDER BY revision_seq DESC LIMIT 1`, ownerKey).Scan(&h.Seq, &h.ProjectionDigest, &h.SourceCommit, &h.AdoptedAt)
+	err = jf.reader().QueryRowContext(ctx, `SELECT revision_seq, projection_digest, source_commit, adopted_at FROM settings_journal_revisions WHERE owner_key = ? ORDER BY revision_seq DESC LIMIT 1`, ownerKey).Scan(&h.Seq, &h.ProjectionDigest, &h.SourceCommit, &h.AdoptedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -781,7 +741,7 @@ func (jf *settingsJournalFile) lastBoundary(ownerKey string) (*settingsJournalBo
 		return nil, err
 	}
 	defer cancel()
-	rows, err := jf.db.QueryContext(ctx, `SELECT `+settingsJournalBoundaryColumns+` FROM settings_journal_boundaries WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey)
+	rows, err := jf.reader().QueryContext(ctx, `SELECT `+settingsJournalBoundaryColumns+` FROM settings_journal_boundaries WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -798,7 +758,7 @@ func (jf *settingsJournalFile) boundary(ownerKey, runID string, seq int64) (*set
 		return nil, err
 	}
 	defer cancel()
-	rows, err := jf.db.QueryContext(ctx, `SELECT `+settingsJournalBoundaryColumns+` FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? AND boundary_seq = ?`, ownerKey, runID, seq)
+	rows, err := jf.reader().QueryContext(ctx, `SELECT `+settingsJournalBoundaryColumns+` FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? AND boundary_seq = ?`, ownerKey, runID, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -818,7 +778,7 @@ func (jf *settingsJournalFile) recentBoundaries(ownerKey string, limit int) ([]s
 		return nil, err
 	}
 	defer cancel()
-	rows, err := jf.db.QueryContext(ctx, `SELECT `+settingsJournalBoundaryColumns+` FROM settings_journal_boundaries WHERE owner_key = ? ORDER BY id DESC LIMIT ?`, ownerKey, limit)
+	rows, err := jf.reader().QueryContext(ctx, `SELECT `+settingsJournalBoundaryColumns+` FROM settings_journal_boundaries WHERE owner_key = ? ORDER BY id DESC LIMIT ?`, ownerKey, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -832,7 +792,7 @@ func (jf *settingsJournalFile) prunedThrough(ownerKey string) (string, error) {
 	}
 	defer cancel()
 	var at string
-	err = jf.db.QueryRowContext(ctx, `SELECT last_boundary_at FROM settings_journal_prunes WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey).Scan(&at)
+	err = jf.reader().QueryRowContext(ctx, `SELECT last_boundary_at FROM settings_journal_prunes WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey).Scan(&at)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -857,7 +817,7 @@ func (jf *settingsJournalFile) recentGaps(ownerKey string, limit int) ([]setting
 		return nil, err
 	}
 	defer cancel()
-	rows, err := jf.db.QueryContext(ctx, `SELECT run_id, gap_seq, at, reason, last_boundary_seq, detail FROM settings_journal_gaps WHERE owner_key = ? AND reason <> ? ORDER BY id DESC LIMIT ?`, ownerKey, settingsGapRetentionPruned, limit)
+	rows, err := jf.reader().QueryContext(ctx, `SELECT run_id, gap_seq, at, reason, last_boundary_seq, detail FROM settings_journal_gaps WHERE owner_key = ? AND reason <> ? ORDER BY id DESC LIMIT ?`, ownerKey, settingsGapRetentionPruned, limit)
 	if err != nil {
 		return nil, err
 	}

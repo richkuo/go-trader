@@ -1645,8 +1645,11 @@ type scopeSaveRequest struct {
 	WriteMeta       bool
 	AckActionID     []int64
 	Extra           func(tx *sql.Tx) error
-	AfterCommit     func(w *sql.Conn, preCommitDataVersion int64, preCommitErr error)
+	AfterCommit     stateSaveHook
+	Stamp           func(tx *sql.Tx) (*stateCommitRef, error)
 }
+
+type stateSaveHook func(w *sql.Conn, preCommitDataVersion int64, preCommitErr error, commit *stateCommitRef)
 
 func sortedStrategyStates(m map[string]*StrategyState) []*StrategyState {
 	ids := make([]string, 0, len(m))
@@ -2155,6 +2158,13 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 		}
 	}
 
+	var stamped *stateCommitRef
+	if req.Stamp != nil {
+		if stamped, err = req.Stamp(tx); err != nil {
+			return err
+		}
+	}
+
 	if storeCommitHook != nil {
 		if err := storeCommitHook(sdb.storageRoleOf()); err != nil {
 			return fmt.Errorf("commit hook (%s): %w", sdb.storageRoleOf(), err)
@@ -2170,7 +2180,7 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 		return err
 	}
 	if req.AfterCommit != nil {
-		runSaveAfterCommit(req.AfterCommit, writer, preCommitDataVersion, preCommitErr)
+		runSaveAfterCommit(req.AfterCommit, writer, preCommitDataVersion, preCommitErr, stamped)
 	}
 	for _, s := range req.Strategies {
 		s.ClosedPositions = nil
@@ -2188,13 +2198,13 @@ func (sdb *StateDB) saveStateSubset(state *AppState, req scopeSaveRequest) error
 	return nil
 }
 
-func runSaveAfterCommit(hook func(*sql.Conn, int64, error), w *sql.Conn, v int64, err error) {
+func runSaveAfterCommit(hook stateSaveHook, w *sql.Conn, v int64, err error, commit *stateCommitRef) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[state] WARN: post-commit evidence probe failed: %v\n", r)
 		}
 	}()
-	hook(w, v, err)
+	hook(w, v, err, commit)
 }
 
 func applyInitialCapitalGuard(s *StrategyState, existing float64) {
