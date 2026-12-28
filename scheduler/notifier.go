@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"trading-scheduler/internal/notifybroker"
 )
 
 type Notifier interface {
@@ -301,6 +304,10 @@ func (d ownerDMDestination) sendConfirmed(content string) (bool, error) {
 		return false, err
 	}
 	return strings.TrimSpace(id) != "", nil
+}
+
+func (d ownerDMDestination) sendOnce(ctx context.Context, content string) notifybroker.SendOnceResponse {
+	return diMomentumDeliver(ctx, diMomentumDestination{Backend: d.Service, Dest: d.OwnerID, DM: true, notifier: d.notifier}, content)
 }
 
 func (m *MultiNotifier) AskOwnerDM(question string, timeout time.Duration) (string, error) {

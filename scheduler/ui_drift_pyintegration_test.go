@@ -5,12 +5,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -182,7 +184,9 @@ func driftScenario(t *testing.T, name string) lvScenario {
 	return lvScenario{}
 }
 
-func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail)) {
+type driftRunFn func(t *testing.T, mode string, edits ...func(*driftRunSpec, *driftWorkerDeps)) driftRunDetail
+
+func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn)) {
 	t.Helper()
 	egressPythonRepoRoot(t)
 	root, err := os.Getwd()
@@ -227,16 +231,19 @@ func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T,
 		ChildTimeout: 60 * time.Second,
 		SchedulerBin: pyintegrationBinary(t),
 	}
-	mgr.runner = makeDriftWorkerRunner(deps)
+	runDeps := deps
+	mgr.runner = func(ctx context.Context, job driftRunJob) (*driftRunSummary, error) {
+		return makeDriftWorkerRunner(runDeps)(ctx, job)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	mgr.start(ctx)
 	defer mgr.stop()
 
 	part := partitionFor(h.cfg.Strategies[0])
-	runAndWait := func(t *testing.T, mode string) driftRunDetail {
+	runAndWait := func(t *testing.T, mode string, edits ...func(*driftRunSpec, *driftWorkerDeps)) driftRunDetail {
 		t.Helper()
-		rec, err := mgr.enqueue(driftRunSpec{
+		spec := driftRunSpec{
 			Partition:       part.String(),
 			Scope:           part.Scope,
 			PaperSource:     part.Source,
@@ -248,7 +255,12 @@ func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T,
 			Cutoff:          lvAt("2026-01-09T00:00:00Z"),
 			WarmupBars:      48,
 			FrozenInputsDir: frozenDir,
-		})
+		}
+		runDeps = deps
+		for _, edit := range edits {
+			edit(&spec, &runDeps)
+		}
+		rec, err := mgr.enqueue(spec)
 		if err != nil {
 			t.Fatalf("enqueue(%s): %v", mode, err)
 		}
@@ -276,7 +288,7 @@ func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T,
 }
 
 func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
-	driftRealChildFixture(t, driftScenario(t, "clean"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+	driftRealChildFixture(t, driftScenario(t, "clean"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
 		t.Run("StrictRefusesWithConcreteReasons", func(t *testing.T) {
 			det := runAndWait(t, "strict")
 			if det.Summary == nil || len(det.Summary.Strategies) != 1 {
@@ -325,7 +337,7 @@ func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 }
 
 func TestBacktestDriftRealChildReportsControlProofReasons(t *testing.T) {
-	driftRealChildFixture(t, driftScenario(t, "control_acted"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+	driftRealChildFixture(t, driftScenario(t, "control_acted"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
 		det := runAndWait(t, "strict")
 		sr := det.Summary.Strategies[0]
 		if sr.Verdict != "refused" || !containsString(sr.ReasonCodes, "control_acted") {
@@ -337,4 +349,244 @@ func TestBacktestDriftRealChildReportsControlProofReasons(t *testing.T) {
 			t.Fatalf("an approximate run keeps its label and reports control_acted, got approx=%v codes %v", ar.Approximate, ar.ReasonCodes)
 		}
 	})
+}
+
+func driftSwitchBackScenario(at, opened, closed string) lvScenario {
+	return lvScenario{run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+		h.engine = strategyEngineGo
+		lvBaseline(h, clk, nil, false)
+		h.engine = strategyEnginePython
+		lvCycle(h, clk, "2026-01-05T02:00:00Z")
+		h.engine = strategyEngineGo
+		book := func() {
+			if opened != "" {
+				lvOpen(h, opened, "p3", 61500)
+			}
+			if closed != "" {
+				lvClose(h, closed, "p3", 61800, 3)
+			}
+		}
+		if opened < at {
+			book()
+		}
+		lvCycle(h, clk, at)
+		if opened >= at {
+			book()
+		}
+		lvCycle(h, clk, "2026-01-06T21:00:00Z")
+	}}
+}
+
+func TestBacktestDriftRealAutomaticStartAfterAnEngineSwitch(t *testing.T) {
+	const (
+		note    = "engine_switch_moved_start"
+		noFlat  = "no_provable_flat_boundary"
+		first   = "2026-01-04T04:00:00Z"
+		end     = "2026-01-06T21:00:00Z"
+		python2 = "2026-01-05T02:00:00Z"
+	)
+	crash := func(t *testing.T, root string) func(*driftRunSpec, *driftWorkerDeps) {
+		script := filepath.Join(t.TempDir(), "drift_run.py")
+		body := "import runpy, sys\nif sys.argv[1] == 'compare':\n    sys.exit('injected compare failure')\nrunpy.run_path(" +
+			strconv.Quote(filepath.Join(root, "backtest", "ledger_drift_run.py")) + ", run_name='__main__')\n"
+		if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func(_ *driftRunSpec, deps *driftWorkerDeps) { deps.ScriptPath = script }
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxWindow := func(bars int) func(*driftRunSpec, *driftWorkerDeps) {
+		return func(spec *driftRunSpec, _ *driftWorkerDeps) { spec.MaxWindowBars = bars }
+	}
+
+	type run struct {
+		mode    string
+		edit    func(*driftRunSpec, *driftWorkerDeps)
+		verdict string
+		codes   []string
+		absent  []string
+		starts  []string
+		end     string
+		start   string
+		tried   []string
+		moved   bool
+		at      string
+		detail  string
+	}
+	for _, c := range []struct {
+		name string
+		sc   lvScenario
+		runs []run
+	}{
+		{"the committed scenario", driftScenario(t, "engine_switch"), []run{
+			{verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z"},
+			{mode: "strict", verdict: "refused", codes: []string{"capability_exit_model", "stop_inputs_unverified"}, starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z"},
+			{edit: maxWindow(35), verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z"},
+			{edit: maxWindow(34), verdict: "refused", codes: []string{noFlat}},
+			{edit: func(spec *driftRunSpec, _ *driftWorkerDeps) { spec.MarketSource = "venue" }, verdict: "refused", codes: []string{"no_enforced_weight_policy"}, starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", moved: true, at: "2026-01-05T10:00:00Z"},
+			{edit: func(spec *driftRunSpec, _ *driftWorkerDeps) { spec.WarmupBars = 100 }, verdict: "refused", codes: []string{"frozen_inputs_uncovered"}, starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", moved: true, at: "2026-01-05T10:00:00Z"},
+			{edit: func(_ *driftRunSpec, deps *driftWorkerDeps) { deps.SchedulerBin = filepath.Join(t.TempDir(), "absent") }, verdict: "refused", codes: []string{"strategy_engine_unavailable"}, starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", moved: true, at: "2026-01-05T10:00:00Z"},
+			{edit: crash(t, root), verdict: "failed", codes: []string{"compare_failed"}, starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", moved: true, at: "2026-01-05T10:00:00Z", detail: "injected compare failure"},
+		}},
+		{"one nanosecond after the bar boundary", driftSwitchBackScenario("2026-01-05T10:00:00.000000001Z", "", ""), []run{
+			{verdict: "incomplete", starts: []string{"2026-01-05T12:00:00Z"}, start: "2026-01-05T12:00:00Z", tried: []string{"2026-01-05T12:00:00Z"}, moved: true, at: "2026-01-05T10:00:00.000000001Z"},
+		}},
+		{"a switch at the exclusive end", lvScenario{run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvBaseline(h, clk, nil, false)
+			lvCycle(h, clk, python2)
+			h.engine = strategyEnginePython
+			lvCycle(h, clk, end)
+		}}, []run{{verdict: "incomplete", starts: []string{first, "2026-01-04T22:00:00Z"}, start: first, tried: []string{first}}}},
+		{"24 bars", driftSwitchBackScenario("2026-01-05T20:00:00Z", "2026-01-05T21:00:41Z", "2026-01-05T22:00:41Z"), []run{{verdict: "incomplete", starts: []string{"2026-01-05T21:00:00Z"}, start: "2026-01-05T21:00:00Z", tried: []string{"2026-01-05T21:00:00Z"}, moved: true, at: "2026-01-05T20:00:00Z"}}},
+		{"23 bars", driftSwitchBackScenario("2026-01-05T20:30:00Z", "", ""), []run{
+			{verdict: "refused", codes: []string{"strategy_engine_mismatch"}, moved: true, at: "2026-01-05T20:30:00Z", detail: "23 scored bars are available after the strategy engine switch at 2026-01-05T20:30:00Z; an automatic interval after a switch requires 24"},
+		}},
+		{"a position that closes too late", driftSwitchBackScenario("2026-01-05T10:00:00Z", "2026-01-05T05:00:41Z", "2026-01-05T22:00:41Z"), []run{
+			{verdict: "refused", codes: []string{"strategy_engine_mismatch"}, moved: true, at: "2026-01-05T10:00:00Z", detail: "22 scored bars are available"},
+		}},
+		{"zero bars", driftSwitchBackScenario("2026-01-06T20:00:00Z", "", ""), []run{
+			{verdict: "refused", codes: []string{"strategy_engine_mismatch"}, moved: true, at: "2026-01-06T20:00:00Z", detail: "0 scored bars are available"},
+		}},
+		{"a pending decision moves to the next flat start", driftSwitchBackScenario("2026-01-05T05:00:00Z", "2026-01-05T07:00:41Z", "2026-01-05T09:00:41Z"), []run{
+			{verdict: "incomplete", absent: []string{"boundary_pending_decision_unmodeled"}, starts: []string{"2026-01-05T06:00:00Z", "2026-01-05T10:00:00Z"}, start: "2026-01-05T10:00:00Z", tried: []string{"2026-01-05T06:00:00Z", "2026-01-05T10:00:00Z"}, moved: true, at: "2026-01-05T05:00:00Z"},
+		}},
+		{"a pending decision with only a short interval left", driftSwitchBackScenario("2026-01-05T05:00:00Z", "2026-01-05T20:30:41Z", "2026-01-05T22:00:41Z"), []run{
+			{verdict: "refused", codes: []string{"boundary_pending_decision_unmodeled", "interval_attempts_exhausted"}, starts: []string{"2026-01-05T06:00:00Z"}, start: "2026-01-05T06:00:00Z", tried: []string{"2026-01-05T06:00:00Z"}, moved: true, at: "2026-01-05T05:00:00Z"},
+		}},
+		{"an open position after the switch", driftSwitchBackScenario("2026-01-05T10:00:00Z", "2026-01-05T05:00:41Z", ""), []run{
+			{verdict: "refused", codes: []string{noFlat}, moved: true, at: "2026-01-05T10:00:00Z", detail: "non_flat_position_at_boundary"},
+		}},
+		{"more than 64 starts before the switch", lvScenario{run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvCycle(h, clk, "2026-01-04T03:00:00Z")
+			for i := 0; i < 72; i++ {
+				at := lvAt("2026-01-04T03:30:00Z").Add(time.Duration(i) * time.Hour)
+				pos := "e" + strconv.Itoa(i)
+				lvOpen(h, at.Format(time.RFC3339), pos, 61000)
+				lvClose(h, at.Add(time.Minute).Format(time.RFC3339), pos, 61000, 0)
+			}
+			lvCycle(h, clk, "2026-01-07T06:00:00Z")
+			lvOpen(h, "2026-01-07T07:30:41Z", "p4", 61000)
+			h.engine = strategyEnginePython
+			lvCycle(h, clk, "2026-01-07T08:00:00Z")
+			lvClose(h, "2026-01-07T11:00:41Z", "p4", 61000, 0)
+			lvCycle(h, clk, "2026-01-08T21:00:00Z")
+		}}, []run{{verdict: "incomplete", starts: []string{"2026-01-07T12:00:00Z"}, end: "2026-01-08T21:00:00Z", start: "2026-01-07T12:00:00Z", tried: []string{"2026-01-07T12:00:00Z"}, moved: true, at: "2026-01-07T08:00:00Z"}}},
+		{"a change inside a failed save", lvScenario{run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvBaseline(h, clk, nil, false)
+			h.engine = strategyEnginePython
+			storeCommitHook = func(storageRole) error { return errors.New("injected commit failure") }
+			lvCycle(h, clk, python2)
+			storeCommitHook = nil
+			lvFinish(h, clk, false)
+		}}, []run{{verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}}}},
+		{"a change across a restart", lvScenario{run: func(t *testing.T, h *sjHarness, clk *lvClock, db string) {
+			h.engine = strategyEngineGo
+			lvBaseline(h, clk, nil, false)
+			h.engine = strategyEnginePython
+			lvCycle(h, clk, python2)
+			h.engine = strategyEngineGo
+			h.j.close()
+			h.j = startSettingsJournal(h.store, newSettingsJournalRunID())
+			h.j.adoptStartup(h.cfg, map[string]bool{"hl-ev": true})
+			lvFinish(h, clk, false)
+		}}, []run{{verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			driftRealChildFixture(t, c.sc, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
+				for i, r := range c.runs {
+					mode := r.mode
+					if mode == "" {
+						mode = "approximate"
+					}
+					var edits []func(*driftRunSpec, *driftWorkerDeps)
+					if r.edit != nil {
+						edits = append(edits, r.edit)
+					}
+					det := runAndWait(t, mode, edits...)
+					sr := det.Summary.Strategies[0]
+					data, err := os.ReadFile(filepath.Join(mgr.rootDir, det.Run.ID, driftStrategyDirName(0), driftStrategyPlanFile))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var plan driftPlanOutput
+					if err := json.Unmarshal(data, &plan); err != nil {
+						t.Fatal(err)
+					}
+					fail := func(why string) {
+						t.Helper()
+						t.Fatalf("run %d: %s: verdict=%q error=%q codes=%v reasons=%+v interval=%+v plan=%+v %v", i, why, sr.Verdict, sr.Error, sr.ReasonCodes, sr.Reasons, sr.Interval, plan.Candidates, plan.Reasons)
+					}
+					wantEnd := r.end
+					if wantEnd == "" {
+						wantEnd = end
+					}
+					var starts []string
+					for _, cand := range plan.Candidates {
+						starts = append(starts, cand.Start)
+						if cand.End != wantEnd {
+							fail("candidate end")
+						}
+					}
+					if !reflect.DeepEqual(starts, r.starts) {
+						fail("candidate starts")
+					}
+					for _, got := range []struct {
+						codes   []string
+						reasons []driftReason
+					}{{plan.ReasonCodes, plan.Reasons}, {sr.ReasonCodes, sr.Reasons}} {
+						codes, notes := 0, 0
+						for _, code := range got.codes {
+							if code == note {
+								codes++
+							}
+						}
+						for _, reason := range got.reasons {
+							if reason.Code == note {
+								notes++
+								if !strings.Contains(reason.Detail, " at "+r.at+";") {
+									fail("switch time")
+								}
+							}
+						}
+						if want := map[bool]int{true: 1}[r.moved]; codes != want || notes != want {
+							fail("the switch reason must appear once when it moved the start")
+						}
+					}
+					detail := ""
+					for _, reason := range sr.Reasons {
+						detail += reason.Detail + "\n"
+					}
+					if sr.Verdict != r.verdict || !strings.Contains(detail, r.detail) {
+						fail("verdict or detail")
+					}
+					for _, code := range r.codes {
+						if !containsString(sr.ReasonCodes, code) {
+							fail("missing " + code)
+						}
+					}
+					for _, code := range r.absent {
+						if containsString(sr.ReasonCodes, code) {
+							fail("unexpected " + code)
+						}
+					}
+					var tried []string
+					for _, a := range sr.Interval.Attempts {
+						tried = append(tried, a.Start)
+					}
+					if sr.Interval.Start != r.start || (r.start != "" && sr.Interval.End != wantEnd) || !reflect.DeepEqual(tried, r.tried) {
+						fail("interval or attempts")
+					}
+					if (plan.MarketRequest != nil) != (r.starts != nil) {
+						fail("a refused plan must stop before the market request")
+					}
+				}
+			})
+		})
+	}
 }

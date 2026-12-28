@@ -192,7 +192,7 @@ func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 	bin := pyintegrationBinary(t)
 	for scenario, want := range map[string]string{"clean": strategyEnginePython, "engine_go": strategyEngineGo} {
 		t.Run("drift_"+scenario, func(t *testing.T) {
-			driftRealChildFixture(t, driftScenario(t, scenario), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+			driftRealChildFixture(t, driftScenario(t, scenario), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
 				for _, mode := range []string{"strict", "approximate"} {
 					det := runAndWait(t, mode)
 					sr := det.Summary.Strategies[0]
@@ -232,9 +232,11 @@ func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 		})
 	}
 	t.Run("drift_engine_switch", func(t *testing.T) {
-		driftRealChildFixture(t, driftScenario(t, "engine_switch"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
+		driftRealChildFixture(t, driftScenario(t, "engine_switch"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
 			for _, mode := range []string{"strict", "approximate"} {
-				sr := runAndWait(t, mode).Summary.Strategies[0]
+				sr := runAndWait(t, mode, func(spec *driftRunSpec, _ *driftWorkerDeps) {
+					spec.Interval = driftIntervalSpec{Kind: "explicit", Start: "2026-01-05T00:00:00Z", End: "2026-01-06T20:00:00Z"}
+				}).Summary.Strategies[0]
 				if sr.Verdict != "refused" || !containsString(sr.ReasonCodes, "strategy_engine_mismatch") {
 					t.Fatalf("%s: a window on two engines must be refused, got %q %v", mode, sr.Verdict, sr.ReasonCodes)
 				}
@@ -251,31 +253,35 @@ func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 			lvCycle(h, clk, "2026-01-05T04:00:00Z")
 			lvFinish(h, clk, false)
 		}}
-		driftRealChildFixture(t, switched, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait func(*testing.T, string) driftRunDetail) {
-			det := runAndWait(t, "approximate")
-			sr := det.Summary.Strategies[0]
-			raw, _, err := mgr.readReport(det.Run.ID, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var rep struct {
-				Decisions struct {
-					Replay   string `json:"replay"`
-					Match    bool   `json:"match"`
-					Recorded struct {
-						Status  string   `json:"status"`
-						Engines []string `json:"engines"`
-					} `json:"recorded"`
-				} `json:"decision_engines"`
-			}
-			if err := json.Unmarshal(raw, &rep); err != nil {
-				t.Fatal(err)
-			}
-			d := rep.Decisions
-			if sr.Verdict == "refused" || sr.Interval == nil || sr.Interval.Start != "2026-01-05T10:00:00Z" || d.Replay != strategyEngineGo || !d.Match || d.Recorded.Status != "verified" || len(d.Recorded.Engines) != 1 {
-				t.Fatalf("an automatic run must select the flat start after the switch, got %q %v interval=%+v %+v", sr.Verdict, sr.ReasonCodes, sr.Interval, d)
-			}
-		})
+		for start, sc := range map[string]lvScenario{"2026-01-05T05:00:00Z": switched, "2026-01-05T11:00:00Z": driftScenario(t, "engine_switch")} {
+			t.Run(start, func(t *testing.T) {
+				driftRealChildFixture(t, sc, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
+					det := runAndWait(t, "approximate")
+					sr := det.Summary.Strategies[0]
+					raw, _, err := mgr.readReport(det.Run.ID, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var rep struct {
+						Decisions struct {
+							Replay   string `json:"replay"`
+							Match    bool   `json:"match"`
+							Recorded struct {
+								Status  string   `json:"status"`
+								Engines []string `json:"engines"`
+							} `json:"recorded"`
+						} `json:"decision_engines"`
+					}
+					if err := json.Unmarshal(raw, &rep); err != nil {
+						t.Fatal(err)
+					}
+					d := rep.Decisions
+					if sr.Verdict == "refused" || sr.Interval == nil || sr.Interval.Start != start || sr.Interval.End != "2026-01-06T21:00:00Z" || d.Replay != strategyEngineGo || !d.Match || d.Recorded.Status != "verified" || len(d.Recorded.Engines) != 1 {
+						t.Fatalf("an automatic run must select the flat start after the switch, got %q %v interval=%+v %+v", sr.Verdict, sr.ReasonCodes, sr.Interval, d)
+					}
+				})
+			})
+		}
 	})
 	t.Run("command", func(t *testing.T) { ledgerEngineCommandReplay(t, bin) })
 }

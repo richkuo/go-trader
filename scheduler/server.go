@@ -31,6 +31,7 @@ type StatusServer struct {
 	drift            *driftRunManager
 
 	settingsJournal *settingsJournal
+	stateDisk       *stateDiskMonitor
 
 	strategiesMu      sync.RWMutex
 	strategies        []StrategyConfig
@@ -525,6 +526,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		SettingsJournal      *settingsJournalStatus          `json:"settings_journal,omitempty"`
 		BacktestDrift        map[string]any                  `json:"backtest_drift,omitempty"`
 		StrategyEngine       *strategyEngineSummary          `json:"strategy_engine,omitempty"`
+		StateDiskSpace       *stateDiskView                  `json:"state_disk_space,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -578,6 +580,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		MarketFeed:           marketFeedStatusBlock(),
 		Egress:               processEgress.status(),
 		DashboardCandles:     ss.dashboardCandlesStatus(),
+		StateDiskSpace:       ss.stateDisk.status(time.Now()),
 	}
 	if ss.settingsJournal != nil {
 		js := ss.settingsJournal.status()

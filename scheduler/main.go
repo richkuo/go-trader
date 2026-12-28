@@ -732,6 +732,12 @@ func main() {
 	globalRegimeOverrideOperator = newRegimeOverrideOperator()
 	globalRegimeOverrideOperator.RunBoundary(regimeOverrideBoundaryDeps{Cfg: cfg, Store: store, Server: server, Notify: notifier, ReadOnly: readOnlyReport})
 	armMainLoopDeadline(mainLoopWorkBudget)
+	if !*once && !readOnlyReport {
+		if stateDisk := newStateDiskMonitor(store.Layout(), notifier); stateDisk != nil {
+			server.stateDisk = stateDisk
+			go stateDisk.run(shutdownReadOnlyCtx)
+		}
+	}
 	server.ConfigureDashboardCandles(cfg.DashboardCandles)
 	server.Start(statusBindHost, statusPort)
 	server.StartDashboardCandles(shutdownReadOnlyCtx)
