@@ -405,7 +405,6 @@ feed_go_prefix="${feed_lane_prefix}--ram-tmp go -- go -C \"\$RUNNER_TEMP/go-only
 feed_race_prefix="${feed_lane_prefix}--ram-tmp feed-weight -- go -C scheduler test "
 feed_quote_prefix="${feed_lane_prefix}--ram-tmp quote -- go -C scheduler test "
 feed_py_prefix="${feed_lane_prefix}--ram-tmp --no-skips "
-feed_merge_prefix="${feed_lane_prefix}--no-skips merge-paper-instance -- go -C scheduler test -v -timeout "
 feed_race_build="        run: go -C scheduler test -race -run '^\$' ."
 feed_py_build="        run: go -C scheduler test -v -count=1 -tags pyintegration -run '^\$' ./..."
 feed_go_filter="'^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)\$'"
@@ -612,7 +611,6 @@ for job in go go-race; do
         ;;
       "go:$feed_py_build" | "go-race:$feed_race_build") ;;
       "go:$feed_py_prefix"[a-z]*" -- go -C scheduler test -v -timeout "*" -tags pyintegration "*) ;;
-      "go:$feed_merge_prefix"*" -tags pyintegration "*) ;;
       *) split_err "job $job: runs go test in a form this check cannot read: ${line#"${line%%[! ]*}"}" ;;
     esac
   done < <(grep -nE "$feed_go_test" "$file" || true)
