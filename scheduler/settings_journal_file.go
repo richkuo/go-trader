@@ -18,6 +18,7 @@ const (
 	settingsJournalCompanionSuffix = ".settings-journal.db"
 	settingsJournalFenceVersion    = "moved:2"
 	settingsJournalPageBytes       = 4096
+	settingsJournalLogHeader       = 32
 	settingsJournalStartEmpty      = "to record again, stop the scheduler and run go-trader settings-journal reset --leave-source --apply " + settingsJournalAccountRule + ", which starts an empty journal and keeps the old tables"
 )
 
@@ -679,6 +680,15 @@ func openSettingsJournalForInspection(path string) (*sql.DB, func(), error) {
 	return db, func() { db.Close() }, nil
 }
 
+func quietSQLiteWritesShm(path string) bool {
+	log, err := os.Lstat(path + "-wal")
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(path + "-shm")
+	return errors.Is(err, fs.ErrNotExist) || log.Size() == settingsJournalLogHeader
+}
+
 func openQuietSQLite(path string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -687,13 +697,13 @@ func openQuietSQLite(path string) (*sql.DB, error) {
 	params := "mode=ro&cache=private&readonly_shm=1"
 	if _, err := os.Lstat(abs + "-wal"); errors.Is(err, fs.ErrNotExist) {
 		params = "mode=ro&cache=private&immutable=1"
-	} else if _, err := os.Lstat(abs + "-shm"); errors.Is(err, fs.ErrNotExist) {
+	} else if quietSQLiteWritesShm(abs) {
 		owner, err := settingsJournalStateAccount(abs)
 		if err != nil {
 			return nil, err
 		}
 		if euid := os.Geteuid(); euid != 0 && euid != owner.uid {
-			return nil, fmt.Errorf("%s has a log without its shared memory file, and a file that this account creates would lock the scheduler out; run the command %s", abs, settingsJournalAccountRule)
+			return nil, fmt.Errorf("%s has a log without a usable shared memory file, and a file that this account creates would lock the scheduler out; run the command %s", abs, settingsJournalAccountRule)
 		}
 		params = "mode=ro&cache=private"
 	}
