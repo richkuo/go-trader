@@ -392,7 +392,7 @@ def test_verdict_from_report_strict_incomplete_and_no_trades():
 def test_compare_refuses_a_mismatch_a_mixed_window_and_a_missing_go_engine(tmp_path, monkeypatch, env, scenario, mode, code):
     monkeypatch.setenv("GO_TRADER_STRATEGY_ENGINE", env)
     monkeypatch.setenv("GO_TRADER_SCHEDULER_BIN", str(tmp_path / "absent"))
-    export = FIXTURE_ROOT / "v5" / "adopted" / f"{scenario}.json"
+    export = FIXTURE_ROOT / "v6" / "adopted" / f"{scenario}.json"
     sdir = _setup_strategy_dir(tmp_path, export, mode=mode, warmup_bars=48)
     plan = ldr.run_plan(str(sdir), frozen_dir=str(_setup_frozen_dir(tmp_path)))["plan"]
     _stage_from_frozen_match(sdir, plan["frozen_match"])

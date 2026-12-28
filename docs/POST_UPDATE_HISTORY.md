@@ -2,6 +2,15 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2276: the settings journal has its own file beside each state file
+
+Runtime default; no config key; new file `<state file>.settings-journal.db` with `-wal`, `-shm` and `.lock` beside each state file; adds `state_identity`, `state_commit_head`, `state_commit_runs`, `state_commits` and `state_journal_pair` to each state file; ledger export version 6 and capture manifest version 2; no change to the comparison input version.
+Before this change the journal wrote through the one trading connection of each state file and grew inside that file, so a slow journal write could delay a state save and a large journal could fill the space that a save needs.
+Now the journal has its own connection, lock and limit. It stops at 4 GiB per file, and it stops earlier when free space comes near the reserve for state saves. A missing, damaged, full or locked journal only stops journal records. Each cycle save stamps the state file with a random commit identity, and a comparison uses journal evidence only after it proves that the two files belong to one history. A restore of one file alone keeps every trade and withholds the evidence with a reason.
+The first start fences the old journal tables and copies them to the new file in small batches. A stop at any point continues at the next start, and the old tables stay in the state file until an operator removes them. No evidence is recorded while the copy runs, so every strategy starts a new segment after it.
+Operator action: before the update, check that the volume has room for a second copy of the state file above the reserve. With too little room the old journal stays readable, no new evidence is recorded, and the reason is `migration_waiting_space`. From this release on, back up and restore each state file together with its journal file. To free the old tables later, stop the scheduler and run `./go-trader settings-journal drop-source --config <path> --apply`.
+Rollback: restore the previous Go and Python release together. The older release trades on the same state file, reports its journal as unavailable and records nothing; the journal files stay. After a return to this release a new segment starts. An older Python release refuses a version 6 export.
+
 ### Issue 2274: the settings journal merges unchanged cycles and removes old runs
 
 Runtime default; restart-required root key `settings_journal_retention_days` (absent or `0` selects 30 days); adds the append-only table `settings_journal_prunes` and replaces three delete triggers in each state file at the next daemon start; no change to the ledger export or comparison input version.

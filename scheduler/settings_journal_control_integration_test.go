@@ -33,7 +33,7 @@ type ctlSpanRow struct {
 
 func ctlSpans(t *testing.T, path, storageID string) []ctlSpanRow {
 	t.Helper()
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	rows, err := db.Query(`SELECT c.run_id, c.boundary_seq, c.span_seq, c.partition, c.status, c.passes, c.breaks, c.controls,
 		c.covered_from, c.covered_to, c.previous_span_seq, c.previous_boundary_seq, c.previous_boundary_digest, c.boundary_digest
 		FROM settings_journal_control_spans c JOIN settings_journal_owners o ON o.owner_key = c.owner_key
@@ -251,7 +251,7 @@ func TestSettingsJournalControlProofRecordsInterventionsAcrossOwnersAndPartition
 	if view.ControlProof == nil || view.ControlProof.SpanSeq == 0 {
 		t.Fatalf("journal health must publish the control proof, got %+v", view.ControlProof)
 	}
-	si := inspectSettingsJournal(h.store.file(storageRolePrimary), nil)
+	si := inspectSettingsJournalPair(h.store.file(storageRolePrimary), h.store.JournalLayout(), storageRolePrimary, nil)
 	if si.Controls != "present" || si.RowTotals["settings_journal_control_spans"] == 0 {
 		t.Fatalf("read-only inspection must report the control span table, got %+v", si)
 	}
@@ -409,6 +409,13 @@ func ctlCaptureSnapshot(t *testing.T, h *sjHarness, cfgPath string, mutate func(
 		sdb := h.store.file(role)
 		rel := "state/" + strings.ReplaceAll(string(role), ":", "-") + ".db"
 		dst := filepath.Join(out, filepath.FromSlash(rel))
+		jplan := planCaptureJournal(h.store.Layout(), role, dst+settingsJournalCompanionSuffix)
+		journal := captureManifestJournal{}
+		if jplan.Dest != "" {
+			if journal, err = captureJournalVacuumInto(string(role), jplan.Source, jplan.Dest); err != nil {
+				journal = captureJournalUnavailableOutcome(err)
+			}
+		}
 		if _, err := sjOpenRaw(t, sdb.path).Exec(`VACUUM INTO ?`, dst); err != nil {
 			t.Fatalf("copy %s: %v", role, err)
 		}
@@ -417,6 +424,12 @@ func ctlCaptureSnapshot(t *testing.T, h *sjHarness, cfgPath string, mutate func(
 			t.Fatal(err)
 		}
 		cp.Close()
+		if journal, err = bindCaptureJournal(jplan, dst, journal); err != nil {
+			t.Fatalf("bind the %s journal: %v", role, err)
+		}
+		if journal.Status != captureJournalCaptured {
+			removeCaptureDestination(dst + settingsJournalCompanionSuffix)
+		}
 		if mutate != nil && role == storageRolePrimary {
 			mutate(dst)
 		}
@@ -425,10 +438,18 @@ func ctlCaptureSnapshot(t *testing.T, h *sjHarness, cfgPath string, mutate func(
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(data)
+		if journal.Status == captureJournalCaptured {
+			copied, err := os.ReadFile(jplan.Dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalSum := sha256.Sum256(copied)
+			journal.RelativePath, journal.SHA256, journal.Size = rel+settingsJournalCompanionSuffix, hex.EncodeToString(journalSum[:]), int64(len(copied))
+		}
 		abs, _ := filepath.Abs(sdb.path)
 		files = append(files, captureManifestFile{SourceRole: string(role), RelativePath: rel, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)),
 			SourcePath: abs, SourceCanonicalPath: abs, SourceJournalMode: "wal", CaptureStartedAt: now, CaptureCompletedAt: now,
-			IntegrityCheck: "ok", JournalMode: "delete", Attempts: 1})
+			IntegrityCheck: "ok", JournalMode: "delete", Attempts: 1, Journal: &journal})
 		switch {
 		case role == storageRolePrimary:
 			doc["db_file"] = rel
@@ -490,8 +511,8 @@ func TestSettingsJournalControlProofBindsIdenticallyInBothExportPaths(t *testing
 		if err := json.Unmarshal(data, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if doc.Version != 5 {
-			t.Fatalf("export version %d, want 5", doc.Version)
+		if doc.Version != 6 {
+			t.Fatalf("export version %d, want 6", doc.Version)
 		}
 		return doc.Controls, doc.Adopted
 	}
@@ -530,7 +551,7 @@ func TestSettingsJournalControlProofBindsIdenticallyInBothExportPaths(t *testing
 	}
 
 	manifest := ctlCaptureSnapshot(t, h, cfgPath, func(dst string) {
-		if _, err := sjOpenRaw(t, dst).Exec(`DROP TABLE settings_journal_control_spans`); err != nil {
+		if _, err := sjOpenJournal(t, dst).Exec(`DROP TABLE settings_journal_control_spans`); err != nil {
 			t.Fatal(err)
 		}
 	})

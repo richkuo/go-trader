@@ -72,6 +72,7 @@ CPU_WEIGHT_MAX = 10000
 DEFAULT_STATUS_PORT = 8099
 HELD_KILL_SWITCH = "portfolio_kill_switch"
 DEFAULT_DB_FILE = "scheduler/state.db"
+SETTINGS_JOURNAL_SUFFIX = ".settings-journal.db"
 FORBIDDEN_ENV = {"PATH", "UV_CACHE_DIR"}
 SYSTEMD_ENV = {
     "LANG", "LANGUAGE", "PATH", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
@@ -233,6 +234,18 @@ def fingerprint(path):
     if not os.path.exists(path):
         return "absent"
     return sha256_file(path)
+
+
+def settings_journal_file(x):
+    j = dict(x)
+    j.update(label=x["label"] + " settings journal", journal=True)
+    for key in ("source", "source_lexical", "target"):
+        j[key] = x[key] + SETTINGS_JOURNAL_SUFFIX
+    return j
+
+
+def storage_files(m):
+    return [f for x in m["dbs"] for f in (x, settings_journal_file(x))]
 
 
 def db_fingerprint(canon):
@@ -1267,6 +1280,14 @@ def inspect(unit, instance, exec_timeout=None):
                 plan.refuse(EXIT_CONFIG, "discovery mismatch: %s maps to %s but the running pid %d does not hold %s.lock (%s %s)" % (x["label"], x["source"], main_pid, x["source"], state, holder or ""))
         elif main_pid and not x["exists"]:
             plan.note("%s %s does not exist yet; the new service creates it" % (x["label"], x["source"]))
+        j = settings_journal_file(x)
+        if os.path.lexists(j["source"]):
+            if os.path.islink(j["source"]) or not os.path.isfile(j["source"]):
+                plan.refuse(EXIT_CONFIG, "%s %s is not a regular file" % (j["label"], j["source"]))
+            elif os.path.exists(j["source"] + "-journal"):
+                plan.refuse(EXIT_CONFIG, "%s has a rollback journal %s-journal; the scheduler writes WAL only, so the file is in an unknown state" % (j["label"], j["source"]))
+            else:
+                plan.change("the settings journal %s moves beside its database to %s; no config value names it" % (j["source"], j["target"]))
 
     replay = cfg.get("replay_log_path")
     d["replay"] = None
@@ -1291,6 +1312,7 @@ def inspect(unit, instance, exec_timeout=None):
         for x in dbs:
             for sfx in ("", "-wal", "-shm", ".lock", ".manual-action.lock"):
                 expected.add(x["source"] + sfx)
+                expected.add(settings_journal_file(x)["source"] + sfx)
         stray = []
         try:
             for fd in os.listdir("/proc/%d/fd" % main_pid):
@@ -1566,7 +1588,7 @@ def inspect(unit, instance, exec_timeout=None):
     if au != "off":
         plan.change("auto_update=%s: the in-process upgrade cannot write the tree under the template sandbox; run scripts/update.sh --restart from a shell instead" % au)
 
-    total = sum(os.path.getsize(x["source"]) + (os.path.getsize(x["source"] + "-wal") if os.path.exists(x["source"] + "-wal") else 0) for x in dbs if x["exists"])
+    total = sum(os.path.getsize(x["source"] + sfx) for x in storage_files(d) for sfx in ("", "-wal") if os.path.exists(x["source"] + sfx))
     d["db_bytes"] = total
     tree_bytes = 0
     for root, dirs, files in os.walk(wd_real):
@@ -1810,7 +1832,7 @@ def build_excludes(m):
           "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.db.lock", "*.manual-action.lock", "*.manual-regime-owner.json", "*.manual-regime-hold-*.json",
           "*.service-layout-*"]
     src = m["source_dir_real"]
-    for x in m["dbs"]:
+    for x in storage_files(m):
         for sfx in ("", "-wal", "-shm", "-journal", ".lock", ".manual-action.lock", ".manual-regime-owner.json", ".manual-regime-hold-*.json"):
             for base in (x["source"], x["source_lexical"]):
                 rel = rel_inside(base + sfx, src)
@@ -2138,7 +2160,7 @@ def stage_lock_and_snapshot(t):
     acquire_db_locks(t.target_locks, m["dbs"], "target", uid_of_target(m))
     t.journal("locks", source=t.source_locks.paths(), target=t.target_locks.paths(), holder=os.getpid())
     snaps = []
-    for x in m["dbs"]:
+    for x in storage_files(m):
         canon = x["source"]
         before = db_fingerprint(canon)
         if before["journal"] != "none":
@@ -2178,7 +2200,7 @@ def stage_lock_and_snapshot(t):
 def stage_transfer(t, snaps):
     m = t.m
     results = []
-    for x, rec in zip(m["dbs"], snaps):
+    for x, rec in zip(storage_files(m), snaps):
         tgt = x["target"]
         if rec["db"] is None:
             for sfx in ("", "-wal", "-shm"):
@@ -2245,7 +2267,11 @@ def stage_validate(t, results):
         raise StageFailure("storage-inspect rejects the moved layout: %s" % "; ".join(rep["rejections"]))
     by_canon = {f.get("canonical_path"): f for f in rep.get("files") or []}
     summary = []
-    for x, r in zip(m["dbs"], results):
+    for x, r in zip(storage_files(m), results):
+        if x.get("journal"):
+            if r["digest"] is not None:
+                summary.append("%s: boundaries=%s gaps=%s" % (x["label"], r["counts"].get("settings_journal_boundaries", 0), r["counts"].get("settings_journal_gaps", 0)))
+            continue
         f = by_canon.get(x["target"])
         if f is None:
             raise StageFailure("storage-inspect does not list %s" % x["target"])
@@ -2257,7 +2283,7 @@ def stage_validate(t, results):
         summary.append("%s (%s): positions=%s trades=%s pending_manual_actions=%s portfolio_risk=%s partitions=%s" % (
             x["role"], x["label"], c.get("positions", 0), c.get("trades", 0), c.get("pending_manual_actions", 0),
             c.get("portfolio_risk", 0), ",".join(f.get("partitions_owned") or [])))
-    for x in m["dbs"]:
+    for x in storage_files(m):
         for sfx in ("", "-wal", "-shm"):
             if os.path.lexists(x["target"] + sfx):
                 os.lchown(x["target"] + sfx, m["target_uid"], m["target_gid"])
@@ -2538,6 +2564,32 @@ def reverse_transfer(t, why, explicit):
         return False
 
 
+def return_file(t, x, rec):
+    src = x["source"]
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".service-layout-", dir=os.path.dirname(src))
+    try:
+        staged = os.path.join(work, "s.db")
+        consolidate(rec["db"], rec["wal"], staged)
+        want = db_digest_pair(rec["db"], rec["wal"])
+        if db_digest(staged)["digest"] != want["digest"]:
+            raise StageFailure("the consolidated recovery copy of %s differs in content" % x["label"])
+        owner = x.get("source_owner") or x.get("source_dir_owner") or [0, 0]
+        os.chmod(staged, x["mode"])
+        os.chown(staged, owner[0], owner[1])
+        t.journal("recovery-write-intent", file=src, fp=fingerprint(staged))
+        for sfx in ("-wal", "-shm"):
+            if os.path.lexists(src + sfx):
+                os.unlink(src + sfx)
+        os.replace(staged, src)
+        fsync_dir(os.path.dirname(src))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if db_digest(src)["digest"] != want["digest"]:
+        raise StageFailure("%s does not hold the target's records after the transfer" % src)
+    return want
+
+
 def transfer_back(t, snap, stamp):
     m = t.m
     t.source_locks.release()
@@ -2554,7 +2606,7 @@ def transfer_back(t, snap, stamp):
     rdir = os.path.join(t.evidence, "recovery-" + stamp)
     os.makedirs(rdir, exist_ok=True)
     plan = []
-    for x in m["dbs"]:
+    for x in storage_files(m):
         tgt = x["target"]
         before = db_fingerprint(tgt)
         rec = {"label": x["label"], "target": tgt, "source": x["source"], "before": before, "db": None, "wal": None}
@@ -2573,32 +2625,18 @@ def transfer_back(t, snap, stamp):
         plan.append(rec)
     t.journal("recovery-snapshot", files=plan, dir=rdir)
     moved = []
-    for x, rec in zip(m["dbs"], plan):
-        src = x["source"]
+    for x, rec in zip(storage_files(m), plan):
         if rec["db"] is None:
             continue
-        os.makedirs(os.path.dirname(src), exist_ok=True)
-        work = tempfile.mkdtemp(prefix=".service-layout-", dir=os.path.dirname(src))
         try:
-            staged = os.path.join(work, "s.db")
-            consolidate(rec["db"], rec["wal"], staged)
-            want = db_digest_pair(rec["db"], rec["wal"])
-            if db_digest(staged)["digest"] != want["digest"]:
-                raise StageFailure("the consolidated recovery copy of %s differs in content" % x["label"])
-            owner = x.get("source_owner") or x.get("source_dir_owner") or [0, 0]
-            os.chmod(staged, x["mode"])
-            os.chown(staged, owner[0], owner[1])
-            t.journal("recovery-write-intent", file=src, fp=fingerprint(staged))
-            for sfx in ("-wal", "-shm"):
-                if os.path.lexists(src + sfx):
-                    os.unlink(src + sfx)
-            os.replace(staged, src)
-            fsync_dir(os.path.dirname(src))
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-        if db_digest(src)["digest"] != want["digest"]:
-            raise StageFailure("%s does not hold the target's records after the transfer" % src)
-        moved.append({"label": x["label"], "file": src, "counts": want["counts"], "fp": fingerprint(src)})
+            want = return_file(t, x, rec)
+        except (StageFailure, sqlite3.DatabaseError) as e:
+            if not x.get("journal"):
+                raise
+            warn("%s was not returned (%s); its copy stays at %s, the trading records are not affected, and the scheduler reports the journal state" % (x["label"], e, rec["db"]))
+            t.journal("recovery-journal-kept", file=x["source"], evidence=rec["db"], reason=str(e))
+            continue
+        moved.append({"label": x["label"], "file": x["source"], "counts": want["counts"], "fp": fingerprint(x["source"]), "journal": bool(x.get("journal"))})
     if cfg_data is not None:
         shutil.copyfile(m["source_config_real"], os.path.join(rdir, "source-config.before.json"))
         shutil.copyfile(m["target_config"], os.path.join(rdir, "target-config.json"))
@@ -2609,6 +2647,9 @@ def transfer_back(t, snap, stamp):
     t.journal("recovery-transferred", files=moved, dir=rdir)
     for mv in moved:
         c = mv["counts"]
+        if mv["journal"]:
+            log("returned %s to %s: boundaries=%s gaps=%s" % (mv["label"], mv["file"], c.get("settings_journal_boundaries", 0), c.get("settings_journal_gaps", 0)))
+            continue
         log("returned %s to %s: positions=%s trades=%s pending_manual_actions=%s portfolio_risk=%s" % (
             mv["label"], mv["file"], c.get("positions", 0), c.get("trades", 0), c.get("pending_manual_actions", 0), c.get("portfolio_risk", 0)))
     return rdir

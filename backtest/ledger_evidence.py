@@ -38,7 +38,7 @@ STOP_REGIME_KEYS = ("stop_loss_atr_mult_regime", "trailing_stop_atr_mult_regime"
 STOP_GEOMETRY_KEYS = ("leverage", "max_drawdown_pct", "trailing_stop_min_move_pct")
 STOP_DEFAULT_KEYS = ("default_stop_loss_atr_mult", "user_close_defaults", "user_regime_atr_defaults",
                      "platform_max_drawdown_pct")
-PREFIX_BREAKING_GAPS = ("dropped_input", "append_failed")
+PREFIX_BREAKING_GAPS = ("dropped_input", "append_failed", "unobserved_run")
 CLEAN_SHUTDOWN_GAP = "shutdown"
 CONTROL_REASON = "control_non_intervention_unproven"
 CONTROL_RULE = "control_span_proof"

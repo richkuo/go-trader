@@ -34,6 +34,8 @@ type StateStore struct {
 	holdCauses     func(p RiskPartition, causes []string)
 	limitRecovery  limitRecoveryHold
 	ledgerSlot     chan struct{}
+	stampers       map[storageRole]*stateCommitStamper
+	journalCopies  map[storageRole]ledgerJournalCopy
 }
 
 type limitRecoveryHold struct {
@@ -51,6 +53,7 @@ func newStateStore(layout storageLayout, ident storageIdentityMap) *StateStore {
 		appliedActions: make(map[storageKey]bool),
 		failures:       make(map[RiskPartition]int),
 		ledgerSlot:     make(chan struct{}, 1),
+		stampers:       make(map[storageRole]*stateCommitStamper),
 	}
 }
 
@@ -321,7 +324,7 @@ func (st *StateStore) SaveAll(state *AppState) map[RiskPartition]error {
 	return st.SaveAllCycle(state, nil)
 }
 
-func (st *StateStore) SaveAllCycle(state *AppState, probe func(role storageRole) func(*sql.Conn, int64, error)) map[RiskPartition]error {
+func (st *StateStore) SaveAllCycle(state *AppState, probe func(role storageRole) stateSaveHook) map[RiskPartition]error {
 	out := make(map[RiskPartition]error, 2)
 	if st == nil || state == nil {
 		return out
@@ -333,7 +336,7 @@ func (st *StateStore) SaveAllCycle(state *AppState, probe func(role storageRole)
 		if probe != nil {
 			req.AfterCommit = probe(role)
 		}
-		err := db.saveStateSubset(state, req)
+		err := st.saveStamped(db, state, req, role)
 		if err == nil {
 			st.clearAcks(strategyIDs(req.Strategies))
 		}

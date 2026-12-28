@@ -363,7 +363,7 @@ Back up the data volume while the bot is **stopped**, so the config and every da
 
 3. Start the bot again: `docker compose start`.
 
-The copy holds `config.json`, every state database with its `-wal` and `-shm` files, the lock files, `tuning_runs/`, `drift_runs/`, the OHLCV cache and, when Robinhood is used, `robinhood-session/`.
+The copy holds `config.json`, every state database and its settings journal (`state.db.settings-journal.db`) with their `-wal` and `-shm` files, the lock files, `tuning_runs/`, `drift_runs/`, the OHLCV cache and, when Robinhood is used, `robinhood-session/`.
 `robinhood-session/` holds a Robinhood session token, so protect the backup like `go-trader.env`.
 Keep `go-trader.env` in its own protected backup; this backup does not contain it.
 
@@ -388,6 +388,8 @@ docker compose start
 The first `sh` command moves the current feed weight record (`/data/feed-weight`) aside to `/data/.feed-weight-current` and deletes the rest of the data volume; when an earlier restore stopped after that move, it keeps the copy that is already there.
 The second `sh` command puts the current feed weight record back in place of the backup's copy, because an old copy would forget weight used after the backup and could hold an older reserve. With no current record (a new volume), it keeps the backup's `policies/` folder, which holds the reserve each owner committed, and removes only the backup's `authority.json`: the next start rebuilds the record from `policies/` and holds embedded feed reads for one minute.
 Never delete `/data/feed-weight/policies`: it is the only proof of the reserve this bot keeps for live orders. The `chown` command gives the restored files back to the bot's user; it is safe because the volume holds only go-trader files.
+Restore each state database together with its settings journal file. With only one of the two, every trade is kept, but ledger comparisons get no settings evidence.
+
 Use the image release recorded in the backup's `image.json`, or a newer one (see [Roll back](#roll-back)).
 
 ## Upgrade

@@ -369,12 +369,57 @@ func ledgerCaptureWorkerMain(r io.Reader) (captureWorkerResult, error) {
 		if err := captureClassifySource(f); err != nil {
 			return captureWorkerResult{}, err
 		}
+		if f.Journal == nil {
+			return captureWorkerResult{}, fmt.Errorf("the capture plan names no journal for %s", f.Role)
+		}
+		journal := captureWorkerCopyJournal(f)
 		outcome, version, err := captureStateFileVacuumInto(f.Role, f.Source, f.Dest)
 		if err != nil {
 			return captureWorkerResult{}, err
 		}
+		if journal, err = bindCaptureJournal(f.Journal, f.Dest, journal); err != nil {
+			return captureWorkerResult{}, fmt.Errorf("%s journal pair: %w", f.Role, err)
+		}
+		outcome.Journal = &journal
 		res.SQLiteVersion = version
 		res.Files = append(res.Files, outcome)
 	}
 	return res, nil
+}
+
+func captureWorkerCopyJournal(f captureWorkerFile) captureManifestJournal {
+	j := f.Journal
+	if j.Reason != "" {
+		return captureManifestJournal{Status: captureJournalUnavailable, Reason: j.Reason, Detail: j.Detail}
+	}
+	if j.Dest == "" {
+		return captureManifestJournal{}
+	}
+	if filepath.Dir(j.Source) != filepath.Dir(f.Source) || filepath.Dir(j.Dest) != filepath.Dir(f.Dest) {
+		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonPathAlias, "%q is not beside its state file", j.Source))
+	}
+	info, err := os.Lstat(j.Source)
+	if err != nil {
+		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonMissing, "%v", err))
+	}
+	stamp, err := ledgerStampOf(info)
+	if err != nil || !info.Mode().IsRegular() || stamp.Dev != j.Dev || stamp.Ino != j.Ino || stamp.Nlink != 1 {
+		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonReplaced, "%q changed identity before capture", j.Source))
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(j.Source + suffix); err != nil {
+			continue
+		}
+		if err := captureRequireReadOnly(j.Source + suffix); err != nil {
+			return captureJournalUnavailableOutcome(err)
+		}
+	}
+	if err := captureClassifySource(captureWorkerFile{Role: f.Role + " journal", Source: j.Source}); err != nil {
+		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonNotLive, "%v", err))
+	}
+	out, err := captureJournalVacuumInto(f.Role, j.Source, j.Dest)
+	if err != nil {
+		return captureJournalUnavailableOutcome(err)
+	}
+	return out
 }

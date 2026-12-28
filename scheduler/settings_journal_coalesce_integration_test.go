@@ -146,7 +146,7 @@ func sjReadTimeline(t *testing.T, path, id string) sjTimeline {
 	t.Helper()
 	out := sjTimeline{Covered: map[string]time.Duration{}}
 	list := func(q string) []string {
-		db := sjOpenRaw(t, path)
+		db := sjOpenJournal(t, path)
 		rows, err := db.Query(q, id)
 		if err != nil {
 			t.Fatal(err)
@@ -380,7 +380,7 @@ func TestSettingsJournalLostHeldBoundaryKeepsTheEventReason(t *testing.T) {
 			path := filepath.Join(dir, "state.db")
 			var got, detail string
 			var last, gaps int
-			if err := sjOpenRaw(t, path).QueryRow(`SELECT g.reason, g.detail, g.last_boundary_seq, COUNT(*) OVER () FROM settings_journal_gaps g JOIN settings_journal_owners o ON o.owner_key = g.owner_key WHERE o.storage_strategy_id = ?`, id).Scan(&got, &detail, &last, &gaps); err != nil {
+			if err := sjOpenJournal(t, path).QueryRow(`SELECT g.reason, g.detail, g.last_boundary_seq, COUNT(*) OVER () FROM settings_journal_gaps g JOIN settings_journal_owners o ON o.owner_key = g.owner_key WHERE o.storage_strategy_id = ?`, id).Scan(&got, &detail, &last, &gaps); err != nil {
 				t.Fatal(err)
 			}
 			if got != reason || gaps != 1 || last != 1 || !strings.Contains(detail, "pending boundary: ") || !strings.Contains(detail, "injected append failure") {
@@ -415,7 +415,7 @@ func TestSettingsJournalCleanStopWritesEveryHeldBoundary(t *testing.T) {
 		lvCycle(h, clk, at)
 	}
 	h.stop()
-	db := sjOpenRaw(t, filepath.Join(dir, "state.db"))
+	db := sjOpenJournal(t, filepath.Join(dir, "state.db"))
 	var sealed, gaps int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM settings_journal_boundaries WHERE boundary_at = '2026-01-04T00:03:00Z' AND boundary_seq = 2`).Scan(&sealed); err != nil {
 		t.Fatal(err)
