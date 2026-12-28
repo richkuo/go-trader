@@ -37,9 +37,11 @@ import strategy_engine
 
 SCHEMA_VERSION = 1
 MAX_CANDIDATES_TESTED = 64
+MIN_SWITCH_SCORED_BARS = 24
 MAX_FROZEN_MANIFESTS = 256
 PENDING_DECISION_REASON = "boundary_pending_decision_unmodeled"
 ENGINE_UNAVAILABLE_REASON = "strategy_engine_unavailable"
+ENGINE_SWITCH_REASON = "engine_switch_moved_start"
 
 
 class DriftRunError(ValueError):
@@ -183,6 +185,57 @@ def _floor_bar_ms(ms: int, step_ms: int) -> int:
 
 def _ceil_bar_ms(ms: int, step_ms: int) -> int:
     return ((ms + step_ms - 1) // step_ms) * step_ms
+
+
+def _first_start_ns(ns: int, step_ns: int) -> int:
+    return -(-ns // step_ns) * step_ns + step_ns
+
+
+def _raising_engine_switch(doc: dict, seg: dict, first_ns: int, end_ns: int, step_ns: int, max_window_bars: int) -> Optional[dict]:
+    switch = le.last_engine_switch(doc, seg.get("run_id"), end_ns)
+    if switch is None:
+        return None
+    normal_ns = max(_first_start_ns(first_ns, step_ns), end_ns - max_window_bars * step_ns)
+    limit_ns = _first_start_ns(switch["at"], step_ns)
+    if limit_ns <= normal_ns:
+        return None
+    return {**switch, "limit_ms": _ns_to_ms(limit_ns), "reason": {
+        "code": ENGINE_SWITCH_REASON,
+        "detail": (f"the strategy engine changed from {switch['from']} to {switch['to']} at {le.iso(switch['at'])}; one engine "
+                   f"must cover the window and the bar before it, so the earliest automatic start moved from "
+                   f"{le.iso(normal_ns)} to {le.iso(limit_ns)}"),
+    }}
+
+
+def _check_start(doc: dict, s_ms: int, end_ms: int, bar_seconds: float, tolerances: dict) -> tuple[Optional[dict], Optional[dict], list, list]:
+    s_ns, e_ns = _ms_to_ns(s_ms), _ms_to_ns(end_ms)
+    sections = le.derive_sections(doc, s_ns, e_ns, bar_seconds, tolerances)
+    engines = sections.get("decision_engines")
+    cov = sections["historical_configuration"]["coverage"]
+    inv = sections["starting_state"]["inventory"]
+    if cov.get("journal_coverage") != "covered":
+        return None, engines, list(cov.get("reasons") or []), []
+    non_flat = inv.get("non_flat_positions") or []
+    inv_qty = inv.get("quantity")
+    is_flat = (
+        inv.get("status") == "verified"
+        and not non_flat
+        and inv_qty is not None
+        and abs(float(inv_qty)) <= tolerances["quantity_absolute"]
+    )
+    if not is_flat:
+        if non_flat:
+            return None, engines, [], ["non_flat_position_at_boundary"]
+        return None, engines, [], list(inv.get("reasons") or [str(inv.get("status") or "inventory_unverified")])
+    return {"start": le.iso(s_ns), "end": le.iso(e_ns), "start_ms": s_ms, "end_ms": end_ms}, engines, [], []
+
+
+def _one_engine_proven(engines: Optional[dict], switch: Optional[dict]) -> bool:
+    if engines is None:
+        return switch is None
+    if engines["status"] != le.ENGINE_VERIFIED or len(engines["engines"]) != 1:
+        return False
+    return switch is None or all(engines["chain"][k] == v for k, v in switch["chain"].items())
 
 
 def _discover_frozen_manifest(
@@ -450,6 +503,16 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
         first_ms = _ns_to_ms(first_ns)
         end_ms = min(end_bar_ms, _floor_bar_ms(_ns_to_ms(last_ns), step_ms))
         earliest_start_ms = _ceil_bar_ms(first_ms + step_ms, step_ms)
+        switch = _raising_engine_switch(doc, latest_seg, first_ns, _ms_to_ns(end_ms), _ms_to_ns(step_ms), max_window_bars)
+        notes = []
+        if switch is not None:
+            earliest_start_ms = switch["limit_ms"]
+            notes = [switch["reason"]]
+
+        def _refuse(code: str, detail: str) -> dict:
+            base["reasons"] = [{"code": code, "detail": detail}, *notes]
+            base["reason_codes"] = sorted(r["code"] for r in base["reasons"])
+            return _finish(base)
 
         raw_starts = set()
         if earliest_start_ms < end_ms:
@@ -473,52 +536,48 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
 
         last_cov_reasons = []
         last_inv_reasons = []
+        last_engine_reasons = []
         engine_refused = None
+        available_bars = None if ordered_starts or switch is None else 0
         for s_ms in ordered_starts:
-            s_ns, e_ns = _ms_to_ns(s_ms), _ms_to_ns(end_ms)
-            sections = le.derive_sections(doc, s_ns, e_ns, bar_seconds, tolerances)
-            cov = sections["historical_configuration"]["coverage"]
-            inv = sections["starting_state"]["inventory"]
-            if cov.get("journal_coverage") != "covered":
-                last_cov_reasons.extend(cov.get("reasons") or [])
+            cand, engines, cov_reasons, inv_reasons = _check_start(doc, s_ms, end_ms, bar_seconds, tolerances)
+            last_cov_reasons.extend(cov_reasons)
+            last_inv_reasons.extend(inv_reasons)
+            if cand is None:
                 continue
-            non_flat = inv.get("non_flat_positions") or []
-            inv_qty = inv.get("quantity")
-            is_flat = (
-                inv.get("status") == "verified"
-                and not non_flat
-                and inv_qty is not None
-                and abs(float(inv_qty)) <= tolerances["quantity_absolute"]
-            )
-            if not is_flat:
-                if non_flat:
-                    last_inv_reasons.append("non_flat_position_at_boundary")
-                else:
-                    last_inv_reasons.extend(inv.get("reasons") or [str(inv.get("status") or "inventory_unverified")])
-                continue
-            cand = {"start": le.iso(s_ns), "end": le.iso(e_ns), "start_ms": s_ms, "end_ms": end_ms}
-            engines = sections.get("decision_engines")
-            if engines is not None and (engines["status"] != le.ENGINE_VERIFIED or len(engines["engines"]) != 1):
+            if not _one_engine_proven(engines, switch):
                 engine_refused = engine_refused or cand
+                last_engine_reasons.extend((engines or {}).get("reasons") or [])
                 continue
+            if switch is not None and (end_ms - s_ms) // step_ms < MIN_SWITCH_SCORED_BARS:
+                available_bars = (end_ms - s_ms) // step_ms
+                break
             candidates.append(cand)
             if len(candidates) >= max_attempts:
                 break
 
-        if not candidates and engine_refused:
+        if not candidates and engine_refused and switch is None:
             candidates.append(engine_refused)
         if not candidates:
+            if available_bars or engine_refused:
+                base["coverage"].update(status="covered", journal_reasons=[])
+            else:
+                base["coverage"]["journal_reasons"] = sorted(set(last_cov_reasons))
+            if available_bars is not None:
+                return _refuse(lc.ENGINE_MISMATCH, (
+                    f"{available_bars} scored bars are available after the strategy engine switch at {le.iso(switch['at'])}; "
+                    f"an automatic interval after a switch requires {MIN_SWITCH_SCORED_BARS}"))
+            if engine_refused:
+                return _refuse(lc.ENGINE_UNPROVEN, (
+                    f"no flat start after the strategy engine switch at {le.iso(switch['at'])} has the proof of one engine" + (
+                        ": " + ", ".join(sorted(set(last_engine_reasons))) if last_engine_reasons else "")))
             all_reasons = sorted(set(last_cov_reasons + last_inv_reasons))
-            base["coverage"]["journal_reasons"] = sorted(set(last_cov_reasons))
-            base["reason_codes"] = ["no_provable_flat_boundary"]
-            base["reasons"] = [{
-                "code": "no_provable_flat_boundary",
-                "detail": "no provable flat bar boundary found inside the latest covered segment" + (
-                    ": " + ", ".join(all_reasons) if all_reasons else ""
-                ),
-            }]
-            return _finish(base)
+            return _refuse("no_provable_flat_boundary", (
+                "no provable flat bar boundary found inside the latest covered segment" + (
+                    ": " + ", ".join(all_reasons) if all_reasons else "")))
 
+        base["reasons"] = notes
+        base["reason_codes"] = [r["code"] for r in notes]
         base["coverage"] = {
             "status": "covered",
             "journal_reasons": [],
@@ -669,6 +728,7 @@ def run_compare(strategy_dir: str) -> dict:
         return {"status": "ok", "file": "result.json", "sha256": sha, "result": result_doc}
 
     engine_fixed = bool(os.environ.get(strategy_engine.ENGINE_ENV, "").strip())
+    notes = [r for r in plan.get("reasons") or [] if r.get("code") == ENGINE_SWITCH_REASON]
     attempts = []
 
     def _refuse(code: str, detail: str, cand: dict) -> dict:
@@ -679,8 +739,8 @@ def run_compare(strategy_dir: str) -> dict:
             "verdict": "refused",
             "mode": mode,
             "approximate": approximate,
-            "reason_codes": [code],
-            "reasons": [{"code": code, "detail": detail}],
+            "reason_codes": sorted([code, *(r["code"] for r in notes)]),
+            "reasons": [{"code": code, "detail": detail}, *notes],
             "interval": {
                 "kind": interval_kind,
                 "start": cand["start"],
@@ -807,6 +867,9 @@ def run_compare(strategy_dir: str) -> dict:
                 "code": "interval_attempts_exhausted",
                 "detail": f"all {len(attempts)} automatic flat-boundary candidates refused with {PENDING_DECISION_REASON}",
             })
+
+    reason_codes = sorted({*reason_codes, *(r["code"] for r in notes)})
+    reasons.extend(notes)
 
     ds_block = final_report.get("drift_summary") or {}
     metrics = ds_block.get("metrics") or {}

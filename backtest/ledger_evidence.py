@@ -922,6 +922,50 @@ def _engine_chain_timeline(ev: dict, chain: dict, owner_key: str, partition: str
     return {"from": covered_from, "to": last["to"], "timeline": timeline}
 
 
+def _engine_owner(doc: dict, ev: dict) -> tuple[Optional[str], Optional[str]]:
+    if ev["status"] != "available":
+        return None, ev["reason"]
+    if ev["row_digests"] != "verified":
+        return None, "engine_row_digests_unverified"
+    owner_row = ((contract.adopted_evidence(doc) or {}).get("owner") or {}).get("row") or {}
+    owner_key, sel = owner_row.get("owner_key"), doc["selection"]
+    if (not owner_key or ev["owner_key"] != owner_key or owner_row.get("partition") != sel["partition"]
+            or owner_row.get("storage_strategy_id") != sel["storage_strategy_id"]):
+        return None, "foreign_engine_evidence"
+    return owner_key, None
+
+
+def _engine_timelines(doc: dict, ev: dict, owner_key: str, reasons: set):
+    for chain in ev["chains"]:
+        try:
+            got = _engine_chain_timeline(ev, chain, owner_key, doc["selection"]["partition"])
+        except EvidenceError as exc:
+            reasons.add(str(exc))
+        except (KeyError, TypeError, ValueError):
+            reasons.add("engine_record_malformed")
+        else:
+            yield chain, got
+
+
+def last_engine_switch(doc: dict, run_id: str, end: int) -> Optional[dict]:
+    ev = contract.engine_evidence(doc)
+    if ev is None:
+        return None
+    owner_key, _ = _engine_owner(doc, ev)
+    if owner_key is None:
+        return None
+    for chain, got in _engine_timelines(doc, ev, owner_key, set()):
+        if chain["run_id"] != run_id or got["from"] >= end or got["to"] < end:
+            continue
+        timeline = [e for e in got["timeline"] if e[0] < end]
+        for (_, before), (at, engine) in reversed(list(zip(timeline, timeline[1:]))):
+            if before in ENGINES and engine in ENGINES and before != engine:
+                return {"at": at, "from": before, "to": engine,
+                        "chain": {"run_id": chain["run_id"], "chain_start_seq": chain["chain_start_seq"]}}
+        return None
+    return None
+
+
 def derive_decision_engines(doc: dict, start, end, bar_seconds: Optional[float]) -> dict:
     start, end = to_ns(start), to_ns(end)
     bar_known = bar_seconds is not None and bar_seconds > 0
@@ -939,25 +983,11 @@ def derive_decision_engines(doc: dict, start, end, bar_seconds: Optional[float])
 
     if not bar_known:
         return unproven("warmup_bar_unknown")
-    if ev["status"] != "available":
-        return unproven(ev["reason"])
-    if ev["row_digests"] != "verified":
-        return unproven("engine_row_digests_unverified")
-    owner_row = ((contract.adopted_evidence(doc) or {}).get("owner") or {}).get("row") or {}
-    owner_key, sel = owner_row.get("owner_key"), doc["selection"]
-    if (not owner_key or ev["owner_key"] != owner_key or owner_row.get("partition") != sel["partition"]
-            or owner_row.get("storage_strategy_id") != sel["storage_strategy_id"]):
-        return unproven("foreign_engine_evidence")
+    owner_key, refusal = _engine_owner(doc, ev)
+    if refusal is not None:
+        return unproven(refusal)
     reasons = set()
-    for chain in ev["chains"]:
-        try:
-            got = _engine_chain_timeline(ev, chain, owner_key, sel["partition"])
-        except EvidenceError as exc:
-            reasons.add(str(exc))
-            continue
-        except (KeyError, TypeError, ValueError):
-            reasons.add("engine_record_malformed")
-            continue
+    for chain, got in _engine_timelines(doc, ev, owner_key, reasons):
         if got["from"] > window_start or got["to"] < end:
             continue
         before = [e for e in got["timeline"] if e[0] <= window_start]
