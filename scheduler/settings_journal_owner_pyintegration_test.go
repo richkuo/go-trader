@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -31,7 +34,18 @@ func init() {
 	case "stop":
 		settingsJournalFault = func(point string, _ storageRole) error {
 			if point == "drop:settings_journal_gaps" {
+				groups, _ := os.Getgroups()
+				fmt.Printf("account %d %d groups %v setuid 0: %v\n", os.Getuid(), os.Geteuid(), groups, syscall.Setuid(0))
 				os.Exit(7)
+			}
+			return nil
+		}
+		os.Exit(runSettingsJournalCommand(os.Args[1:]))
+	case "pause":
+		settingsJournalFault = func(point string, _ storageRole) error {
+			if point == "account" {
+				fmt.Printf("paused as uid %d\n", os.Geteuid())
+				bufio.NewReader(os.Stdin).ReadString('\n')
 			}
 			return nil
 		}
@@ -137,6 +151,38 @@ func (o *sjOwned) sudo(args ...string) (int, string) {
 	return cmd.ProcessState.ExitCode(), string(out)
 }
 
+func (o *sjOwned) mustSudo(args ...string) {
+	o.t.Helper()
+	if rc, out := o.sudo(args...); rc != 0 {
+		o.t.Fatalf("%v exited %d: %s", args, rc, out)
+	}
+}
+
+func (o *sjOwned) paused(swap func(), args ...string) {
+	o.t.Helper()
+	cmd := exec.Command("sudo", append([]string{"-n"}, args...)...)
+	cmd.Dir = "/"
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		o.t.Fatal(err)
+	}
+	lines := bufio.NewReader(out)
+	if line, err := lines.ReadString('\n'); err != nil || line != "paused as uid 0\n" {
+		o.t.Fatalf("the command must pause as root between the check and the first open, got %q (%v)", line, err)
+	}
+	swap()
+	fmt.Fprintln(in)
+	io.Copy(io.Discard, lines)
+	cmd.Wait()
+}
+
 func (o *sjOwned) root(action string, args ...string) {
 	o.t.Helper()
 	if rc, out := o.sudo(append([]string{o.bin, "settings-journal", action, "--config", o.cfg}, args...)...); rc != 0 {
@@ -183,7 +229,10 @@ func (o *sjOwned) files() map[string]string {
 			if err != nil {
 				o.t.Fatal(err)
 			}
-			out[e.Name()] = fmt.Sprintf("%d:%d %s %d bytes inode %d at %d", a.uid, a.gid, info.Mode(), stamp.Size, stamp.Ino, stamp.Mtime)
+			out[e.Name()] = fmt.Sprintf("%d:%d %s inode %d", a.uid, a.gid, info.Mode(), stamp.Ino)
+			if !strings.HasSuffix(e.Name(), ".lock") {
+				out[e.Name()] += fmt.Sprintf(" %d bytes at %d", stamp.Size, stamp.Mtime)
+			}
 		}
 	}
 	return out
@@ -284,7 +333,7 @@ func TestSettingsJournalRealSchedulerSplitKeepsTheSchedulerAccount(t *testing.T)
 			t.Fatalf("a lock file of root must stop the journal, %d boundaries became %d:\n%s", before, o.boundaries(o.db), out)
 		}
 		t.Logf("PROOF reproduced: %s", o.files()[filepath.Base(stateDBLockPath(o.journals[0]))])
-		o.requireRefusal("run chown", o.bin, "settings-journal", "reset", "--config", o.cfg, "--role", "primary", "--apply")
+		o.requireRefusal("correct the owner first", o.bin, "settings-journal", "reset", "--config", o.cfg, "--role", "primary", "--apply")
 	})
 
 	t.Run("reset leave-source without lock files", func(t *testing.T) {
@@ -294,9 +343,14 @@ func TestSettingsJournalRealSchedulerSplitKeepsTheSchedulerAccount(t *testing.T)
 		o.root("reset", "--role", "primary", "--leave-source", "--apply")
 		o.requireRecording(o.db, o.lab)
 		o.removeLocks()
-		if rc, out := o.sudo(helper("stop", "drop-source", "--config", o.cfg, "--role", "primary", "--discard-history", "--apply")...); rc != 7 {
+		rc, out := o.sudo(helper("stop", "drop-source", "--config", o.cfg, "--role", "primary", "--discard-history", "--apply")...)
+		if rc != 7 {
 			t.Fatalf("the helper must stop inside the removal, exit %d: %s", rc, out)
 		}
+		if want := fmt.Sprintf("account %d %d groups [", os.Getuid(), os.Getuid()); !strings.Contains(out, want) || !strings.Contains(out, "setuid 0: operation not permitted") {
+			t.Fatalf("a root run must continue as the scheduler account with no way back, got %s", out)
+		}
+		t.Logf("PROOF %s", out[strings.Index(out, "account "):strings.Index(out, "permitted")+9])
 		left := o.files()
 		if left["state.db-wal"] == "" || left["state.db-shm"] == "" {
 			t.Fatalf("a stopped removal must leave the log of the state file, got %v", left)
@@ -350,7 +404,7 @@ func TestSettingsJournalRealSchedulerSplitKeepsTheSchedulerAccount(t *testing.T)
 		o := sjOwnedFiles(t, bin, split.dir)
 		o.removeLocks()
 		reset := []string{o.bin, "settings-journal", "reset", "--config", o.cfg, "--role", "primary", "--apply"}
-		o.requireRefusal("operation not permitted", append([]string{"setpriv", "--bounding-set=-chown"}, reset...)...)
+		o.requireRefusal("operation not permitted", append([]string{"setpriv", "--bounding-set=-setuid"}, reset...)...)
 		for name := range o.files() {
 			if strings.HasSuffix(name, ".db") {
 				if err := os.Chmod(filepath.Join(o.dir, name), 0o666); err != nil {
@@ -362,21 +416,96 @@ func TestSettingsJournalRealSchedulerSplitKeepsTheSchedulerAccount(t *testing.T)
 		if err := os.WriteFile(o.db+"-wal", nil, 0o666); err != nil {
 			t.Fatal(err)
 		}
-		o.requireRefusal(settingsJournalAccountRule, append([]string{"-u", "nobody"}, reset[:len(reset)-1]...)...)
+		before := o.files()
+		if rc, out := o.sudo("-u", "nobody", o.bin, "settings-journal", "inspect", "--config", o.cfg); rc != 0 || !strings.Contains(out, "a log without its shared memory file") || !maps.Equal(before, o.files()) {
+			t.Fatalf("an inspection by another account must create no file, exit %d: %s", rc, out)
+		}
 		if err := os.Remove(o.db + "-wal"); err != nil {
 			t.Fatal(err)
 		}
-		victim := filepath.Join(o.dir, "victim")
-		if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
-			t.Fatal(err)
+		o.mustSudo("chown", "nobody", o.lab)
+		o.requireRefusal("one account must own every state file", reset...)
+		o.mustSudo("chown", "root", o.db, o.lab)
+		o.requireRefusal("correct the owner first", reset...)
+		o.mustSudo("chown", "-R", "root:root", o.dir)
+		o.mustSudo("chmod", "755", o.dir)
+		o.mustSudo(reset...)
+		for name, line := range o.files() {
+			if !strings.HasPrefix(line, "0:0 ") {
+				t.Fatalf("a scheduler that runs as root keeps its files, %s is %s", name, line)
+			}
 		}
-		if err := os.Symlink(victim, stateDBLockPath(o.journals[1])); err != nil {
-			t.Fatal(err)
-		}
-		o.requireRefusal("not a regular file", reset...)
-		if err := os.Remove(stateDBLockPath(o.journals[1])); err != nil {
-			t.Fatal(err)
-		}
+		o.mustSudo("chown", "-R", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), o.dir)
 		o.requireRecording(o.db, o.lab)
+	})
+
+	t.Run("links to a file of root", func(t *testing.T) {
+		o := sjOwnedFiles(t, bin, split.dir)
+		sjEmbedJournal(t, o.db)
+		o.root("reset", "--role", "primary", "--leave-source", "--apply")
+		o.requireRecording(o.db, o.lab)
+		vault := sjOwnedFiles(t, bin, "")
+		victim := filepath.Join(vault.dir, "victim")
+		reseed := func() string {
+			vault.mustSudo("sh", "-c", "rm -f "+victim+" && printf 'root data' > "+victim+" && chmod 644 "+victim+" && chown root:root "+vault.dir+" "+victim+" && chmod 755 "+vault.dir)
+			return vault.files()["victim"]
+		}
+		intact := func(before string) bool {
+			raw, err := os.ReadFile(victim)
+			return err == nil && string(raw) == "root data" && vault.files()["victim"] == before
+		}
+		t.Cleanup(func() { vault.sudo("chown", "-R", fmt.Sprint(os.Getuid()), vault.dir) })
+
+		before := reseed()
+		bait := sjOwnedFiles(t, bin, split.dir)
+		if err := os.Remove(bait.lock[1]); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, bait.lock[1]); err != nil {
+			t.Fatal(err)
+		}
+		if rc, out := bait.sudo(helper("lock", bait.journals[0])...); rc != 0 || intact(before) {
+			t.Fatalf("root without the account change must overwrite the target, or this test proves nothing: exit %d %s", rc, out)
+		}
+		before = reseed()
+
+		targets := []string{o.lock[0], o.lock[1], o.journals[0], o.journals[0] + "-wal", o.journals[0] + "-shm", o.journals[0] + "-journal", o.db + "-wal", o.db + "-shm", o.db + "-journal"}
+		actions := [][]string{{"inspect"}, {"reset", "--apply"}, {"drop-source", "--discard-history", "--apply"}}
+		runs := 0
+		for _, target := range targets {
+			for _, hard := range []bool{false, true} {
+				for _, action := range actions {
+					for _, paused := range []bool{false, true} {
+						what := fmt.Sprintf("%s hard=%v %v paused=%v", filepath.Base(target), hard, action, paused)
+						n := sjOwnedFiles(t, bin, o.dir)
+						path := filepath.Join(n.dir, filepath.Base(target))
+						swap := func() {
+							if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+								t.Fatal(err)
+							}
+							if hard {
+								n.mustSudo("ln", victim, path)
+							} else if err := os.Symlink(victim, path); err != nil {
+								t.Fatal(err)
+							}
+						}
+						args := append(append([]string{}, action...), "--config", n.cfg, "--role", "primary")
+						if paused {
+							n.paused(swap, helper("pause", args...)...)
+						} else {
+							swap()
+							n.sudo(append([]string{n.bin, "settings-journal"}, args...)...)
+						}
+						if !intact(before) {
+							raw, _ := os.ReadFile(victim)
+							t.Fatalf("%s changed a file of root: %s became %s %q", what, before, vault.files()["victim"], raw)
+						}
+						os.RemoveAll(n.dir)
+						runs++
+					}
+				}
+			}
+		}
+		t.Logf("PROOF %d root runs left the file of root as it was: %s", runs, before)
 	})
 }

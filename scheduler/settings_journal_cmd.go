@@ -62,6 +62,10 @@ func runSettingsJournalCommand(args []string) int {
 		fmt.Fprintf(os.Stderr, "settings-journal: %v\n", err)
 		return 1
 	}
+	if err := c.takeAccount(); err != nil {
+		fmt.Fprintf(os.Stderr, "settings-journal %s refused: %v; nothing was changed\n", action, err)
+		return 1
+	}
 	if action == "inspect" {
 		err = c.inspect(*jsonOut)
 	} else {
@@ -150,12 +154,9 @@ func (c *settingsJournalCommand) change() error {
 		return err
 	}
 	if c.apply {
-		if err := c.prepareLockFiles(spec); err != nil {
-			return err
-		}
 		owned, err := acquireStateOwnershipAs(c.layout.Files, "")
 		if err != nil {
-			return err
+			return settingsJournalLockError(err)
 		}
 		defer owned.Release()
 		for _, s := range c.specs {
@@ -164,7 +165,7 @@ func (c *settingsJournalCommand) change() error {
 			}
 			lock, err := acquireStateDBLockAs(s.Path, "")
 			if err != nil {
-				return err
+				return settingsJournalLockError(err)
 			}
 			defer lock.Release()
 		}
@@ -173,6 +174,13 @@ func (c *settingsJournalCommand) change() error {
 		return c.reset(spec)
 	}
 	return c.dropSource(spec)
+}
+
+func settingsJournalLockError(err error) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("%w; the scheduler account must own each lock file, so correct the owner first; no state or journal file was changed", err)
+	}
+	return err
 }
 
 func openSettingsJournalStateFile(path string) (*sql.DB, error) {

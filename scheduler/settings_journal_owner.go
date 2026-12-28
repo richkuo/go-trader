@@ -7,11 +7,16 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
-const settingsJournalAccountRule = "as root or as the account that owns the state file"
+const (
+	settingsJournalAccountRule = "as root or as the account that owns the state file"
+	settingsJournalMaxLinks    = 40
+)
 
 type settingsJournalAccount struct{ uid, gid int }
 
@@ -39,74 +44,192 @@ func settingsJournalStateAccount(path string) (settingsJournalAccount, error) {
 	return settingsJournalAccountOf(info)
 }
 
-func (c *settingsJournalCommand) prepareLockFiles(spec settingsJournalFileSpec) error {
-	main, err := settingsJournalStateAccount(spec.StatePath)
-	if err != nil {
-		return err
-	}
-	type lockFile struct {
-		path  string
-		owner settingsJournalAccount
-	}
-	var locks []lockFile
-	for _, s := range c.specs {
-		owner, err := settingsJournalStateAccount(s.StatePath)
-		if errors.Is(err, fs.ErrNotExist) {
-			owner, err = main, nil
-		}
-		if err != nil {
-			return err
-		}
-		if euid := os.Geteuid(); euid == owner.uid {
-			continue
-		} else if euid != 0 {
-			return fmt.Errorf("%s belongs to %s, and a file that this account creates would lock the scheduler out; run the command %s; nothing was changed", s.StatePath, owner, settingsJournalAccountRule)
-		}
-		locks = append(locks, lockFile{stateDBLockPath(s.StatePath), owner})
-		if info, err := os.Lstat(s.Path); err != nil || info.Mode().IsRegular() {
-			locks = append(locks, lockFile{stateDBLockPath(s.Path), owner})
-		}
-	}
-	for _, l := range locks {
-		info, err := os.Lstat(l.path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("the lock file %s is not a regular file (%s); nothing was changed", l.path, info.Mode().Type())
-		}
-		if has, err := settingsJournalAccountOf(info); err != nil {
-			return err
-		} else if has.uid != l.owner.uid {
-			return fmt.Errorf("the lock file %s belongs to %s, and the scheduler account %s cannot open it; run chown %d:%d on it first; nothing was changed", l.path, has, l.owner, l.owner.uid, l.owner.gid)
-		}
-	}
-	for _, l := range locks {
-		if err := createOwnedLockFile(l.path, l.owner); err != nil {
-			return fmt.Errorf("give the lock file %s to %s: %w; no state or journal file was changed", l.path, l.owner, err)
-		}
-	}
-	return nil
+type settingsJournalPathStep struct {
+	dir, entry string
+	dirInfo    fs.FileInfo
+	entryInfo  fs.FileInfo
 }
 
-func createOwnedLockFile(path string, owner settingsJournalAccount) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".new-*")
+func settingsJournalPathSteps(path string) ([]settingsJournalPathStep, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	var steps []settingsJournalPathStep
+	dir, rest, links := "/", strings.Split(abs, "/"), 0
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		s := settingsJournalPathStep{dir: dir, entry: filepath.Join(dir, name)}
+		if s.dirInfo, err = os.Lstat(dir); err != nil {
+			return nil, err
+		}
+		s.entryInfo, err = os.Lstat(s.entry)
+		if errors.Is(err, fs.ErrNotExist) && len(rest) == 0 {
+			return append(steps, s), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, s)
+		if s.entryInfo.Mode()&fs.ModeSymlink == 0 {
+			dir = s.entry
+			continue
+		}
+		if links++; links > settingsJournalMaxLinks {
+			return nil, fmt.Errorf("%s has too many symbolic links", path)
+		}
+		target, err := os.Readlink(s.entry)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.IsAbs(target) {
+			dir = "/"
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	if len(steps) == 0 {
+		return nil, fmt.Errorf("%s names no file", path)
+	}
+	return steps, nil
+}
+
+func (s settingsJournalPathStep) controlledBy(uid int, last bool) error {
+	dir, err := settingsJournalAccountOf(s.dirInfo)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err := f.Chmod(0o644); err != nil {
+	if dir.uid != 0 {
+		if dir.uid != uid {
+			return fmt.Errorf("the directory %s belongs to %s", s.dir, dir)
+		}
+		return nil
+	}
+	if perm := s.dirInfo.Mode().Perm(); perm&0o002 == 0 && (perm&0o020 == 0 || dir.gid == 0) {
+		return nil
+	}
+	if s.dirInfo.Mode()&fs.ModeSticky != 0 && !last && s.entryInfo != nil {
+		if entry, err := settingsJournalAccountOf(s.entryInfo); err != nil {
+			return err
+		} else if entry.uid == 0 || entry.uid == uid {
+			return nil
+		}
+	}
+	return fmt.Errorf("other accounts can write in the directory %s", s.dir)
+}
+
+func (c *settingsJournalCommand) stateAccount() (settingsJournalAccount, error) {
+	var chosen settingsJournalAccount
+	var from string
+	paths := map[string][]settingsJournalPathStep{}
+	for _, f := range c.layout.Files {
+		if f.InMemory || (c.action == "inspect" && c.role != "" && c.role != f.Role) {
+			continue
+		}
+		for _, p := range []string{f.Path, canonicalDBPath(f.Path)} {
+			steps, err := settingsJournalPathSteps(p)
+			if err != nil {
+				return chosen, err
+			}
+			paths[p] = steps
+			last := steps[len(steps)-1]
+			if last.entryInfo == nil {
+				continue
+			}
+			owner, err := settingsJournalAccountOf(last.entryInfo)
+			if err != nil {
+				return chosen, err
+			}
+			if from != "" && owner.uid != chosen.uid {
+				return chosen, fmt.Errorf("%s belongs to %s and %s to %s; one account must own every state file", from, chosen, p, owner)
+			}
+			chosen, from = owner, p
+		}
+	}
+	if from == "" {
+		return chosen, fmt.Errorf("no state file exists")
+	}
+	for _, steps := range paths {
+		for i, s := range steps {
+			if err := s.controlledBy(chosen.uid, i == len(steps)-1); err != nil {
+				return chosen, fmt.Errorf("%s belongs to %s, but %w; correct the owner first", from, chosen, err)
+			}
+		}
+	}
+	return chosen, nil
+}
+
+func (c *settingsJournalCommand) takeAccount() error {
+	euid := os.Geteuid()
+	if euid != 0 {
+		if c.action == "inspect" {
+			return nil
+		}
+		for _, s := range c.specs {
+			owner, err := settingsJournalStateAccount(s.StatePath)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if owner.uid != euid {
+				return fmt.Errorf("%s belongs to %s, and a file that this account creates would lock the scheduler out; run the command %s", s.StatePath, owner, settingsJournalAccountRule)
+			}
+		}
+		return nil
+	}
+	owner, err := c.stateAccount()
+	if err != nil {
 		return err
 	}
-	if err := f.Chown(owner.uid, owner.gid); err != nil {
+	if err := settingsJournalFault("account", c.role); err != nil {
 		return err
 	}
-	if err := os.Link(f.Name(), path); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+	if owner.uid == 0 {
+		return nil
+	}
+	return dropToSettingsJournalAccount(owner)
+}
+
+func dropToSettingsJournalAccount(a settingsJournalAccount) error {
+	gid, groups := a.gid, []int(nil)
+	if u, err := user.LookupId(strconv.Itoa(a.uid)); err == nil {
+		if n, err := strconv.Atoi(u.Gid); err == nil {
+			gid = n
+		}
+		ids, _ := u.GroupIds()
+		for _, id := range ids {
+			if n, err := strconv.Atoi(id); err == nil && n != 0 {
+				groups = append(groups, n)
+			}
+		}
+	}
+	if gid == 0 {
+		gid = a.uid
+	}
+	if syscall.Setgroups(groups) != nil || len(groups) == 0 {
+		groups = []int{gid}
+		if err := syscall.Setgroups(groups); err != nil {
+			return fmt.Errorf("take the groups of %s: %w", a, err)
+		}
+	}
+	if err := syscall.Setgid(gid); err != nil {
+		return fmt.Errorf("take the group of %s: %w", a, err)
+	}
+	if err := syscall.Setuid(a.uid); err != nil {
+		return fmt.Errorf("take the account %s: %w", a, err)
+	}
+	now, err := syscall.Getgroups()
+	if err != nil || slices.Contains(now, 0) || os.Getuid() != a.uid || os.Geteuid() != a.uid || os.Getgid() != gid || os.Getegid() != gid || syscall.Setuid(0) == nil || syscall.Setgid(0) == nil {
+		return fmt.Errorf("the root rights did not end (uid %d and %d, group %d and %d, groups %v, %v)", os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid(), now, err)
 	}
 	return nil
 }
