@@ -185,7 +185,7 @@ func TestLiveEngineSwitchThroughTheScheduler(t *testing.T) {
 			t.Log(line)
 		}
 	}
-	db := sjOpenRaw(t, filepath.Join(e.dir, "state.db"))
+	db := sjOpenJournal(t, filepath.Join(e.dir, "state.db"))
 	for id, want := range map[string]string{"sw-a": "python>go>python", "sw-b": "python>go"} {
 		rows, err := db.Query(`SELECT engine_to FROM settings_journal_engine_spans WHERE owner_key LIKE '%|' || ? || '|%' ORDER BY id`, id)
 		if err != nil {

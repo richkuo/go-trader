@@ -57,7 +57,7 @@ func sjPruned(h *sjHarness) bool {
 func sjRunRows(t *testing.T, path, table, id, run string) int {
 	t.Helper()
 	var n int
-	if err := sjOpenRaw(t, path).QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE run_id = ? AND owner_key IN (SELECT owner_key FROM settings_journal_owners WHERE storage_strategy_id = ?)`, run, id).Scan(&n); err != nil {
+	if err := sjOpenJournal(t, path).QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE run_id = ? AND owner_key IN (SELECT owner_key FROM settings_journal_owners WHERE storage_strategy_id = ?)`, run, id).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -126,7 +126,7 @@ func TestSettingsJournalRetentionRemovesFinishedRuns(t *testing.T) {
 	sjPruneLimits(t, nil)
 	a := sjAgedFile(t, 30)
 	var crossing int
-	if err := sjOpenRaw(t, a.db).QueryRow(`SELECT COUNT(*) FROM settings_journal_engine_spans e JOIN settings_journal_boundaries b USING (owner_key, run_id, boundary_seq)
+	if err := sjOpenJournal(t, a.db).QueryRow(`SELECT COUNT(*) FROM settings_journal_engine_spans e JOIN settings_journal_boundaries b USING (owner_key, run_id, boundary_seq)
 		WHERE e.run_id = ? AND e.chain_start_seq < b.segment_start_seq`, a.oldRun).Scan(&crossing); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestSettingsJournalRetentionRemovesFinishedRuns(t *testing.T) {
 	}
 	sjRequireValidEvidence(t, h, a.cfgPath, "hl-ev", "hl-idle")
 
-	db := sjOpenRaw(t, a.db)
+	db := sjOpenJournal(t, a.db)
 	for _, q := range []string{`SELECT COUNT(*) FROM settings_journal_prunes`, `SELECT COUNT(*) FROM settings_journal_gaps WHERE reason = 'retention_pruned'`} {
 		var n int
 		if err := db.QueryRow(q).Scan(&n); err != nil || n != 2 {
@@ -202,12 +202,12 @@ func TestSettingsJournalRetentionRemovesFinishedRuns(t *testing.T) {
 	if st.RetentionDays != 30 || st.Files[0].LastPrune == nil || st.Files[0].LastPrune.OwnerRuns != 2 {
 		t.Fatalf("status must show the retention period and the last pass, got %+v", st)
 	}
-	raw, err := openStateDBReadOnly(a.db)
+	raw, err := openStateDBInspect(a.db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	insp := inspectSettingsJournal(raw, nil)
+	insp := inspectSettingsJournalPair(raw, h.store.JournalLayout(), storageRolePrimary, nil)
 	if insp.Retention != "present" || insp.Pruned == nil || insp.Pruned.OwnerRuns != 2 || insp.Pruned.Boundaries != int64(a.oldRows["hl-ev"]+a.oldRows["hl-gone"]) {
 		t.Fatalf("storage-inspect must report the removed totals, got %s %+v", insp.Retention, insp.Pruned)
 	}
@@ -218,6 +218,7 @@ func TestSettingsJournalRetentionRemovesFinishedRuns(t *testing.T) {
 
 func TestSettingsJournalDeleteGuardMigratesOnce(t *testing.T) {
 	a := sjAgedFile(t, 6)
+	sjEmbedJournal(t, a.db)
 	db := sjOpenRaw(t, a.db)
 	for _, table := range sjGrowthTables {
 		for _, q := range []string{"DROP TRIGGER " + table + "_no_delete",
@@ -232,12 +233,11 @@ func TestSettingsJournalDeleteGuardMigratesOnce(t *testing.T) {
 	}
 	version := func() int {
 		var v int
-		if err := sjOpenRaw(t, a.db).QueryRow("PRAGMA schema_version").Scan(&v); err != nil {
+		if err := sjOpenJournal(t, a.db).QueryRow("PRAGMA schema_version").Scan(&v); err != nil {
 			t.Fatal(err)
 		}
 		return v
 	}
-	old := version()
 	raw, err := openStateDBReadOnly(a.db)
 	if err != nil {
 		t.Fatal(err)
@@ -248,13 +248,17 @@ func TestSettingsJournalDeleteGuardMigratesOnce(t *testing.T) {
 		t.Fatalf("a file from the earlier release must inspect as complete, got %+v", insp)
 	}
 	a.start(t).stop()
-	migrated := version()
 	h := a.start(t)
-	if again := version(); migrated == old || again != migrated {
-		t.Fatalf("the guard must migrate on the first open only, schema versions %d %d %d", old, migrated, again)
+	h.awaitJournals()
+	migrated := version()
+	h.stop()
+	h = a.start(t)
+	h.awaitJournals()
+	if again := version(); again != migrated {
+		t.Fatalf("the guard must migrate on the first open only, schema versions %d %d", migrated, again)
 	}
 	copyPath := filepath.Join(t.TempDir(), "copy.db")
-	if _, err := db.Exec(`VACUUM INTO ?`, copyPath); err != nil {
+	if _, err := sjOpenJournal(t, a.db).Exec(`VACUUM INTO ?`, copyPath); err != nil {
 		t.Fatal(err)
 	}
 	refused := func(path, q string) {
@@ -263,7 +267,7 @@ func TestSettingsJournalDeleteGuardMigratesOnce(t *testing.T) {
 			t.Fatalf("%s must abort on %s, got %v", q, path, err)
 		}
 	}
-	for _, path := range []string{a.db, copyPath} {
+	for _, path := range []string{settingsJournalPath(a.db), copyPath} {
 		for _, table := range sjGrowthTables {
 			refused(path, "DELETE FROM "+table)
 			refused(path, "UPDATE "+table+" SET record_digest = 'x'")
@@ -279,11 +283,11 @@ func TestSettingsJournalDeleteGuardMigratesOnce(t *testing.T) {
 		t.Fatalf("a migrated file must accept retention, got %+v", got)
 	}
 	for _, table := range sjGrowthTables {
-		refused(a.db, "DELETE FROM "+table)
+		refused(settingsJournalPath(a.db), "DELETE FROM "+table)
 	}
 	for _, q := range []string{"DELETE FROM settings_journal_prunes", "UPDATE settings_journal_prunes SET boundaries = 0",
 		"INSERT OR REPLACE INTO settings_journal_prunes SELECT * FROM settings_journal_prunes", "DELETE FROM settings_journal_gaps"} {
-		refused(a.db, q)
+		refused(settingsJournalPath(a.db), q)
 	}
 }
 
@@ -294,14 +298,14 @@ func TestSettingsJournalRetentionYieldsToSaves(t *testing.T) {
 	defer h.stop()
 	h.runCycle()
 
-	entered := make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	prev := settingsJournalFault
 	settingsJournalFault = func(point string, role storageRole) error {
 		if point == "prune_batch" && calls.Add(1) == 1 {
 			h.j.startRetention(0)
 			close(entered)
-			time.Sleep(100 * time.Millisecond)
+			<-release
 		}
 		return nil
 	}
@@ -312,17 +316,26 @@ func TestSettingsJournalRetentionYieldsToSaves(t *testing.T) {
 		t.Fatal("no retention batch started")
 	}
 	a.clk.set("2026-02-20T01:00:00Z")
-	for part, err := range h.runCycle() {
+	h.cycle++
+	plan := h.j.prepareCycle(h.cfg, h.cfg.Strategies, h.state, h.cycle)
+	out := h.store.SaveAllCycle(h.state, plan.probe)
+	close(release)
+	for part, err := range out {
 		if err != nil {
-			t.Fatalf("a save during a batch must succeed, %s: %v", partitionLabel(part), err)
+			t.Fatalf("a save must commit while a batch holds the journal, %s: %v", partitionLabel(part), err)
 		}
 	}
-	if n := sjRunRows(t, a.db, "settings_journal_boundaries", "hl-ev", a.oldRun); n != a.oldRows["hl-ev"] {
-		t.Fatalf("a batch cancelled by a save must leave no partial rows, %d of %d remain", n, a.oldRows["hl-ev"])
+	plan.finish(out)
+	h.settle()
+	left := sjRunRows(t, a.db, "settings_journal_boundaries", "hl-ev", a.oldRun)
+	for _, table := range sjGrowthTables {
+		if n := sjRunRows(t, a.db, table, "hl-ev", a.oldRun); n != left {
+			t.Fatalf("a batch must remove whole boundaries, %s holds %d rows for %d boundaries", table, n, left)
+		}
 	}
 	settingsJournalFault = prev
 
-	reader := sjOpenRaw(t, a.db)
+	reader := sjOpenJournal(t, a.db)
 	tx, err := reader.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +363,7 @@ func TestSettingsJournalRetentionYieldsToSaves(t *testing.T) {
 		t.Fatalf("retention must finish beside %d saves, got %+v", cycles, got)
 	}
 	var sealed int
-	if err := sjOpenRaw(t, a.db).QueryRow(`SELECT COUNT(*) FROM settings_journal_boundaries WHERE run_id = ? AND owner_key LIKE '%|hl-ev|%'`, h.j.runID).Scan(&sealed); err != nil {
+	if err := sjOpenJournal(t, a.db).QueryRow(`SELECT COUNT(*) FROM settings_journal_boundaries WHERE run_id = ? AND owner_key LIKE '%|hl-ev|%'`, h.j.runID).Scan(&sealed); err != nil {
 		t.Fatal(err)
 	}
 	if sealed != cycles+2 {
@@ -369,10 +382,10 @@ func TestSettingsJournalRetentionStopsAtTheWALLimit(t *testing.T) {
 	h := a.start(t)
 	defer h.stop()
 	h.runCycle()
-	if _, err := h.store.file(storageRolePrimary).db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	if _, err := sjOpenJournal(t, a.db).Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := sjOpenRaw(t, a.db).Begin()
+	tx, err := sjOpenJournal(t, a.db).Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,8 +472,8 @@ func TestSettingsJournalRetentionAtScale(t *testing.T) {
 	h.observe = true
 	h.runCycle()
 	h.stop()
-	sjFillScale(t, path, rowsPerOwner)
-	info, err := os.Stat(path)
+	sjFillScale(t, settingsJournalPath(path), rowsPerOwner)
+	info, err := os.Stat(settingsJournalPath(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +509,7 @@ func TestSettingsJournalRetentionAtScale(t *testing.T) {
 	}
 	h.j.close()
 	var left int
-	if err := sjOpenRaw(t, path).QueryRow(`SELECT COUNT(*) FROM settings_journal_boundaries`).Scan(&left); err != nil {
+	if err := sjOpenJournal(t, path).QueryRow(`SELECT COUNT(*) FROM settings_journal_boundaries`).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
 	if left >= owners*rowsPerOwner {
@@ -505,7 +518,7 @@ func TestSettingsJournalRetentionAtScale(t *testing.T) {
 	t.Logf("%s/%s file=%d MiB boundaries=%d left=%d saves=%d longest_save=%s longest_hold=%dms wal_growth=%d KiB last=%+v", runtime.GOOS, runtime.GOARCH, info.Size()>>20,
 		owners*rowsPerOwner, left, saves, longest, last.LongestHoldMS, walMost>>10, *last)
 	if last.LongestHoldMS > 1000 {
-		t.Fatalf("a batch held the save connection for %d ms", last.LongestHoldMS)
+		t.Fatalf("a batch held the journal connection for %d ms", last.LongestHoldMS)
 	}
 }
 

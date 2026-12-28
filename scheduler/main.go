@@ -32,6 +32,7 @@ var knownSubcommands = []string{
 	"probe",
 	"inspect",
 	"storage-inspect",
+	"settings-journal",
 	"agent-info",
 	"diagnostics",
 	"feed-fetch",
@@ -111,6 +112,8 @@ func main() {
 			os.Exit(runInspect(os.Args[2:]))
 		case "storage-inspect":
 			os.Exit(runStorageInspect(os.Args[2:]))
+		case "settings-journal":
+			os.Exit(runSettingsJournalCommand(os.Args[2:]))
 		case "agent-info":
 			os.Exit(runAgentInfo(os.Args[2:]))
 		case "diagnostics":

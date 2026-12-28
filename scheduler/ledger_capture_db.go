@@ -35,6 +35,8 @@ type captureFileOutcome struct {
 	JournalMode       string `json:"journal_mode"`
 	TradesRows        int64  `json:"trades_rows"`
 	Attempts          int    `json:"attempts"`
+
+	Journal *captureManifestJournal `json:"journal"`
 }
 
 func captureSourceDSN(path string) string {

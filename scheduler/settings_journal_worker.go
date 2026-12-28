@@ -111,6 +111,7 @@ func (w *settingsJournalWorker) run() {
 	timer := time.NewTimer(w.j.pruneLimits.first)
 	defer timer.Stop()
 	for {
+		w.maintain(false)
 		select {
 		case in := <-w.j.queue:
 			w.handle(in)
@@ -120,7 +121,11 @@ func (w *settingsJournalWorker) run() {
 			continue
 		default:
 		}
-		timer.Reset(pruner.step())
+		wait := w.maintain(true)
+		if wait > 0 {
+			wait = min(wait, pruner.step())
+		}
+		timer.Reset(wait)
 		select {
 		case in := <-w.j.queue:
 			w.handle(in)
@@ -196,24 +201,32 @@ func (w *settingsJournalWorker) now() string {
 func (w *settingsJournalWorker) handleRoster(roster map[storageRole]map[string]bool) {
 	for _, role := range w.j.order {
 		jf := w.j.files[role]
-		if jf == nil || !jf.available {
+		present := roster[role]
+		if present == nil {
+			present = make(map[string]bool)
+		}
+		if !jf.isAvailable() {
+			jf.roster = present
 			continue
 		}
-		owners, err := jf.liveOwners()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal owner read failed: %v\n", role, err)
-			continue
-		}
-		var rows []settingsJournalRow
-		for _, o := range owners {
-			if roster[role][o.StorageID] {
-				continue
-			}
+		w.retireAbsent(jf, present)
+	}
+}
+
+func (w *settingsJournalWorker) retireAbsent(jf *settingsJournalFile, present map[string]bool) {
+	owners, err := jf.liveOwners()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal owner read failed: %v\n", jf.role, err)
+		return
+	}
+	var rows []settingsJournalRow
+	for _, o := range owners {
+		if !present[o.StorageID] {
 			rows = append(rows, w.retireRow(o.OwnerKey, "absent_at_startup"))
 		}
-		if err := jf.append(rows); err != nil {
-			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal could not record absent owners: %v\n", role, err)
-		}
+	}
+	if err := jf.append(rows); err != nil {
+		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal could not record absent owners: %v\n", jf.role, err)
 	}
 }
 
@@ -232,7 +245,7 @@ func (w *settingsJournalWorker) bind(o *settingsJournalOwnerState, bookLoaded bo
 		o.bookLoaded = bookLoaded
 	}
 	jf := o.file
-	if jf == nil || !jf.available {
+	if !jf.isAvailable() {
 		o.unavailable = jf.unavailableReason()
 		return
 	}
@@ -268,13 +281,13 @@ func (w *settingsJournalWorker) bind(o *settingsJournalOwnerState, bookLoaded bo
 		if latest != nil {
 			inc = latest.Incarnation + 1
 		}
-		key = fmt.Sprintf("%s|%s|%s|%d", jf.fileID, o.ref.Partition, o.ref.StorageID, inc)
+		key = fmt.Sprintf("%s|%s|%s|%d", jf.current().fileID, o.ref.Partition, o.ref.StorageID, inc)
 		rows := []settingsJournalRow{}
 		if latest != nil && !latest.Retired {
 			rows = append(rows, w.retireRow(latest.OwnerKey, "superseded: "+reason))
 		}
 		rows = append(rows, newSettingsJournalRow("settings_journal_owners", map[string]interface{}{
-			"owner_key": key, "file_id": jf.fileID, "partition": o.ref.Partition, "storage_strategy_id": o.ref.StorageID,
+			"owner_key": key, "file_id": jf.current().fileID, "partition": o.ref.Partition, "storage_strategy_id": o.ref.StorageID,
 			"incarnation": inc, "platform": o.ref.Platform, "strategy_type": o.ref.Type,
 			"created_at": w.now(), "created_run": w.j.runID, "binding_reason": reason,
 		}))
@@ -311,7 +324,8 @@ func (w *settingsJournalWorker) bind(o *settingsJournalOwnerState, bookLoaded bo
 	if last != nil {
 		o.lastSeal = &settingsJournalSealView{RunID: last.RunID, BoundarySeq: last.BoundarySeq, BoundaryAt: last.BoundaryAt, SegmentStartSeq: last.SegmentStartSeq, Generation: last.Generation, RecordDigest: last.RecordDigest}
 		cause := settingsJournalCauseUnknown
-		if gaps, err := jf.recentGaps(key, 1); err == nil && len(gaps) == 1 && gaps[0].RunID == last.RunID && gaps[0].LastBoundarySeq >= last.BoundarySeq {
+		if gaps, err := jf.recentGaps(key, 1); err == nil && len(gaps) == 1 &&
+			(gaps[0].Reason == settingsGapUnobservedRun || gaps[0].RunID == last.RunID && gaps[0].LastBoundarySeq >= last.BoundarySeq) {
 			cause = gaps[0].Reason
 		}
 		o.lastGap = &settingsJournalGapView{Reason: settingsJournalGapRestart, Cause: cause, At: w.now(), LastBoundarySeq: last.BoundarySeq, Persisted: cause != settingsJournalCauseUnknown}
@@ -541,6 +555,9 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 		w.noteControlSpan(o, bo.Control)
 		if !o.bound {
 			w.loseControlSpan(o, bo.Control, settingsGapOwnerUnavailable)
+			if !o.retired {
+				w.openGap(o, settingsGapOwnerUnavailable, o.unavailable, nil)
+			}
 			continue
 		}
 		saveErr := in.SaveErr[bo.Ref.Role]
@@ -554,6 +571,10 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			reason = settingsGapRevisionUnbound
 		case bo.Unstable != "":
 			reason = bo.Unstable
+		case in.Commits[bo.Ref.Role] == nil:
+			reason = settingsGapStampFailed
+		case !o.segOpen && in.ViewReason[bo.Ref.Role] == journalReasonUnavailable:
+			reason = settingsGapOwnerUnavailable
 		}
 		if reason != "" {
 			w.loseControlSpan(o, bo.Control, reason)
@@ -583,14 +604,16 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 			continue
 		}
 		held := newSettingsJournalHeld(o, bo, in)
-		held.receipt = settingsJournalSaveReceipt{Role: string(bo.Ref.Role), FileID: o.file.fileID, RunID: w.j.runID, Generation: in.Generation, Cycle: in.Cycle, Committed: true}
+		held.receipt = settingsJournalSaveReceipt{Role: string(bo.Ref.Role), FileID: o.file.current().fileID, RunID: w.j.runID, Generation: in.Generation, Cycle: in.Cycle, Committed: true}
+		commit := in.Commits[bo.Ref.Role]
+		held.receipt.StateID, held.receipt.CommitRunID, held.receipt.CommitSeq, held.receipt.CommitID = commit.StateID, commit.RunID, commit.Seq, commit.ID
 		held.starts = !(o.segOpen && o.pendingGap == nil)
 		writes := []*settingsJournalHeld{held}
 		var gapRows []settingsJournalRow
 		if held.starts {
-			view := in.Views[bo.Ref.Role]
+			job := in.Anchors[bo.Ref.Role]
 			held.anchor = settingsJournalCashAnchor{Status: settingsJournalAnchorUnknown}
-			if view == nil {
+			if job == nil {
 				held.receipt.ReadView = in.ViewReason[bo.Ref.Role]
 				if held.receipt.ReadView == "" {
 					held.receipt.ReadView = "no_pinned_view"
@@ -598,14 +621,14 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 				held.anchor.Reason = held.receipt.ReadView
 			} else {
 				held.receipt.ReadView = "pinned"
-				held.receipt.DataVersion = view.dataVersion
-				cash, cut, why := anchorFromView(view, bo.Ref.StorageID, formatTime(in.At))
-				if why == "" {
+				held.receipt.DataVersion = job.dataVersion
+				got := job.result(bo.Ref.StorageID)
+				if got.why == "" {
 					held.anchor.Status = settingsJournalAnchorProven
-					held.anchor.Cash = cash
-					held.anchor.Ledger = cut
+					held.anchor.Cash = got.cash
+					held.anchor.Ledger = got.cut
 				} else {
-					held.anchor.Reason = why
+					held.anchor.Reason = got.why
 				}
 			}
 			held.anchor.Receipt = held.receipt
@@ -669,6 +692,9 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 				w.loseHeld(oo, wr.held, settingsGapAppendFailed)
 			}
 			w.breakSegment(oo, settingsGapAppendFailed, err.Error())
+			if code, _ := journalUnavailableCode(err); code == journalReasonCapacityLimit || code == journalReasonBatchLimit {
+				w.flushGap(oo)
+			}
 		}})
 	}
 	roles := make([]string, 0, len(byRole))

@@ -44,15 +44,20 @@ print(json.dumps({
 
 func sjVerdict(t *testing.T, root string, h *sjHarness, id string) string {
 	t.Helper()
-	work := t.TempDir()
-	if out, err := exec.Command("cp", "-R", filepath.Join(root, "backtest", "testdata", "ledger_export", "market"), work).CombinedOutput(); err != nil {
-		t.Fatalf("copy market fixture: %v %s", err, out)
-	}
-	export := filepath.Join(work, "export.json")
+	export := filepath.Join(t.TempDir(), "export.json")
 	req := lvRequest(h, id, export)
 	req.Clock = func() time.Time { return lvAt("2026-01-07T00:00:00Z") }
 	if _, err := exportLedgerInProcess(t.Context(), req); err != nil {
 		t.Fatal(err)
+	}
+	return sjExportVerdict(t, root, export)
+}
+
+func sjExportVerdict(t *testing.T, root, export string) string {
+	t.Helper()
+	work := t.TempDir()
+	if out, err := exec.Command("cp", "-R", filepath.Join(root, "backtest", "testdata", "ledger_export", "market"), work).CombinedOutput(); err != nil {
+		t.Fatalf("copy market fixture: %v %s", err, out)
 	}
 	return strings.TrimSpace(string(lvPython(t, root, "-c", sjVerdictScript, export, filepath.Join(work, "market", "manifest.json"), work)))
 }
@@ -137,9 +142,7 @@ func TestSettingsJournalRetentionKeepsComparatorVerdicts(t *testing.T) {
 	sjPruneLimits(t, nil)
 	r := sjWindowStart(t, "2025-11-20T00:00:00Z")
 	r.cycles("2025-11-20T00:07:00Z", "2025-11-20T06:00:00Z", 7*time.Minute, nil)
-	killed := r.h
-	killed.store.Close()
-	t.Cleanup(killed.j.close)
+	r.h.crash()
 
 	r.clk.set("2026-01-04T18:00:00Z")
 	r.start(t)

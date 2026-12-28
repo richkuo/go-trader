@@ -84,6 +84,7 @@ type ledgerAdoptedEvidence struct {
 	Binding       string                     `json:"binding"`
 	RowDigests    string                     `json:"row_digests"`
 	FileID        *string                    `json:"file_id"`
+	Pair          ledgerJournalPair          `json:"pair"`
 	OwnerBinding  *ledgerJournalOwnerBinding `json:"owner_binding"`
 	SealBinding   *ledgerJournalSealBinding  `json:"seal_binding"`
 	Owner         *ledgerJournalOwner        `json:"owner"`
@@ -246,7 +247,7 @@ func ledgerJournalText(row ledgerJournalRow, key string) (string, error) {
 	return v, nil
 }
 
-func readLedgerJournalEvidence(ctx context.Context, q ledgerCtxQueryer, role storageRole, ident storageIdentity, req ledgerViewRequest, budget *ledgerRowBudget) (*ledgerAdoptedEvidence, error) {
+func readLedgerJournalEvidence(ctx context.Context, state ledgerCtxQueryer, src *ledgerJournalSource, role storageRole, ident storageIdentity, req ledgerViewRequest, budget *ledgerRowBudget) (*ledgerAdoptedEvidence, error) {
 	inProcess := req.Kind == ledgerSourceInProcess
 	cand := req.Candidate
 	if inProcess && cand == nil {
@@ -257,6 +258,7 @@ func readLedgerJournalEvidence(ctx context.Context, q ledgerCtxQueryer, role sto
 		binding = ledgerJournalBindingCandidate
 	}
 	ev := newLedgerAdoptedEvidence(binding)
+	ev.Pair = src.pair
 	if inProcess {
 		if !cand.Token.Running {
 			ev.Binding = ledgerJournalBindingNone
@@ -269,6 +271,13 @@ func readLedgerJournalEvidence(ctx context.Context, q ledgerCtxQueryer, role sto
 			return nil, fmt.Errorf("%w: the journal binds strategy %q to the %s file, the read uses %s", errLedgerViewOwnership, req.ProcessID, cand.Role, role)
 		}
 	}
+	if inProcess && !cand.FileAvailable && cand.FileCode != "" {
+		return ev.unavailable(cand.FileCode, "the running journal cannot use the "+string(role)+" file: "+cand.FileReason), nil
+	}
+	if src.reason != "" {
+		return ev.unavailable(src.reason, src.detail), nil
+	}
+	q := src.q
 	_, present, err := ledgerTableColumnsCtx(ctx, q, "settings_journal_meta")
 	if err != nil {
 		return nil, err
@@ -395,7 +404,7 @@ func readLedgerJournalEvidence(ctx context.Context, q ledgerCtxQueryer, role sto
 	if ev.Segments, err = readLedgerJournalSegments(ctx, q, budget, ownerKey); err != nil {
 		return nil, err
 	}
-	if ev.CutChecks, err = readLedgerJournalCutChecks(ctx, q, budget, role, ident.StorageID, ownerKey, ev.Segments, req.Kind == ledgerSourceCapture); err != nil {
+	if ev.CutChecks, err = readLedgerJournalCutChecks(ctx, state, budget, role, ident.StorageID, ownerKey, ev.Segments, req.Kind == ledgerSourceCapture); err != nil {
 		return nil, err
 	}
 	ev.RowDigests = ledgerJournalRowDigestsOK
@@ -542,7 +551,7 @@ func readLedgerJournalCutChecks(ctx context.Context, q ledgerCtxQueryer, budget 
 		return nil
 	})
 	if err != nil && !(capture && errors.Is(err, errSettingsJournalLedgerTooLarge)) {
-		return nil, fmt.Errorf("recompute journal ledger cuts: %w", err)
+		return nil, &settingsJournalStateReadError{fmt.Errorf("recompute journal ledger cuts: %w", err)}
 	}
 	points := make(map[int64]settingsJournalCutPoint, len(stops))
 	if scan != nil {
