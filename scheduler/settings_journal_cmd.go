@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const settingsJournalCommandUsage = "Usage: go-trader settings-journal <inspect|reset|drop-source> [--config <path>] [--role <primary|paper|paper:<id>>] [--json] [--leave-source] [--discard-history] [--apply]"
+const settingsJournalCommandUsage = "Usage: go-trader settings-journal <inspect|reset|drop-source> [--config <path>] [--role <primary|paper|paper:<id>>] [--json] [--leave-source] [--discard-history] [--apply]\nRun reset and drop-source " + settingsJournalAccountRule + "."
 
 type settingsJournalCommand struct {
 	action  string
@@ -150,6 +150,9 @@ func (c *settingsJournalCommand) change() error {
 		return err
 	}
 	if c.apply {
+		if err := c.prepareLockFiles(spec); err != nil {
+			return err
+		}
 		owned, err := acquireStateOwnershipAs(c.layout.Files, "")
 		if err != nil {
 			return err

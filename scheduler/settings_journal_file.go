@@ -18,7 +18,7 @@ const (
 	settingsJournalCompanionSuffix = ".settings-journal.db"
 	settingsJournalFenceVersion    = "moved:2"
 	settingsJournalPageBytes       = 4096
-	settingsJournalStartEmpty      = "to record again, stop the scheduler and run go-trader settings-journal reset --leave-source --apply, which starts an empty journal and keeps the old tables"
+	settingsJournalStartEmpty      = "to record again, stop the scheduler and run go-trader settings-journal reset --leave-source --apply " + settingsJournalAccountRule + ", which starts an empty journal and keeps the old tables"
 )
 
 var settingsJournalPairDDL = []string{
@@ -275,7 +275,7 @@ func prepareSettingsJournalState(sdb *StateDB, reader *sql.DB, specs []settingsJ
 		return prep, fmt.Errorf("read the journal pair: %w", err)
 	}
 	if companion {
-		return prep, journalUnavailable(journalReasonForeign, "a journal file exists beside a state file that names no journal; restore the matching pair or run go-trader settings-journal reset")
+		return prep, journalUnavailable(journalReasonForeign, "a journal file exists beside a state file that names no journal; restore the matching pair or run go-trader settings-journal reset "+settingsJournalAccountRule)
 	}
 	if prep, err = createSettingsJournalPair(ctx, tx, now, false); err != nil {
 		return prep, err
@@ -469,7 +469,7 @@ func (jf *settingsJournalFile) openCompanion(runID string) (err error) {
 		return err
 	}
 	if !exists && jf.prep.Stage != stateJournalStageCreating {
-		return journalUnavailable(journalReasonMissing, "the state file acknowledged journal %s, and %s is missing; restore it or run go-trader settings-journal reset", jf.prep.JournalID, jf.path)
+		return journalUnavailable(journalReasonMissing, "the state file acknowledged journal %s, and %s is missing; restore it or run go-trader settings-journal reset "+settingsJournalAccountRule, jf.prep.JournalID, jf.path)
 	}
 	if err := settingsJournalFault("open", jf.role); err != nil {
 		return err
@@ -688,6 +688,13 @@ func openQuietSQLite(path string) (*sql.DB, error) {
 	if _, err := os.Lstat(abs + "-wal"); errors.Is(err, fs.ErrNotExist) {
 		params = "mode=ro&cache=private&immutable=1"
 	} else if _, err := os.Lstat(abs + "-shm"); errors.Is(err, fs.ErrNotExist) {
+		owner, err := settingsJournalStateAccount(abs)
+		if err != nil {
+			return nil, err
+		}
+		if euid := os.Geteuid(); euid != 0 && euid != owner.uid {
+			return nil, fmt.Errorf("%s has a log without its shared memory file, and a file that this account creates would lock the scheduler out; run the command %s", abs, settingsJournalAccountRule)
+		}
 		params = "mode=ro&cache=private"
 	}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: abs, RawQuery: params}).String())

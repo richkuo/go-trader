@@ -196,7 +196,7 @@ func admitSettingsJournalMigration(ctx context.Context, q ledgerCtxQueryer, spec
 	if fits() {
 		return nil
 	}
-	const measured = "stop the scheduler and run go-trader settings-journal reset --apply, which measures it without a time limit"
+	const measured = "stop the scheduler and run go-trader settings-journal reset --apply " + settingsJournalAccountRule + ", which measures it without a time limit"
 	switch least, most := need(false), need(true); {
 	case least > volume.available:
 		return journalUnavailable(journalReasonMigrationSpace, "%d bytes are free, and the move of the embedded journal needs at least %d until it ends; the embedded journal stays complete and the next start tries again", volume.available, least)
