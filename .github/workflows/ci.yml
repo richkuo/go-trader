@@ -64,7 +64,7 @@ jobs:
 
       - name: Build the Python-backed Go tests and each scheduler program once for every lane
         env:
-          GO_TRADER_TEST_PREBUILD: pyintegration settings-journal untagged
+          GO_TRADER_TEST_PREBUILD: pyintegration untagged
           GO_TRADER_TEST_BIN_DIR: ${{ runner.temp }}/ci-test-bins
         run: go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./...
 
@@ -77,17 +77,6 @@ jobs:
       - name: Start the paper merge suite
         if: ${{ needs.changes.outputs.merge_paper == 'true' }}
         run: bash scripts/ci_lane.sh start --no-skips merge-paper-instance -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestMergePaperInstance$' ./...
-
-      - name: Mount a small ext4 volume for the full disk test
-        run: |
-          truncate -s 1G /dev/shm/journal-volume.img
-          mkfs.ext4 -q -E "root_owner=$(id -u):$(id -g)" /dev/shm/journal-volume.img
-          mkdir -p "$RUNNER_TEMP/journal-volume"
-          sudo mount -o loop /dev/shm/journal-volume.img "$RUNNER_TEMP/journal-volume"
-          echo "SETTINGS_JOURNAL_TEST_VOLUME=$RUNNER_TEMP/journal-volume" >>"$GITHUB_ENV"
-
-      - name: Start the settings journal file daemon tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips settings-journal-file -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestSettingsJournalRealSchedulerSplit[A-Za-z]*$' ./...
 
       - name: Start the remaining Go tests
         run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
@@ -170,6 +159,17 @@ jobs:
 
       - name: Start the settings journal daemon test
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips settings-journal -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestSettingsJournalRealScheduler[A-Za-z]*|TestSettingsJournalControl[A-Za-z]*|TestSettingsJournalCoalescedEvidence[A-Za-z]*|TestSettingsJournalRetentionKeeps[A-Za-z]*)$' -skip '^TestSettingsJournalRealSchedulerSplit[A-Za-z]*$' ./...
+
+      - name: Mount a small ext4 volume for the full disk test
+        run: |
+          truncate -s 1G /dev/shm/journal-volume.img
+          mkfs.ext4 -q -E "root_owner=$(id -u):$(id -g)" /dev/shm/journal-volume.img
+          mkdir -p "$RUNNER_TEMP/journal-volume"
+          sudo mount -o loop /dev/shm/journal-volume.img "$RUNNER_TEMP/journal-volume"
+          echo "SETTINGS_JOURNAL_TEST_VOLUME=$RUNNER_TEMP/journal-volume" >>"$GITHUB_ENV"
+
+      - name: Start the settings journal file daemon tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips settings-journal-file -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestSettingsJournalRealSchedulerSplit[A-Za-z]*$' ./...
 
       - name: Start the check script tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips check-scripts -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHTFFilterIntegration[A-Za-z]*|TestTunerPreview[A-Za-z]*|TestClosedBarEntryAllowanceMatchesBacktesterWithRealCheckScript|TestFeedFundingProofRealCheckScript|TestChartPatternHTFGate[A-Za-z]*|TestOptionsLiveModeRealCheckScript[A-Za-z]*|TestQuoteVenuePython[A-Za-z]*|TestQuoteReplayPython[A-Za-z]*|TestRestingTPRuleGoAndCheckScanAcrossChecks|TestPaperOnlyConfig[A-Za-z]*|TestPaperResearchScheduler[A-Za-z]*)$' ./...
