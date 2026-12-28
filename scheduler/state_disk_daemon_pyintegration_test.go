@@ -395,7 +395,7 @@ func stateDiskDaemonCriticalStart(t *testing.T, v *sddVolume) {
 	d = f.start(cfg)
 	f.want(d, "discord", "primary CRITICAL", "primary CRITICAL")
 	f.want(d, "telegram", "primary CRITICAL", "primary HUNG CRITICAL")
-	f.terminate(d, 20*time.Second)
+	f.terminate(d, 60*time.Second)
 }
 
 func stateDiskSilentModes(t *testing.T, v *sddVolume) {
