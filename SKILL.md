@@ -4727,7 +4727,8 @@ The `main` lane of `go-python-integration` holds the only copy of the allowlist 
 The other lanes:
 - `check-scripts` (`go-python-integration`): the HTF filter, tuner preview, closed bar entry allowance, funding proof, chart pattern HTF gate, options live mode, quote venue and quote replay Python, resting TP rule, paper-only config and paper research scheduler families.
 - `robinhood` (`go-python-integration`): the Robinhood families except the order tests.
-- `settings-journal` (`go-python-integration`): `TestSettingsJournalRealScheduler*`, which waits on a real daemon's cycles for about 160 s on a runner, so it runs beside the `main` lane and not inside it.
+- `settings-journal` (`go-python-integration`): `TestSettingsJournalRealScheduler*`, which waits on a real daemon's cycles for about 160 s on a runner, so it runs beside the `main` lane and not inside it. It skips `TestSettingsJournalRealSchedulerSplit*`.
+- `settings-journal-file` (`go`): `TestSettingsJournalRealSchedulerSplit*`, which mostly waits. It is in the `go` job because the check scripts in `go-python-integration` stop at 30 s and have almost no margin (issue 2276). A step mounts a 1 GiB ext4 volume first and names it in `SETTINGS_JOURNAL_TEST_VOLUME`; without that variable the full disk test fails in CI. The image is in `/dev/shm`, so about 1 GB of writes do not load the runner disk.
 - `robinhood-orders` (`go-python-integration-paper-manual`): `TestRobinhoodLiveOrder*`.
 - `merge-paper-instance` (`go-python-integration`): only `TestMergePaperInstance`, under the step-level `merge_paper` gate. The suite runs its three sections (single paper fold, several sources, new target) at the same time, each with its own directory.
 - `feed-quotes` (`go`): `TestFeedWeightSharedProcesses`, `TestDashboardCandleIsolation*`, `TestCheckQuotePrecision*` and the Robinhood and IBKR option-mark families.
