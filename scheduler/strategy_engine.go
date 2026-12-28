@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trading-scheduler/strategyengine"
@@ -441,9 +443,28 @@ func strategyEngineNeedsLiveLots(cfg *Config) bool {
 	return false
 }
 
+var strategyEngineLotsNeeded atomic.Bool
+
 func refreshStrategyEngineLots(cfg *Config) {
-	if strategyEngineNeedsLiveLots(cfg) {
+	needed := strategyEngineNeedsLiveLots(cfg)
+	strategyEngineLotsNeeded.Store(needed)
+	if needed {
 		hlLotMetadata.RefreshInBackground()
+	}
+}
+
+func keepStrategyEngineLots(ctx context.Context, lots *hlLotMetadataCache, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if strategyEngineLotsNeeded.Load() {
+				lots.RefreshInBackground()
+			}
+		}
 	}
 }
 

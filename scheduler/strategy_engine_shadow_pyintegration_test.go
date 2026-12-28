@@ -747,6 +747,120 @@ func TestLiveEngineLotReadingsNeverDelayACheck(t *testing.T) {
 	})
 }
 
+func TestLiveEngineLotReadingOutlivesALongCheckInterval(t *testing.T) {
+	const day = 86400
+	start := func(t *testing.T, interval int, stop string, value float64) (*engineLiveEnv, *hlMetaServer, *hlLotTestClock) {
+		useEngineShadow(t, engineShadowQueueSize, engineShadowDeadline, true)
+		x := newEngineLiveEnv(t, engineLiveStrategy("a", strategyEngineGo, map[string]any{"interval_seconds": interval, "stop_loss_pct": nil, stop: value}))
+		srv := newHLMetaServer(t, hlMetaBody(`{"name":"BTC","szDecimals":5}`))
+		useHLInfoURLs(t, srv.srv.URL, x.refused.URL)
+		cache, clock, _ := newHLLotTestCache(t, withFeedLedger(context.Background(), newFeedRequestLedger(nil, false, nil)))
+		hlLotMetadata = cache
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			keepStrategyEngineLots(ctx, cache, time.Millisecond)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+			strategyEngineLotsNeeded.Store(false)
+		})
+		refreshStrategyEngineLots(x.cfg)
+		return x, srv, clock
+	}
+	await := func(t *testing.T, srv *hlMetaServer, want int64) {
+		t.Helper()
+		for limit := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			hlLotMetadata.mu.Lock()
+			busy := len(hlLotMetadata.inflight)
+			hlLotMetadata.mu.Unlock()
+			if busy == 0 && srv.requests.Load() == want {
+				return
+			}
+			if time.Now().After(limit) {
+				t.Fatalf("%d metadata requests, want %d", srv.requests.Load(), want)
+			}
+		}
+	}
+	for _, c := range []struct {
+		stop  string
+		value float64
+		child string
+	}{{"trailing_stop_pct", 3, "--update-stop-loss"}, {"stop_loss_atr_mult", 2, "--sync-protection"}} {
+		t.Run("the second daily check keeps the minimum rule and "+c.stop, func(t *testing.T) {
+			x, srv, clock := start(t, day, c.stop, c.value)
+			await(t, srv, 1)
+			x.seal(100)
+			x.run("a", nil)
+			refreshStrategyEngineLots(x.cfg)
+			x.hold("a", "long", 0.1)
+			for hour := range int64(day / 3600) {
+				clock.Advance(time.Hour)
+				await(t, srv, hour+2)
+			}
+			orders, started := len(x.children.orders(t)), len(x.children.started(t))
+			x.seal(110)
+			x.run("a", nil)
+			if got := x.children.orders(t); len(got) != orders {
+				t.Fatalf("a close below the minimum reached the venue: %v\n%s", got[orders:], x.log)
+			}
+			if !strings.Contains(x.log.String(), "partial close rewritten to noop ("+venueCloseGateBelowMinimum+")") {
+				t.Fatalf("the log names no refused close\n%s", x.log)
+			}
+			if v := strategyEngineStatus.view(x.sc(t, "a")); v.GoChecks != 2 || v.GoErrors != 0 {
+				t.Fatalf("both checks must succeed in Go, got %+v\n%s", v, x.log)
+			}
+			children := strings.Join(x.children.started(t)[started:], "\n")
+			if !strings.Contains(children, c.child) {
+				t.Fatalf("no %s ran\n%s\n%s", c.child, children, x.log)
+			}
+			if pos := x.state.Strategies["a"].Positions["BTC"]; pos.Quantity != 0.1 || c.child == "--update-stop-loss" && pos.StopLossTriggerPx <= 80 {
+				t.Fatalf("quantity %g, stop trigger %g\n%s", pos.Quantity, pos.StopLossTriggerPx, x.log)
+			}
+			t.Logf("%s\n%s", x.log, children)
+		})
+	}
+	t.Run("a failed refresh recovers before a check in four hours", func(t *testing.T) {
+		x, srv, clock := start(t, 4*3600, "trailing_stop_pct", 3)
+		await(t, srv, 1)
+		srv.set(http.StatusInternalServerError, "down")
+		clock.Advance(hlLotMetadataRefreshAfter)
+		await(t, srv, 2)
+		srv.set(http.StatusOK, hlMetaBody(`{"name":"BTC","szDecimals":5}`))
+		clock.Advance(hlLotMetadataRetryInitial)
+		await(t, srv, 3)
+		clock.Advance(3*time.Hour - hlLotMetadataRetryInitial)
+		x.seal(110)
+		if lot := x.feed.lotReading("BTC"); !lot.Known || lot.SzDecimals != 5 {
+			t.Fatalf("the reading after the recovery is %+v", lot)
+		}
+	})
+	for _, engine := range []string{strategyEnginePython, strategyEngineShadow} {
+		t.Run("a reload from go to "+engine+" stops the requests", func(t *testing.T) {
+			x, srv, clock := start(t, day, "trailing_stop_pct", 3)
+			await(t, srv, 1)
+			clock.Advance(hlLotMetadataRefreshAfter)
+			await(t, srv, 2)
+			next := *x.cfg
+			next.Strategies = append([]StrategyConfig(nil), x.cfg.Strategies...)
+			next.Strategies[0].StrategyEngine = engine
+			if _, err := applyHotReloadConfig(x.cfg, &next, x.state, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			refreshStrategyEngineLots(x.cfg)
+			for range 5 {
+				clock.Advance(hlLotMetadataExpiry)
+				time.Sleep(20 * time.Millisecond)
+			}
+			if n := srv.requests.Load(); n != 2 {
+				t.Fatalf("%d metadata requests after the reload", n-2)
+			}
+		})
+	}
+}
+
 func TestLiveEngineDecidingFailure(t *testing.T) {
 	results := map[string]map[string]string{}
 	for _, engine := range []string{strategyEnginePython, strategyEngineGo} {

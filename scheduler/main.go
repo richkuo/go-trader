@@ -1042,6 +1042,9 @@ func main() {
 
 	hlLotMetadata.configure(feedOwnerCtx)
 	refreshStrategyEngineLots(cfg)
+	if !*once {
+		go keepStrategyEngineLots(shutdownReadOnlyCtx, hlLotMetadata, hlLotMetadataRetryInitial)
+	}
 	hlKillSwitchPositionReader := newHLKillSwitchPositionReader(feedOwnerCtx)
 	if driftManager != nil {
 		if vb := driftManager.getVenueBudget(); vb != nil {
