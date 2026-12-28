@@ -781,6 +781,9 @@ Never apply a runtime-default change silently when the operator has not been sho
 
 When in doubt, treat a commit as a runtime default and prompt. Per-release narrative for every archived entry lives in [`docs/POST_UPDATE_HISTORY.md`](docs/POST_UPDATE_HISTORY.md); regenerate a fresh candidate list from `git log --oneline -50`.
 
+- **The scheduler warns the owner when a state disk runs low (#2279, runtime default, no config key, no SQLite change).** Before this change the first sign of a full disk was a failed state save in the cycle log.
+  Now the long-running scheduler measures each file system that holds a state file every 15 seconds and sends the owner one warning, one critical message and one recovery for each low-space episode (§ Storage Ownership, State disk space). `/status` shows `state_disk_space`.
+  Operator action: none to use it. A host that is already low sends one message at each start; free space on the file system that holds the named state files.
 - **The settings journal merges unchanged cycles and removes old runs (#2274, runtime default, restart-required root key `settings_journal_retention_days`, new append-only table `settings_journal_prunes` in each state file).** Before this change every due strategy wrote a full journal record at every cycle save and no record was ever removed, so the state files grew until the disk was full.
   Now unchanged cycles merge into one record per hour, and a change is still written in its own cycle; the book cash after a booked trade can wait in the held record for up to one hour. Records of a finished run are removed when they are older than 30 days (absent or `0` selects 30), so a comparison of an older window is refused as uncovered.
   The newest recorded run of a strategy that is still in use stays until a later run records a boundary for it. A host whose build has no source commit (`scripts/update.sh`) never records one, so there the last run of an earlier Docker image stays and its space does not become free.
@@ -1124,6 +1127,8 @@ Each `/status` and `/api/strategies/<id>/status` momentum view carries a `reach`
 `GET /api/di-momentum/outcomes?partition=<p>` reports momentum warning outcomes for exactly one partition; it needs a configured `status_token` (403 without one) and a valid bearer on every listener (§ Momentum Warning, Outcome records).
 
 `/status` and `/status/settings-journal` carry the research settings journal (§ Storage Ownership, Settings journal).
+
+`/status` carries `state_disk_space`, the space left on each file system that holds a state file (§ Storage Ownership, State disk space).
 
 Dashboard JSON endpoints: `/api/strategies`, `/api/strategies/overview`, `/api/strategies/<id>/(candles|trades|status|equity|config|simulate)`, `/api/regime/transitions` (each row carries `alert_status`), `/api/tuning/runs[/<id>]`. `/api/regime/history` is served only on a loopback-bound listener and only with a configured `status_token` (§ Regime history and transition alerts (issue 2212)). Equity is cached 30 seconds; candles follow § Dashboard Candle Sources. `config` (GET) and `simulate`/`config` (POST) need `status_token` plus a same-origin header; when `status_token` is set the dashboard page prompts for it and keeps it in browser local storage.
 When the browser blocks local storage, the dashboard and `/tuning` keep a submitted token in page memory for that page only; a reload or a new window discards it (§ Loopback UI and tuning).
@@ -2838,6 +2843,46 @@ It exits 1 on a rejection: a book in the wrong file, a risk row whose scope the 
 **Service writable paths.** Each folded database directory needs its own systemd directive, and the merge tool writes one drop-in per folded deployment: `50-merge-paper-<id>.conf` for a source and `50-merge-paper-<instance>.conf` for `--paper`. A `/var/lib/<instance>/<dir>` path gets `StateDirectory=`, a deploy-tree path `ReadWritePaths=`. Removing a drop-in without removing its partition leaves the merged unit unable to write that database.
 
 **Access mapping.** After a deployment is folded, its status port and its proxy or tunnel mapping are retired; the combined paper service's port serves every folded partition and the dashboard's partition selector navigates between them. Retire only the routes of folded units — a separate paper-testing deployment keeps its own port and route.
+
+### State disk space (issue 2279)
+
+A full disk makes state saves fail, and a live order can fill before its cycle save.
+The long-running scheduler therefore measures the space available to it on each file system that holds a state file (`primary`, `paper` and every `paper:<id>`), and it warns the owner by direct message.
+The feed service, `--once`, `--summary`, `--leaderboard` and the subcommands never measure and never send. The monitor changes no trading decision, no save and no persistence hold.
+
+Files on one file system (the same device number) form one group. A group has one reading for each interval and one pair of thresholds.
+
+| Value | Setting |
+| --- | --- |
+| Interval | 15 s; the first reading runs at startup |
+| Read deadline | 5 s |
+| Send bound | 10 s for each attempt |
+| `S` | Sum of the main database file sizes in the group, without `-wal` and `-shm` |
+| Critical level | `max(S, 256 MiB)` |
+| Warning level | `max(2 x S, 1 GiB)` |
+| Recovery level | Warning level plus `max(256 MiB, 64 MiB x files in the group)` |
+
+Available space is the space for a process that is not root, so the root reserve is left out.
+The values are fixed; no config key changes them.
+
+**Messages.** `**STATE DISK SPACE WARNING**`, `**STATE DISK SPACE CRITICAL**` and `**STATE DISK SPACE RECOVERED**` name the available bytes, the level and the storage roles, and no host path.
+A first low reading sends only the highest level it reached. A later message needs a level above the highest one already announced.
+A fresh, complete reading above the recovery level ends the episode and sends one recovery; a later drop can then warn again.
+A failed, late or incomplete reading never sends a message and never ends an episode.
+A reload keeps the episode. A restart starts a new assessment, so each start at low space sends one message.
+
+**Delivery.** Each owner destination (Discord, Telegram) gets one attempt for each message, and a failed or unconfirmed attempt is never repeated.
+A recovery goes only to a destination that confirmed a low-space message of the same episode.
+A slow destination delays only its own messages: a newer message of a file system replaces an unsent one.
+`[state-disk]` log lines report each level change, a missing destination, a replaced message, a failed or unconfirmed attempt, and an attempt that is still outstanding after its bound.
+
+**Status.** `/status` carries `state_disk_space`: `interval_seconds` and `file_systems`, one row for each group, in layout order.
+A row has `roles`, `level` (`ok`, `warning`, `critical`, `unknown`), `sampled_at` (the last complete reading), `available_bytes`, `warning_bytes`, `critical_bytes`, `recovery_bytes`, and `announced_level` during an episode.
+An `unknown` row has no byte values and has a `reason`: `not_sampled`, `read_failed`, `read_timeout`, `file_system_changed` (a state file moved to another device; restart after the storage is correct), `membership_incomplete` (the device of another state file is not known yet, so a group cannot be `ok` or recover) or `overdue` (no reading in time). The log line has the error text.
+
+**Limits.** A disk can fill between two readings, so a message cannot precede every failure.
+User quotas and free inodes are not measured. Volumes that share one storage pool alert separately.
+A notification broker without `send_once.v1` gives a failed attempt. Only Linux and macOS are measured; another system shows `unknown`.
 
 ### Settings journal (issue 2193)
 
@@ -4643,7 +4688,8 @@ The other lanes:
 - `regime-gates` (`go`): `TestRegimeReadinessContractIntegration`, `TestRegimeSide*`, `TestUpdateHelpersEnvfileParsing790`, `TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop` and `TestStrategyImprovementReal*`.
 - `process-cycles` (`go-python-integration-process-cycles`): `TestRegimeReadinessContractProcesses`, which mostly waits for real processes. It runs its eleven scenarios in four parallel `track-<n>` subtests, and each track runs its scenarios one after another, so at most four run at once and the order is the same on each run (issue 2230). To rebalance, move scenarios between tracks by the `--- PASS` seconds of a green run, longest first; the test fails when a scenario is in no track or in two. Add no lane to this job, and do not raise `-parallel` or add a track: the pending tests hold a three-second request deadline, and a regime check that starts under heavy load can miss it.
 - `paper-manual` (`go-python-integration-paper-manual`): `TestPaperManualVenueGuard*` (the lifecycle, schema and warning tests run in parallel with their own fixtures, and one lifecycle per storage layout proves the position proof and the warning delivery).
-- `momentum-atr-stop` (`go-python-integration-paper-manual`): `TestDIMomentum*`, `TestLiveATRStop*` and `TestStrategyEngine*` (the parity of the Go strategy engine with Python, in its own package and, for the exits, in the scheduler package) in one `-run` alternation. One lane in place of two leaves more processor time to `paper-manual` (issue 2230). `go-python-integration-paper-manual` builds the test package once before its three lanes. The engine tests use the processor for about 95 s on a runner, so they are not in `go-python-integration`, the job nearest to the limit.
+- `momentum-atr-stop` (`go-python-integration-paper-manual`): `TestDIMomentum*`, `TestLiveATRStop*` and `TestStrategyEngine*` (the parity of the Go strategy engine with Python, in its own package and, for the exits, in the scheduler package) in one `-run` alternation. One lane in place of two leaves more processor time to `paper-manual` (issue 2230). `go-python-integration-paper-manual` builds the test package once before its four lanes. The engine tests use the processor for about 95 s on a runner, so they are not in `go-python-integration`, the job nearest to the limit.
+- `state-disk` (`go-python-integration-paper-manual`): `TestStateDiskDaemon`, which mostly waits for the 15-second readings of real daemons (issue 2279). A step mounts three 3 GiB ext4 images first and names them in `GO_TRADER_STATE_DISK_TEST_DIRS`; without that variable the test skips, and `--no-skips` fails the lane.
 
 The allowlist names only `TestFeedWeightSharedProcesses` from the feed weight family: the in-process `TestFeedWeightShared*` fixtures are untagged, so only `go-race` runs them.
 Issue 2091 measured the first layout; `docs/test-reduction/2091-ci-time.jsonl` records each change, `docs/test-reduction/2108-ci-time.jsonl` records the removed `go` runs of the feed weight tests and the removed `go` build step, and `docs/test-reduction/ci-job-limit.jsonl` records the lanes.
