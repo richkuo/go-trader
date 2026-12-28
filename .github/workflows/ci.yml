@@ -74,10 +74,6 @@ jobs:
       - name: Start the regime and update helper tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips regime-gates -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRegimeReadinessContractIntegration|TestRegimeSide[A-Za-z]*|TestUpdateHelpersEnvfileParsing790|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop|TestStrategyImprovementReal[A-Za-z]*)$' ./...
 
-      - name: Start the paper merge suite
-        if: ${{ needs.changes.outputs.merge_paper == 'true' }}
-        run: bash scripts/ci_lane.sh start --no-skips merge-paper-instance -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestMergePaperInstance$' ./...
-
       - name: Start the remaining Go tests
         run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
 
@@ -364,6 +360,17 @@ jobs:
           bash scripts/ci_lane.sh start shared-feed-budget -- bash scripts/run_ci_shell_suite.sh \
             --marker 'PASS: shared-feed-convert budget (a new backup needs the full weight policy; an unsafe candidate fails the real probe with the config bytes unchanged and no SIGHUP; a calibration failure restores a byte-identical config; calibrate refuses a backup that is not steady, keeps room for the largest single read and refuses non-numeric /health values; a tree owned by another user is probed only as its owner; no root write follows a planted symlink or a symlinked parent; a consumer config symlink resolves only to the own config of that unit, or into its own go-trader StateDirectory, and a config another unit also uses is refused; switch and rollback refuse a config path that changed after it was recorded; the inventory reports a refused unit that is not selected and continues; a config path with a control character, a symlinked state folder or a shared state folder is refused; switch, its failure restore and rollback succeed on the migrated layout and a legacy tree, also through a root-owned folder symlink)' \
             -- env GO_TRADER_BIN="$RUNNER_TEMP/go-trader" bash scripts/test_shared_feed_convert_budget.sh
+
+      - name: Build the paper merge test and its scheduler program
+        if: ${{ needs.changes.outputs.merge_paper == 'true' }}
+        env:
+          GO_TRADER_TEST_PREBUILD: untagged
+          GO_TRADER_TEST_BIN_DIR: ${{ runner.temp }}/ci-test-bins
+        run: go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./...
+
+      - name: Start the paper merge suite
+        if: ${{ needs.changes.outputs.merge_paper == 'true' }}
+        run: bash scripts/ci_lane.sh start --no-skips merge-paper-instance -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestMergePaperInstance$' ./...
 
       - name: Allow unprivileged user namespaces for the ledger capture worker
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

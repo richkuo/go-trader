@@ -826,7 +826,7 @@ func readPyIntegrationShards(t *testing.T, jobs map[string]*ciWorkflowJob) []ciP
 	}
 	var named []string
 	for name, job := range jobs {
-		holds := name == "go"
+		holds := name == "go" || name == ciShellSuitesJob
 		if strings.HasPrefix(name, ciPyIntegrationJob+"-") {
 			holds = true
 		}
@@ -839,7 +839,7 @@ func readPyIntegrationShards(t *testing.T, jobs map[string]*ciWorkflowJob) []ciP
 		}
 		for _, line := range job.raw {
 			if strings.Contains(line, "pyintegration") {
-				t.Fatalf("job %s runs pyintegration tests outside the go and %s jobs: %s", name, ciPyIntegrationJob, strings.TrimSpace(line))
+				t.Fatalf("job %s runs pyintegration tests outside the go, %s and %s jobs: %s", name, ciShellSuitesJob, ciPyIntegrationJob, strings.TrimSpace(line))
 			}
 		}
 	}
