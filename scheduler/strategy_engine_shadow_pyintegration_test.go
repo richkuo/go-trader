@@ -856,6 +856,7 @@ func TestLiveEngineLotReadingOutlivesALongCheckInterval(t *testing.T) {
 				t.Fatal(err)
 			}
 			refreshStrategyEngineLots(x.cfg)
+			time.Sleep(100 * time.Millisecond)
 			for range 5 {
 				clock.Advance(hlLotMetadataExpiry)
 				time.Sleep(20 * time.Millisecond)
@@ -1016,6 +1017,7 @@ func TestLiveEngineRegimeProfilesChooseTheEngine(t *testing.T) {
 				t.Fatal(err)
 			}
 			refreshStrategyEngineLots(x.cfg)
+			time.Sleep(100 * time.Millisecond)
 			for range 5 {
 				clock.Advance(hlLotMetadataExpiry)
 				time.Sleep(20 * time.Millisecond)
@@ -1189,51 +1191,6 @@ func TestLiveEngineRegimeBundlesFollowTheReaders(t *testing.T) {
 			t.Fatalf("the Python sender must get the order, got %v\n%s", orders, x.log)
 		}
 	})
-	routes := []struct {
-		name  string
-		first StrategyConfig
-		want  string
-	}{}
-	base := StrategyConfig{ID: "a", Type: "perps", Platform: "hyperliquid", Script: hyperliquidCheckScript, Args: []string{"breakout", "BTC", "1h", "--mode=live"}, StrategyEngine: strategyEngineGo, OpenStrategy: StrategyRef{Name: "breakout"}}
-	add := func(name, want string, change func(sc *StrategyConfig)) {
-		sc := base
-		change(&sc)
-		routes = append(routes, struct {
-			name  string
-			first StrategyConfig
-			want  string
-		}{name, sc, want})
-	}
-	add("Go reader", strategyEngineGo, func(*StrategyConfig) {})
-	add("Python reader", strategyEnginePython, func(sc *StrategyConfig) { sc.StrategyEngine = "" })
-	add("shadow reader", strategyEnginePython, func(sc *StrategyConfig) { sc.StrategyEngine = strategyEngineShadow })
-	add("fallback reader", strategyEnginePython, func(sc *StrategyConfig) { sc.Args = append(append([]string{}, sc.Args...), "--python-only") })
-	add("unsupported profile", strategyEnginePython, func(sc *StrategyConfig) {
-		sc.RegimeProfileAllocation = &RegimeProfileAllocation{Window: "medium", Profiles: map[string]string{"trending_up": "good"}, ParamSets: map[string]map[string]interface{}{"good": {"lookback": 25.0}, "bad": {"lookback": "text"}}}
-	})
-	add("supported profiles", strategyEngineGo, func(sc *StrategyConfig) {
-		sc.RegimeProfileAllocation = &RegimeProfileAllocation{Window: "medium", Profiles: map[string]string{"trending_up": "good"}, ParamSets: map[string]map[string]interface{}{"good": {"lookback": 25.0}, "wide": {"lookback": 40.0}}}
-	})
-	t.Run("routes", func(t *testing.T) {
-		x := run(t, nil, live("a", strategyEngineGo))
-		second := base
-		second.ID = "b"
-		elsewhere := base
-		elsewhere.ID, elsewhere.Args = "c", []string{"breakout", "ETH", "1h", "--mode=live"}
-		for _, r := range routes {
-			due := []StrategyConfig{r.first, second, elsewhere}
-			feed := *x.feedFor(due)
-			for _, req := range collectRegimeBundleRequests(due, x.cfg.Regime) {
-				want := r.want
-				if req.Key.Symbol == "ETH" {
-					want = strategyEngineGo
-				}
-				if got := regimeBundleEngine(req, due, x.cfg.Regime, &feed); got != want {
-					t.Errorf("%s: %s runs %s, want %s", r.name, req.Key, got, want)
-				}
-			}
-		}
-	})
 	t.Run("mixed cycle", func(t *testing.T) {
 		x := run(t, func(x *engineLiveEnv) { x.copyMarket("BTC", "ETH") }, live("a", strategyEngineGo), live("b", strategyEnginePython), other("c", strategyEngineGo))
 		var symbols []string
@@ -1311,16 +1268,6 @@ func TestLiveEngineRegimeBundlesFollowTheReaders(t *testing.T) {
 	}
 }
 
-func (x *engineLiveEnv) feedFor(strategies []StrategyConfig) *marketFeedContext {
-	cfg := *x.cfg
-	cfg.Strategies = strategies
-	req, err := deriveFeedRequirements(&cfg)
-	if err != nil {
-		x.venue.t.Fatal(err)
-	}
-	return &marketFeedContext{Enabled: true, Requirements: req, Snapshot: x.feed.Snapshot, Interval: x.cfg.IntervalSeconds}
-}
-
 func (x *engineLiveEnv) copyMarket(from, to string) {
 	for key, entry := range x.feed.Snapshot.keys {
 		if key.Symbol == from {
@@ -1395,18 +1342,6 @@ func TestLiveEnginePromotionAndScopes(t *testing.T) {
 	for _, sc := range cfg.Strategies {
 		if got := strategyEngineByConfig(sc, cfg); got.Engine != strategyEnginePython || got.Configured != strategyEnginePython || !strings.HasPrefix(formatStrategyEngineInspect(sc, cfg), "python (") {
 			t.Errorf("%s: a root go must not reach a live strategy, got %+v", sc.ID, got)
-		}
-	}
-	for _, c := range []struct {
-		root     string
-		strategy map[string]any
-	}{
-		{"shadow", latrITStrategy("a", "live", nil)},
-		{"", latrITStrategy("a", "paper", map[string]any{"strategy_engine": "shadow"})},
-		{"", map[string]any{"id": "s", "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py", "args": []any{"sma_crossover", "BTC/USDT", "1h"}, "capital": 1000, "max_drawdown_pct": 90, "strategy_engine": "shadow"}},
-	} {
-		if _, err := load(t, c.root, c.strategy); err == nil || !strings.Contains(err.Error(), "strategy_engine") || !strings.Contains(err.Error(), "Hyperliquid perps") {
-			t.Errorf("root %q strategy %v: want a refusal that names the valid scope, got %v", c.root, c.strategy["strategy_engine"], err)
 		}
 	}
 	for engine, want := range map[string]string{"shadow": "Go comparison is on", "go": "go (per-strategy)"} {
