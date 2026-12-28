@@ -533,7 +533,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
-          cache-dependency-path: scheduler/go.sum
+          cache-dependency-path: |
+            scheduler/go.sum
+            scheduler/cmd/test-inventory/main.go
 
       - name: Every pre-PR check
         run: bash scripts/check_pre_pr.sh
