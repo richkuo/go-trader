@@ -234,7 +234,7 @@ func (c *settingsJournalCommand) checkCompactPaths(own settingsJournalFileSpec, 
 				continue
 			}
 			if quietSQLiteWritesShm(base) {
-				return fmt.Errorf("%s has a log without a usable shared memory file, and a dry run would have to write one; run with --apply", base)
+				return fmt.Errorf("%s has a log without its shared memory file or with only a header, and a dry run would have to write that file; run with --apply", base)
 			}
 		}
 	}

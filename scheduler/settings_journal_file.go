@@ -703,7 +703,7 @@ func openQuietSQLite(path string) (*sql.DB, error) {
 			return nil, err
 		}
 		if euid := os.Geteuid(); euid != 0 && euid != owner.uid {
-			return nil, fmt.Errorf("%s has a log without a usable shared memory file, and a file that this account creates would lock the scheduler out; run the command %s", abs, settingsJournalAccountRule)
+			return nil, fmt.Errorf("%s has a log without its shared memory file or with only a header, and a file that this account creates would lock the scheduler out; run the command %s", abs, settingsJournalAccountRule)
 		}
 		params = "mode=ro&cache=private"
 	}
