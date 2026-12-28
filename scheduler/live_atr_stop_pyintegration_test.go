@@ -1302,6 +1302,7 @@ func TestLiveATRStopLiveManualThroughTheScheduler(t *testing.T) {
 	if time.Now().Second() > 35 {
 		daemon.waitCycles(mrpCycles(daemon.output()) + 1)
 	}
+	e.settledGeneration(daemon, port, "latr-operator")
 	route := mrpURL(port)
 	fills := map[string]float64{}
 	for _, c := range []struct {
