@@ -396,9 +396,25 @@ func (jf *settingsJournalFile) setUnavailable(err error) {
 		next.db, next.fileID, next.journalID = prev.db, prev.fileID, prev.journalID
 	}
 	jf.open.Store(next)
-	if prev == nil || prev.available || prev.reason != next.reason {
+	if jf.newCause(next.reason, next.detail) {
 		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal unavailable (%s); research evidence for its strategies shows a gap and trading is unaffected\n", jf.role, next.why())
 	}
+}
+
+func (jf *settingsJournalFile) newCause(code, detail string) bool {
+	if code == journalReasonUnavailable {
+		code += ": " + detail
+	}
+	prev := jf.reported
+	jf.reported = code
+	return code != prev
+}
+
+func (jf *settingsJournalFile) causeEnded() {
+	if jf.reported != "" && jf.reported != journalReasonMigrationPending {
+		fmt.Printf("[settings-journal] %s journal records again\n", jf.role)
+	}
+	jf.reported = ""
 }
 
 func (jf *settingsJournalFile) releaseHandles() {

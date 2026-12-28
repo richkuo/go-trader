@@ -294,6 +294,7 @@ type settingsJournalFile struct {
 	nextCheckpoint time.Time
 
 	prepare   func() error
+	reported  string
 	stopped   bool
 	attempted bool
 	nextOpen  time.Time

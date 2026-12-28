@@ -314,7 +314,7 @@ func (c *settingsJournalCommand) dropSource(spec settingsJournalFileSpec) error 
 		return c.dropLeft(ctx, spec)
 	}
 	if c.discard {
-		return fmt.Errorf("--discard-history is only for tables that reset --leave-source left in the state file (source %q)", side.Source)
+		return fmt.Errorf("--discard-history is only for tables that a reset left in the state file (source %q)", side.Source)
 	}
 	if _, _, err := checkSettingsJournalPath(c.specs, spec.Role); err != nil {
 		return err

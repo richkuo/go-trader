@@ -238,7 +238,9 @@ func (p *settingsJournalPruner) endFile(err error) {
 	}
 	if err != nil {
 		f.out.Error = err.Error()
-		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s retention pass stopped (%v); its transaction rolled back, trading is unaffected and the next pass tries again\n", f.jf.role, err)
+		if code, _ := journalUnavailableCode(classifySettingsJournalError(err)); code != f.jf.reported {
+			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s retention pass stopped (%v); its transaction rolled back, trading is unaffected and the next pass tries again\n", f.jf.role, err)
+		}
 	} else if f.out.Boundaries > 0 {
 		fmt.Printf("[settings-journal] %s retention removed %d boundaries, %d control spans and %d engine spans older than %s (longest hold %d ms)\n", f.jf.role, f.out.Boundaries, f.out.ControlSpans, f.out.EngineSpans, f.out.Cutoff, f.out.LongestHoldMS)
 	}

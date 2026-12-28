@@ -421,8 +421,13 @@ func (w *settingsJournalWorker) maintainFile(jf *settingsJournalFile, migrate bo
 		}
 	}
 	if jf.phase != journalStatusAuthoritative {
-		if s := jf.current(); s.reason != journalReasonMigrationPending {
-			jf.setUnavailable(journalUnavailable(journalReasonMigrationPending, "the embedded journal moves to %s", jf.path))
+		pending := func() {
+			if s := jf.current(); s.reason != journalReasonMigrationPending {
+				jf.setUnavailable(journalUnavailable(journalReasonMigrationPending, "the embedded journal moves to %s", jf.path))
+			}
+		}
+		if jf.open.Load() == nil {
+			pending()
 		}
 		if !migrate {
 			return 0
@@ -432,6 +437,7 @@ func (w *settingsJournalWorker) maintainFile(jf *settingsJournalFile, migrate bo
 			return fail(err)
 		}
 		if !done {
+			pending()
 			return 0
 		}
 		fmt.Printf("[settings-journal] %s journal moved to %s; the state file keeps the old rows until go-trader settings-journal drop-source\n", jf.role, jf.path)
@@ -442,6 +448,9 @@ func (w *settingsJournalWorker) maintainFile(jf *settingsJournalFile, migrate bo
 	jf.publishOpen()
 	if err := w.fileReady(jf); err != nil {
 		return fail(err)
+	}
+	if jf.blocked.Load() == nil {
+		jf.causeEnded()
 	}
 	return time.Hour
 }

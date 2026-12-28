@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -289,4 +290,214 @@ func TestSettingsJournalRealSchedulerSplitFullVolume(t *testing.T) {
 		return f.Available && v.RevisionSeq == 2 && v.OpenSegment != nil && v.OpenSegment.Anchor == settingsJournalAnchorProven
 	})
 	d.stop()
+}
+
+func sjCauseLines(t *testing.T, log string, role storageRole) []string {
+	t.Helper()
+	var out []string
+	for _, line := range strings.Split(log, "\n") {
+		for _, head := range []string{" journal unavailable (", " journal stopped writing ("} {
+			if _, rest, ok := strings.Cut(line, "WARN: "+string(role)+head); ok {
+				out = append(out, rest[:strings.IndexAny(rest, ":)")])
+			}
+		}
+	}
+	return out
+}
+
+func TestSettingsJournalRealSchedulerSplitWarnsOncePerCause(t *testing.T) {
+	const tries = 4
+	counted := func(t *testing.T, at func(point string) error) *atomic.Int64 {
+		var opens atomic.Int64
+		sjFault(t, func(point string, role storageRole) error {
+			if role != storageRolePrimary {
+				return nil
+			}
+			if point == "init" || point == "open" {
+				opens.Add(1)
+			}
+			return at(point)
+		})
+		return &opens
+	}
+	awaitTries := func(t *testing.T, h *sjHarness, opens *atomic.Int64, code string) {
+		t.Helper()
+		h.requireReason(storageRolePrimary, code)
+		for from, deadline := opens.Load(), time.Now().Add(20*time.Second); opens.Load() < from+tries; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the worker must try again, got %d tries", opens.Load()-from)
+			}
+		}
+		h.requireReason(storageRolePrimary, code)
+	}
+	require := func(t *testing.T, log string, want ...string) {
+		t.Helper()
+		if got := sjCauseLines(t, log, storageRolePrimary); !slices.Equal(got, want) {
+			t.Fatalf("each cause needs one warning, got %v, want %v in\n%s", got, want, log)
+		}
+	}
+	src := sjEmbeddedSource(t)
+
+	t.Run("a move that waits", func(t *testing.T) {
+		sjCapacity(t, nil)
+		dir, cfgPath, db := src.clone(t)
+		free := sjFreeSpace(t)
+		var unreadable, full atomic.Bool
+		read := settingsJournalReadSpace
+		settingsJournalReadSpace = func(p string) (stateDiskSpace, error) {
+			if unreadable.Load() {
+				return stateDiskSpace{}, errors.New("statfs failed")
+			}
+			return read(p)
+		}
+		opens := counted(t, func(point string) error {
+			if point == "create_after" {
+				free.Store(1 << 20)
+			}
+			if full.Load() && strings.HasPrefix(point, "copy_before:") {
+				return journalUnavailable(journalReasonCapacityLimit, "the volume is full")
+			}
+			return nil
+		})
+		log := sjStderr(t, func() {
+			h := sjStart(t, dir, cfgPath)
+			defer h.stop()
+			awaitTries(t, h, opens, journalReasonStateReserve)
+			unreadable.Store(true)
+			awaitTries(t, h, opens, journalReasonCapacityUnknown)
+			full.Store(true)
+			free.Store(1 << 40)
+			unreadable.Store(false)
+			awaitTries(t, h, opens, journalReasonCapacityLimit)
+			full.Store(false)
+			h.awaitJournals()
+			h.cycleOK()
+		})
+		require(t, log, journalReasonMigrationPending, journalReasonStateReserve, journalReasonCapacityUnknown, journalReasonCapacityLimit, journalReasonMigrationPending)
+		src.requireOnce(t, db)
+	})
+
+	t.Run("a move that does not start", func(t *testing.T) {
+		sjCapacity(t, nil)
+		dir, cfgPath, _ := src.clone(t)
+		free := sjFreeSpace(t)
+		free.Store(1 << 20)
+		opens := counted(t, func(string) error { return nil })
+		log := sjStderr(t, func() {
+			h := sjStart(t, dir, cfgPath)
+			defer h.stop()
+			h.requireReason(storageRolePrimary, journalReasonMigrationSpace)
+			time.Sleep(10 * settingsJournalCapacity.retry)
+			h.cycleOK()
+			h.requireReason(storageRolePrimary, journalReasonMigrationSpace)
+		})
+		if opens.Load() != 1 {
+			t.Fatalf("the size is tested again at the next start only, got %d tries", opens.Load())
+		}
+		require(t, log, journalReasonMigrationSpace)
+	})
+
+	t.Run("a start that recovers", func(t *testing.T) {
+		busy := sjBusyError(t)
+		sjCapacity(t, nil)
+		dir, cfgPath, db := src.clone(t)
+		var phase atomic.Value
+		phase.Store("init")
+		opens := counted(t, func(point string) error {
+			if point != phase.Load() {
+				return nil
+			}
+			switch point {
+			case "init":
+				return errors.New("the state file cannot be read")
+			}
+			return busy
+		})
+		log := sjStderr(t, func() {
+			h := sjStart(t, dir, cfgPath)
+			defer h.stop()
+			awaitTries(t, h, opens, journalReasonUnavailable)
+			phase.Store("pair_schema")
+			awaitTries(t, h, opens, journalReasonBusy)
+			phase.Store("")
+			h.awaitJournals()
+			h.cycleOK()
+		})
+		require(t, log, journalReasonUnavailable, journalReasonMigrationPending, journalReasonBusy)
+		src.requireOnce(t, db)
+	})
+
+	t.Run("retention without room", func(t *testing.T) {
+		sjCapacity(t, nil)
+		sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.every = time.Millisecond })
+		a := sjAgedFile(t, 60)
+		free := sjFreeSpace(t)
+		var passes atomic.Int64
+		log := sjStderr(t, func() {
+			h := a.start(t)
+			defer h.stop()
+			free.Store(1 << 20)
+			h.j.startRetention(30)
+			last := ""
+			for deadline := time.Now().Add(20 * time.Second); passes.Load() < tries; time.Sleep(time.Millisecond) {
+				a.clk.ns.Add(int64(time.Second))
+				if st := h.j.lastPrune(storageRolePrimary); st != nil && strings.Contains(st.Error, journalReasonStateReserve) && st.At != last {
+					last = st.At
+					passes.Add(1)
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("retention must try again, got %d passes", passes.Load())
+				}
+			}
+			h.requireReason(storageRolePrimary, journalReasonStateReserve)
+		})
+		require(t, log, journalReasonStateReserve)
+		if strings.Contains(log, "retention pass stopped") {
+			t.Fatalf("a pass that meets the reported cause must add no warning, got\n%s", log)
+		}
+	})
+
+	t.Run("a start without room for its first gap", func(t *testing.T) {
+		sjCapacity(t, nil)
+		p := sjTwoFiles(t)
+		p.cycleOK()
+		p.stop()
+		free := sjFreeSpace(t)
+		var unreadable atomic.Bool
+		read := settingsJournalReadSpace
+		settingsJournalReadSpace = func(p string) (stateDiskSpace, error) {
+			if unreadable.Load() {
+				return stateDiskSpace{}, errors.New("statfs failed")
+			}
+			return read(p)
+		}
+		opens := counted(t, func(string) error { return nil })
+		log := sjStderr(t, func() {
+			p.again(t)
+			p.awaitFile(storageRolePrimary)
+			free.Store(1 << 20)
+			p.trade("hl-ev")
+			p.cycleOK()
+			p.requireReason(storageRolePrimary, journalReasonStateReserve)
+			time.Sleep(20 * settingsJournalCapacity.retry)
+			unreadable.Store(true)
+			p.requireReason(storageRolePrimary, journalReasonCapacityUnknown)
+			time.Sleep(20 * settingsJournalCapacity.retry)
+			p.stop()
+			unreadable.Store(false)
+		})
+		require(t, log, journalReasonStateReserve, journalReasonCapacityUnknown)
+		log = sjStderr(t, func() {
+			p.again(t)
+			awaitTries(t, p.sjHarness, opens, journalReasonStateReserve)
+			free.Store(1 << 40)
+			p.awaitFile(storageRolePrimary)
+			p.cycleOK()
+			free.Store(1 << 20)
+			p.cycleOK()
+			p.requireReason(storageRolePrimary, journalReasonStateReserve)
+			p.stop()
+		})
+		require(t, log, journalReasonStateReserve, journalReasonStateReserve)
+	})
 }

@@ -199,6 +199,7 @@ func (jf *settingsJournalFile) write(parent context.Context, limit time.Duration
 			jf.block(full)
 		} else {
 			jf.blocked.Store(nil)
+			jf.causeEnded()
 		}
 	}()
 	if jf.writer == nil {
@@ -260,7 +261,8 @@ func settingsJournalFull(used int64) *settingsJournalUnavailable {
 }
 
 func (jf *settingsJournalFile) block(why *settingsJournalUnavailable) {
-	if prev := jf.blocked.Swap(why); prev == nil {
+	jf.blocked.Store(why)
+	if jf.newCause(why.Code, why.Detail) {
 		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal stopped writing (%s); trading is unaffected and recording resumes when the cause ends\n", jf.role, why.Error())
 	}
 }
