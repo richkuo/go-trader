@@ -494,6 +494,7 @@ func TestBacktestDriftRealAutomaticStartAfterAnEngineSwitch(t *testing.T) {
 			h.j.close()
 			h.j = startSettingsJournal(h.store, newSettingsJournalRunID())
 			h.j.adoptStartup(h.cfg, map[string]bool{"hl-ev": true})
+			h.settle()
 			lvFinish(h, clk, false)
 		}}, []run{{verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}}}},
 	} {
