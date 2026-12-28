@@ -195,12 +195,13 @@ func prebuildSharedTestBinaries(kinds []string) error {
 	if os.Getenv(testBinDirEnv) == "" {
 		return fmt.Errorf("%s needs %s", testPrebuildEnv, testBinDirEnv)
 	}
-	for _, kind := range kinds {
-		if _, err := buildSharedTestBinary(kind); err != nil {
-			return err
-		}
+	errs := make([]error, len(kinds))
+	var builds sync.WaitGroup
+	for i, kind := range kinds {
+		builds.Go(func() { _, errs[i] = buildSharedTestBinary(kind) })
 	}
-	return nil
+	builds.Wait()
+	return errors.Join(errs...)
 }
 
 func buildSharedTestBinary(kind string) (string, error) {
