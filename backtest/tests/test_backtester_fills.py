@@ -73,6 +73,8 @@ def _assert_exit_uses_next_bar_open_not_signal_bar_close():
         "Exit must fill at the bar after the sell-signal bar's open (200), "
         "not the signal bar's close (100)."
     )
+    assert pd.Timestamp(trade["entry_date"]) == df.index[2]
+    assert pd.Timestamp(trade["exit_date"]) == df.index[4]
     expected_final_cash = 1000.0 * (200.0 / 100.0)
     assert results["final_capital"] == pytest.approx(expected_final_cash, rel=1e-9), (
         "Final cash should double with the 2x gap-up fill, not stay flat."

@@ -910,11 +910,7 @@ func TestOKXStopStartupReviewCases(t *testing.T) {
 		t.Chdir("..")
 	}
 	root := mustGetwd(t)
-	binary := filepath.Join(t.TempDir(), "scheduler")
-	build := exec.Command("go", "-C", "scheduler", "build", "-o", binary, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build scheduler: %v: %s", err, out)
-	}
+	binary := sharedTestBinary(t, "untagged")
 	for _, mode := range []string{"saved-position", "account-timeout", "open-order"} {
 		t.Run(mode, func(t *testing.T) {
 			fix := &okxAcceptFixture{venueFlat: true, accountTimeout: mode == "account-timeout", openOrder: mode == "open-order"}

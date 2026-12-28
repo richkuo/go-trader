@@ -306,7 +306,7 @@ const (
 	ciLaneJoinIf    = "        if: ${{ !cancelled() }}"
 	ciLaneJoinGate  = "!cancelled()"
 	ciLaneClock     = `date +%s >"$RUNNER_TEMP/ci-job-started"`
-	ciPyBuildLine   = "go -C scheduler test -tags pyintegration -run '^$' ./..."
+	ciPyBuildLine   = "go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./..."
 	ciPyBinaryLine  = "go -C scheduler build -tags pyintegration -o /dev/null ."
 	ciRaceBuildLine = "go -C scheduler test -race -run '^$' ."
 	ciGoOnlyCopy    = `cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/go-only"`

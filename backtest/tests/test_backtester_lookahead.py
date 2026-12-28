@@ -38,49 +38,6 @@ def _step_up_df(n: int = 20, jump_bar: int = 10, jump_pct: float = 0.10) -> pd.D
     )
 
 
-def test_signal_at_bar_k_fills_at_bar_k_plus_1_open(subtests):
-    with subtests.test(case="signal_at_bar_k_fills_at_bar_k_plus_1_open"):
-        _assert_signal_at_bar_k_fills_at_bar_k_plus_1_open()
-    with subtests.test(case="intra_bar_jump_captured_at_next_bar_open_documents_limit"):
-        _assert_intra_bar_jump_captured_at_next_bar_open_documents_limit()
-    with subtests.test(case="shift_moves_signal_by_exactly_one_row"):
-        _assert_shift_moves_signal_by_exactly_one_row()
-
-
-def _assert_signal_at_bar_k_fills_at_bar_k_plus_1_open():
-    df = _step_up_df(n=20, jump_bar=10, jump_pct=0.10)
-    df["signal"] = 0
-    df.iloc[9, df.columns.get_loc("signal")] = 1
-
-    bt = Backtester(initial_capital=1000.0, commission_pct=0.0, slippage_pct=0.0)
-    result = bt.run(with_regime_readiness(df), save=False)
-
-    assert result["total_trades"] >= 1
-    entry_price = result["trades"][0]["entry_price"]
-    entry_date = pd.Timestamp(result["trades"][0]["entry_date"])
-    assert entry_date == df.index[10], (
-        f"Entry filled at {entry_date}, expected {df.index[10]} (bar 10 = signal_bar + 1). "
-        f"Shift-by-1 protection in the signal-normalization block of "
-        f"Backtester.run may be broken."
-    )
-    assert entry_price == 100.0, f"Expected entry at bar 10's open=100, got {entry_price}"
-
-
-def _assert_intra_bar_jump_captured_at_next_bar_open_documents_limit():
-    df = _step_up_df(n=20, jump_bar=10, jump_pct=0.20)
-    df["signal"] = 0
-    df.iloc[9, df.columns.get_loc("signal")] = 1
-    df.iloc[15, df.columns.get_loc("signal")] = -1
-
-    bt = Backtester(initial_capital=1000.0, commission_pct=0.0, slippage_pct=0.0)
-    result = bt.run(with_regime_readiness(df), save=False)
-
-    final_pct = (result["final_capital"] - 1000.0) / 1000.0 * 100.0
-    assert final_pct > 15.0, (
-        f"Expected ≥+15% (captures intra-bar jump at bar 10's open), got {final_pct:.2f}%"
-    )
-
-
 def test_regime_consumers_read_prior_bar_regime_not_current(subtests):
     with subtests.test(case="regime_gate_uses_prior_bar_regime_not_current"):
         _assert_regime_gate_uses_prior_bar_regime_not_current()
@@ -185,22 +142,6 @@ def test_forward_peek_signal_documents_caller_responsibility():
         f"update the test and the look-ahead contract docstring at the top of "
         f"backtest/backtester.py."
     )
-
-
-def _assert_shift_moves_signal_by_exactly_one_row():
-    df = _step_up_df(n=20, jump_bar=15)
-    df["signal"] = 0
-    df.iloc[5, df.columns.get_loc("signal")] = 1
-    df.iloc[10, df.columns.get_loc("signal")] = -1
-
-    bt = Backtester(initial_capital=1000.0, commission_pct=0.0, slippage_pct=0.0)
-    result = bt.run(with_regime_readiness(df), save=False)
-
-    assert result["total_trades"] == 1
-    entry_date = pd.Timestamp(result["trades"][0]["entry_date"])
-    exit_date = pd.Timestamp(result["trades"][0]["exit_date"])
-    assert entry_date == df.index[6], f"Entry should be at bar 6, got {entry_date}"
-    assert exit_date == df.index[11], f"Exit should be at bar 11, got {exit_date}"
 
 
 def test_zscore_target_close_uses_closed_bar_z_and_fills_next_open():

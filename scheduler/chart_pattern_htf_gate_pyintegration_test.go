@@ -92,7 +92,7 @@ func chartPatternITConfig(t *testing.T, dir string, factor int) string {
 func chartPatternITEnv(root, fixture string) []string {
 	return append(os.Environ(),
 		"PYTHONPATH="+filepath.Join(root, "shared_scripts", "testdata", "htf_offline"),
-		"HTF_OFFLINE_FIXTURE="+fixture,
+		"HTF_OFFLINE_FIXTURE="+fixture, paperChildNiceEnv+"=0",
 		"DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=")
 }
 

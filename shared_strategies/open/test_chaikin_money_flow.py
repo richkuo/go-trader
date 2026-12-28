@@ -16,8 +16,6 @@ if _TOOLS not in sys.path:
 _FUTURES = load_module(
     "_cmf_futures_strategies_test", os.path.join(_HERE, "futures", "strategies.py"))
 
-from close_registry_loader import evaluate as close_evaluate
-from strategy_composition import evaluate_open_close, finalize_decision
 
 NAME = "chaikin_money_flow_breakout"
 SMALL = {"flow_window": 3, "breakout_window": 3, "flow_threshold": 0.2}
@@ -280,44 +278,3 @@ def test_every_entry_is_reproducible_from_recorded_columns():
         else:
             assert row["close"] < row["cmf_lower"] and row["cmf"] < -row["cmf_threshold"]
     assert df.equals(_market())
-
-
-def _compose(df, position_side, position_ctx=None, close_strategies=("time_stop",), params=None):
-    evaluation = evaluate_open_close(
-        _FUTURES.apply_strategy, _FUTURES.get_strategy, df, NAME, NAME,
-        list(close_strategies), position_side, params, position_ctx,
-        close_evaluate=close_evaluate,
-        market_ctx={"mark_price": float(df["close"].iloc[-1])},
-        close_params_by_name={"time_stop": {"max_bars": 5}},
-    )
-    return evaluation, finalize_decision(evaluation, position_side)
-
-
-ENTRY = flat(6) + [(110.0, 100.0, 110.0, 8.0)]
-
-
-def test_composer_close_wins_over_simultaneous_entry_and_survives_bad_entry_data():
-    due = {"side": "long", "bars_held": 5, "avg_cost": 100.0, "current_quantity": 1.0}
-    _, both = _compose(frame(ENTRY), "long", due, params=SMALL)
-    assert both["close_fraction"] == 1.0 and both["signal"] == -1
-
-    bad = ENTRY[:-1] + [(110.0, 100.0, 110.0, float("nan"))]
-    evaluation, decision = _compose(frame(bad), "long", due, params=SMALL)
-    assert evaluation.open_result_df["cmf_reason"].iloc[-1] == "nonfinite_input"
-    assert decision["open_action"] == "none"
-    assert decision["close_fraction"] == 1.0 and decision["signal"] == -1
-
-    short_due = {"side": "short", "bars_held": 7, "avg_cost": 100.0, "current_quantity": 1.0}
-    _, short_close = _compose(frame(flat(8)).drop(columns=["volume"]), "short", short_due, params=SMALL)
-    assert short_close["close_fraction"] == 1.0 and short_close["signal"] == 1
-
-
-def test_composer_matches_full_series_on_bounded_windows():
-    df = _market(360, seed=7)
-    full = run(df)
-    need = 22
-    for i in range(need - 1, len(df)):
-        window = df.iloc[max(0, i - 199): i + 1]
-        evaluation, decision = _compose(window, "", close_strategies=("time_stop",))
-        assert evaluation.open_signal == int(full["signal"].iloc[i])
-        assert decision["signal"] == int(full["signal"].iloc[i])

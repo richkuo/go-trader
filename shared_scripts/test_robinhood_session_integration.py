@@ -361,6 +361,7 @@ REFUSALS = [
     "missing_parent", "parent_is_a_file", "read_only_parent", "read_only_folder", "session_mode_0644",
     "session_symlink", "session_hard_link", "session_with_a_global", "session_wrong_keys",
 ]
+REFUSAL_TEXT = {"parent_is_a_file": "GO_TRADER_ROBINHOOD_SESSION_DIR", "read_only_folder": "is not writable"}
 ROOT_BYPASSES = ("read_only_parent", "read_only_folder")
 
 
@@ -381,6 +382,7 @@ def test_bad_folder_or_session_refuses_before_any_request(tmp_path, subtests):
             assert proc.returncode == 1, detail
             doc = _doc(proc)
             assert doc["error"].startswith(LOGIN_FAILED), detail
+            assert REFUSAL_TEXT.get(case, "") in doc["error"], detail
             assert box.requests() == [], detail
             assert not box.home.exists(), detail
             assert not (box.root / "marker").exists(), detail

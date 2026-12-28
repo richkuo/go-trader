@@ -145,10 +145,12 @@ timed_out_lanes() {
 
 join_lanes() {
     [[ $# -eq 0 ]] || usage
-    local name pid failed=0 pending reported=" " deadline
+    local name pid failed=0 pending reported=" " warned=" " deadline window now
     local names=()
     deadline="$(job_started)" || exit 2
     deadline=$((deadline + limit))
+    window=$(((limit + 4) / 5))
+    [[ "$window" -le 60 ]] || window=60
     while IFS= read -r name; do
         names+=("$name")
     done < <(lane_names)
@@ -176,9 +178,17 @@ join_lanes() {
             reported+="$name "
         done
         [[ "$pending" == 1 ]] || break
-        if [[ "$(date +%s)" -ge "$deadline" ]]; then
+        now="$(date +%s)"
+        if [[ "$now" -ge "$deadline" ]]; then
             timed_out_lanes "$reported" "${names[@]}" || failed=1
             break
+        fi
+        if [[ "$now" -ge $((deadline - window)) ]]; then
+            for name in "${names[@]}"; do
+                [[ "$reported$warned" == *" $name "* ]] && continue
+                echo "::warning::lane $name is unfinished $((deadline - now))s before the job deadline"
+                warned+="$name "
+            done
         fi
         sleep 1
     done
