@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"sync"
@@ -48,6 +49,7 @@ const (
 	settingsInputRoster
 	settingsInputFlush
 	settingsInputSync
+	settingsInputCapture
 )
 
 type settingsJournalOwnerRef struct {
@@ -117,6 +119,7 @@ type settingsJournalInput struct {
 	roster   map[storageRole]map[string]bool
 	sync     string
 	done     chan struct{}
+	capture  *settingsJournalCaptureInput
 }
 
 func (b *settingsJournalBoundaryInput) release() {
@@ -239,6 +242,9 @@ type settingsJournal struct {
 	closed   atomic.Bool
 	dropped  atomic.Int64
 
+	capturing atomic.Bool
+	endpoint  net.Listener
+
 	cmu        sync.Mutex
 	generation int64
 	adopting   bool
@@ -281,7 +287,7 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 		source:      settingsJournalSourceCommit(),
 		coalesce:    settingsJournalCoalesceInterval,
 		files:       make(map[storageRole]*settingsJournalFile),
-		queue:       make(chan settingsJournalInput, settingsJournalQueueSize),
+		queue:       make(chan settingsJournalInput, settingsJournalQueueSize+1),
 		stopped:     make(chan struct{}),
 		seq:         make(map[string]int64),
 		current:     make(map[string]settingsJournalCurrent),
@@ -644,6 +650,9 @@ func (j *settingsJournal) close() {
 		return
 	}
 	j.halt()
+	if j.endpoint != nil {
+		j.endpoint.Close()
+	}
 	done := make(chan struct{})
 	select {
 	case j.queue <- settingsJournalInput{kind: settingsInputFlush, done: done}:

@@ -265,6 +265,14 @@ if [[ -n "$STRACE" ]]; then
     ok "syscall audit: no successful create, write, truncate, chown, unlink or writable shared mapping under the source directories"
 fi
 [[ -s "$SNAP/capture.json" ]] || fail "capture wrote no manifest"
+sync_is() {
+    local label=$1 manifest=$2 want=$3 got
+    got="$(get "$manifest" journal_sync.status)"
+    [[ "$got" == confirmed ]] || got="$got ($(get "$manifest" journal_sync.reason))"
+    eq "$label" "$got" "$want"
+    grep -qxF "Settings journal sync: $want" "$WORK/last.err" || fail "$label: the output does not say $want"
+}
+sync_is "journal sync with no scheduler" "$SNAP/capture.json" "unconfirmed (no_endpoint)"
 eq "manifest method" "$(get "$SNAP/capture.json" capture_method)" "vacuum_into"
 eq "manifest DSN" "$(get "$SNAP/capture.json" confinement.source_dsn_parameters)" "mode=ro&cache=private&readonly_shm=1"
 eq "manifest files" "$(get "$SNAP/capture.json" files)" "array:3"
@@ -568,7 +576,7 @@ T=$(tamper hardlink)
 ln "$T/state/paper.db" "$T/paper-alias.db"
 expect_export_refused "hard-linked snapshot input" "$T/capture.json" live hl-live-btc "$EXPORTS/t11.json" "unexpected entries|hard links"
 T=$(tamper version)
-"$FX" json-set "$T/capture.json" manifest_version 3
+"$FX" json-set "$T/capture.json" manifest_version 4
 expect_export_refused "unsupported manifest version" "$T/capture.json" live hl-live-btc "$EXPORTS/t12.json" "unsupported capture manifest version"
 T=$(tamper owner)
 "$FX" exec "$T/state/paper.db" "INSERT INTO strategies (id, type, platform) VALUES ('hl-live-btc','perps','hyperliquid')" "PRAGMA journal_mode=DELETE"
@@ -677,6 +685,7 @@ ok "unsplit layout: ownership comes from the identity map, not the primary fallb
 
 "$FX" json-set "$U" manifest_version 1
 "$FX" json-set "$U" files.0.journal null
+"$FX" json-set "$U" journal_sync null
 ledger "$U" paper hl-paper-btc "$EXPORTS/u-paper-v1.json" || fail "export of a version 1 capture refused"
 eq "version 1 capture rows" "$("$FX" events "$EXPORTS/u-paper-v1.json" event_key | tr '\n' ' ')" "primary/trades/8 primary/trades/12 "
 ok "a version 1 capture manifest stays readable"
@@ -685,29 +694,59 @@ RUN="$WORK/running"
 mkdir -p "$RUN/cfg" "$RUN/state" "$RUN/logs"
 "$FIXTURE_GO" -C "$REPO_ROOT/scheduler" build -ldflags "-X main.SourceCommit=$(printf 'a%.0s' $(seq 1 40))" -o "$WORK/go-trader-stamped" .
 RUN_PORT=$("$REPO_ROOT/.venv/bin/python3" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+run_strategy() {
+    printf '{"id": "%s", "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py", "args": ["sma_crossover", "%s", "1h", "--mode=paper"], "capital": 1000, "leverage": 1, "stop_loss_pct": 3, "max_drawdown_pct": 50, "interval_seconds": 10%s}' "$1" "$2" "${3:-}"
+}
 cat >"$RUN/cfg/config.json" <<JSON
 {"config_version": 19, "interval_seconds": 10, "db_file": "$RUN/state/primary.db", "log_dir": "$RUN/logs", "auto_update": "off", "status_port": $RUN_PORT,
- "strategies": [{"id": "hl-run-btc", "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py",
-   "args": ["sma_crossover", "BTC", "1h", "--mode=paper"], "capital": 1000, "leverage": 1, "stop_loss_pct": 3, "max_drawdown_pct": 50, "interval_seconds": 10}]}
+ "paper_sources": [{"id": "lab", "db_file": "$RUN/state/lab.db"}],
+ "strategies": [$(run_strategy hl-run-btc BTC), $(run_strategy hl-run-eth ETH), $(run_strategy hl-lab-btc BTC ', "paper_source": "lab"')]}
 JSON
 (cd "$REPO_ROOT" && exec "${CLEAN_ENV[@]}" HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
     "$WORK/go-trader-stamped" --config "$RUN/cfg/config.json" >"$WORK/run.log" 2>&1) &
 WRITER_PID=$!
 RUN_JOURNAL="$RUN/state/primary.db.settings-journal.db"
-sealed_boundaries() {
-    gt settings-journal inspect --config "$RUN/cfg/config.json" --json || { echo 0; return; }
-    "$REPO_ROOT/.venv/bin/python3" -c 'import json, sys; print((json.load(open(sys.argv[1]))[0]["journal"].get("row_totals") or {}).get("settings_journal_boundaries", 0))' "$WORK/last.out"
+held_records() {
+    "$REPO_ROOT/.venv/bin/python3" -c 'import json, sys, urllib.request
+status = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=5))
+print(sum(1 for s in status["strategies"].values() if (s.get("settings_journal") or {}).get("pending_tail")))' "http://127.0.0.1:$RUN_PORT/status" 2>/dev/null || echo 0
 }
-sealed=0
+held=0
 for _ in $(seq 1 120); do
     kill -0 "$WRITER_PID" 2>/dev/null || { tail -n 40 "$WORK/run.log" >&2; fail "the scheduler stopped"; }
-    if [[ -s "$RUN_JOURNAL" ]]; then
-        sealed=$(sealed_boundaries)
-        [[ "$sealed" -gt 0 ]] && break
-    fi
+    held=$(held_records)
+    [[ "$held" == 3 ]] && break
     sleep 1
 done
-[[ "$sealed" -gt 0 ]] || { tail -n 40 "$WORK/run.log" >&2; fail "the scheduler sealed no boundary in its journal file"; }
+[[ "$held" == 3 ]] || { tail -n 40 "$WORK/run.log" >&2; fail "the scheduler held $held of 3 records in memory"; }
+eq "sync socket" "$(stat -c '%A' "$RUN/state/primary.db.settings-journal.sock")" "srw-------"
+
+previous="" repeated=0
+for n in $(seq 1 8); do
+    C="$WORK/snapshots/sync-$n"
+    capture "$RUN/cfg/config.json" "$C" || fail "capture with a held record refused"
+    sync_is "journal sync of a running scheduler" "$C/capture.json" confirmed
+    current=""
+    for i in 0 1 2; do
+        { read -r key; read -r run; read -r seq; read -r at; read -r digest; } < <(get "$C/capture.json" "journal_sync.owners.$i".{owner_key,boundary_run,boundary_seq,boundary_at,record_digest})
+        copy="$C/state/primary.db.settings-journal.db"
+        [[ "$(get "$C/capture.json" "journal_sync.owners.$i.role")" == primary ]] || copy="$C/state/paper-source-lab.db.settings-journal.db"
+        eq "boundary and spans of owner $i in the copy" "$("$FX" query "$copy" "SELECT b.boundary_at, b.record_digest, (SELECT COUNT(*) FROM settings_journal_control_spans c WHERE c.owner_key = b.owner_key AND c.run_id = b.run_id AND c.boundary_seq = b.boundary_seq AND c.boundary_digest = b.record_digest), (SELECT COUNT(*) FROM settings_journal_engine_spans e WHERE e.owner_key = b.owner_key AND e.run_id = b.run_id AND e.boundary_seq = b.boundary_seq AND e.boundary_digest = b.record_digest) FROM settings_journal_boundaries b WHERE b.owner_key = '$key' AND b.run_id = '$run' AND b.boundary_seq = $seq")" "$at|$digest|1|1"
+        current="$current $at"
+    done
+    points="$(get "$C/capture.json" files.0.journal.newest_point.head files.1.journal.newest_point.head | tr '\n' ' ')"
+    if [[ "$current" == "$previous" ]]; then
+        eq "journal points after a repeated request" "$points" "$previous_points"
+        repeated=1
+        break
+    fi
+    previous=$current previous_points=$points
+done
+[[ "$repeated" == 1 ]] || fail "no two captures fell between the same cycles"
+ledger "$C/capture.json" paper hl-run-eth "$EXPORTS/sync-primary.json" || fail "export of a confirmed capture refused"
+ledger "$C/capture.json" paper:lab hl-lab-btc "$EXPORTS/sync-lab.json" || fail "export of a confirmed named source refused"
+ok "a capture beside a running scheduler confirms the newest boundary, control span and engine span of three owners in two files, and a repeated request adds no row"
+
 kill -STOP "$WRITER_PID"
 "$FX" fingerprint "$WORK/run.before.json" "$RUN/state" "$RUN/cfg"
 capture "$RUN/cfg/config.json" "$WORK/snapshots/running" "$WORK/running.trace" || fail "capture beside a running scheduler refused"
@@ -718,7 +757,8 @@ if [[ -n "$STRACE" ]]; then
     "$FX" trace-check "$WORK/running.trace" "$RUN/state" "$RUN/cfg" || fail "strace saw a source mutation while the journal was copied"
 fi
 R="$WORK/snapshots/running/capture.json"
-eq "running capture" "$(get "$R" manifest_version files.0.journal.status files.0.journal.relative_path files.0.journal.pair.accepted | tr '\n' ' ')" "2 captured state/primary.db.settings-journal.db true "
+sync_is "journal sync of a stopped process" "$R" "unconfirmed (timeout)"
+eq "running capture" "$(get "$R" manifest_version files.0.journal.status files.0.journal.relative_path files.0.journal.pair.accepted | tr '\n' ' ')" "3 captured state/primary.db.settings-journal.db true "
 ledger "$R" paper hl-run-btc "$EXPORTS/running.json" || fail "export of the running scheduler's capture refused"
 eq "running evidence" "$(get "$EXPORTS/running.json" adopted_evidence.status adopted_evidence.pair.basis adopted_evidence.row_digests | tr '\n' ' ')" "available companion verified "
 T="$WORK/tamper-journal"
@@ -731,7 +771,7 @@ WRITER_PID=""
 ok "capture beside a running scheduler copies the journal file with the state file, changes no source file, and the export proves the pair"
 
 rm -f "$RUN_JOURNAL" "$RUN_JOURNAL-wal" "$RUN_JOURNAL-shm"
-start_writer "$RUN/state/primary.db"
+start_writer "$RUN/state/primary.db" "$RUN/state/lab.db"
 capture "$RUN/cfg/config.json" "$WORK/snapshots/lostjournal" || fail "a missing journal file must not refuse a capture"
 stop_writer close
 [[ ! -e "$RUN_JOURNAL" ]] || fail "capture created the missing journal file"

@@ -2,6 +2,14 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2277: a ledger capture asks the running scheduler for its newest settings records
+
+Runtime default; no config key; new Unix socket `<primary state file>.settings-journal.sock` (Linux, mode 0600); capture manifest version 3; no SQLite, ledger export or comparison input change.
+Before this change the scheduler could hold the newest record of each strategy in memory for up to one hour, and `export capture` could not ask for it, so a comparison of recent trades could fail with no earlier notice.
+Now the command asks the scheduler to write these records, waits at most 5 seconds, copies the files as before, and compares the copies with the answer. It prints and records `confirmed`, or `unconfirmed` with a reason. A failed request never fails the capture, and a confirmation never makes an uncovered window valid.
+Operator action: none. Run the capture as root or as the account of the scheduler. When the primary state path is longer than 85 bytes, the scheduler prints one `WARN`, opens no socket, and captures report `no_endpoint`.
+Rollback: restore the previous Go and Python release together. An older release ignores a socket that is left, and it refuses a version 3 manifest, so export such a capture with this release.
+
 ### Issue 2276: the settings journal has its own file beside each state file
 
 Runtime default; no config key; new file `<state file>.settings-journal.db` with `-wal`, `-shm` and `.lock` beside each state file; adds `state_identity`, `state_commit_head`, `state_commit_runs`, `state_commits` and `state_journal_pair` to each state file; ledger export version 6 and capture manifest version 2; no change to the comparison input version.
