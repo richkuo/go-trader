@@ -15,6 +15,8 @@ import (
 
 const (
 	settingsJournalAccountRule = "as root or as the account that owns the state file"
+	settingsJournalGiveFiles   = "stop the scheduler and give each state file, and the files beside it that start with its name, to the account of the scheduler (chown -h)"
+	settingsJournalMoveUnit    = "if the scheduler runs as root, start it again, move its unit to the standard layout with scripts/migrate-service-layout.py (plan, then apply), and run the command in the new directory with the new config; if it runs as another account, " + settingsJournalGiveFiles + "; go-trader storage-inspect shows the journal state without this check"
 	settingsJournalMaxLinks    = 40
 )
 
@@ -26,6 +28,13 @@ func (a settingsJournalAccount) String() string {
 		return u.Username + " (uid " + id + ")"
 	}
 	return "uid " + id
+}
+
+func (a settingsJournalAccount) remedy() string {
+	if a.uid == 0 {
+		return settingsJournalMoveUnit
+	}
+	return "run the command as " + a.String()
 }
 
 func settingsJournalAccountOf(info fs.FileInfo) (settingsJournalAccount, error) {
@@ -122,7 +131,7 @@ func (s settingsJournalPathStep) controlledBy(uid int, last bool) error {
 	if uid != 0 || (perm&0o002 == 0 && (perm&0o020 == 0 || dir.gid == 0)) || (!last && s.dirInfo.Mode()&fs.ModeSticky != 0) {
 		return nil
 	}
-	return fmt.Errorf("other accounts can write in the directory %s", s.dir)
+	return fmt.Errorf("other accounts can write in the directory %s (chmod go-w on it is enough when only the scheduler uses it)", s.dir)
 }
 
 func (c *settingsJournalCommand) stateAccount() (settingsJournalAccount, error) {
@@ -148,7 +157,7 @@ func (c *settingsJournalCommand) stateAccount() (settingsJournalAccount, error) 
 				return chosen, err
 			}
 			if from != "" && owner.uid != chosen.uid {
-				return chosen, fmt.Errorf("%s belongs to %s and %s to %s; one account must own every state file", from, chosen, p, owner)
+				return chosen, fmt.Errorf("%s belongs to %s and %s to %s; one account must own every state file; %s", from, chosen, p, owner, settingsJournalGiveFiles)
 			}
 			chosen, from = owner, p
 		}
@@ -159,7 +168,7 @@ func (c *settingsJournalCommand) stateAccount() (settingsJournalAccount, error) 
 	for _, steps := range paths {
 		for i, s := range steps {
 			if err := s.controlledBy(chosen.uid, i == len(steps)-1); err != nil {
-				return chosen, fmt.Errorf("%s belongs to %s, but %w; correct the owner first", from, chosen, err)
+				return chosen, fmt.Errorf("%s belongs to %s, but %w; %s", from, chosen, err, chosen.remedy())
 			}
 		}
 	}
@@ -196,7 +205,10 @@ func (c *settingsJournalCommand) takeAccount() error {
 	if owner.uid == 0 {
 		return nil
 	}
-	return dropToSettingsJournalAccount(owner)
+	if err := dropToSettingsJournalAccount(owner); err != nil {
+		return fmt.Errorf("%w; %s", err, owner.remedy())
+	}
+	return nil
 }
 
 func dropToSettingsJournalAccount(a settingsJournalAccount) error {
