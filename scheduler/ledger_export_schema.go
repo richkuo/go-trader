@@ -11,7 +11,7 @@ import (
 
 const (
 	LedgerExportSchema        = "go-trader.booked-ledger"
-	LedgerExportSchemaVersion = 5
+	LedgerExportSchemaVersion = 6
 )
 
 const (
@@ -226,7 +226,7 @@ type ledgerExportDocument struct {
 
 const (
 	ledgerCaptureConsistencyNote   = "transactional_per_file"
-	ledgerInProcessConsistency     = "one_read_transaction"
+	ledgerInProcessConsistency     = "paired_read_transactions"
 	ledgerInProcessDataVersionNote = "diagnostic only; PRAGMA data_version is connection-local and proves nothing across processes"
 	ledgerInProcessConfigNote      = "current display at read time; never historical proof"
 )

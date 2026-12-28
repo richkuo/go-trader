@@ -1225,7 +1225,12 @@ ETH_CANON=$(update_canonical_db_path "$ETH_DB")
 BTC_DROPIN="$UNITS/go-trader@live.service.d/50-merge-paper-btc.conf"
 ETH_DROPIN="$UNITS/go-trader@live.service.d/50-merge-paper-eth.conf"
 SRC_JOURNAL="$BASE/live/merge-paper-btc+eth.journal"
+JOURNAL_SUFFIX=".settings-journal.db"
+for db in "$BTC_DB" "$ETH_DB"; do
+    printf 'journal of %s\n' "$db" > "$db$JOURNAL_SUFFIX"
+done
 before=$(db_fingerprints "$LIVE_DB" "$BTC_DB" "$ETH_DB")
+journals_before=$(db_fingerprints "$BTC_DB$JOURNAL_SUFFIX" "$ETH_DB$JOURNAL_SUFFIX")
 orig_cfg=$(cat "$LIVE_CFG")
 out=$(run_merge_args --source btc=coin-btc --source eth=coin-eth 2>&1) && rc=0 || rc=$?
 [[ "$rc" == "0" ]] || { echo "$out" >&2; fail "two-source dry run exits 0 (rc=$rc)"; }
@@ -1262,6 +1267,8 @@ out=$(run_merge_args --source btc=coin-btc --source eth=coin-eth --apply 2>&1) &
 [[ "$rc" == "0" ]] || { echo "$out" >&2; fail "two-source apply exits 0 (rc=$rc)"; }
 assert_contains "$out" "VERDICT: APPLIED" "two-source apply verdict"
 assert_eq "$(db_fingerprints "$LIVE_DB" "$BTC_DB" "$ETH_DB")" "$before" "two-source apply leaves every database byte-identical"
+assert_eq "$(db_fingerprints "$BTC_DB$JOURNAL_SUFFIX" "$ETH_DB$JOURNAL_SUFFIX")" "$journals_before" "each settings journal stays beside its own state file"
+[[ ! -e "$LIVE_DB$JOURNAL_SUFFIX" ]] || fail "the handoff must create no journal beside the live state file"
 assert_eq "$(cat "$BTC_DROPIN")" $'[Service]\nReadWritePaths='"$(update_canonical_db_path "$BASE/coin-btc")" "the btc drop-in makes its database directory writable"
 assert_eq "$(cat "$ETH_DROPIN")" $'[Service]\nReadWritePaths='"$(update_canonical_db_path "$BASE/coin-eth")" "the eth drop-in makes its database directory writable"
 assert_eq "$(json_get "$LIVE_CFG" paper_sources.0.id)" "btc" "the installed config declares the btc source"
@@ -1288,6 +1295,7 @@ assert_eq "$(cat "$LIVE_CFG")" "$orig_cfg" "rollback restores the pre-merge conf
 [[ ! -e "$BTC_DROPIN" ]] || fail "rollback removes the btc drop-in"
 [[ ! -e "$ETH_DROPIN" ]] || fail "rollback removes the eth drop-in"
 assert_eq "$(db_fingerprints "$LIVE_DB" "$BTC_DB" "$ETH_DB")" "$before" "two-source rollback leaves every database untouched"
+assert_eq "$(db_fingerprints "$BTC_DB$JOURNAL_SUFFIX" "$ETH_DB$JOURNAL_SUFFIX")" "$journals_before" "rollback leaves every settings journal untouched"
 
 echo "== rollback after the merged process wrote state"
 setup srcwritten

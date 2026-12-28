@@ -34,6 +34,8 @@ const (
 	settingsGapAdoptionPending  = "adoption_pending"
 	settingsGapOwnerRetired     = "owner_retired"
 	settingsGapOwnerUnavailable = "owner_unavailable"
+	settingsGapUnobservedRun    = "unobserved_run"
+	settingsGapStampFailed      = "state_stamp_failed"
 )
 
 type settingsJournalInputKind int
@@ -86,6 +88,8 @@ type settingsJournalBoundaryInput struct {
 	SaveErr    map[storageRole]string
 	Views      map[storageRole]*settingsJournalPinnedView
 	ViewReason map[storageRole]string
+	Commits    map[storageRole]*stateCommitRef
+	Anchors    map[storageRole]*settingsJournalAnchorJob
 }
 
 type settingsJournalCashInput struct {
@@ -115,11 +119,18 @@ type settingsJournalInput struct {
 	done     chan struct{}
 }
 
+func (b *settingsJournalBoundaryInput) release() {
+	for _, v := range b.Views {
+		v.release()
+	}
+	for _, a := range b.Anchors {
+		a.abandon()
+	}
+}
+
 func (in settingsJournalInput) release() {
 	if in.boundary != nil {
-		for _, v := range in.boundary.Views {
-			v.release()
-		}
+		in.boundary.release()
 	}
 }
 
@@ -133,6 +144,13 @@ type settingsJournalFileStatus struct {
 	Role      string                      `json:"role"`
 	Available bool                        `json:"available"`
 	Reason    string                      `json:"reason,omitempty"`
+	Path      string                      `json:"path,omitempty"`
+	JournalID string                      `json:"journal_id,omitempty"`
+	Phase     string                      `json:"phase,omitempty"`
+	Pair      string                      `json:"pair,omitempty"`
+	SizeBytes int64                       `json:"size_bytes"`
+	LogBytes  int64                       `json:"log_bytes"`
+	Limit     int64                       `json:"limit_bytes"`
 	LastPrune *settingsJournalPruneStatus `json:"last_prune,omitempty"`
 }
 
@@ -238,8 +256,11 @@ type settingsJournal struct {
 
 	retentionDays atomic.Int64
 	pruneLimits   settingsJournalPruneLimits
-	pruneGate     settingsJournalPruneGate
 	pruned        map[storageRole]settingsJournalPruneStatus
+
+	life    context.Context
+	halt    context.CancelFunc
+	anchors *settingsJournalAnchors
 }
 
 func settingsJournalSourceCommit() string {
@@ -272,21 +293,19 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 		pruneLimits: settingsJournalPruneTuning,
 		pruned:      make(map[storageRole]settingsJournalPruneStatus),
 	}
-	j.pruneGate.life, j.pruneGate.halt = context.WithCancel(context.Background())
+	j.life, j.halt = context.WithCancel(context.Background())
 	if store != nil {
 		for _, role := range store.order {
-			jf := openSettingsJournalFile(store.file(role), runID)
-			j.files[role] = jf
+			j.files[role] = newSettingsJournalFile(store, role)
 			j.order = append(j.order, role)
-			if !jf.available {
-				fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s state file journal unavailable (%s); research evidence for its strategies shows a gap and trading is unaffected\n", role, jf.unavailableReason())
-			}
 		}
 	}
+	j.anchors = newSettingsJournalAnchors(j.life, len(j.order))
 	if j.source == "" {
 		fmt.Println("[settings-journal] source commit unknown: revisions are recorded but no boundary can seal verified coverage")
 	}
 	j.worker = newSettingsJournalWorker(j)
+	go j.anchors.loop()
 	go j.worker.run()
 	return j
 }
@@ -478,7 +497,7 @@ func (j *settingsJournal) retire(sc StrategyConfig, reason string) {
 type settingsJournalCyclePlan struct {
 	j       *settingsJournal
 	input   *settingsJournalBoundaryInput
-	pinRole map[storageRole]bool
+	pinRole map[storageRole][]string
 	mu      sync.Mutex
 }
 
@@ -486,7 +505,6 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 	if !j.active() || cfg == nil || state == nil {
 		return nil
 	}
-	j.pruneGate.yield(j.pruneLimits.yield)
 	at := settingsJournalNow()
 	j.controls.endPass(cfg, state, at)
 	j.cmu.Lock()
@@ -501,8 +519,10 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 		SaveErr:    make(map[storageRole]string),
 		Views:      make(map[storageRole]*settingsJournalPinnedView),
 		ViewReason: make(map[storageRole]string),
+		Commits:    make(map[storageRole]*stateCommitRef),
+		Anchors:    make(map[storageRole]*settingsJournalAnchorJob),
 	}
-	plan := &settingsJournalCyclePlan{j: j, input: in, pinRole: make(map[storageRole]bool)}
+	plan := &settingsJournalCyclePlan{j: j, input: in, pinRole: make(map[storageRole][]string)}
 	byID := strategyConfigByID(cfg.Strategies)
 	ids := make([]string, 0, len(due))
 	for _, sc := range due {
@@ -535,7 +555,7 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 		}
 		in.Owners = append(in.Owners, owner)
 		if j.worker.wantsAnchor(id, j.seq[id]) {
-			plan.pinRole[cur.ref.Role] = true
+			plan.pinRole[cur.ref.Role] = append(plan.pinRole[cur.ref.Role], cur.ref.StorageID)
 		}
 	}
 	if len(in.Owners) == 0 {
@@ -544,20 +564,37 @@ func (j *settingsJournal) prepareCycle(cfg *Config, due []StrategyConfig, state 
 	return plan
 }
 
-func (p *settingsJournalCyclePlan) probe(role storageRole) func(*sql.Conn, int64, error) {
-	if p == nil || !p.pinRole[role] {
+func (p *settingsJournalCyclePlan) probe(role storageRole) stateSaveHook {
+	if p == nil {
 		return nil
 	}
 	jf := p.j.files[role]
-	if jf == nil || !jf.available {
+	if jf == nil || jf.pins == nil {
 		return nil
 	}
-	return func(w *sql.Conn, preCommit int64, preErr error) {
-		view, reason := jf.pinAfterCommit(w, preCommit, preErr)
+	return func(w *sql.Conn, preCommit int64, preErr error, commit *stateCommitRef) {
+		var view *settingsJournalPinnedView
+		reason := ""
+		if len(p.pinRole[role]) > 0 {
+			view, reason = jf.pinAfterCommit(w, preCommit, preErr)
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
+		p.input.Commits[role] = commit
 		if view != nil {
 			p.input.Views[role] = view
+		} else if reason != "" {
+			p.input.ViewReason[role] = reason
+		}
+	}
+}
+
+func (p *settingsJournalCyclePlan) startAnchors() {
+	for role, view := range p.input.Views {
+		delete(p.input.Views, role)
+		job, reason := p.j.anchors.submit(role, view, p.pinRole[role], formatTime(p.input.At))
+		if job != nil {
+			p.input.Anchors[role] = job
 		} else {
 			p.input.ViewReason[role] = reason
 		}
@@ -569,7 +606,7 @@ func (p *settingsJournalCyclePlan) finish(outcomes map[RiskPartition]error) {
 		return
 	}
 	j := p.j
-	j.pruneGate.resume()
+	p.startAnchors()
 	for part, err := range outcomes {
 		role := j.store.layout.roleForPartition(part)
 		msg := ""
@@ -599,16 +636,14 @@ func (p *settingsJournalCyclePlan) releaseUnused() {
 	if p == nil {
 		return
 	}
-	for _, v := range p.input.Views {
-		v.release()
-	}
+	p.input.release()
 }
 
 func (j *settingsJournal) close() {
 	if j == nil || j.closed.Load() {
 		return
 	}
-	j.pruneGate.halt()
+	j.halt()
 	done := make(chan struct{})
 	select {
 	case j.queue <- settingsJournalInput{kind: settingsInputFlush, done: done}:
@@ -644,7 +679,7 @@ func (j *settingsJournal) status() settingsJournalStatus {
 	out.RetentionDays = j.retentionDays.Load()
 	for _, role := range j.order {
 		jf := j.files[role]
-		out.Files = append(out.Files, settingsJournalFileStatus{Role: string(role), Available: jf.available, Reason: jf.unavailableReason(), LastPrune: j.lastPrune(role)})
+		out.Files = append(out.Files, jf.status(j.lastPrune(role)))
 	}
 	return out
 }
@@ -739,12 +774,15 @@ func (j *settingsJournal) VerifySealedBoundary(id string, seal settingsJournalSe
 		return fmt.Errorf("strategy %s has no bound journal owner", id)
 	}
 	jf := j.files[storageRole(v.Role)]
+	if jf == nil {
+		return fmt.Errorf("no journal for the %s state file", v.Role)
+	}
 	row, err := jf.boundary(v.OwnerKey, seal.RunID, seal.BoundarySeq)
 	if err != nil {
 		return err
 	}
 	if row == nil {
-		return fmt.Errorf("boundary %s/%d is not in the %s state file", seal.RunID, seal.BoundarySeq, v.Role)
+		return fmt.Errorf("boundary %s/%d is not in the journal of the %s state file", seal.RunID, seal.BoundarySeq, v.Role)
 	}
 	if row.RecordDigest != seal.RecordDigest {
 		return fmt.Errorf("boundary %s/%d record digest differs", seal.RunID, seal.BoundarySeq)

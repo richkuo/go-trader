@@ -110,7 +110,7 @@ func (j *settingsJournal) history(id string, limit int) (*settingsJournalHistory
 		return nil, http.StatusConflict, reason
 	}
 	jf := j.files[storageRole(v.Role)]
-	if jf == nil || !jf.available {
+	if !jf.isAvailable() {
 		return nil, http.StatusServiceUnavailable, jf.unavailableReason()
 	}
 	rows, err := jf.recentBoundaries(v.OwnerKey, limit)

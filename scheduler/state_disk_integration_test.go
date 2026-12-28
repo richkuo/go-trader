@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,11 +21,12 @@ import (
 )
 
 const (
-	sdmMiB    = uint64(1) << 20
-	sdmGiB    = uint64(1) << 30
-	sdmToken  = "state-disk-status-token"
-	sdmShared = uint64(11)
-	sdmOther  = uint64(22)
+	sdmMiB     = uint64(1) << 20
+	sdmGiB     = uint64(1) << 30
+	sdmToken   = "state-disk-status-token"
+	sdmShared  = uint64(11)
+	sdmOther   = uint64(22)
+	sdmJournal = uint64(33)
 )
 
 type sdmVolume struct {
@@ -47,7 +50,7 @@ func (s *sdmSystem) file(path string) (stateDiskFile, error) {
 	defer s.mu.Unlock()
 	f, ok := s.files[path]
 	if !ok {
-		return stateDiskFile{}, errors.New("unexpected path " + path)
+		return stateDiskFile{}, fmt.Errorf("%s: %w", path, fs.ErrNotExist)
 	}
 	return f, nil
 }
@@ -120,8 +123,9 @@ func newSDMHarness(t *testing.T, telegramOwners ...string) *sdmHarness {
 	}
 	h.state = NewAppState()
 	h.system = &sdmSystem{files: map[string]stateDiskFile{}, volumes: map[uint64]*sdmVolume{
-		sdmShared: {available: 100 * sdmGiB, blocks: 1},
-		sdmOther:  {available: 100 * sdmGiB, blocks: 1},
+		sdmShared:  {available: 100 * sdmGiB, blocks: 1},
+		sdmOther:   {available: 100 * sdmGiB, blocks: 1},
+		sdmJournal: {available: 100 * sdmGiB, blocks: 1},
 	}}
 	for i, spec := range layout.Files {
 		f := stateDiskFile{Device: sdmShared, Inode: uint64(i + 1), Size: sdmGiB}
@@ -208,8 +212,11 @@ func (h *sdmHarness) serveNotice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	files := "shared"
-	if strings.HasSuffix(text, ": paper:alt.") {
+	switch {
+	case strings.HasSuffix(text, ": paper:alt."):
 		files = "alt"
+	case strings.HasSuffix(text, ": primary journal."):
+		files = "journal"
 	}
 	h.mu.Lock()
 	h.notices = append(h.notices, dest+" "+files+" "+kind)
@@ -487,4 +494,51 @@ func TestStateDiskMonitorDelivery(t *testing.T) {
 		v := h.views()["alt"]
 		return v.Level == stateDiskLevelUnknown && v.Reason == stateDiskReasonOverdue && v.AnnouncedLevel == stateDiskLevelCritical
 	})
+}
+
+func TestStateDiskMonitorWatchesTheSettingsJournalFiles(t *testing.T) {
+	h := newSDMHarness(t)
+	journal := h.store.JournalLayout()[0].Path
+	place := func(f *stateDiskFile) {
+		h.system.mu.Lock()
+		defer h.system.mu.Unlock()
+		if f == nil {
+			delete(h.system.files, journal)
+			return
+		}
+		h.system.files[journal] = *f
+	}
+	onlyStates := func(when string) {
+		t.Helper()
+		h.rounds(sdmShared, 3)
+		h.sampled(sdmSharedRow, 100*sdmGiB, stateDiskLevelOK, "")
+		h.sampled("alt", 100*sdmGiB, stateDiskLevelOK, "")
+		if views := h.views(); len(views) != 2 {
+			t.Fatalf("%s: a journal file that does not exist must give no row and no unknown level: %+v", when, views)
+		}
+	}
+	onlyStates("before the first journal file")
+
+	place(&stateDiskFile{Device: sdmJournal, Inode: 1, Size: 10 * sdmMiB})
+	h.sampled("primary journal", 100*sdmGiB, stateDiskLevelOK, "")
+	h.drop(sdmJournal, 512*sdmMiB)
+	h.sampled("primary journal", 512*sdmMiB, stateDiskLevelWarning, stateDiskLevelWarning)
+	h.want("discord", "journal WARNING")
+	h.drop(sdmJournal, 90*sdmGiB)
+	h.sampled("primary journal", 90*sdmGiB, stateDiskLevelOK, "")
+	h.rounds(sdmJournal, 3)
+	h.want("discord", "journal WARNING", "journal RECOVERED")
+
+	place(nil)
+	h.until("the removed journal row", func() bool { return len(h.views()) == 2 })
+	onlyStates("after the journal file is gone")
+
+	place(&stateDiskFile{Device: sdmShared, Inode: 9, Size: 3 * sdmGiB})
+	h.sampled(sdmSharedRow+"+primary journal", 100*sdmGiB, stateDiskLevelOK, "")
+	h.until("the journal size in the thresholds", func() bool {
+		v := h.views()[sdmSharedRow+"+primary journal"]
+		return v.CriticalBytes == 5*sdmGiB && v.WarningBytes == 10*sdmGiB
+	})
+	h.want("discord", "journal WARNING", "journal RECOVERED")
+	h.saves()
 }

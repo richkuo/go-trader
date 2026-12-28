@@ -300,7 +300,7 @@ func TestSettingsJournalControlProofRealSchedulerCarriedState(t *testing.T) {
 	for id, file := range map[string]string{"hl-a": "state.db", "hl-b": "state.db", "hl-c": "alt.db"} {
 		var spans, evaluations, changes int64
 		var engine string
-		if err := sjOpenRaw(t, filepath.Join(dir, file)).QueryRow(`SELECT COUNT(*), SUM(evaluations), MAX(changes_total), MAX(engine_to) FROM settings_journal_engine_spans
+		if err := sjOpenJournal(t, filepath.Join(dir, file)).QueryRow(`SELECT COUNT(*), SUM(evaluations), MAX(changes_total), MAX(engine_to) FROM settings_journal_engine_spans
 			WHERE owner_key LIKE '%|' || ? || '|%'`, id).Scan(&spans, &evaluations, &changes, &engine); err != nil {
 			t.Fatalf("%s: read the engine history of the real daemon: %v", id, err)
 		}

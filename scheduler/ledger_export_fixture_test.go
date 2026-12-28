@@ -285,7 +285,7 @@ func TestLedgerExportFixture(t *testing.T) {
 	}
 	outDir := t.TempDir()
 	if regenerate {
-		if err := os.MkdirAll(filepath.Join(ledgerFixtureDir, "v5"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(ledgerFixtureDir, "v6"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -58,6 +58,10 @@ type settingsJournalSaveReceipt struct {
 	SaveError   string `json:"save_error,omitempty"`
 	ReadView    string `json:"read_view"`
 	DataVersion int64  `json:"data_version,omitempty"`
+	StateID     string `json:"state_id,omitempty"`
+	CommitRunID string `json:"commit_run_id,omitempty"`
+	CommitSeq   int64  `json:"commit_seq,omitempty"`
+	CommitID    string `json:"commit_id,omitempty"`
 }
 
 type settingsJournalLedgerCut struct {
@@ -78,8 +82,8 @@ type settingsJournalCashAnchor struct {
 }
 
 func (jf *settingsJournalFile) pinAfterCommit(w *sql.Conn, preCommit int64, preErr error) (*settingsJournalPinnedView, string) {
-	if jf == nil || !jf.available {
-		return nil, "journal_unavailable"
+	if !jf.isAvailable() {
+		return nil, journalReasonUnavailable
 	}
 	if preErr != nil {
 		return nil, "data_version_unreadable"
@@ -87,13 +91,9 @@ func (jf *settingsJournalFile) pinAfterCommit(w *sql.Conn, preCommit int64, preE
 	if err := settingsJournalFault("pin", jf.role); err != nil {
 		return nil, "pin_failed"
 	}
-	if !jf.writeMu.TryLock() {
-		return nil, "journal_busy"
-	}
-	defer jf.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalPinTimeout)
 	defer cancel()
-	conn, err := jf.db.Conn(ctx)
+	conn, err := jf.pins.Conn(ctx)
 	if err != nil {
 		return nil, "reader_unavailable"
 	}
@@ -127,14 +127,14 @@ func settingsJournalFloat(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-func anchorFromView(view *settingsJournalPinnedView, storageID string, cutoff string) (*float64, *settingsJournalLedgerCut, string) {
+func anchorFromView(parent context.Context, view *settingsJournalPinnedView, storageID string, cutoff string) (*float64, *settingsJournalLedgerCut, string) {
 	if view == nil || view.tx == nil {
 		return nil, nil, "no_pinned_view"
 	}
 	if time.Since(view.pinnedAt) > settingsJournalPinMaxAge-5*time.Second {
 		return nil, nil, "pinned_view_expired"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout*5)
+	ctx, cancel := context.WithTimeout(parent, settingsJournalReadTimeout*5)
 	defer cancel()
 	var cash float64
 	if err := view.tx.QueryRowContext(ctx, "SELECT cash FROM strategies WHERE id = ?", storageID).Scan(&cash); err != nil {

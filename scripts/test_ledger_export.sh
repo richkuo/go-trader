@@ -402,7 +402,8 @@ mkdir -p "$EXPORTS" "$WORK/cwd"
 [[ -z "$(ls -A "$WORK/cwd")" ]] || fail "export created files in its working directory"
 LIVE="$EXPORTS/live.json"
 eq "schema" "$(get "$LIVE" schema)" "go-trader.booked-ledger"
-eq "schema_version" "$(get "$LIVE" schema_version)" "5"
+eq "schema_version" "$(get "$LIVE" schema_version)" "6"
+eq "journal pair" "$(get "$LIVE" adopted_evidence.pair.basis adopted_evidence.pair.relation | tr '\n' ' ')" "none null "
 eq "source kind" "$(get "$LIVE" source_kind)" "capture_snapshot"
 grep -qx "artifact_sha256=$("$FX" sha256 "$LIVE")" "$WORK/last.err" || fail "the export did not report the sha256 of the published bytes"
 eq "manifest hash" "$(get "$LIVE" source.capture_manifest_sha256)" "$("$FX" sha256 "$SNAP/capture.json")"
@@ -567,7 +568,7 @@ T=$(tamper hardlink)
 ln "$T/state/paper.db" "$T/paper-alias.db"
 expect_export_refused "hard-linked snapshot input" "$T/capture.json" live hl-live-btc "$EXPORTS/t11.json" "unexpected entries|hard links"
 T=$(tamper version)
-"$FX" json-set "$T/capture.json" manifest_version 2
+"$FX" json-set "$T/capture.json" manifest_version 3
 expect_export_refused "unsupported manifest version" "$T/capture.json" live hl-live-btc "$EXPORTS/t12.json" "unsupported capture manifest version"
 T=$(tamper owner)
 "$FX" exec "$T/state/paper.db" "INSERT INTO strategies (id, type, platform) VALUES ('hl-live-btc','perps','hyperliquid')" "PRAGMA journal_mode=DELETE"
@@ -641,7 +642,7 @@ start_writer "$NOCM/state/primary.db"
 capture "$NOCM/cfg/config.json" "$WORK/snapshots/nocostmodel" || fail "capture of the pre-stamp schema fixture refused"
 stop_writer close
 ledger "$WORK/snapshots/nocostmodel/capture.json" live hl-live-btc "$EXPORTS/nocm.json" || fail "export of a schema without cost_model_version refused"
-eq "cost model column absent" "$(get "$EXPORTS/nocm.json" schema_version events.0.cost_model_version.status events.0.cost_model_version.reason events.0.cost_model_version.raw_value | tr '\n' ' ')" "5 unavailable column_absent null "
+eq "cost model column absent" "$(get "$EXPORTS/nocm.json" schema_version events.0.cost_model_version.status events.0.cost_model_version.reason events.0.cost_model_version.raw_value | tr '\n' ' ')" "6 unavailable column_absent null "
 ok "a schema without the optional cost_model_version column exports it as column_absent"
 
 NOT="$WORK/notrades"
@@ -674,6 +675,72 @@ eq "unsplit paper" "$("$FX" events "$EXPORTS/u-paper.json" event_key | tr '\n' '
 expect_export_refused "unsplit missing stored row" "$U" live hl-live-eth "$EXPORTS/u3.json" "stores 0 strategy rows"
 ok "unsplit layout: ownership comes from the identity map, not the primary fallback"
 
+"$FX" json-set "$U" manifest_version 1
+"$FX" json-set "$U" files.0.journal null
+ledger "$U" paper hl-paper-btc "$EXPORTS/u-paper-v1.json" || fail "export of a version 1 capture refused"
+eq "version 1 capture rows" "$("$FX" events "$EXPORTS/u-paper-v1.json" event_key | tr '\n' ' ')" "primary/trades/8 primary/trades/12 "
+ok "a version 1 capture manifest stays readable"
+
+RUN="$WORK/running"
+mkdir -p "$RUN/cfg" "$RUN/state" "$RUN/logs"
+"$FIXTURE_GO" -C "$REPO_ROOT/scheduler" build -ldflags "-X main.SourceCommit=$(printf 'a%.0s' $(seq 1 40))" -o "$WORK/go-trader-stamped" .
+RUN_PORT=$("$REPO_ROOT/.venv/bin/python3" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+cat >"$RUN/cfg/config.json" <<JSON
+{"config_version": 19, "interval_seconds": 10, "db_file": "$RUN/state/primary.db", "log_dir": "$RUN/logs", "auto_update": "off", "status_port": $RUN_PORT,
+ "strategies": [{"id": "hl-run-btc", "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py",
+   "args": ["sma_crossover", "BTC", "1h", "--mode=paper"], "capital": 1000, "leverage": 1, "stop_loss_pct": 3, "max_drawdown_pct": 50, "interval_seconds": 10}]}
+JSON
+(cd "$REPO_ROOT" && exec "${CLEAN_ENV[@]}" HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+    "$WORK/go-trader-stamped" --config "$RUN/cfg/config.json" >"$WORK/run.log" 2>&1) &
+WRITER_PID=$!
+RUN_JOURNAL="$RUN/state/primary.db.settings-journal.db"
+sealed_boundaries() {
+    gt settings-journal inspect --config "$RUN/cfg/config.json" --json || { echo 0; return; }
+    "$REPO_ROOT/.venv/bin/python3" -c 'import json, sys; print((json.load(open(sys.argv[1]))[0]["journal"].get("row_totals") or {}).get("settings_journal_boundaries", 0))' "$WORK/last.out"
+}
+sealed=0
+for _ in $(seq 1 120); do
+    kill -0 "$WRITER_PID" 2>/dev/null || { tail -n 40 "$WORK/run.log" >&2; fail "the scheduler stopped"; }
+    if [[ -s "$RUN_JOURNAL" ]]; then
+        sealed=$(sealed_boundaries)
+        [[ "$sealed" -gt 0 ]] && break
+    fi
+    sleep 1
+done
+[[ "$sealed" -gt 0 ]] || { tail -n 40 "$WORK/run.log" >&2; fail "the scheduler sealed no boundary in its journal file"; }
+kill -STOP "$WRITER_PID"
+"$FX" fingerprint "$WORK/run.before.json" "$RUN/state" "$RUN/cfg"
+capture "$RUN/cfg/config.json" "$WORK/snapshots/running" "$WORK/running.trace" || fail "capture beside a running scheduler refused"
+"$FX" fingerprint "$WORK/run.after.json" "$RUN/state" "$RUN/cfg"
+kill -CONT "$WRITER_PID"
+cmp -s "$WORK/run.before.json" "$WORK/run.after.json" || { diff "$WORK/run.before.json" "$WORK/run.after.json" | head -20 >&2; fail "capture changed the files of a running scheduler"; }
+if [[ -n "$STRACE" ]]; then
+    "$FX" trace-check "$WORK/running.trace" "$RUN/state" "$RUN/cfg" || fail "strace saw a source mutation while the journal was copied"
+fi
+R="$WORK/snapshots/running/capture.json"
+eq "running capture" "$(get "$R" manifest_version files.0.journal.status files.0.journal.relative_path files.0.journal.pair.accepted | tr '\n' ' ')" "2 captured state/primary.db.settings-journal.db true "
+ledger "$R" paper hl-run-btc "$EXPORTS/running.json" || fail "export of the running scheduler's capture refused"
+eq "running evidence" "$(get "$EXPORTS/running.json" adopted_evidence.status adopted_evidence.pair.basis adopted_evidence.row_digests | tr '\n' ' ')" "available companion verified "
+T="$WORK/tamper-journal"
+cp -a "$WORK/snapshots/running" "$T"
+"$FX" exec "$T/state/primary.db.settings-journal.db" "CREATE TABLE extra (x)" "PRAGMA journal_mode=DELETE"
+expect_export_refused "changed journal copy" "$T/capture.json" paper hl-run-btc "$EXPORTS/jt.json" "settings-journal.db hash does not match"
+kill -TERM "$WRITER_PID"
+wait "$WRITER_PID" || { tail -n 40 "$WORK/run.log" >&2; fail "the scheduler did not stop cleanly"; }
+WRITER_PID=""
+ok "capture beside a running scheduler copies the journal file with the state file, changes no source file, and the export proves the pair"
+
+rm -f "$RUN_JOURNAL" "$RUN_JOURNAL-wal" "$RUN_JOURNAL-shm"
+start_writer "$RUN/state/primary.db"
+capture "$RUN/cfg/config.json" "$WORK/snapshots/lostjournal" || fail "a missing journal file must not refuse a capture"
+stop_writer close
+[[ ! -e "$RUN_JOURNAL" ]] || fail "capture created the missing journal file"
+L="$WORK/snapshots/lostjournal/capture.json"
+eq "lost journal capture" "$(get "$L" files.0.journal.status files.0.journal.reason | tr '\n' ' ')" "unavailable journal_missing "
+ledger "$L" paper hl-run-btc "$EXPORTS/lostjournal.json" || fail "a missing journal file must not refuse an export"
+eq "lost journal evidence" "$(get "$EXPORTS/lostjournal.json" adopted_evidence.status adopted_evidence.reason | tr '\n' ' ')" "unavailable journal_missing "
+ok "a missing journal file gives a named reason and leaves the booked ledger export working"
+
 # ----------------------------------------------------- interrupted publication
 seen_absent=0
 seen_complete=0
@@ -698,4 +765,4 @@ ok "interrupted exports publish either nothing or the complete file ($seen_absen
 
 "$FX" fingerprint "$WORK/snap.final.json" "$SNAP"
 cmp -s "$WORK/snap.before.json" "$WORK/snap.final.json" || { diff "$WORK/snap.before.json" "$WORK/snap.final.json" | head -20 >&2; fail "the snapshot set changed during the suite"; }
-echo "PASS: ledger capture and export (active-WAL capture without source effects, version 5 export contract, every refusal leaves inputs unchanged)"
+echo "PASS: ledger capture and export (active-WAL capture without source effects, version 6 export contract, every refusal leaves inputs unchanged)"

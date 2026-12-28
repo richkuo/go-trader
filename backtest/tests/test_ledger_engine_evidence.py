@@ -13,7 +13,7 @@ import resting_tp_fill_study
 
 BACKTEST = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 FIXTURE = os.path.join(BACKTEST, "testdata", "ledger_export")
-V5 = os.path.join(FIXTURE, "v5")
+CURRENT = os.path.join(FIXTURE, "v6")
 ENGINE_CODES = {lc.ENGINE_MISMATCH, lc.ENGINE_UNPROVEN}
 
 
@@ -27,7 +27,7 @@ def _dump(path, obj):
         fh.write(json.dumps(obj, indent=2) + "\n")
 
 
-def _adopted(name, version="v5"):
+def _adopted(name, version="v6"):
     return _load(os.path.join(FIXTURE, version, "adopted", f"{name}.json"))
 
 
@@ -58,9 +58,9 @@ def _refusals(rep):
     return {r["reason"]: r["detail"] for r in rep["eligibility"]["refusals"] if r["reason"] in ENGINE_CODES}
 
 
-@pytest.mark.parametrize("mode", ["strict", "approximate"])
-def test_a_matching_engine_passes_and_another_or_a_mixed_window_is_refused_before_the_registry_loads(work, monkeypatch, mode):
-    export, cin = _build(work, _adopted("clean"), "clean")
+@pytest.mark.parametrize("mode,version", [("strict", "v6"), ("approximate", "v6"), ("approximate", "v5")])
+def test_a_matching_engine_passes_and_another_or_a_mixed_window_is_refused_before_the_registry_loads(work, monkeypatch, mode, version):
+    export, cin = _build(work, _adopted("clean", version), "clean")
     assert _load(cin)["schema_version"] == le.ENGINE_INPUT_VERSION
     rep = _compare(work, export, cin, "--mode", mode)
     assert not _refusals(rep) and rep["strict_checks"]["strategy_engines_match"] is True
@@ -73,7 +73,7 @@ def test_a_matching_engine_passes_and_another_or_a_mixed_window_is_refused_befor
     monkeypatch.setattr(lc, "require_same_engine", lambda *a: order.append("check") or real_check(*a))
     for name, engines in (("engine_go", ["go"]), ("engine_switch", ["go", "python"])):
         order.clear()
-        rep = _compare(work, *_build(work, _adopted(name), name), "--mode", mode)
+        rep = _compare(work, *_build(work, _adopted(name, version), name), "--mode", mode)
         assert rep["outcome"] == "refused" and rep["strict_checks"]["simulation_ran"] is False
         assert set(_refusals(rep)) == {lc.ENGINE_MISMATCH} and "--allow-mixed-engines" in _refusals(rep)[lc.ENGINE_MISMATCH]
         assert rep["decision_engines"]["recorded"]["engines"] == engines
@@ -93,7 +93,7 @@ def test_the_override_names_both_sides_and_cannot_claim_strict_success_or_bypass
         r.get("reason_code") or r["reason"] for r in strict["eligibility"]["refusals"]}
     changed = _compare(work, *_build(work, _adopted("revision_change"), "changed"), "--allow-mixed-engines")
     assert "configuration_transition_unsupported" in {r["reason"] for r in changed["eligibility"]["refusals"]}
-    manual = _load(os.path.join(V5, "export_manual.json"))
+    manual = _load(os.path.join(CURRENT, "export_manual.json"))
     rep = _compare(work, *_build(work, manual, "manual"), "--mode", "approximate", "--allow-mixed-engines")
     assert set(_refusals(rep)) == {lc.ENGINE_UNPROVEN} and rep["strict_checks"]["simulation_ran"] is False
 
@@ -239,9 +239,9 @@ def test_older_exports_keep_their_binding_and_label_python_as_an_assumption(work
     assert rep["decision_engines"]["recorded"]["engines"] == ["python"]
 
 
-def test_version_5_exports_validate_and_the_capture_only_tools_keep_their_rule():
-    for name in os.listdir(os.path.join(V5, "adopted")):
-        doc = _load(os.path.join(V5, "adopted", name))
+def test_current_exports_validate_and_the_capture_only_tools_keep_their_rule():
+    for name in os.listdir(os.path.join(CURRENT, "adopted")):
+        doc = _load(os.path.join(CURRENT, "adopted", name))
         lc.validate_export(doc)
         for rec in doc["engine_evidence"]["changes"]:
             assert contract.journal_row_digest(contract.ENGINE_SPAN_TABLE, rec["row"]) == rec["row"]["record_digest"]
@@ -249,10 +249,31 @@ def test_version_5_exports_validate_and_the_capture_only_tools_keep_their_rule()
     del bad["engine_evidence"]["changes"][0]["boundary"]
     with pytest.raises(lc.LedgerInputError):
         lc.validate_export(bad)
-    capture, in_process = os.path.join(V5, "export.json"), os.path.join(V5, "in_process_export.json")
+    capture, in_process = os.path.join(CURRENT, "export.json"), os.path.join(CURRENT, "in_process_export.json")
     assert lc.booked_sections_sha256(_load(capture)) == lc.booked_sections_sha256(_load(os.path.join(FIXTURE, "v4", "export.json")))
     assert resting_tp_capture.read_export_targets(capture) and resting_tp_fill_study.load_exports([capture])
     for read, error in ((resting_tp_capture.read_export_targets, resting_tp_capture.CaptureError),
                         (lambda p: resting_tp_fill_study.load_exports([p]), resting_tp_fill_study.StudyError)):
         with pytest.raises(error, match=contract.IN_PROCESS_UNSUPPORTED):
             read(in_process)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda ev: ev.pop("pair"),
+    lambda ev: ev["pair"].update(extra=1),
+    lambda ev: ev["pair"].update(basis="none"),
+    lambda ev: ev["pair"].update(relation=None),
+    lambda ev: ev["pair"].update(journal_id=None),
+    lambda ev: ev["pair"].update(append_seq=0),
+    lambda ev: ev["pair"].update(commit_id=None),
+])
+def test_evidence_without_a_proven_journal_pair_is_refused_by_the_builder_and_the_comparator(work, edit):
+    export, cin = _build(work, _adopted("clean"), "clean")
+    bad = _adopted("clean")
+    edit(bad["adopted_evidence"])
+    _dump(export, bad)
+    assert le.main(["--export", str(export), "--market-manifest", str(work / "market" / "manifest.json"),
+                    "--dataset", "BTC 1h", "--window", "comparison", "--output", str(work / "refused.json")]) != 0
+    assert not (work / "refused.json").exists()
+    out = work / "refused_report.json"
+    assert lc.main(["--export", str(export), "--comparison-input", str(cin), "--output", str(out)]) != 0

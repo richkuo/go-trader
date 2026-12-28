@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -32,7 +33,22 @@ type settingsJournalInspectPruned struct {
 	LastAt       string `json:"last_pruned_at,omitempty"`
 }
 
+type settingsJournalInspectFile struct {
+	Basis     string             `json:"basis"`
+	Path      string             `json:"path,omitempty"`
+	SizeBytes int64              `json:"size_bytes"`
+	LogBytes  int64              `json:"log_bytes"`
+	Limit     int64              `json:"limit_bytes"`
+	Phase     string             `json:"phase,omitempty"`
+	Source    string             `json:"embedded_source,omitempty"`
+	Accepted  bool               `json:"pair_accepted"`
+	Reason    string             `json:"reason,omitempty"`
+	Detail    string             `json:"detail,omitempty"`
+	Pair      *ledgerJournalPair `json:"pair,omitempty"`
+}
+
 type settingsJournalInspection struct {
+	File      *settingsJournalInspectFile   `json:"file,omitempty"`
 	Present   bool                          `json:"present"`
 	Complete  bool                          `json:"complete"`
 	Error     string                        `json:"error,omitempty"`
@@ -43,6 +59,14 @@ type settingsJournalInspection struct {
 	Retention string                        `json:"retention,omitempty"`
 	Pruned    *settingsJournalInspectPruned `json:"pruned,omitempty"`
 	Owners    []settingsJournalInspectOwner `json:"owners,omitempty"`
+}
+
+func settingsJournalSchemaFault(err error) string {
+	var u *settingsJournalUnavailable
+	if errors.As(err, &u) && u.Code == journalReasonDamaged {
+		return "incomplete: " + u.Detail
+	}
+	return "unavailable: " + err.Error()
 }
 
 func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspection {
@@ -63,7 +87,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout*5)
 	defer cancel()
 	if err := validateSettingsJournalSchemaTx(ctx, db.db); err != nil {
-		out.Error = "incomplete: " + err.Error()
+		out.Error = settingsJournalSchemaFault(err)
 		return out
 	}
 	out.Complete = true
@@ -77,7 +101,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		out.Controls = "unavailable: " + err.Error()
 	} else if present {
 		if err := validateSettingsJournalControlSchemaTx(ctx, db.db); err != nil {
-			out.Controls = "incomplete: " + err.Error()
+			out.Controls = settingsJournalSchemaFault(err)
 		} else {
 			out.Controls = "present"
 			controls = true
@@ -89,7 +113,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		out.Engines = "unavailable: " + err.Error()
 	} else if present {
 		if err := validateSettingsJournalEngineSchemaTx(ctx, db.db); err != nil {
-			out.Engines = "incomplete: " + err.Error()
+			out.Engines = settingsJournalSchemaFault(err)
 		} else {
 			out.Engines = "present"
 			engines = true
@@ -101,7 +125,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 	} else if present {
 		var p settingsJournalInspectPruned
 		if err := validateSettingsJournalPruneSchemaTx(ctx, db.db); err != nil {
-			out.Retention = "incomplete: " + err.Error()
+			out.Retention = settingsJournalSchemaFault(err)
 		} else if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(boundaries), 0), COALESCE(SUM(control_spans), 0), COALESCE(SUM(engine_spans), 0),
 			COALESCE((SELECT pruned_at FROM settings_journal_prunes ORDER BY id DESC LIMIT 1), '') FROM settings_journal_prunes`).Scan(&p.OwnerRuns, &p.Boundaries, &p.ControlSpans, &p.EngineSpans, &p.LastAt); err != nil {
 			out.Retention = "unavailable: " + err.Error()
@@ -198,6 +222,7 @@ func addSettingsJournalInspection(si *storageInspection, cfg *Config, open func(
 	if err != nil {
 		return
 	}
+	specs := layout.journalFiles()
 	for i := range si.Files {
 		fi := &si.Files[i]
 		if !fi.Present {
@@ -208,16 +233,92 @@ func addSettingsJournalInspection(si *storageInspection, cfg *Config, open func(
 			fi.SettingsJournal = &settingsJournalInspection{Error: "unavailable: " + err.Error()}
 			continue
 		}
-		res := inspectSettingsJournal(db, ident.fileIdentity(fi.Role))
+		res := inspectSettingsJournalPair(db, specs, fi.Role, ident.fileIdentity(fi.Role))
 		db.Close()
 		fi.SettingsJournal = &res
 	}
+}
+
+func inspectSettingsJournalPair(state *StateDB, specs []settingsJournalFileSpec, role storageRole, fi *fileIdentity) settingsJournalInspection {
+	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout*5)
+	defer cancel()
+	file := &settingsJournalInspectFile{Basis: journalBasisNone}
+	for _, s := range specs {
+		if s.Role == role {
+			file.Path = s.Path
+		}
+	}
+	fail := func(err error) settingsJournalInspection {
+		var u *settingsJournalUnavailable
+		errors.As(classifySettingsJournalError(err), &u)
+		file.Reason, file.Detail = u.Code, u.Detail
+		return settingsJournalInspection{File: file, Error: "unavailable: " + u.Error()}
+	}
+	if file.Path == "" {
+		return fail(journalUnavailable(journalReasonUnavailable, "in-memory state file"))
+	}
+	side, err := loadSettingsJournalStateSide(ctx, state.db, nil)
+	if err != nil {
+		return fail(err)
+	}
+	file.Source = side.Source
+	exists, _, err := checkSettingsJournalPath(specs, role)
+	if err != nil {
+		return fail(err)
+	}
+	if !exists {
+		if side.Present {
+			res := decideSettingsJournalPair(side, settingsJournalJournalSide{})
+			return fail(&settingsJournalUnavailable{Code: res.Reason, Detail: res.Detail})
+		}
+		res := inspectSettingsJournal(state, fi)
+		if res.Present {
+			file.Basis = journalBasisEmbedded
+		}
+		file.Path = ""
+		res.File = file
+		return res
+	}
+	file.Basis = journalBasisCompanion
+	file.SizeBytes, file.LogBytes = settingsJournalFileSize(file.Path), settingsJournalFileSize(file.Path+"-wal")
+	file.Limit = settingsJournalCapacity.maxPages * settingsJournalPageBytes
+	journal, done, err := openSettingsJournalForInspection(file.Path)
+	if err != nil {
+		return fail(err)
+	}
+	defer done()
+	view, err := resolveSettingsJournalPair(ctx, state.db, journal, nil)
+	if err != nil {
+		return fail(err)
+	}
+	pair := ledgerJournalPair{Basis: journalBasisCompanion}
+	pair.describe(view)
+	file.Pair, file.Phase, file.Accepted = &pair, view.Journal.Status, view.Result.Accepted
+	file.Reason, file.Detail = view.Result.Reason, view.Result.Detail
+	res := inspectSettingsJournal(&StateDB{db: journal, path: file.Path, role: role, readOnly: true}, fi)
+	res.File = file
+	return res
 }
 
 func formatSettingsJournalInspection(sj *settingsJournalInspection) []string {
 	if sj == nil {
 		return nil
 	}
+	var head []string
+	if f := sj.File; f != nil && f.Basis == journalBasisCompanion {
+		pair := "accepted"
+		switch {
+		case !f.Accepted:
+			pair = f.Reason + ": " + f.Detail
+		case f.Pair != nil && f.Pair.Relation != nil:
+			pair = "accepted (" + *f.Pair.Relation + ")"
+		}
+		head = append(head, fmt.Sprintf("  settings journal file: %s size=%d log=%d limit=%d phase=%s embedded_source=%s pair=%s", f.Path, f.SizeBytes, f.LogBytes, f.Limit, f.Phase, f.Source, pair))
+	}
+	return append(head, formatSettingsJournalRows(sj)...)
+}
+
+func formatSettingsJournalRows(sj *settingsJournalInspection) []string {
 	if sj.Error != "" {
 		return []string{fmt.Sprintf("  settings journal: %s (ownership verdict unaffected)", sj.Error)}
 	}

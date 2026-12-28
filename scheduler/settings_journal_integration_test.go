@@ -246,6 +246,37 @@ func (h *sjHarness) reload(mutate func(path string)) error {
 	return applyErr
 }
 
+func (h *sjHarness) awaitJournals() {
+	h.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for _, role := range h.j.order {
+		for !h.j.files[role].isAvailable() {
+			if time.Now().After(deadline) {
+				h.t.Fatalf("the %s journal did not become available: %s", role, h.j.files[role].unavailableReason())
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+}
+
+func (h *sjHarness) crash() {
+	h.t.Helper()
+	h.settle()
+	h.j.halt()
+	idle := make(chan struct{})
+	h.j.queue <- settingsJournalInput{kind: settingsInputSync, done: idle}
+	<-idle
+	for _, role := range h.j.order {
+		h.j.files[role].open.Store(&settingsJournalOpenState{reason: "crashed"})
+	}
+	h.j.queue <- settingsJournalInput{kind: settingsInputFlush}
+	<-h.j.stopped
+	for _, role := range h.j.order {
+		h.j.files[role].close()
+	}
+	h.store.Close()
+}
+
 func (h *sjHarness) stop() {
 	h.t.Helper()
 	h.j.close()
@@ -275,9 +306,71 @@ func sjOpenRaw(t *testing.T, path string) *sql.DB {
 	return db
 }
 
+func sjOpenJournal(t *testing.T, statePath string) *sql.DB {
+	t.Helper()
+	path := settingsJournalPath(statePath)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the journal file of %s: %v", statePath, err)
+	}
+	return sjOpenRaw(t, path)
+}
+
+func sjEmbedJournal(t *testing.T, statePath string) {
+	t.Helper()
+	path := settingsJournalPath(statePath)
+	db := sjOpenRaw(t, statePath)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec("ATTACH DATABASE ? AS journal", path)
+	for _, q := range []string{"state_identity", "state_commit_head", "state_commit_runs", "state_commits", "state_journal_pair"} {
+		exec("DROP TABLE main." + q)
+	}
+	for _, spec := range settingsJournalAllTables() {
+		exec("DROP TABLE IF EXISTS main." + spec.name)
+		exec(spec.ddl)
+		cols := "rowid, " + strings.Join(spec.columns, ", ")
+		exec("INSERT INTO main." + spec.name + " (" + cols + ") SELECT " + cols + " FROM journal." + spec.name + " ORDER BY rowid")
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureSettingsJournalGuards(t.Context(), tx, spec); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("DELETE FROM main.sqlite_sequence WHERE name LIKE 'settings_journal_%'")
+	exec("INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM journal.sqlite_sequence WHERE name LIKE 'settings_journal_%'")
+	exec("DETACH DATABASE journal")
+	db.Close()
+	for _, suffix := range sqliteFileSuffixes {
+		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func sjHoldJournal(t *testing.T, statePath string) *sql.Tx {
+	t.Helper()
+	tx, err := sjOpenJournal(t, statePath).Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("UPDATE journal_pair SET status = status"); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
 func sjCount(t *testing.T, path, table, storageID string) int {
 	t.Helper()
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	var n int
 	q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE owner_key IN (SELECT owner_key FROM settings_journal_owners WHERE storage_strategy_id = ?)", table)
 	if table == "settings_journal_owners" {
@@ -291,8 +384,14 @@ func sjCount(t *testing.T, path, table, storageID string) int {
 
 func sjTotals(t *testing.T, path string) map[string]int {
 	t.Helper()
-	db := sjOpenRaw(t, path)
 	out := map[string]int{}
+	if _, err := os.Stat(settingsJournalPath(path)); errors.Is(err, os.ErrNotExist) {
+		for _, tb := range settingsJournalTables {
+			out[tb.name] = -1
+		}
+		return out
+	}
+	db := sjOpenJournal(t, path)
 	for _, tb := range settingsJournalTables {
 		var n int
 		if err := db.QueryRow("SELECT COUNT(*) FROM " + tb.name).Scan(&n); err != nil {
@@ -320,7 +419,7 @@ type sjBoundary struct {
 
 func sjBoundaries(t *testing.T, path, storageID string) []sjBoundary {
 	t.Helper()
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	rows, err := db.Query(`SELECT b.boundary_seq, b.extends_previous, b.segment_start_seq, b.revision_seq, b.cash_anchor, b.save_receipt, b.run_id, b.book_cash
 		FROM settings_journal_boundaries b JOIN settings_journal_owners o ON o.owner_key = b.owner_key
 		WHERE o.storage_strategy_id = ? ORDER BY b.id`, storageID)
@@ -352,7 +451,7 @@ func sjBoundaries(t *testing.T, path, storageID string) []sjBoundary {
 
 func sjGapReasons(t *testing.T, path, storageID string) []string {
 	t.Helper()
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	rows, err := db.Query(`SELECT g.reason FROM settings_journal_gaps g JOIN settings_journal_owners o ON o.owner_key = g.owner_key WHERE o.storage_strategy_id = ? ORDER BY g.id`, storageID)
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +470,7 @@ func sjGapReasons(t *testing.T, path, storageID string) []string {
 
 func sjCauses(t *testing.T, path, storageID string) []string {
 	t.Helper()
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	rows, err := db.Query(`SELECT r.cause FROM settings_journal_revisions r JOIN settings_journal_owners o ON o.owner_key = r.owner_key WHERE o.storage_strategy_id = ? ORDER BY r.id`, storageID)
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +489,7 @@ func sjCauses(t *testing.T, path, storageID string) []string {
 
 func sjLatestProjection(t *testing.T, path, storageID string) settingsProjection {
 	t.Helper()
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	var raw string
 	if err := db.QueryRow(`SELECT r.projection_json FROM settings_journal_revisions r JOIN settings_journal_owners o ON o.owner_key = r.owner_key WHERE o.storage_strategy_id = ? ORDER BY r.id DESC LIMIT 1`, storageID).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -632,7 +731,7 @@ func TestSettingsJournalSealsPerFileAndRefusesUnprovenCoverage(t *testing.T) {
 	plan.releaseUnused()
 	before := len(sjBoundaries(t, primary, "hl-a"))
 	h.j.closed.Store(true)
-	h.store.Close()
+	h.crash()
 
 	h = sjStart(t, dir, cfgPath)
 	if got := len(sjBoundaries(t, primary, "hl-a")); got != before {
@@ -708,7 +807,7 @@ func TestSettingsJournalAppendOnlyOwnershipAndInspection(t *testing.T) {
 	h.runCycle()
 	h.stop()
 
-	raw := sjOpenRaw(t, db)
+	raw := sjOpenJournal(t, db)
 	for _, stmt := range []string{
 		"UPDATE settings_journal_revisions SET cause = 'forged'",
 		"DELETE FROM settings_journal_boundaries",
@@ -767,7 +866,7 @@ func TestSettingsJournalAppendOnlyOwnershipAndInspection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addSettingsJournalInspection(&si, cfg, openStateDBReadOnly)
+	addSettingsJournalInspection(&si, cfg, openStateDBInspect)
 	found := false
 	for _, fi := range si.Files {
 		if fi.SettingsJournal == nil || !fi.SettingsJournal.Present {
@@ -815,7 +914,7 @@ func TestSettingsJournalReadOnlyPathsAppendNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addSettingsJournalInspection(&si, cfg, openStateDBReadOnly)
+	addSettingsJournalInspection(&si, cfg, openStateDBInspect)
 	if sj := si.Files[0].SettingsJournal; sj == nil || sj.Present || sj.Error != "" || !si.OK() {
 		t.Fatalf("a file without journal tables is valid and reports an absent journal, got %+v %v", sj, si.Rejections)
 	}
@@ -832,7 +931,7 @@ func TestSettingsJournalReadOnlyPathsAppendNothing(t *testing.T) {
 	if _, _, _, _, err := prepareStartupStateReport(cfg, ro, false); err != nil {
 		t.Fatal(err)
 	}
-	if j := startSettingsJournal(ro, "read-only-run"); j.files[storageRolePrimary].available {
+	if j := startSettingsJournal(ro, "read-only-run"); j.files[storageRolePrimary].isAvailable() {
 		t.Fatal("a read-only store must never open a writable journal")
 	} else {
 		j.adoptStartup(cfg, map[string]bool{"hl-a": true})
@@ -853,7 +952,7 @@ func TestSettingsJournalReadOnlyPathsAppendNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addSettingsJournalInspection(&si, cfg, openStateDBReadOnly)
+	addSettingsJournalInspection(&si, cfg, openStateDBInspect)
 	if after := sjTotals(t, db); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Fatalf("read-only startup, reports and inspection must append no journal rows: before %v after %v", before, after)
 	}
@@ -873,7 +972,7 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 		return nil
 	}
 	h := sjStart(t, dir, cfgPath)
-	if h.j.files[storageRolePrimary].available {
+	if h.j.files[storageRolePrimary].isAvailable() {
 		t.Fatal("the injected initialization failure must leave the journal unavailable")
 	}
 	if v := h.j.strategyView("hl-a"); v.Available || v.Unavailable == "" {
@@ -899,7 +998,7 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addSettingsJournalInspection(&si, cfg, openStateDBReadOnly)
+	addSettingsJournalInspection(&si, cfg, openStateDBInspect)
 	if !si.OK() || si.Files[0].SettingsJournal == nil || si.Files[0].SettingsJournal.Error == "" {
 		t.Fatalf("an inspection failure must report unavailable and keep the ownership verdict, got %+v %v", si.Files[0].SettingsJournal, si.Rejections)
 	}
@@ -957,18 +1056,11 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 	if v := h.j.strategyView("hl-a"); v.OpenSegment == nil {
 		t.Fatalf("a proven cycle after the reload must reopen coverage, got %+v", v)
 	}
-	lock := sjOpenRaw(t, db)
 	h.cycle++
 	h.j.captureRuntime(h.cfg, "runtime_capital_resolution")
 	plan := h.j.prepareCycle(h.cfg, h.cfg.Strategies, h.state, h.cycle)
 	out := h.store.SaveAllCycle(h.state, plan.probe)
-	tx, err := lock.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("INSERT INTO app_state (id, cycle_count, last_cycle, last_leaderboard_post_date, last_leaderboard_summaries, last_summary_post) VALUES (1, 0, '', '', '', '') ON CONFLICT(id) DO UPDATE SET cycle_count = cycle_count"); err != nil {
-		t.Fatal(err)
-	}
+	tx := sjHoldJournal(t, db)
 	start := time.Now()
 	plan.finish(out)
 	h.settle()
@@ -1007,17 +1099,17 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 	go func() { appendDone <- jf.append([]settingsJournalRow{probeRow(1)}) }()
 	select {
 	case err := <-appendDone:
-		t.Fatalf("a journal append must wait for the open trading transaction, it returned %v", err)
-	case <-time.After(150 * time.Millisecond):
+		if err != nil {
+			t.Fatalf("a journal append must commit beside an open trading transaction: %v", err)
+		}
+	case <-time.After(settingsJournalAppendTimeout + time.Second):
+		t.Fatal("a journal append must not wait for the open trading transaction")
 	}
 	if _, err := trade.Exec("INSERT INTO app_state (id, cycle_count, last_cycle, last_leaderboard_post_date, last_leaderboard_summaries, last_summary_post) VALUES (1, 0, '', '', '', '') ON CONFLICT(id) DO UPDATE SET cycle_count = cycle_count"); err != nil {
 		t.Fatalf("a read-then-write trading transaction must not fail because of a journal append: %v", err)
 	}
 	if err := trade.Commit(); err != nil {
 		t.Fatalf("a read-then-write trading transaction must commit beside a journal append: %v", err)
-	}
-	if err := <-appendDone; err != nil {
-		t.Fatalf("the waiting journal append must commit after the trading transaction: %v", err)
 	}
 
 	h.cycle++
@@ -1040,11 +1132,11 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 	plan1.finish(out1)
 	h.settle()
 	elapsed = time.Since(start)
-	if elapsed > settingsJournalAppendTimeout+time.Second {
-		t.Fatalf("a journal append blocked by a held save connection must stay bounded, took %v", elapsed)
+	if elapsed > settingsJournalAppendTimeout {
+		t.Fatalf("a held save connection must not delay a journal append, took %v", elapsed)
 	}
-	if v := h.j.strategyView("hl-a"); v.LastGap == nil || v.LastGap.Reason != settingsGapAppendFailed {
-		t.Fatalf("a journal append blocked by the save must record append_failed, got %+v", v.LastGap)
+	if v := h.j.strategyView("hl-a"); v.OpenSegment == nil {
+		t.Fatalf("a held save connection must not break the segment, got %+v", v.LastGap)
 	}
 	out2 := <-saveDone
 	for p, err := range out2 {
@@ -1067,10 +1159,9 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 			lateAppendErr = jf.append([]settingsJournalRow{probeRow(2)})
 			close(lateDone)
 		}()
-		time.Sleep(150 * time.Millisecond)
 		select {
 		case <-lateDone:
-		default:
+		case <-time.After(settingsJournalAppendTimeout):
 			lateBlocked = true
 		}
 		return nil
@@ -1088,8 +1179,8 @@ func TestSettingsJournalFailuresLeaveTradingOperational(t *testing.T) {
 	if lateAppendErr != nil {
 		t.Fatalf("the append pending at the save commit must commit after the pin: %v", lateAppendErr)
 	}
-	if !lateBlocked {
-		t.Fatal("a journal append started inside the cycle save must wait until the save and its pin release the connection")
+	if lateBlocked {
+		t.Fatal("a journal append started inside the cycle save must not wait for the save")
 	}
 	if plan3.input.Views[storageRolePrimary] == nil {
 		t.Fatalf("an append pending at the save commit must not stop the pin, got reason %q", plan3.input.ViewReason[storageRolePrimary])
@@ -1118,9 +1209,9 @@ func TestSettingsJournalCashAnchorsAndLedgerLineage(t *testing.T) {
 		t.Fatalf("the first segment must anchor the saved cash with its ledger cut, got %+v", b)
 	}
 	cut := *b[0].Anchor.Ledger
-	raw := sjOpenRaw(t, db)
+	raw, journal := sjOpenRaw(t, db), sjOpenJournal(t, db)
 	var events, proven int
-	if err := raw.QueryRow(`SELECT COUNT(*), COALESCE(SUM(proven), 0) FROM settings_journal_cash_events WHERE reason = 'new_book_seed'`).Scan(&events, &proven); err != nil {
+	if err := journal.QueryRow(`SELECT COUNT(*), COALESCE(SUM(proven), 0) FROM settings_journal_cash_events WHERE reason = 'new_book_seed'`).Scan(&events, &proven); err != nil {
 		t.Fatal(err)
 	}
 	if events != 1 || proven != 1 {
@@ -1133,7 +1224,7 @@ func TestSettingsJournalCashAnchorsAndLedgerLineage(t *testing.T) {
 	h.runCycle()
 	var before, after float64
 	var bound int64
-	if err := raw.QueryRow(`SELECT before_cash, after_cash, bound_boundary_seq, proven FROM settings_journal_cash_events WHERE reason = 'fixed_capital_reload'`).Scan(&before, &after, &bound, &proven); err != nil {
+	if err := journal.QueryRow(`SELECT before_cash, after_cash, bound_boundary_seq, proven FROM settings_journal_cash_events WHERE reason = 'fixed_capital_reload'`).Scan(&before, &after, &bound, &proven); err != nil {
 		t.Fatalf("the fixed-capital reload must record a cash event: %v", err)
 	}
 	b = sjBoundaries(t, db, "hl-a")
@@ -1143,7 +1234,7 @@ func TestSettingsJournalCashAnchorsAndLedgerLineage(t *testing.T) {
 	}
 
 	view := func() *settingsJournalPinnedView {
-		conn, err := h.j.files[storageRolePrimary].db.Conn(t.Context())
+		conn, err := h.j.files[storageRolePrimary].pins.Conn(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1154,7 +1245,7 @@ func TestSettingsJournalCashAnchorsAndLedgerLineage(t *testing.T) {
 		return &settingsJournalPinnedView{conn: conn, tx: tx, pinnedAt: time.Now()}
 	}
 	v := view()
-	_, now, why := anchorFromView(v, "hl-a", cut.EffectiveCutoff)
+	_, now, why := anchorFromView(t.Context(), v, "hl-a", cut.EffectiveCutoff)
 	v.release()
 	if why != "" || now.Digest != last.Anchor.Ledger.Digest {
 		t.Fatalf("an unchanged ledger must reproduce the anchor digest, got %v %+v", why, now)
@@ -1163,7 +1254,7 @@ func TestSettingsJournalCashAnchorsAndLedgerLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	v = view()
-	_, corrected, _ := anchorFromView(v, "hl-a", cut.EffectiveCutoff)
+	_, corrected, _ := anchorFromView(t.Context(), v, "hl-a", cut.EffectiveCutoff)
 	v.release()
 	if corrected.Digest == last.Anchor.Ledger.Digest {
 		t.Fatal("an existing-row correction must change the ledger digest, so stale cash evidence cannot verify")
@@ -1220,7 +1311,7 @@ func TestSettingsJournalCashAnchorsAndLedgerLineage(t *testing.T) {
 	h.j.noteCash(h.cfg.Strategies[0], "startup_cash_clamp", nil, h.state.Strategies["hl-a"].Cash)
 	h.runCycle()
 	storeCommitHook = nil
-	if err := raw.QueryRow(`SELECT proven FROM settings_journal_cash_events WHERE reason = 'startup_cash_clamp'`).Scan(&proven); err != nil || proven != 0 {
+	if err := journal.QueryRow(`SELECT proven FROM settings_journal_cash_events WHERE reason = 'startup_cash_clamp'`).Scan(&proven); err != nil || proven != 0 {
 		t.Fatalf("a cash event affected by a failed save must stay unproven, got proven=%d err=%v", proven, err)
 	}
 	h.stop()
@@ -1270,7 +1361,7 @@ func TestSettingsJournalKeepsCredentialsOutOfEvidence(t *testing.T) {
 	}
 	h.stop()
 
-	raw := sjOpenRaw(t, db)
+	raw := sjOpenJournal(t, db)
 	var dump strings.Builder
 	for _, tb := range settingsJournalTables {
 		rows, err := raw.Query("SELECT * FROM " + tb.name)
@@ -1340,7 +1431,7 @@ func TestSettingsJournalDeadlinesKeepTheStateFileConnectionSettings(t *testing.T
 		return nil
 	}
 	h := sjStart(t, dir, cfgPath)
-	if h.j.files[storageRolePrimary].available {
+	if h.j.files[storageRolePrimary].isAvailable() {
 		t.Fatal("a schema creation whose deadline ends inside its transaction must leave the journal unavailable")
 	}
 	sdb := h.store.file(storageRolePrimary)
@@ -1374,16 +1465,9 @@ func TestSettingsJournalDeadlinesKeepTheStateFileConnectionSettings(t *testing.T
 		t.Fatalf("an append deadline must keep the state file connection settings, got foreign_keys=%d busy_timeout=%d", fk, busy)
 	}
 
-	lock := sjOpenRaw(t, db)
-	ltx, err := lock.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ltx.Exec("INSERT INTO app_state (id, cycle_count, last_cycle, last_leaderboard_post_date, last_leaderboard_summaries, last_summary_post) VALUES (1, 0, '', '', '', '') ON CONFLICT(id) DO UPDATE SET cycle_count = cycle_count"); err != nil {
-		t.Fatal(err)
-	}
+	ltx := sjHoldJournal(t, db)
 	start := time.Now()
-	err = jf.append(row(2))
+	err := jf.append(row(2))
 	waited := time.Since(start)
 	ltx.Rollback()
 	if err == nil || waited > time.Second {

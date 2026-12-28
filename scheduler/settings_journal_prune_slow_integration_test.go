@@ -74,6 +74,9 @@ func sjSlowReads(t *testing.T, h *sjHarness, delay sjReadDelay) {
 		}
 		prev := jf.db
 		jf.db = db
+		cur := *jf.current()
+		cur.db = db
+		jf.open.Store(&cur)
 		prev.Close()
 	}
 }
@@ -141,7 +144,7 @@ func TestSettingsJournalRetentionContinuesOnSlowReads(t *testing.T) {
 	const rows = 600
 	h, _ := sjSlowFixture(t, rows, nil, sjStrategy("hl-a", 1000, nil))
 	defer h.stop()
-	path := h.j.files[storageRolePrimary].path
+	path := h.j.files[storageRolePrimary].statePath
 	var slow atomic.Bool
 	var batches atomic.Int32
 	sjSlowReads(t, h, func(_ string, seq int64) time.Duration {
@@ -164,7 +167,7 @@ func TestSettingsJournalRetentionContinuesOnSlowReads(t *testing.T) {
 	}
 	sjRequireWholeBoundaries(t, path, "hl-a", 0)
 	var recorded int
-	if err := sjOpenRaw(t, path).QueryRow(`SELECT boundaries FROM settings_journal_prunes WHERE run_id = ?`, sjScaleRun).Scan(&recorded); err != nil || recorded != rows {
+	if err := sjOpenJournal(t, path).QueryRow(`SELECT boundaries FROM settings_journal_prunes WHERE run_id = ?`, sjScaleRun).Scan(&recorded); err != nil || recorded != rows {
 		t.Fatalf("the removal record must hold the total of all counted parts, got %d of %d (%v)", recorded, rows, err)
 	}
 }
@@ -176,7 +179,7 @@ func TestSettingsJournalRetentionSkipsAnUnreadableUnit(t *testing.T) {
 	const rows = 420
 	h, clk := sjSlowFixture(t, rows, nil, sjStrategy("hl-a", 1000, nil), sjStrategy("hl-b", 1000, nil), sjStrategy("hl-c", 1000, nil))
 	defer h.stop()
-	path := h.j.files[storageRolePrimary].path
+	path := h.j.files[storageRolePrimary].statePath
 	sjSlowReads(t, h, func(owner string, _ int64) time.Duration {
 		switch {
 		case strings.Contains(owner, "|hl-a|"):
@@ -216,7 +219,7 @@ func TestSettingsJournalRetentionEndsWhenTheSmallestBatchIsUnreadable(t *testing
 	const rows = 200
 	h, _ := sjSlowFixture(t, rows, nil, sjStrategy("hl-a", 1000, nil), sjStrategy("hl-b", 1000, nil))
 	defer h.stop()
-	path := h.j.files[storageRolePrimary].path
+	path := h.j.files[storageRolePrimary].statePath
 	var slow atomic.Bool
 	var batches atomic.Int32
 	sjSlowReads(t, h, func(string, int64) time.Duration {
@@ -239,7 +242,7 @@ func TestSettingsJournalRetentionEndsWhenTheSmallestBatchIsUnreadable(t *testing
 		t.Fatalf("a read past its limit at the smallest batch must end the pass with one warning, got %+v and\n%s", got, log)
 	}
 	sjRequireWholeBoundaries(t, path, "hl-a", rows-64)
-	db := sjOpenRaw(t, path)
+	db := sjOpenJournal(t, path)
 	for _, table := range sjGrowthTables[1:] {
 		var odd int
 		if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM settings_journal_boundaries) - COUNT(*) FROM ` + table + ` JOIN settings_journal_boundaries USING (owner_key, run_id, boundary_seq)`).Scan(&odd); err != nil || odd != 0 {
@@ -261,7 +264,7 @@ func sjRequireCleanStop(t *testing.T, h *sjHarness, at time.Time, took time.Dura
 	}
 	for _, sc := range h.cfg.Strategies {
 		role := h.j.store.layout.roleForPartition(partitionFor(sc))
-		db := sjOpenRaw(t, h.j.files[role].path)
+		db := sjOpenJournal(t, h.j.files[role].statePath)
 		var last, reason string
 		if err := db.QueryRow(`SELECT MAX(boundary_at) FROM settings_journal_boundaries WHERE run_id = ? AND owner_key LIKE ?`, h.j.runID, "%|"+sc.ID+"|%").Scan(&last); err != nil {
 			t.Fatal(err)
@@ -341,7 +344,7 @@ func TestSettingsJournalShutdownDoesNotWaitForRetention(t *testing.T) {
 		h.j.startRetention(30)
 		await(t, blocked)
 		sjRequireCleanStop(t, h, at, stop(h))
-		sjRequireWholeBoundaries(t, h.j.files[storageRolePrimary].path, h.cfg.Strategies[0].ID, rows-256)
+		sjRequireWholeBoundaries(t, h.j.files[storageRolePrimary].statePath, h.cfg.Strategies[0].ID, rows-256)
 	})
 
 	t.Run("batch transaction", func(t *testing.T) {
@@ -354,7 +357,7 @@ func TestSettingsJournalShutdownDoesNotWaitForRetention(t *testing.T) {
 		settingsJournalFault = func(point string, role storageRole) error {
 			if point == "prune_batch" {
 				close(entered)
-				<-h.j.pruneGate.life.Done()
+				<-h.j.life.Done()
 			}
 			return nil
 		}
@@ -363,7 +366,7 @@ func TestSettingsJournalShutdownDoesNotWaitForRetention(t *testing.T) {
 		await(t, entered)
 		sjRequireCleanStop(t, h, at, stop(h))
 		for i := range h.cfg.Strategies {
-			sjRequireWholeBoundaries(t, h.j.files[storageRolePrimary].path, h.cfg.Strategies[i].ID, rows)
+			sjRequireWholeBoundaries(t, h.j.files[storageRolePrimary].statePath, h.cfg.Strategies[i].ID, rows)
 		}
 		if got := h.j.lastPrune(storageRolePrimary); got == nil || got.Ended != settingsJournalPruneEndedShutdown || got.Error != "" {
 			t.Fatalf("a stop is no retention failure, got %+v", got)
@@ -399,7 +402,7 @@ func TestSettingsJournalShutdownDoesNotWaitForRetention(t *testing.T) {
 		await(t, blocked)
 		sjRequireCleanStop(t, h, at, stop(h))
 		for _, sc := range h.cfg.Strategies {
-			sjRequireWholeBoundaries(t, h.j.files[h.store.layout.roleForPartition(partitionFor(sc))].path, sc.ID, rows)
+			sjRequireWholeBoundaries(t, h.j.files[h.store.layout.roleForPartition(partitionFor(sc))].statePath, sc.ID, rows)
 		}
 	})
 }

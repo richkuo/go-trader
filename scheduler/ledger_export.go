@@ -358,6 +358,7 @@ type verifiedLedgerSnapshot struct {
 	ConfigBytes   []byte
 	ConfigStamp   ledgerFileStamp
 	Files         []verifiedSnapshotFile
+	Journals      []verifiedSnapshotFile
 	dirInfo       fs.FileInfo
 }
 
@@ -510,6 +511,11 @@ func (m captureManifest) expectedEntries() (map[string]bool, error) {
 		if err := add(f.RelativePath); err != nil {
 			return nil, err
 		}
+		if f.Journal != nil && f.Journal.Status == captureJournalCaptured {
+			if err := add(f.Journal.RelativePath); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return out, nil
 }
@@ -518,8 +524,8 @@ func (m captureManifest) validate() error {
 	if m.Manifest != captureManifestKind {
 		return fmt.Errorf("manifest kind %q is not %q", m.Manifest, captureManifestKind)
 	}
-	if m.ManifestVersion != CaptureManifestVersion {
-		return fmt.Errorf("unsupported capture manifest version %d (want %d)", m.ManifestVersion, CaptureManifestVersion)
+	if m.ManifestVersion != CaptureManifestVersion && m.ManifestVersion != captureManifestEmbedded {
+		return fmt.Errorf("unsupported capture manifest version %d (want %d or %d)", m.ManifestVersion, captureManifestEmbedded, CaptureManifestVersion)
 	}
 	if m.CaptureMethod != captureMethodVacuumInto {
 		return fmt.Errorf("unsupported capture method %q", m.CaptureMethod)
@@ -548,6 +554,13 @@ func (m captureManifest) validate() error {
 			return fmt.Errorf("manifest lists state role %q twice", f.SourceRole)
 		}
 		roles[f.SourceRole] = true
+		if m.ManifestVersion == CaptureManifestVersion {
+			if err := f.Journal.validate(f.SourceRole); err != nil {
+				return err
+			}
+		} else if f.Journal != nil {
+			return fmt.Errorf("a version %d manifest cannot name a journal file", m.ManifestVersion)
+		}
 		if !isLowerHexSHA256(f.SHA256) {
 			return fmt.Errorf("manifest hash for %s is malformed", f.SourceRole)
 		}
@@ -656,24 +669,34 @@ func (v *verifiedLedgerSnapshot) verifyContents(root *os.Root) error {
 		return fmt.Errorf("configuration copy %s hash does not match the manifest", v.Manifest.ConfigCopy.RelativePath)
 	}
 	files := make([]verifiedSnapshotFile, 0, len(v.Manifest.Files))
-	for _, f := range v.Manifest.Files {
-		sum, stamp, header, err := hashRootFileVerified(root, f.RelativePath)
+	journals := make([]verifiedSnapshotFile, 0, len(v.Manifest.Files))
+	verify := func(role, rel, want string) (verifiedSnapshotFile, error) {
+		sum, stamp, header, err := hashRootFileVerified(root, rel)
 		if err != nil {
-			return fmt.Errorf("read snapshot %s: %w", f.RelativePath, err)
+			return verifiedSnapshotFile{}, fmt.Errorf("read snapshot %s: %w", rel, err)
 		}
-		if sum != f.SHA256 {
-			return fmt.Errorf("snapshot %s hash does not match the manifest", f.RelativePath)
+		if sum != want {
+			return verifiedSnapshotFile{}, fmt.Errorf("snapshot %s hash does not match the manifest", rel)
 		}
-		if err := checkRollbackSQLiteHeader(f.RelativePath, header); err != nil {
+		if err := checkRollbackSQLiteHeader(rel, header); err != nil {
+			return verifiedSnapshotFile{}, err
+		}
+		return verifiedSnapshotFile{Role: storageRole(role), RelativePath: rel, AbsPath: filepath.Join(v.Dir, filepath.FromSlash(rel)), SHA256: sum, Stamp: stamp}, nil
+	}
+	for _, f := range v.Manifest.Files {
+		vf, err := verify(f.SourceRole, f.RelativePath, f.SHA256)
+		if err != nil {
 			return err
 		}
-		files = append(files, verifiedSnapshotFile{
-			Role:         storageRole(f.SourceRole),
-			RelativePath: f.RelativePath,
-			AbsPath:      filepath.Join(v.Dir, filepath.FromSlash(f.RelativePath)),
-			SHA256:       sum,
-			Stamp:        stamp,
-		})
+		files = append(files, vf)
+		if f.Journal == nil || f.Journal.Status != captureJournalCaptured {
+			continue
+		}
+		vj, err := verify(f.SourceRole, f.Journal.RelativePath, f.Journal.SHA256)
+		if err != nil {
+			return err
+		}
+		journals = append(journals, vj)
 	}
 	if v.Files != nil {
 		if !bytes.Equal(cfgData, v.ConfigBytes) || cfgStamp != v.ConfigStamp {
@@ -684,11 +707,16 @@ func (v *verifiedLedgerSnapshot) verifyContents(root *os.Root) error {
 				return fmt.Errorf("snapshot %s changed during export", files[i].RelativePath)
 			}
 		}
+		for i := range journals {
+			if journals[i] != v.Journals[i] {
+				return fmt.Errorf("snapshot %s changed during export", journals[i].RelativePath)
+			}
+		}
 		return nil
 	}
 	v.ConfigBytes = cfgData
 	v.ConfigStamp = cfgStamp
-	v.Files = files
+	v.Files, v.Journals = files, journals
 	return nil
 }
 
@@ -913,7 +941,8 @@ func exportLedger(opts ledgerExportOptions) (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	for _, vf := range snap.Files {
+	store.journalCopies = snap.journalCopies()
+	for _, vf := range append(append([]verifiedSnapshotFile(nil), snap.Files...), snap.Journals...) {
 		info, statErr := os.Lstat(vf.AbsPath)
 		if statErr != nil {
 			store.Close()

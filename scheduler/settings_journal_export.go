@@ -27,6 +27,7 @@ type settingsJournalCandidate struct {
 	FileID        string
 	FileAvailable bool
 	FileReason    string
+	FileCode      string
 	Unavailable   string
 	LastSealed    *settingsJournalSealView
 }
@@ -50,9 +51,12 @@ func (j *settingsJournal) exportCandidate(id string) settingsJournalCandidate {
 	out.Token.OwnerKey = v.OwnerKey
 	out.Role = v.Role
 	if jf := j.files[storageRole(v.Role)]; jf != nil {
-		out.FileID = jf.fileID
-		out.FileAvailable = jf.available
-		out.FileReason = jf.unavailableReason()
+		cur := jf.current()
+		out.FileID = cur.fileID
+		out.FileAvailable, out.FileReason, out.FileCode = cur.available, cur.why(), cur.reason
+		if why := jf.blocked.Load(); cur.available && why != nil {
+			out.FileAvailable, out.FileReason, out.FileCode = false, why.Error(), why.Code
+		}
 	}
 	if v.OwnerKey == "" {
 		out.Unavailable = ledgerJournalReasonOwnerUnbound

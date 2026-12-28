@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -33,6 +35,7 @@ const (
 	stateDiskReasonChanged     = "file_system_changed"
 	stateDiskReasonMembership  = "membership_incomplete"
 	stateDiskReasonOverdue     = "overdue"
+	stateDiskReasonAbsent      = "absent"
 )
 
 var errStateDiskChanged = errors.New("the file system of a state file changed after the scheduler started")
@@ -85,6 +88,7 @@ type stateDiskReading struct {
 	file       stateDiskFile
 	space      stateDiskSpace
 	thresholds stateDiskThresholds
+	absent     []*stateDiskMember
 	err        error
 }
 
@@ -103,12 +107,17 @@ type stateDiskReadJob struct {
 }
 
 type stateDiskMember struct {
-	index  int
-	role   storageRole
-	path   string
-	group  *stateDiskGroup
-	job    *stateDiskReadJob
-	reason string
+	index   int
+	role    string
+	path    string
+	journal bool
+	group   *stateDiskGroup
+	job     *stateDiskReadJob
+	reason  string
+}
+
+func (m *stateDiskMember) missing(err error) bool {
+	return m.journal && errors.Is(err, fs.ErrNotExist)
 }
 
 type stateDiskGroup struct {
@@ -129,7 +138,7 @@ type stateDiskGroup struct {
 func (g *stateDiskGroup) roles() []string {
 	out := make([]string, 0, len(g.members))
 	for _, m := range g.members {
-		out = append(out, string(m.role))
+		out = append(out, m.role)
 	}
 	return out
 }
@@ -189,7 +198,10 @@ func newStateDiskMonitor(layout storageLayout, notifier *MultiNotifier) *stateDi
 		if spec.InMemory || spec.Canonical == "" {
 			continue
 		}
-		m.members = append(m.members, &stateDiskMember{index: i, role: spec.Role, path: spec.Canonical, reason: stateDiskReasonNotSampled})
+		m.members = append(m.members, &stateDiskMember{index: i, role: string(spec.Role), path: spec.Canonical, reason: stateDiskReasonNotSampled})
+	}
+	for i, spec := range layout.journalFiles() {
+		m.members = append(m.members, &stateDiskMember{index: len(layout.Files) + i, role: string(spec.Role) + " journal", path: spec.Path, journal: true, reason: stateDiskReasonNotSampled})
 	}
 	if len(m.members) == 0 {
 		return nil
@@ -323,7 +335,7 @@ func (m *stateDiskMonitor) startLookup(member *stateDiskMember, now time.Time) {
 }
 
 func (m *stateDiskMonitor) startGroupRead(g *stateDiskGroup, now time.Time) {
-	if g.job != nil || g.round == m.round {
+	if g.job != nil || g.round == m.round || len(g.members) == 0 {
 		return
 	}
 	g.round = m.round
@@ -331,21 +343,24 @@ func (m *stateDiskMonitor) startGroupRead(g *stateDiskGroup, now time.Time) {
 	job.group = g
 	g.job = job
 	device := g.device
-	paths := make([]string, 0, len(g.members))
-	for _, member := range g.members {
-		paths = append(paths, member.path)
-	}
+	members := slices.Clone(g.members)
 	go func() {
-		reading := m.readGroup(device, paths)
+		reading := m.readGroup(device, members)
 		m.reads <- stateDiskReadResult{job: job, reading: reading, finished: time.Now()}
 	}()
 }
 
-func (m *stateDiskMonitor) readGroup(device uint64, paths []string) stateDiskReading {
-	seen := make(map[uint64]bool, len(paths))
+func (m *stateDiskMonitor) readGroup(device uint64, members []*stateDiskMember) stateDiskReading {
+	seen := make(map[uint64]bool, len(members))
+	var absent []*stateDiskMember
 	var size uint64
-	for _, path := range paths {
-		file, err := m.readFile(path)
+	path := ""
+	for _, member := range members {
+		file, err := m.readFile(member.path)
+		if member.missing(err) {
+			absent = append(absent, member)
+			continue
+		}
 		if err != nil {
 			return stateDiskReading{err: err}
 		}
@@ -356,15 +371,21 @@ func (m *stateDiskMonitor) readGroup(device uint64, paths []string) stateDiskRea
 			seen[file.Inode] = true
 			size += file.Size
 		}
+		if path == "" {
+			path = member.path
+		}
 	}
-	space, err := m.readSpace(paths[0])
+	if path == "" {
+		return stateDiskReading{absent: absent}
+	}
+	space, err := m.readSpace(path)
 	if err != nil {
 		return stateDiskReading{err: err}
 	}
 	if space.TotalBlocks == 0 {
 		return stateDiskReading{err: errors.New("the file system reports no usable size")}
 	}
-	return stateDiskReading{space: space, thresholds: stateDiskThresholdsFor(size, len(seen))}
+	return stateDiskReading{space: space, thresholds: stateDiskThresholdsFor(size, len(seen)), absent: absent}
 }
 
 func (m *stateDiskMonitor) finishRead(r stateDiskReadResult) {
@@ -387,7 +408,13 @@ func (m *stateDiskMonitor) finishRead(r stateDiskReadResult) {
 	case r.reading.err != nil:
 		m.setUnknown(g, stateDiskReasonReadFailed, r.reading.err)
 	default:
-		m.accept(g, job, r)
+		for _, member := range r.reading.absent {
+			member.group, member.reason = nil, stateDiskReasonAbsent
+			g.members = slices.DeleteFunc(g.members, func(o *stateDiskMember) bool { return o == member })
+		}
+		if len(g.members) > 0 {
+			m.accept(g, job, r)
+		}
 	}
 }
 
@@ -395,6 +422,10 @@ func (m *stateDiskMonitor) finishLookup(job *stateDiskReadJob, reading stateDisk
 	member := job.role
 	member.job = nil
 	if job.expired {
+		return
+	}
+	if member.missing(reading.err) {
+		member.reason = stateDiskReasonAbsent
 		return
 	}
 	if reading.err != nil {
@@ -418,7 +449,7 @@ func (m *stateDiskMonitor) finishLookup(job *stateDiskReadJob, reading stateDisk
 
 func (m *stateDiskMonitor) membershipComplete() bool {
 	for _, member := range m.members {
-		if member.group == nil {
+		if member.group == nil && member.reason != stateDiskReasonAbsent {
 			return false
 		}
 	}
@@ -480,6 +511,9 @@ func (m *stateDiskMonitor) publish() {
 	}
 	var rows []indexed
 	for _, g := range m.groups {
+		if len(g.members) == 0 {
+			continue
+		}
 		view := stateDiskFileSystemView{Roles: g.roles(), Level: g.level, Reason: g.reason, AnnouncedLevel: g.announced}
 		if !g.sampledAt.IsZero() {
 			view.SampledAt = g.sampledAt.UTC().Format(time.RFC3339)
@@ -492,8 +526,8 @@ func (m *stateDiskMonitor) publish() {
 		rows = append(rows, indexed{g.members[0].index, stateDiskSnapshotEntry{view: view, validUntil: g.validUntil}})
 	}
 	for _, member := range m.members {
-		if member.group == nil {
-			rows = append(rows, indexed{member.index, stateDiskSnapshotEntry{view: stateDiskFileSystemView{Roles: []string{string(member.role)}, Level: stateDiskLevelUnknown, Reason: member.reason}}})
+		if member.group == nil && member.reason != stateDiskReasonAbsent && !(member.journal && member.reason == stateDiskReasonNotSampled) {
+			rows = append(rows, indexed{member.index, stateDiskSnapshotEntry{view: stateDiskFileSystemView{Roles: []string{member.role}, Level: stateDiskLevelUnknown, Reason: member.reason}}})
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].index < rows[j].index })
