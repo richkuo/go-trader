@@ -2,6 +2,14 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2283: a live Hyperliquid strategy can run or test the Go engine
+
+Opt-in; hot-reloadable per-strategy key `strategy_engine` on a live Hyperliquid `perps` or `manual` strategy; no SQLite change.
+Before this change a live check always ran Python, and the Go engine did not have the live rule that suppresses a partial close below the venue minimum.
+Now a live strategy accepts its own value `python`, `shadow` or `go`. A missing value is Python, also when the root value is `go`, and a paper strategy that is promoted to live loses its value. With `shadow` Python decides and sends every order, and the scheduler evaluates the same frozen inputs in Go in the background. With `go` the Go engine decides and the Python sender still sends the order. The live minimum rule uses the lot size that the scheduler keeps in memory; it is unknown until the first successful refresh after a start, and an unknown lot size skips the rule, as in Python.
+Python checks report one more output field, `close_gate_input`. The Go and Python parts must come from one release, as before.
+Operator action: none to stay on Python. To test Go on a live strategy, follow the live procedure in `SKILL.md` § Go Strategy Engine. Rollback at any time: set `python` on the strategy and send SIGHUP; positions, stops and history do not change. Before a return to an older release, remove `strategy_engine` from each live strategy, because the older release refuses `go` and `shadow` there.
+
 ### Issue 2274: the settings journal merges unchanged cycles and removes old runs
 
 Runtime default; restart-required root key `settings_journal_retention_days` (absent or `0` selects 30 days); adds the append-only table `settings_journal_prunes` and replaces three delete triggers in each state file at the next daemon start; no change to the ledger export or comparison input version.
@@ -25,7 +33,7 @@ Runtime default; hot-reloadable key `strategy_engine`; no SQLite change.
 Before this change each Hyperliquid paper check started Python unless `strategy_engine` was set.
 Now a paper `perps` or `manual` strategy on `market_feed` `websocket` or `shared` decides in the scheduler process, and so does its regime bundle. `market_feed: "rest"`, live strategies, other platforms and a check that Go does not support still run Python, and `/status` gives the reason. A `backtest/` tool with `--config` tests such a strategy on Go and needs the built binary.
 Evidence before the switch: both engines gave the same result on real Hyperliquid candles of 12 coins, in every strategy row and in complete checks. Order book, trade flow, open interest and premium inputs were generated, because the venue has no history for them.
-Operator action: none to use it. Read `strategy_engine` in `/status` after the first cycles; `go_errors` must be 0. To stay on Python, set the root `strategy_engine` to `python` before the update. The comparison value `shadow` of earlier `main` builds is gone and fails the load (#2247): change it to `go` or `python` before the update. Rollback at any time: set `python` and send SIGHUP; positions, stops and history do not change.
+Operator action: none to use it. Read `strategy_engine` in `/status` after the first cycles; `go_errors` must be 0. To stay on Python, set the root `strategy_engine` to `python` before the update. The comparison value `shadow` is not valid at the root or on a paper strategy and fails the load there: change it to `go` or `python` before the update. Issue 2283 permits it on one live Hyperliquid strategy. Rollback at any time: set `python` and send SIGHUP; positions, stops and history do not change.
 
 ### Issue 2245: backtests can run the Go strategies
 

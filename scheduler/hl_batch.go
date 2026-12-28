@@ -192,6 +192,7 @@ type HyperliquidBatchResult struct {
 	Error      string                       `json:"error"`
 	ErrorScope string                       `json:"error_scope"`
 	Results    []HyperliquidBatchSlotResult `json:"results"`
+	stdout     []byte
 }
 
 const hlBatchSharedStateScope = "shared_state"
@@ -356,6 +357,7 @@ func parseHyperliquidBatchOutput(stdout []byte) (*HyperliquidBatchResult, error)
 	if err := json.Unmarshal(stdout, &out); err != nil {
 		return nil, fmt.Errorf("parse batch output: %w (stdout: %s)", err, string(stdout))
 	}
+	out.stdout = stdout
 	return &out, nil
 }
 
@@ -388,6 +390,14 @@ type hlBatchMemberOutcome struct {
 	Stderr      string
 	Fingerprint string
 	RegimeSide  regimeSideResolution
+	shadow      *engineCheckCapture
+}
+
+func (o hlBatchMemberOutcome) raw(id string) engineRawOutput {
+	if o.Result == nil {
+		return engineRawOutput{}
+	}
+	return engineRawOutput{Stdout: o.Result.raw.Stdout, SlotID: id}
 }
 
 type hlBatchCycleResults struct {
@@ -591,6 +601,7 @@ func runHyperliquidBatchGroups(inputs []hlBatchGroupInput, cfg *Config, notifier
 		if debugLogging() {
 			logf("[INFO] hl-batch %s: %d strategies in one call (%s)", in.Key, len(in.Members), strings.Join(in.MemberIDsOrdered(), ", "))
 		}
+		shadows := captureHyperliquidBatchShadows(in, sides, rc, feed, market)
 		started := time.Now()
 		out, stderr, err := runHyperliquidBatchCheckFn(hlBatchGroupPriority(in.Members), hyperliquidCheckScript, args, stdin)
 		elapsed := time.Since(started)
@@ -606,7 +617,7 @@ func runHyperliquidBatchGroups(inputs []hlBatchGroupInput, cfg *Config, notifier
 			hlBatchApplySharedFailure(in, msg, stderr, notifier, logf)
 			continue
 		}
-		drift := hlBatchApplySlots(results, in, fingerprints, sides, out, stderr, logf)
+		drift := hlBatchApplySlots(results, in, fingerprints, sides, shadows, out, stderr, logf)
 		if text, show, _ := scriptStderrLogText(stderr); show {
 			logf("[INFO] hl-batch %s: stderr: %s", in.Key, text)
 		}
@@ -651,7 +662,21 @@ func hlBatchApplySharedFailure(in hlBatchGroupInput, errMsg, stderr string, noti
 	}
 }
 
-func hlBatchApplySlots(results *hlBatchCycleResults, in hlBatchGroupInput, fingerprints map[string]string, sides map[string]regimeSideResolution, out *HyperliquidBatchResult, stderr string, logf func(string, ...any)) int {
+func captureHyperliquidBatchShadows(in hlBatchGroupInput, sides map[string]regimeSideResolution, rc *RegimeConfig, feed *marketFeedContext, market *marketPayload) map[string]*engineCheckCapture {
+	var out map[string]*engineCheckCapture
+	for _, sc := range in.Members {
+		if !strategyEngineSelect(sc, rc, feed).Compare {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]*engineCheckCapture, len(in.Members))
+		}
+		out[sc.ID] = captureEngineCheck(sc, in.PosCtx[sc.ID], rc, in.Key.ATRMethod, in.MarkPrice, sides[sc.ID], feed, market)
+	}
+	return out
+}
+
+func hlBatchApplySlots(results *hlBatchCycleResults, in hlBatchGroupInput, fingerprints map[string]string, sides map[string]regimeSideResolution, shadows map[string]*engineCheckCapture, out *HyperliquidBatchResult, stderr string, logf func(string, ...any)) int {
 	byID := make(map[string]*HyperliquidResult, len(out.Results))
 	dupes := map[string]bool{}
 	for i := range out.Results {
@@ -665,6 +690,7 @@ func hlBatchApplySlots(results *hlBatchCycleResults, in hlBatchGroupInput, finge
 			continue
 		}
 		res := slot.HyperliquidResult
+		res.raw = engineRawOutput{Stdout: out.stdout, SlotID: id}
 		byID[id] = &res
 	}
 	expected := make(map[string]bool, len(in.Members))
@@ -686,9 +712,10 @@ func hlBatchApplySlots(results *hlBatchCycleResults, in hlBatchGroupInput, finge
 				Stderr:      stderr,
 				Fingerprint: fingerprints[sc.ID],
 				RegimeSide:  sides[sc.ID],
+				shadow:      shadows[sc.ID],
 			})
 		default:
-			results.put(sc.ID, hlBatchMemberOutcome{Result: res, Fingerprint: fingerprints[sc.ID], RegimeSide: sides[sc.ID]})
+			results.put(sc.ID, hlBatchMemberOutcome{Result: res, Fingerprint: fingerprints[sc.ID], RegimeSide: sides[sc.ID], shadow: shadows[sc.ID]})
 		}
 	}
 	for id := range byID {
@@ -778,7 +805,7 @@ func runHyperliquidBatchPrePass(due []StrategyConfig, state *AppState, mu *sync.
 	}
 	python := make([]StrategyConfig, 0, len(due))
 	for _, sc := range due {
-		if engine, _ := strategyEngineRuns(sc, rc, feed); engine != strategyEngineGo {
+		if strategyEngineSelect(sc, rc, feed).Engine != strategyEngineGo {
 			python = append(python, sc)
 		}
 	}

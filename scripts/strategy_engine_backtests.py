@@ -96,10 +96,12 @@ def main() -> None:
     own = {"id": "other_script", "script": "shared_scripts/check_other.py"}
     python_only = {"id": "python_option", "args": [*paper["args"], "--python-only"]}
     set_back = {"id": "set_back", "strategy_engine": "python"}
-    ids = ("paper", "other_script", "python_option", "set_back", "absent")
+    live = {"args": [*paper["args"][:3], "--mode=live"], "allow_no_edge": True}
+    lives = ({"id": "live", **live}, {"id": "live_go", "strategy_engine": "go", **live}, {"id": "live_shadow", "strategy_engine": "shadow", **live})
+    ids = ("paper", "other_script", "python_option", "set_back", "absent", "live", "live_go", "live_shadow")
     with tempfile.TemporaryDirectory() as folder:
-        for feed, want in (("websocket", ["go", "python", "python", "python", "python"]), ("rest", ["python"] * 5)):
-            config = {"market_feed": feed, "strategies": [paper, *({**paper, **change} for change in (own, python_only, set_back))]}
+        for feed, want in (("websocket", ["go", "python", "python", "python", "python", "python", "go", "python"]), ("rest", ["python"] * 8)):
+            config = {"market_feed": feed, "strategy_engine": "go", "strategies": [paper, *({**paper, **change} for change in (own, python_only, set_back, *lives))]}
             path = pathlib.Path(folder) / "config.json"
             path.write_text(json.dumps(config))
             assert list(engine.configured_engines(path, config, ids).values()) == want, feed
