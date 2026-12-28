@@ -40,8 +40,20 @@ type settingsJournalSpace struct {
 	Reserve   int64
 }
 
-func measureSettingsJournalSpace(specs []settingsJournalFileSpec, path string) (settingsJournalSpace, error) {
+type settingsJournalVolume struct {
+	available int64
+	states    int64
+	files     []settingsJournalFileSpec
+	journals  map[string]int64
+}
+
+func (v settingsJournalVolume) reserve(journals int64) int64 {
 	l := settingsJournalCapacity
+	return max(v.states+journals, l.reserveFloor) + max(l.marginFloor, l.marginPerState*int64(len(v.files)))
+}
+
+func readSettingsJournalVolume(specs []settingsJournalFileSpec, path string) (settingsJournalVolume, error) {
+	v := settingsJournalVolume{journals: map[string]int64{}}
 	own := ""
 	for _, s := range specs {
 		if s.Path == path {
@@ -50,14 +62,14 @@ func measureSettingsJournalSpace(specs []settingsJournalFileSpec, path string) (
 	}
 	dev, err := readStateDiskFile(own)
 	if err != nil {
-		return settingsJournalSpace{}, fmt.Errorf("read the file system of %s: %w", own, err)
+		return v, fmt.Errorf("read the file system of %s: %w", own, err)
 	}
+	target := own
 	if j, err := readStateDiskFile(path); err == nil {
-		dev = j
+		dev, target = j, path
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return settingsJournalSpace{}, fmt.Errorf("read the file system of %s: %w", path, err)
+		return v, fmt.Errorf("read the file system of %s: %w", path, err)
 	}
-	var size, states int64
 	for _, s := range specs {
 		for i, p := range []string{s.StatePath, s.Path} {
 			f, err := readStateDiskFile(p)
@@ -65,29 +77,39 @@ func measureSettingsJournalSpace(specs []settingsJournalFileSpec, path string) (
 				continue
 			}
 			if err != nil {
-				return settingsJournalSpace{}, fmt.Errorf("read the size of %s: %w", p, err)
+				return v, fmt.Errorf("read the size of %s: %w", p, err)
 			}
-			if f.Device != dev.Device {
-				continue
-			}
-			size += int64(f.Size)
-			if i == 0 {
-				states++
+			switch {
+			case f.Device != dev.Device:
+			case i == 0:
+				v.states += int64(f.Size)
+				v.files = append(v.files, s)
+			default:
+				v.journals[p] = int64(f.Size)
 			}
 		}
 	}
-	target := path
-	if _, err := os.Lstat(path); err != nil {
-		target = own
-	}
 	space, err := settingsJournalReadSpace(target)
 	if err != nil {
-		return settingsJournalSpace{}, fmt.Errorf("read the free space of %s: %w", target, err)
+		return v, fmt.Errorf("read the free space of %s: %w", target, err)
 	}
 	if space.TotalBlocks == 0 {
-		return settingsJournalSpace{}, fmt.Errorf("the file system of %s reports no usable size", target)
+		return v, fmt.Errorf("the file system of %s reports no usable size", target)
 	}
-	return settingsJournalSpace{Available: int64(min(space.Available, 1<<62)), Reserve: max(size, l.reserveFloor) + max(l.marginFloor, l.marginPerState*states)}, nil
+	v.available = int64(min(space.Available, 1<<62))
+	return v, nil
+}
+
+func measureSettingsJournalSpace(specs []settingsJournalFileSpec, path string) (settingsJournalSpace, error) {
+	v, err := readSettingsJournalVolume(specs, path)
+	if err != nil {
+		return settingsJournalSpace{}, err
+	}
+	var journals int64
+	for _, n := range v.journals {
+		journals += n
+	}
+	return settingsJournalSpace{Available: v.available, Reserve: v.reserve(journals)}, nil
 }
 
 func settingsJournalFileSize(path string) int64 {

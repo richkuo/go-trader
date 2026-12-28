@@ -399,8 +399,11 @@ func captureWorkerCopyJournal(f captureWorkerFile) captureManifestJournal {
 		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonPathAlias, "%q is not beside its state file", j.Source))
 	}
 	info, err := os.Lstat(j.Source)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonMissing, "%v", err))
+	}
+	if err != nil {
+		return captureJournalUnavailableOutcome(err)
 	}
 	stamp, err := ledgerStampOf(info)
 	if err != nil || !info.Mode().IsRegular() || stamp.Dev != j.Dev || stamp.Ino != j.Ino || stamp.Nlink != 1 {
@@ -415,6 +418,10 @@ func captureWorkerCopyJournal(f captureWorkerFile) captureManifestJournal {
 		}
 	}
 	if err := captureClassifySource(captureWorkerFile{Role: f.Role + " journal", Source: j.Source}); err != nil {
+		var sys syscall.Errno
+		if errors.As(err, &sys) {
+			return captureJournalUnavailableOutcome(err)
+		}
 		return captureJournalUnavailableOutcome(journalUnavailable(journalReasonNotLive, "%v", err))
 	}
 	out, err := captureJournalVacuumInto(f.Role, j.Source, j.Dest)

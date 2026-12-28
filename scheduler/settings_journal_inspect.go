@@ -61,6 +61,14 @@ type settingsJournalInspection struct {
 	Owners    []settingsJournalInspectOwner `json:"owners,omitempty"`
 }
 
+func settingsJournalSchemaFault(err error) string {
+	var u *settingsJournalUnavailable
+	if errors.As(err, &u) && u.Code == journalReasonDamaged {
+		return "incomplete: " + u.Detail
+	}
+	return "unavailable: " + err.Error()
+}
+
 func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspection {
 	out := settingsJournalInspection{}
 	if err := settingsJournalFault("inspect", db.storageRoleOf()); err != nil {
@@ -79,7 +87,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout*5)
 	defer cancel()
 	if err := validateSettingsJournalSchemaTx(ctx, db.db); err != nil {
-		out.Error = "incomplete: " + err.Error()
+		out.Error = settingsJournalSchemaFault(err)
 		return out
 	}
 	out.Complete = true
@@ -93,7 +101,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		out.Controls = "unavailable: " + err.Error()
 	} else if present {
 		if err := validateSettingsJournalControlSchemaTx(ctx, db.db); err != nil {
-			out.Controls = "incomplete: " + err.Error()
+			out.Controls = settingsJournalSchemaFault(err)
 		} else {
 			out.Controls = "present"
 			controls = true
@@ -105,7 +113,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		out.Engines = "unavailable: " + err.Error()
 	} else if present {
 		if err := validateSettingsJournalEngineSchemaTx(ctx, db.db); err != nil {
-			out.Engines = "incomplete: " + err.Error()
+			out.Engines = settingsJournalSchemaFault(err)
 		} else {
 			out.Engines = "present"
 			engines = true
@@ -117,7 +125,7 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 	} else if present {
 		var p settingsJournalInspectPruned
 		if err := validateSettingsJournalPruneSchemaTx(ctx, db.db); err != nil {
-			out.Retention = "incomplete: " + err.Error()
+			out.Retention = settingsJournalSchemaFault(err)
 		} else if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(boundaries), 0), COALESCE(SUM(control_spans), 0), COALESCE(SUM(engine_spans), 0),
 			COALESCE((SELECT pruned_at FROM settings_journal_prunes ORDER BY id DESC LIMIT 1), '') FROM settings_journal_prunes`).Scan(&p.OwnerRuns, &p.Boundaries, &p.ControlSpans, &p.EngineSpans, &p.LastAt); err != nil {
 			out.Retention = "unavailable: " + err.Error()

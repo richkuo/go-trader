@@ -410,6 +410,11 @@ func (w *settingsJournalWorker) maintainFile(jf *settingsJournalFile, migrate bo
 			wait = fail(fmt.Errorf("journal open panic: %v", r))
 		}
 	}()
+	if jf.prep.JournalID == "" {
+		if err := jf.prepare(); err != nil {
+			return fail(err)
+		}
+	}
 	if jf.writer == nil {
 		if err := jf.openCompanion(w.j.runID); err != nil {
 			return fail(err)

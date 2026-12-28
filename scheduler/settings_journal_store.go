@@ -293,6 +293,7 @@ type settingsJournalFile struct {
 	phase          string
 	nextCheckpoint time.Time
 
+	prepare   func() error
 	stopped   bool
 	attempted bool
 	nextOpen  time.Time
@@ -367,21 +368,29 @@ func newSettingsJournalFile(st *StateStore, role storageRole) *settingsJournalFi
 	}
 	jf.stamper = newStateCommitStamper(role)
 	st.stampers[role] = jf.stamper
-	if err := settingsJournalFault("init", role); err != nil {
-		jf.setUnavailable(journalUnavailable(journalReasonUnavailable, "initialization failed: %v", err))
-		return jf
-	}
 	pins, err := openSettingsJournalReaders(jf.statePath, 3)
 	if err != nil {
 		jf.setUnavailable(journalUnavailable(journalReasonUnavailable, "open the state reader: %v", err))
 		return jf
 	}
 	jf.pins = pins
-	if jf.prep, err = prepareSettingsJournalState(sdb, jf.specs, role); err != nil {
-		if _, ok := journalUnavailableCode(err); !ok {
-			err = journalUnavailable(journalReasonUnavailable, "initialization failed: %v", err)
+	jf.prepare = func() (err error) {
+		if err := settingsJournalFault("init", role); err != nil {
+			return journalUnavailable(journalReasonUnavailable, "initialization failed: %v", err)
 		}
+		if jf.prep, err = prepareSettingsJournalState(sdb, pins, jf.specs, role); err != nil {
+			jf.prep = settingsJournalStatePrep{}
+			if _, ok := journalUnavailableCode(err); !ok && sqlitePrimaryCode(err) == 0 && !errors.Is(err, context.DeadlineExceeded) {
+				return journalUnavailable(journalReasonUnavailable, "initialization failed: %v", err)
+			}
+			return classifySettingsJournalError(err)
+		}
+		return nil
+	}
+	if err := jf.prepare(); err != nil {
 		jf.setUnavailable(err)
+		jf.stopped = !settingsJournalRetryable(err)
+		jf.nextOpen = time.Now().Add(settingsJournalCapacity.retry)
 		return jf
 	}
 	jf.stopped = false
@@ -448,9 +457,12 @@ func validateSettingsJournalTablesTx(ctx context.Context, q settingsJournalQuery
 			have[name] = true
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("inspect %s: %w", t.name, err)
+		}
 		for _, c := range t.columns {
 			if !have[c] {
-				return fmt.Errorf("journal table %s is incomplete: column %s is missing", t.name, c)
+				return journalUnavailable(journalReasonDamaged, "journal table %s is incomplete: column %s is missing", t.name, c)
 			}
 		}
 	}
@@ -468,9 +480,12 @@ func validateSettingsJournalTablesTx(ctx context.Context, q settingsJournalQuery
 		have[name] = true
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("inspect guards: %w", err)
+	}
 	for _, name := range triggers {
 		if !have[name] {
-			return fmt.Errorf("journal guard %s is missing", name)
+			return journalUnavailable(journalReasonDamaged, "journal guard %s is missing", name)
 		}
 	}
 	return nil

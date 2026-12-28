@@ -17,18 +17,19 @@ import (
 	"time"
 )
 
-const settingsJournalCommandUsage = "Usage: go-trader settings-journal <inspect|reset|drop-source> [--config <path>] [--role <primary|paper|paper:<id>>] [--json] [--leave-source] [--apply]"
+const settingsJournalCommandUsage = "Usage: go-trader settings-journal <inspect|reset|drop-source> [--config <path>] [--role <primary|paper|paper:<id>>] [--json] [--leave-source] [--discard-history] [--apply]"
 
 type settingsJournalCommand struct {
-	action string
-	cfg    *Config
-	layout storageLayout
-	ident  storageIdentityMap
-	specs  []settingsJournalFileSpec
-	role   storageRole
-	leave  bool
-	apply  bool
-	out    io.Writer
+	action  string
+	cfg     *Config
+	layout  storageLayout
+	ident   storageIdentityMap
+	specs   []settingsJournalFileSpec
+	role    storageRole
+	leave   bool
+	discard bool
+	apply   bool
+	out     io.Writer
 }
 
 func runSettingsJournalCommand(args []string) int {
@@ -42,11 +43,12 @@ func runSettingsJournalCommand(args []string) int {
 	role := flags.String("role", "", "State file role")
 	jsonOut := flags.Bool("json", false, "Print the inspection as JSON")
 	leave := flags.Bool("leave-source", false, "Start an empty journal and keep the old tables in the state file")
+	discard := flags.Bool("discard-history", false, "Confirm the loss of old tables that no journal file holds")
 	apply := flags.Bool("apply", false, "Make the change")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
-	if flags.NArg() > 0 || (*jsonOut && action != "inspect") || (*leave && action != "reset") || (*apply && action == "inspect") {
+	if flags.NArg() > 0 || (*jsonOut && action != "inspect") || (*leave && action != "reset") || (*discard && action != "drop-source") || (*apply && action == "inspect") {
 		fmt.Fprintln(os.Stderr, settingsJournalCommandUsage)
 		return 2
 	}
@@ -55,7 +57,7 @@ func runSettingsJournalCommand(args []string) int {
 		fmt.Fprintf(os.Stderr, "settings-journal: failed to load config %s: %v\n", *configPath, err)
 		return 1
 	}
-	c := settingsJournalCommand{action: action, cfg: cfg, role: storageRole(*role), leave: *leave, apply: *apply, out: os.Stdout}
+	c := settingsJournalCommand{action: action, cfg: cfg, role: storageRole(*role), leave: *leave, discard: *discard, apply: *apply, out: os.Stdout}
 	if err := c.resolve(); err != nil {
 		fmt.Fprintf(os.Stderr, "settings-journal: %v\n", err)
 		return 1
@@ -205,7 +207,7 @@ func (c *settingsJournalCommand) reset(spec settingsJournalFileSpec) error {
 	switch {
 	case side.Present && side.Source == stateJournalSourceEmbedded, !side.Present && meta["schema_version"] == settingsJournalSchemaVersion:
 		source = stateJournalSourceEmbedded
-	case side.Present && side.Source == stateJournalSourceLeft:
+	case side.Present && (side.Source == stateJournalSourceLeft || side.Source == stateJournalSourceDropping):
 		source = stateJournalSourceLeft
 	}
 	if source == stateJournalSourceEmbedded && c.leave {
@@ -231,7 +233,7 @@ func (c *settingsJournalCommand) reset(spec settingsJournalFileSpec) error {
 	}
 	next := map[string]string{
 		stateJournalSourceNone:     "the next scheduler start creates an empty journal",
-		stateJournalSourceLeft:     "the next scheduler start creates an empty journal; the old tables stay in the state file and are no evidence",
+		stateJournalSourceLeft:     "the next scheduler start creates an empty journal; the old tables stay in the state file and are no evidence; drop-source --discard-history removes them",
 		stateJournalSourceEmbedded: "the next scheduler start copies the old journal tables from the state file into a new journal file",
 	}[source]
 	if !c.apply {
@@ -258,17 +260,17 @@ func (c *settingsJournalCommand) reset(spec settingsJournalFileSpec) error {
 		}
 	}
 	now := formatTime(time.Now().UTC())
-	if side.Present {
-		if source == stateJournalSourceEmbedded {
-			if err := admitSettingsJournalMigration(ctx, tx, c.specs, spec.Path); err != nil {
-				return err
-			}
+	if source == stateJournalSourceEmbedded {
+		if err := admitSettingsJournalMigration(ctx, tx, c.specs, spec.Path); err != nil {
+			return err
 		}
+	}
+	if side.Present {
 		if _, err := tx.ExecContext(ctx, `UPDATE state_journal_pair SET journal_id = ?, stage = ?, source = ?, created_at = ?, ack_append_seq = 0, ack_head = '', ack_commit_seq = 0, ack_commit_run = '', ack_commit_id = '' WHERE id = 1`,
 			randomSettingsJournalID(), stateJournalStageCreating, source, now); err != nil {
 			return fmt.Errorf("name a new journal: %w", err)
 		}
-	} else if _, err := createSettingsJournalPair(ctx, tx, c.specs, spec.Path, now, c.leave); err != nil {
+	} else if _, err := createSettingsJournalPair(ctx, tx, now, c.leave); err != nil {
 		return err
 	}
 	for _, m := range moves {
@@ -304,6 +306,16 @@ func syncDirectory(dir string) error {
 
 func (c *settingsJournalCommand) dropSource(spec settingsJournalFileSpec) error {
 	ctx := context.Background()
+	side, _, err := c.stateSide(spec.StatePath)
+	if err != nil {
+		return err
+	}
+	if side.Present && side.Source == stateJournalSourceLeft {
+		return c.dropLeft(ctx, spec)
+	}
+	if c.discard {
+		return fmt.Errorf("--discard-history is only for tables that reset --leave-source left in the state file (source %q)", side.Source)
+	}
 	if _, _, err := checkSettingsJournalPath(c.specs, spec.Role); err != nil {
 		return err
 	}
@@ -358,14 +370,53 @@ func (c *settingsJournalCommand) dropSource(spec settingsJournalFileSpec) error 
 		fmt.Fprintf(c.out, "dry run: %d tables can be removed from %s; add --apply to make the change\n", len(tables), spec.StatePath)
 		return nil
 	}
-	space, err := measureSettingsJournalSpace(c.specs, spec.Path)
+	state.Close()
+	return c.removeTables(ctx, spec, tables, stateJournalSourceDropping)
+}
+
+func (c *settingsJournalCommand) dropLeft(ctx context.Context, spec settingsJournalFileSpec) error {
+	state, err := openStateDBInspect(spec.StatePath)
 	if err != nil {
 		return err
 	}
-	if need := space.Reserve + settingsJournalFileSize(spec.StatePath+"-wal") + settingsJournalCapacity.growth; space.Available < need {
-		return journalUnavailable(journalReasonStateReserve, "%d bytes are free, the removal needs %d", space.Available, need)
+	defer state.Close()
+	var tables []settingsJournalTableSpec
+	var total int64
+	for _, t := range settingsJournalAllTables() {
+		_, present, err := ledgerTableColumnsCtx(ctx, state.db, t.name)
+		if err != nil {
+			return err
+		}
+		if !present || t.name == "settings_journal_meta" {
+			continue
+		}
+		var n int64
+		if err := state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+t.name).Scan(&n); err != nil {
+			return fmt.Errorf("count %s: %w", t.name, err)
+		}
+		total += n
+		tables = append(tables, t)
+	}
+	fmt.Fprintf(c.out, "%s: %d old tables hold %d rows of history that the current journal file does not have\n", spec.Role, len(tables), total)
+	switch {
+	case c.apply && !c.discard:
+		return fmt.Errorf("the removal would delete that history for good; add --discard-history to confirm")
+	case !c.apply:
+		fmt.Fprintf(c.out, "dry run: %d tables can be removed from %s, and their history would be lost; add --discard-history --apply to make the change\n", len(tables), spec.StatePath)
+		return nil
 	}
 	state.Close()
+	return c.removeTables(ctx, spec, tables, stateJournalSourceLeft)
+}
+
+func (c *settingsJournalCommand) removeTables(ctx context.Context, spec settingsJournalFileSpec, tables []settingsJournalTableSpec, during string) error {
+	volume, err := readSettingsJournalVolume(c.specs, spec.Path)
+	if err != nil {
+		return journalUnavailable(journalReasonCapacityUnknown, "%v", err)
+	}
+	if need := settingsJournalFileSize(spec.StatePath+"-wal") + settingsJournalCapacity.growth; volume.available < need {
+		return journalUnavailable(journalReasonStateReserve, "%d bytes are free, the log of the removal needs %d", volume.available, need)
+	}
 	db, err := openSettingsJournalStateFile(spec.StatePath)
 	if err != nil {
 		return err
@@ -375,7 +426,7 @@ func (c *settingsJournalCommand) dropSource(spec settingsJournalFileSpec) error 
 		_, err := db.ExecContext(ctx, `UPDATE state_journal_pair SET source = ? WHERE id = 1`, source)
 		return err
 	}
-	if err := mark(stateJournalSourceDropping); err != nil {
+	if err := mark(during); err != nil {
 		return err
 	}
 	for _, t := range tables {
