@@ -64,11 +64,18 @@ func (e *ledgerEngineEvidence) unavailable(reason, detail string) *ledgerEngineE
 	return e
 }
 
-const ledgerEngineChainQuery = `WITH spans AS (
-	SELECT e.id, e.run_id, e.chain_start_seq, e.boundary_seq, e.change_count, e.partition, e.status,
+const (
+	ledgerEngineCuts = `SELECT run_id, MAX(last_boundary_seq) AS cut, last_boundary_at, last_boundary_digest, next_boundary_seq
+	FROM settings_journal_trims WHERE owner_key = ?1 GROUP BY run_id`
+	ledgerEngineNoCuts     = `SELECT NULL AS run_id, NULL AS cut, NULL AS last_boundary_at, NULL AS last_boundary_digest, NULL AS next_boundary_seq WHERE ?1 IS NULL`
+	ledgerEngineChainQuery = ` ), spans AS (
+	SELECT e.id, e.run_id, e.chain_start_seq, e.boundary_seq, e.change_count, e.partition, e.status, c.cut,
 		CASE WHEN b.record_digest = e.boundary_digest AND b.boundary_at = e.covered_to THEN 1 ELSE 0 END AS bound,
 		CASE WHEN e.boundary_seq = e.chain_start_seq THEN
 			CASE WHEN e.previous_boundary_digest = '' AND e.changes_total = e.change_count THEN 1 ELSE 0 END
+		WHEN e.chain_start_seq <= c.cut AND e.boundary_seq = c.next_boundary_seq THEN
+			CASE WHEN e.covered_from = c.last_boundary_at AND e.previous_boundary_digest = c.last_boundary_digest
+				AND e.changes_total >= e.change_count THEN 1 ELSE 0 END
 		ELSE
 			CASE WHEN e.span_seq = LAG(e.span_seq) OVER chain + 1
 				AND e.covered_from = LAG(e.covered_to) OVER chain
@@ -78,12 +85,16 @@ const ledgerEngineChainQuery = `WITH spans AS (
 		END AS linked
 	FROM settings_journal_engine_spans e
 	LEFT JOIN settings_journal_boundaries b ON b.owner_key = e.owner_key AND b.run_id = e.run_id AND b.boundary_seq = e.boundary_seq
-	WHERE e.owner_key = ?
+	LEFT JOIN cuts c ON c.run_id = e.run_id
+	WHERE e.owner_key = ?1 AND e.boundary_seq > COALESCE(c.cut, 0)
 	WINDOW chain AS (PARTITION BY e.run_id, e.chain_start_seq ORDER BY e.boundary_seq)
 )
 SELECT run_id, chain_start_seq, COUNT(*), MIN(boundary_seq), MAX(boundary_seq), SUM(change_count), SUM(bound), SUM(linked),
-	SUM(CASE WHEN status = '` + engineSpanComplete + `' THEN 1 ELSE 0 END), SUM(CASE WHEN partition = ? THEN 1 ELSE 0 END)
+	SUM(CASE WHEN status = '` + engineSpanComplete + `' THEN 1 ELSE 0 END), SUM(CASE WHEN partition = ?2 THEN 1 ELSE 0 END), COALESCE(MAX(cut), 0)
 FROM spans GROUP BY run_id, chain_start_seq ORDER BY MIN(id)`
+	ledgerEngineKept = ` AND boundary_seq > COALESCE((SELECT MAX(t.last_boundary_seq) FROM settings_journal_trims t
+	WHERE t.owner_key = settings_journal_engine_spans.owner_key AND t.run_id = settings_journal_engine_spans.run_id), 0)`
+)
 
 func readLedgerEngineEvidence(ctx context.Context, q ledgerCtxQueryer, journal *ledgerAdoptedEvidence, budget *ledgerRowBudget) (*ledgerEngineEvidence, error) {
 	ev := newLedgerEngineEvidence()
@@ -116,16 +127,20 @@ func readLedgerEngineEvidence(ctx context.Context, q ledgerCtxQueryer, journal *
 		return nil, err
 	}
 	ev.OwnerKey = ledgerReason(ownerKey)
-	if ev.Chains, err = readLedgerEngineChains(ctx, q, budget, ownerKey, partition); err != nil {
+	if ev.Chains, err = readLedgerEngineChains(ctx, q, budget, ownerKey, partition, len(journal.Trims) > 0); err != nil {
 		return nil, err
 	}
+	kept := ""
+	if len(journal.Trims) > 0 {
+		kept = ledgerEngineKept
+	}
 	var total int64
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings_journal_engine_spans WHERE owner_key = ? AND change_count > 0`, ownerKey).Scan(&total); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings_journal_engine_spans WHERE owner_key = ? AND change_count > 0`+kept, ownerKey).Scan(&total); err != nil {
 		return nil, fmt.Errorf("count engine changes: %w", err)
 	}
 	ev.Truncated = total > ledgerEngineMaxChanges
 	changed, err := readLedgerJournalRows(ctx, q, budget, "settings_journal_engine_spans",
-		"owner_key = ? AND change_count > 0 AND id > COALESCE((SELECT id FROM settings_journal_engine_spans WHERE owner_key = ? AND change_count > 0 ORDER BY id DESC LIMIT 1 OFFSET ?), 0)",
+		"owner_key = ? AND change_count > 0"+kept+" AND id > COALESCE((SELECT id FROM settings_journal_engine_spans WHERE owner_key = ? AND change_count > 0"+kept+" ORDER BY id DESC LIMIT 1 OFFSET ?), 0)",
 		ownerKey, ownerKey, ledgerEngineMaxChanges)
 	if err != nil {
 		return nil, err
@@ -160,8 +175,12 @@ func ledgerEngineBind(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRow
 	return rec, nil
 }
 
-func readLedgerEngineChains(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, ownerKey, partition string) ([]ledgerEngineChain, error) {
-	rows, err := q.QueryContext(ctx, ledgerEngineChainQuery, ownerKey, partition)
+func readLedgerEngineChains(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, ownerKey, partition string, trimmed bool) ([]ledgerEngineChain, error) {
+	cuts := ledgerEngineNoCuts
+	if trimmed {
+		cuts = ledgerEngineCuts
+	}
+	rows, err := q.QueryContext(ctx, "WITH cuts AS ("+cuts+ledgerEngineChainQuery, ownerKey, partition)
 	if err != nil {
 		return nil, fmt.Errorf("group engine spans: %w", err)
 	}
@@ -172,13 +191,13 @@ func readLedgerEngineChains(ctx context.Context, q ledgerCtxQueryer, budget *led
 			return nil, err
 		}
 		var c ledgerEngineChain
-		var bound, linked, complete, owned int64
-		if err := rows.Scan(&c.RunID, &c.ChainStartSeq, &c.Boundaries, &c.MinBoundarySeq, &c.MaxBoundarySeq, &c.Changes, &bound, &linked, &complete, &owned); err != nil {
+		var bound, linked, complete, owned, cut int64
+		if err := rows.Scan(&c.RunID, &c.ChainStartSeq, &c.Boundaries, &c.MinBoundarySeq, &c.MaxBoundarySeq, &c.Changes, &bound, &linked, &complete, &owned, &cut); err != nil {
 			return nil, fmt.Errorf("scan engine chain: %w", err)
 		}
 		why := ""
 		switch {
-		case c.MinBoundarySeq != c.ChainStartSeq:
+		case c.MinBoundarySeq != c.ChainStartSeq && (c.ChainStartSeq > cut || c.MinBoundarySeq != cut+1):
 			why = "first_span_is_not_the_chain_start"
 		case c.Boundaries != c.MaxBoundarySeq-c.MinBoundarySeq+1:
 			why = "engine_span_sequence_not_consecutive"

@@ -12,6 +12,7 @@ import (
 const (
 	LedgerExportSchema        = "go-trader.booked-ledger"
 	LedgerExportSchemaVersion = 6
+	LedgerExportTrimVersion   = 7
 )
 
 const (

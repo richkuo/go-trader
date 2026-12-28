@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type settingsJournalInspectOwner struct {
@@ -26,11 +27,12 @@ type settingsJournalInspectOwner struct {
 }
 
 type settingsJournalInspectPruned struct {
-	OwnerRuns    int64  `json:"owner_runs"`
-	Boundaries   int64  `json:"boundaries"`
-	ControlSpans int64  `json:"control_spans"`
-	EngineSpans  int64  `json:"engine_spans"`
-	LastAt       string `json:"last_pruned_at,omitempty"`
+	OwnerRuns     int64  `json:"owner_runs"`
+	TrimmedRanges int64  `json:"trimmed_ranges"`
+	Boundaries    int64  `json:"boundaries"`
+	ControlSpans  int64  `json:"control_spans"`
+	EngineSpans   int64  `json:"engine_spans"`
+	LastAt        string `json:"last_pruned_at,omitempty"`
 }
 
 type settingsJournalInspectFile struct {
@@ -129,6 +131,8 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		} else if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(boundaries), 0), COALESCE(SUM(control_spans), 0), COALESCE(SUM(engine_spans), 0),
 			COALESCE((SELECT pruned_at FROM settings_journal_prunes ORDER BY id DESC LIMIT 1), '') FROM settings_journal_prunes`).Scan(&p.OwnerRuns, &p.Boundaries, &p.ControlSpans, &p.EngineSpans, &p.LastAt); err != nil {
 			out.Retention = "unavailable: " + err.Error()
+		} else if err := addSettingsJournalTrims(ctx, db, &p); err != nil {
+			out.Retention = settingsJournalSchemaFault(err)
 		} else {
 			out.Retention = "present"
 			out.Pruned = &p
@@ -208,6 +212,31 @@ func inspectSettingsJournal(db *StateDB, fi *fileIdentity) settingsJournalInspec
 		}
 	}
 	return out
+}
+
+func addSettingsJournalTrims(ctx context.Context, db *StateDB, p *settingsJournalInspectPruned) error {
+	present, err := tableExists(db, "settings_journal_trims")
+	if err != nil || !present {
+		return err
+	}
+	if err := validateSettingsJournalTrimSchemaTx(ctx, db.db); err != nil {
+		return err
+	}
+	var t settingsJournalInspectPruned
+	if err := db.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(boundaries), 0), COALESCE(SUM(control_spans), 0), COALESCE(SUM(engine_spans), 0),
+		COALESCE((SELECT trimmed_at FROM settings_journal_trims ORDER BY id DESC LIMIT 1), '') FROM settings_journal_trims`).Scan(&t.TrimmedRanges, &t.Boundaries, &t.ControlSpans, &t.EngineSpans, &t.LastAt); err != nil {
+		return err
+	}
+	p.TrimmedRanges = t.TrimmedRanges
+	p.Boundaries += t.Boundaries
+	p.ControlSpans += t.ControlSpans
+	p.EngineSpans += t.EngineSpans
+	if whole, err := time.Parse(time.RFC3339Nano, p.LastAt); t.LastAt != "" {
+		if trimmed, trimErr := time.Parse(time.RFC3339Nano, t.LastAt); err != nil || trimErr == nil && trimmed.After(whole) {
+			p.LastAt = t.LastAt
+		}
+	}
+	return nil
 }
 
 func addSettingsJournalInspection(si *storageInspection, cfg *Config, open func(string) (*StateDB, error)) {
@@ -332,8 +361,8 @@ func formatSettingsJournalRows(sj *settingsJournalInspection) []string {
 		}
 	}
 	lines := []string{fmt.Sprintf("  settings journal: file %s, rows %s, control proof %s, engine history %s, retention %s", sj.FileID, strings.Join(totals, " "), sj.Controls, sj.Engines, sj.Retention)}
-	if p := sj.Pruned; p != nil && p.OwnerRuns > 0 {
-		lines = append(lines, fmt.Sprintf("    retention removed: owner_runs=%d boundaries=%d control_spans=%d engine_spans=%d last=%s", p.OwnerRuns, p.Boundaries, p.ControlSpans, p.EngineSpans, p.LastAt))
+	if p := sj.Pruned; p != nil && p.OwnerRuns+p.TrimmedRanges > 0 {
+		lines = append(lines, fmt.Sprintf("    retention removed: owner_runs=%d trimmed_ranges=%d boundaries=%d control_spans=%d engine_spans=%d last=%s", p.OwnerRuns, p.TrimmedRanges, p.Boundaries, p.ControlSpans, p.EngineSpans, p.LastAt))
 	}
 	for _, o := range sj.Owners {
 		state := "active"

@@ -860,9 +860,13 @@ func buildLedgerExportDocument(kind string, source any, view *ledgerView, sc Str
 	if engines == nil {
 		engines = newLedgerEngineEvidence().unavailable(ledgerJournalReasonAbsent, "no engine evidence read")
 	}
+	version := LedgerExportSchemaVersion
+	if len(journal.Trims) > 0 {
+		version = LedgerExportTrimVersion
+	}
 	return ledgerExportDocument{
 		Schema:            LedgerExportSchema,
-		SchemaVersion:     LedgerExportSchemaVersion,
+		SchemaVersion:     version,
 		SourceKind:        kind,
 		Source:            source,
 		InspectedRevision: ledgerVerifiedRevision(),

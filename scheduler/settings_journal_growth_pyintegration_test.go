@@ -4,9 +4,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -186,4 +189,118 @@ print(le._cash_path_seed(le.contract.adopted_evidence(doc), le._events(doc), {},
 		t.Fatalf("a window inside a removed run must be refused as uncovered, got %s", gone)
 	}
 	t.Logf("removed window verdict %s", gone)
+}
+
+func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
+	root := htfITRoot(t)
+	const days = 2
+	sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.every = 20 * time.Millisecond })
+	r := sjWindowStart(t, "2025-12-29T00:00:00Z")
+	defer func() { r.h.stop() }()
+	began, uptime := lvAt("2025-12-29T00:00:00Z"), settingsJournalUptime
+	settingsJournalUptime = func(time.Time) time.Duration { return settingsJournalNow().Sub(began) }
+	t.Cleanup(func() { settingsJournalUptime = uptime })
+	r.h.engine = strategyEngineGo
+	r.cycles("2025-12-29T00:30:00Z", "2025-12-30T12:00:00Z", 30*time.Minute, nil)
+	if err := r.h.reload(func(path string) {
+		sjWriteConfig(t, path, r.dir, nil, sjStrategy("hl-ev", 1000, map[string]interface{}{"max_drawdown_pct": 40.0}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.cycles("2025-12-30T12:30:00Z", "2026-01-04T18:00:00Z", 30*time.Minute, func(at time.Time) {
+		if at.After(lvAt("2026-01-01T12:00:00Z")) {
+			r.h.engine = strategyEnginePython
+		}
+	})
+	r.cycles("2026-01-04T18:07:00Z", "2026-01-06T21:07:00Z", 7*time.Minute, nil)
+
+	db := sjOpenJournal(t, filepath.Join(r.dir, "state.db"))
+	kept := func(table string) (seqs []int64) {
+		rows, err := db.Query(`SELECT boundary_seq FROM ` + table + ` ORDER BY boundary_seq`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var seq int64
+			if err := rows.Scan(&seq); err != nil {
+				t.Fatal(err)
+			}
+			seqs = append(seqs, seq)
+		}
+		return seqs
+	}
+	pass := func(failed bool) settingsJournalPruneStatus {
+		t.Helper()
+		cutoff := formatTime(settingsJournalNow().AddDate(0, 0, -days))
+		r.h.j.startRetention(days)
+		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if s := r.h.j.lastPrune(storageRolePrimary); s != nil && !s.Running && s.Cutoff == cutoff && (s.Error != "") == failed {
+				r.h.j.startRetention(0)
+				return *s
+			}
+		}
+		t.Fatalf("the retention pass did not finish, got %+v", r.h.j.lastPrune(storageRolePrimary))
+		return settingsJournalPruneStatus{}
+	}
+
+	before := sjVerdict(t, root, r.h, "hl-ev")
+	for _, want := range []string{`"coverage": ["covered"`, `"cash": ["verified", "journal_anchor_replay"`, `"engines": ["verified", ["python"]`, `"controls": ["verified"`} {
+		if !strings.Contains(before, want) {
+			t.Fatalf("the window must hold %s before a removal, got %s", want, before)
+		}
+	}
+	all := sjBoundaries(t, filepath.Join(r.dir, "state.db"), "hl-ev")
+	second, last := all[len(all)-1].Start, all[len(all)-1].Seq
+	var cut int64
+	if err := db.QueryRow(`SELECT MAX(boundary_seq) FROM settings_journal_boundaries WHERE julianday(boundary_at) < julianday(?)`, formatTime(settingsJournalNow().AddDate(0, 0, -days))).Scan(&cut); err != nil {
+		t.Fatal(err)
+	}
+
+	var inSegment atomic.Int32
+	sjFault(t, func(point string, role storageRole) error {
+		if s := r.h.j.lastPrune(role); point == "prune_batch" && s != nil && s.TrimmedRanges == 1 && inSegment.Add(1) == 3 {
+			r.h.j.startRetention(0)
+			return errors.New("injected retention failure")
+		}
+		return nil
+	})
+	if got := pass(true); got.TrimmedRanges != 1 || got.OwnerRuns != 0 {
+		t.Fatalf("the pass must stop inside the second range, got %+v", got)
+	}
+	open := kept("settings_journal_boundaries")
+	if n := int64(len(open)); open[0] != second || n <= last-cut+2 || n >= last-second+1 {
+		t.Fatalf("a part of the range %d to %d must be gone, got %v", second+1, cut-1, open)
+	}
+	if got := sjVerdict(t, root, r.h, "hl-ev"); got != before {
+		t.Fatalf("a half removed range must not change the verdict:\nbefore %s\nnow    %s", before, got)
+	}
+
+	pass(false)
+	want := []int64{second}
+	for seq := cut; seq <= last; seq++ {
+		want = append(want, seq)
+	}
+	for _, table := range sjGrowthTables {
+		if got := kept(table); !slices.Equal(got, want) {
+			t.Fatalf("%s must keep the anchor boundary %d and all rows from %d to %d, got %v", table, second, cut, last, got)
+		}
+	}
+	if got := sjVerdict(t, root, r.h, "hl-ev"); got != before {
+		t.Fatalf("a removal must not change the verdict of a retained window:\nbefore %s\nafter  %s", before, got)
+	}
+
+	r.cycles("2026-01-06T21:37:00Z", "2026-01-10T00:07:00Z", 30*time.Minute, nil)
+	pass(false)
+	var ranges, runs int
+	if err := db.QueryRow(`SELECT COUNT(*), (SELECT COUNT(DISTINCT run_id) FROM settings_journal_boundaries) FROM settings_journal_trims`).Scan(&ranges, &runs); err != nil || ranges != 3 || runs != 1 {
+		t.Fatalf("one run must hold three removed ranges, got %d in %d runs (%v)", ranges, runs, err)
+	}
+	gone := sjVerdict(t, root, r.h, "hl-ev")
+	for _, want := range []string{`"outcome": "refused"`, "retention_pruned", "no_covering_segment", "no_covering_engine_history"} {
+		if !strings.Contains(gone, want) {
+			t.Fatalf("a window that needs removed rows must be refused with %s, got %s", want, gone)
+		}
+	}
+	t.Logf("kept %d of %d boundaries, removed window verdict %s", len(want), len(all), gone)
 }
