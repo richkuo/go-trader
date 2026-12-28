@@ -366,7 +366,7 @@ compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "service di
 after_cycles="$(api "http://127.0.0.1:$HOST_PORT/status" | json_field cycle_count)"
 ((after_cycles >= cycles)) || fail "cycle count went from $cycles to $after_cycles across down and up"
 [[ "$(cli_sh 'sha256sum /data/config.json' | cut -d' ' -f1)" == "$cfg_sum" ]] || fail "config changed across down and up"
-cli_sh 'test -s /data/state.db && test -d /data/tuning_runs && test -d /data/drift_runs && test -f /data/ohlcv_cache.sqlite3' || fail "state database or config-adjacent tuning/drift artifacts are missing"
+cli_sh 'test -s /data/state.db && test -s /data/state.db.settings-journal.db && test -d /data/tuning_runs && test -d /data/drift_runs && test -f /data/ohlcv_cache.sqlite3' || fail "state database or config-adjacent tuning/drift artifacts are missing"
 ok "config, state database (cycle count $cycles -> $after_cycles) and tuning artifacts survive compose down and up"
 
 say "graceful stop with an active Python subprocess"
@@ -431,6 +431,7 @@ documented_restore() {
     [[ "$(cli_sh 'find /data ! -user 10001 | wc -l' | tr -d ' \r')" == "0" ]] || fail "$label: restored files are not owned by uid 10001"
     compose start go-trader >/dev/null 2>&1 || fail "$label: docker compose start failed"
     compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "$label: service did not become healthy after the restore"
+    cli settings-journal inspect --config /data/config.json --json | python3 -c 'import json, sys; j = json.load(sys.stdin)[0]["journal"]["file"]; assert j["pair_accepted"], j' || fail "$label: the restored settings journal does not match its state file"
 }
 edit_config interval_seconds=900
 cli_sh 'echo later >/data/later.txt'

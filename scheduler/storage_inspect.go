@@ -69,7 +69,7 @@ type storageInspection struct {
 func (si storageInspection) OK() bool { return len(si.Rejections) == 0 }
 
 func inspectStorageOwnership(layout storageLayout, ident storageIdentityMap, cfg *Config, requireIdle bool) (storageInspection, error) {
-	return inspectStorageOwnershipWith(layout, ident, cfg, requireIdle, openStateDBReadOnly)
+	return inspectStorageOwnershipWith(layout, ident, cfg, requireIdle, openStateDBInspect)
 }
 
 func inspectStorageOwnershipWith(layout storageLayout, ident storageIdentityMap, cfg *Config, requireIdle bool, open func(string) (*StateDB, error)) (storageInspection, error) {

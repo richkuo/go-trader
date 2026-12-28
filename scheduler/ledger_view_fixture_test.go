@@ -13,7 +13,7 @@ import (
 
 const lvAdoptedFixtureCommand = "GO_TRADER_REGENERATE_LEDGER_EXPORT_FIXTURE=1 go -C scheduler test -run '^TestLedgerInProcessAdoptedFixtures$' -count=1 ."
 
-var lvAdoptedDir = filepath.Join(ledgerFixtureDir, "v5", "adopted")
+var lvAdoptedDir = filepath.Join(ledgerFixtureDir, "v6", "adopted")
 
 type lvClock struct{ ns atomic.Int64 }
 

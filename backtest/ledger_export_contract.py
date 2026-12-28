@@ -2,10 +2,11 @@ import hashlib
 import json
 
 EXPORT_SCHEMA = "go-trader.booked-ledger"
-SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4, 5)
+SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4, 5, 6)
 SOURCE_KIND_VERSION = 3
 CONTROL_EVIDENCE_VERSION = 4
 ENGINE_EVIDENCE_VERSION = 5
+JOURNAL_PAIR_VERSION = 6
 SOURCE_CAPTURE = "capture_snapshot"
 SOURCE_IN_PROCESS = "in_process_read"
 SOURCE_KINDS = (SOURCE_CAPTURE, SOURCE_IN_PROCESS)
@@ -38,6 +39,11 @@ IN_PROCESS_SOURCE_KEYS = ("partition", "source_role", "read_started_at", "read_c
 ADOPTED_EVIDENCE_KEYS = ("status", "reason", "detail", "binding", "row_digests", "file_id", "owner_binding",
                          "seal_binding", "owner", "revisions", "segments", "gaps", "cash_events", "cut_checks",
                          "segment_rule", "projection_rule")
+JOURNAL_PAIR_KEYS = ("basis", "relation", "state_id", "journal_id", "append_seq", "append_head", "commit_run_id",
+                     "commit_seq", "commit_id")
+JOURNAL_PAIR_BASES = ("companion", "embedded", "none")
+JOURNAL_PAIR_RELATIONS = ("acknowledged", "ahead_of_acknowledgement", "not_acknowledged_yet", "proven_prefix")
+PAIRED_CONSISTENCY = "paired_read_transactions"
 ADOPTED_STATUSES = ("available", "unavailable")
 
 
@@ -206,6 +212,38 @@ def check_version(doc, label: str) -> int:
     return version
 
 
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def adopted_evidence_keys(version: int) -> tuple:
+    return ADOPTED_EVIDENCE_KEYS + (("pair",) if version >= JOURNAL_PAIR_VERSION else ())
+
+
+def validate_journal_pair(ev: dict) -> None:
+    pair = ev["pair"]
+    if not isinstance(pair, dict) or set(pair) != set(JOURNAL_PAIR_KEYS):
+        raise ExportContractError(f"export adopted_evidence.pair must have exactly the keys {list(JOURNAL_PAIR_KEYS)}")
+    basis = pair["basis"]
+    if basis not in JOURNAL_PAIR_BASES:
+        raise ExportContractError(f"export adopted_evidence.pair.basis {basis!r} is unknown")
+    for key in ("relation", "state_id", "journal_id", "append_head", "commit_run_id", "commit_id"):
+        if pair[key] is not None and not (isinstance(pair[key], str) and pair[key]):
+            raise ExportContractError(f"export adopted_evidence.pair.{key} is malformed")
+    for key in ("append_seq", "commit_seq"):
+        if pair[key] is not None and not _is_count(pair[key]):
+            raise ExportContractError(f"export adopted_evidence.pair.{key} is malformed")
+    if len({pair[key] is None for key in ("commit_run_id", "commit_seq", "commit_id")}) != 1:
+        raise ExportContractError("export adopted_evidence.pair names only a part of a state commit")
+    if ev["status"] != "available":
+        return
+    if basis == "none":
+        raise ExportContractError("export adopted_evidence is available without a journal")
+    if basis == "companion" and (pair["relation"] not in JOURNAL_PAIR_RELATIONS or any(
+            pair[key] is None for key in ("state_id", "journal_id", "append_seq", "append_head"))):
+        raise ExportContractError("export adopted_evidence is available without a proven journal pair")
+
+
 def validate_v3_source(doc: dict) -> None:
     kind = doc.get("source_kind")
     if kind not in SOURCE_KINDS:
@@ -226,9 +264,12 @@ def validate_v3_source(doc: dict) -> None:
         for key in ("read_started_at", "read_completed_at"):
             if not isinstance(src[key], str) or not src[key]:
                 raise ExportContractError(f"export source.{key} is not a timestamp")
+        if schema_version(doc) >= JOURNAL_PAIR_VERSION and src["consistency"] != PAIRED_CONSISTENCY:
+            raise ExportContractError(f"export source.consistency {src['consistency']!r} is not {PAIRED_CONSISTENCY!r}")
     ev = doc.get("adopted_evidence")
-    if not isinstance(ev, dict) or set(ev) != set(ADOPTED_EVIDENCE_KEYS):
-        raise ExportContractError(f"export adopted_evidence must have exactly the keys {list(ADOPTED_EVIDENCE_KEYS)}")
+    keys = adopted_evidence_keys(schema_version(doc))
+    if not isinstance(ev, dict) or set(ev) != set(keys):
+        raise ExportContractError(f"export adopted_evidence must have exactly the keys {list(keys)}")
     if ev["status"] not in ADOPTED_STATUSES:
         raise ExportContractError(f"export adopted_evidence.status {ev['status']!r} is unknown")
     if ev["status"] == "unavailable" and not (isinstance(ev["reason"], str) and ev["reason"]):
@@ -238,3 +279,5 @@ def validate_v3_source(doc: dict) -> None:
             raise ExportContractError(f"export adopted_evidence.{key} is not a list")
     if kind == SOURCE_CAPTURE and ev["binding"] not in ("persisted_only",):
         raise ExportContractError("a capture export can carry persisted journal evidence only")
+    if schema_version(doc) >= JOURNAL_PAIR_VERSION:
+        validate_journal_pair(ev)

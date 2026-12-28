@@ -151,7 +151,7 @@ func TestLedgerEngineReplayHistoryFromRealHyperliquidChecks(t *testing.T) {
 		for _, id := range []string{"hl-a", "hl-b"} {
 			var notes, changes int64
 			var engine string
-			if err := sjOpenRaw(t, filepath.Join(dir, "state.db")).QueryRow(`SELECT evaluations, engine_to, change_count FROM settings_journal_engine_spans
+			if err := sjOpenJournal(t, filepath.Join(dir, "state.db")).QueryRow(`SELECT evaluations, engine_to, change_count FROM settings_journal_engine_spans
 				WHERE owner_key LIKE '%|' || ? || '|%' ORDER BY id DESC LIMIT 1`, id).Scan(&notes, &engine, &changes); err != nil {
 				t.Fatal(err)
 			}

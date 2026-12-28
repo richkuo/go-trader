@@ -312,15 +312,15 @@ func stateDiskDaemonEpisode(t *testing.T, a, b *sddVolume) {
 		doc["paper_sources"] = []any{map[string]any{"id": "alt", "db_file": filepath.Join(sourceDir, "state.db")}}
 		doc["strategies"] = []any{mrpPaperManualStrategy("sd-paper", "short"), source}
 	})
-	const shared, other = "primary+paper", "paper:alt"
+	const shared, other = "primary+paper+primary journal+paper journal", "paper:alt+paper:alt journal"
 	d := f.start(cfg)
 	f.level(d, shared, stateDiskLevelOK, "")
 	f.level(d, other, stateDiskLevelOK, "")
 
 	f.services.setTelegramHang(pmdTelegramOwner)
 	b.setAvailable(sddWarning)
-	f.want(d, "discord", "paper:alt WARNING")
-	f.want(d, "telegram", "paper:alt HUNG WARNING")
+	f.want(d, "discord", "paper:alt, paper:alt journal WARNING")
+	f.want(d, "telegram", "paper:alt, paper:alt journal HUNG WARNING")
 	f.progress(d)
 
 	if err := os.Chmod(sourceDir, 0); err != nil {
@@ -343,15 +343,15 @@ func stateDiskDaemonEpisode(t *testing.T, a, b *sddVolume) {
 	if diff := int64(*view.AvailableBytes) - available; diff > 4*sddMiB || diff < -4*sddMiB || free-available < 64*sddMiB {
 		t.Fatalf("available_bytes %d must be the unprivileged value %d (with the root reserve %d)", *view.AvailableBytes, available, free)
 	}
-	discord := []string{"paper:alt WARNING", "paper:alt RECOVERED", "primary, paper WARNING"}
-	telegram := []string{"paper:alt HUNG WARNING", "primary, paper WARNING"}
+	discord := []string{"paper:alt, paper:alt journal WARNING", "paper:alt, paper:alt journal RECOVERED", "primary, paper, primary journal, paper journal WARNING"}
+	telegram := []string{"paper:alt, paper:alt journal HUNG WARNING", "primary, paper, primary journal, paper journal WARNING"}
 	f.want(d, "discord", discord...)
 	f.want(d, "telegram", telegram...)
 
 	a.setAvailable(sddCritical)
 	f.level(d, shared, stateDiskLevelCritical, stateDiskLevelCritical)
-	discord = append(discord, "primary, paper CRITICAL")
-	telegram = append(telegram, "primary, paper CRITICAL")
+	discord = append(discord, "primary, paper, primary journal, paper journal CRITICAL")
+	telegram = append(telegram, "primary, paper, primary journal, paper journal CRITICAL")
 	time.Sleep(2 * stateDiskInterval)
 	a.setAvailable(sddWarning)
 	f.level(d, shared, stateDiskLevelWarning, stateDiskLevelCritical)
@@ -364,8 +364,8 @@ func stateDiskDaemonEpisode(t *testing.T, a, b *sddVolume) {
 	f.level(d, shared, stateDiskLevelOK, "")
 	a.setAvailable(sddWarning)
 	f.level(d, shared, stateDiskLevelWarning, stateDiskLevelWarning)
-	f.want(d, "discord", append(discord, "primary, paper RECOVERED", "primary, paper WARNING")...)
-	f.want(d, "telegram", append(telegram, "primary, paper RECOVERED", "primary, paper WARNING")...)
+	f.want(d, "discord", append(discord, "primary, paper, primary journal, paper journal RECOVERED", "primary, paper, primary journal, paper journal WARNING")...)
+	f.want(d, "telegram", append(telegram, "primary, paper, primary journal, paper journal RECOVERED", "primary, paper, primary journal, paper journal WARNING")...)
 	f.progress(d)
 	d.stop()
 }
@@ -458,6 +458,7 @@ func stateDiskDaemonFailedCommit(t *testing.T, v *sddVolume) {
 	v.setAvailable(sddFree)
 	d := f.start(cfg)
 	f.progress(d)
+	f.level(d, "primary+primary journal", stateDiskLevelOK, "")
 
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
 	if err != nil {
@@ -488,11 +489,11 @@ func stateDiskDaemonFailedCommit(t *testing.T, v *sddVolume) {
 		}
 		return f.get(d, "/health", &health) == nil && health.RunEvidence.Held["sd-commit"]["reason"] == runEvidenceHeldSaveBlocked
 	})
-	f.want(d, "discord", "primary CRITICAL")
-	t.Logf("the hold is active with %s bytes available", strconv.FormatUint(*f.level(d, "primary", stateDiskLevelCritical, stateDiskLevelCritical).AvailableBytes, 10))
+	f.want(d, "discord", "primary, primary journal CRITICAL")
+	t.Logf("the hold is active with %s bytes available", strconv.FormatUint(*f.level(d, "primary+primary journal", stateDiskLevelCritical, stateDiskLevelCritical).AvailableBytes, 10))
 	conn.Close()
 	v.setAvailable(sddFree)
-	f.want(d, "discord", "primary CRITICAL", "primary RECOVERED")
+	f.want(d, "discord", "primary, primary journal CRITICAL", "primary, primary journal RECOVERED")
 	f.progress(d)
 	d.stop()
 }

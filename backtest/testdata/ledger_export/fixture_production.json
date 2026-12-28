@@ -12,39 +12,39 @@
   ],
   "exports": [
     {
-      "file": "v5/export.json",
+      "file": "v6/export.json",
       "partition": "live",
       "strategy": "hl-strict-btc"
     },
     {
-      "file": "v5/export_scale_in.json",
+      "file": "v6/export_scale_in.json",
       "partition": "live",
       "strategy": "hl-scalein-btc"
     },
     {
-      "file": "v5/export_manual.json",
+      "file": "v6/export_manual.json",
       "partition": "live",
       "strategy": "hl-manual-eth"
     }
   ],
   "in_process_exports": [
     {
-      "file": "v5/in_process_export.json",
+      "file": "v6/in_process_export.json",
       "partition": "live",
       "strategy": "hl-strict-btc",
-      "capture_pair": "v5/export.json"
+      "capture_pair": "v6/export.json"
     },
     {
-      "file": "v5/in_process_export_scale_in.json",
+      "file": "v6/in_process_export_scale_in.json",
       "partition": "live",
       "strategy": "hl-scalein-btc",
-      "capture_pair": "v5/export_scale_in.json"
+      "capture_pair": "v6/export_scale_in.json"
     },
     {
-      "file": "v5/in_process_export_manual.json",
+      "file": "v6/in_process_export_manual.json",
       "partition": "live",
       "strategy": "hl-manual-eth",
-      "capture_pair": "v5/export_manual.json"
+      "capture_pair": "v6/export_manual.json"
     }
   ],
   "legacy_exports": [
@@ -122,6 +122,36 @@
       "file": "v4/in_process_export_manual.json",
       "schema_version": 4,
       "sha256": "41d5874974ffcf5e08b4ee5ecbeed25e12f2001d491746537612050b1eb44378"
+    },
+    {
+      "file": "v5/export.json",
+      "schema_version": 5,
+      "sha256": "f5d2749b343c727cfb23ba7d1698282fc1d7e29ade6e91149b4dbafd9518e3f8"
+    },
+    {
+      "file": "v5/export_scale_in.json",
+      "schema_version": 5,
+      "sha256": "c387e6ab782d6625431cf96967f507925a2d15e46fc34a275ecb687fc32b7123"
+    },
+    {
+      "file": "v5/export_manual.json",
+      "schema_version": 5,
+      "sha256": "b5db824db062de484b27e3c69301a917c270621d936ac20ec452b9e39923682f"
+    },
+    {
+      "file": "v5/in_process_export.json",
+      "schema_version": 5,
+      "sha256": "905d9e603f4c6fd56044de27be49aa10da80a46c6f4ef95f18eeed27d2c80554"
+    },
+    {
+      "file": "v5/in_process_export_scale_in.json",
+      "schema_version": 5,
+      "sha256": "b1ac6dfad5ce6c47173bdcbfb3005cd2865251ff29cc524c1451523cdcdccc8e"
+    },
+    {
+      "file": "v5/in_process_export_manual.json",
+      "schema_version": 5,
+      "sha256": "b0b35b9c6d9d09149c29058b1aa66743dc5aa46b5f69e943d39cbb6bdfef9c92"
     }
   ],
   "in_process_clock": "2026-10-05T05:00:00Z"

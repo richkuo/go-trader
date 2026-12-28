@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	CaptureManifestVersion  = 1
+	CaptureManifestVersion  = 2
+	captureManifestEmbedded = 1
 	captureManifestKind     = "go-trader.ledger-capture"
 	captureMethodVacuumInto = "vacuum_into"
 	captureSourceDSNQuery   = "mode=ro&cache=private&readonly_shm=1"
@@ -61,6 +62,8 @@ type captureManifestFile struct {
 	JournalMode         string   `json:"journal_mode"`
 	TradesRows          int64    `json:"trades_rows"`
 	Attempts            int      `json:"attempts"`
+
+	Journal *captureManifestJournal `json:"journal,omitempty"`
 }
 
 type captureManifest struct {
@@ -85,6 +88,8 @@ type captureWorkerFile struct {
 	Dev    uint64 `json:"dev"`
 	Ino    uint64 `json:"ino"`
 	Dest   string `json:"dest"`
+
+	Journal *captureWorkerJournal `json:"journal"`
 }
 
 type captureWorkerPlan struct {
@@ -509,12 +514,15 @@ func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
 		rel := captureStateDirName + "/" + captureFileName(src.Spec.Role)
 		relPaths[src.Spec.Role] = rel
 		cleanup.created = append(cleanup.created, rel)
+		cleanup.created = append(cleanup.created, rel+settingsJournalCompanionSuffix)
 		plan.Files = append(plan.Files, captureWorkerFile{
 			Role:   string(src.Spec.Role),
 			Source: src.Spec.Canonical,
 			Dev:    src.Stamp.Dev,
 			Ino:    src.Stamp.Ino,
 			Dest:   filepath.Join(target.Final, filepath.FromSlash(rel)),
+
+			Journal: planCaptureJournal(layout, src.Spec.Role, filepath.Join(target.Final, filepath.FromSlash(rel+settingsJournalCompanionSuffix))),
 		})
 	}
 	result, userNS, err := runCaptureWorker(plan)
@@ -528,6 +536,16 @@ func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
 	expected := map[string]bool{captureStateDirName + "/": true}
 	for _, rel := range relPaths {
 		expected[rel] = true
+	}
+	for i := range result.Files {
+		out := &result.Files[i]
+		if out.Journal == nil {
+			return "", fmt.Errorf("capture worker reported no journal outcome for %s", out.Role)
+		}
+		if out.Journal.Status == captureJournalCaptured {
+			out.Journal.RelativePath = relPaths[storageRole(out.Role)] + settingsJournalCompanionSuffix
+			expected[out.Journal.RelativePath] = true
+		}
 	}
 	if err := ledgerSnapshotInventory(cleanup.out, expected); err != nil {
 		return "", err
@@ -562,7 +580,18 @@ func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
 		if err := checkRollbackSQLiteHeader(rel, header); err != nil {
 			return "", err
 		}
+		if j := outcome.Journal; j.Status == captureJournalCaptured {
+			sum, stamp, header, err := hashRootFileVerified(cleanup.out, j.RelativePath)
+			if err != nil {
+				return "", fmt.Errorf("read snapshot %s: %w", j.RelativePath, err)
+			}
+			if err := checkRollbackSQLiteHeader(j.RelativePath, header); err != nil {
+				return "", err
+			}
+			j.SHA256, j.Size = sum, stamp.Size
+		}
 		manifest.Files = append(manifest.Files, captureManifestFile{
+			Journal:             outcome.Journal,
 			SourceRole:          string(src.Spec.Role),
 			Partitions:          partitionTextList(layout.partitionsForRole(src.Spec.Role)),
 			ConfigKey:           captureConfigKey(src.Spec.Role),

@@ -96,7 +96,7 @@ func TestLedgerEngineHistorySeparatesOwnersFilesAndRuns(t *testing.T) {
 	}
 	alt := filepath.Join(dir, "alt.db")
 	var primaryRows int
-	if err := sjOpenRaw(t, alt).QueryRow(`SELECT COUNT(*) FROM settings_journal_engine_spans WHERE owner_key NOT LIKE '%|hl-c|%'`).Scan(&primaryRows); err != nil || primaryRows != 0 {
+	if err := sjOpenJournal(t, alt).QueryRow(`SELECT COUNT(*) FROM settings_journal_engine_spans WHERE owner_key NOT LIKE '%|hl-c|%'`).Scan(&primaryRows); err != nil || primaryRows != 0 {
 		t.Fatalf("the file of a paper source must hold only its own owner, got %d other rows (%v)", primaryRows, err)
 	}
 
@@ -170,7 +170,7 @@ func TestLedgerEngineHistoryRefusesDamageAndNeverStopsASave(t *testing.T) {
 		t.Fatalf("the retry must rebuild the stored record")
 	}
 	count := func() (n int) {
-		if err := sjOpenRaw(t, filepath.Join(dir, "state.db")).QueryRow(`SELECT COUNT(*) FROM settings_journal_engine_spans`).Scan(&n); err != nil {
+		if err := sjOpenJournal(t, filepath.Join(dir, "state.db")).QueryRow(`SELECT COUNT(*) FROM settings_journal_engine_spans`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -186,14 +186,14 @@ func TestLedgerEngineHistoryRefusesDamageAndNeverStopsASave(t *testing.T) {
 	exec := func(statements ...string) func(string) {
 		return func(dst string) {
 			for _, s := range statements {
-				if _, err := sjOpenRaw(t, dst).Exec(s); err != nil {
+				if _, err := sjOpenJournal(t, dst).Exec(s); err != nil {
 					t.Fatalf("%s: %v", s, err)
 				}
 			}
 		}
 	}
 	ddl := ""
-	if err := sjOpenRaw(t, filepath.Join(dir, "state.db")).QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'settings_journal_engine_spans' AND sql LIKE '%BEFORE UPDATE%'`).Scan(&ddl); err != nil {
+	if err := sjOpenJournal(t, filepath.Join(dir, "state.db")).QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'settings_journal_engine_spans' AND sql LIKE '%BEFORE UPDATE%'`).Scan(&ddl); err != nil {
 		t.Fatal(err)
 	}
 	name := strings.Fields(strings.SplitN(strings.TrimPrefix(ddl, "CREATE TRIGGER "), "IF NOT EXISTS ", 2)[0])[0]

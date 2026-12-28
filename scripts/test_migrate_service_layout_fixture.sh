@@ -111,6 +111,7 @@ cleanup() {
         rm -rf "$d"
     done
     [[ "$FEED_STATE_PRESENT" == "1" ]] || rm -rf /var/lib/go-trader/shared-feed
+    umount "$WORK/rs-small" 2>/dev/null || true
     rm -rf "$WORK"
     timing "fixture cleanup $(fixture_elapsed "$cleanup_us")s"
 }
@@ -188,6 +189,12 @@ finally:
 for r in rows:
     print("|".join("" if v is None else str(v) for v in r))
 PY
+}
+
+journal_accepted() {
+    (cd "$1" && ./go-trader settings-journal inspect --config "$2" --role primary --json) | "$PY3" -c 'import json, sys
+j = json.load(sys.stdin)[0]["journal"]["file"]
+sys.exit(0 if j["pair_accepted"] else repr(j))'
 }
 
 tree_fp() {
@@ -453,7 +460,7 @@ scenario_plan() {
     before=$(
         file_fp "/etc/systemd/system/$unit"; file_fp "$src/.env"; file_fp "$src/scheduler/config.json"; tree_fp "$src"
         for f in "$src/scheduler/state.db" "/srv/gt-$ID-quiet/paper.db" "$src/scheduler/source-btc.db"; do
-            for s in "" -wal -shm .lock .manual-action.lock; do echo "$f$s $(file_fp "$f$s")"; done
+            for s in "" -wal -shm .lock .manual-action.lock .settings-journal.db .settings-journal.db.lock; do echo "$f$s $(file_fp "$f$s")"; done
         done
         ls -la "$src/scheduler" "/srv/gt-$ID-quiet" | awk '{print $1, $3, $4, $NF}'
         [[ -e "$STATE_ROOT" ]] && echo "root-present" || echo "root-absent"
@@ -469,7 +476,7 @@ scenario_plan() {
     after=$(
         file_fp "/etc/systemd/system/$unit"; file_fp "$src/.env"; file_fp "$src/scheduler/config.json"; tree_fp "$src"
         for f in "$src/scheduler/state.db" "/srv/gt-$ID-quiet/paper.db" "$src/scheduler/source-btc.db"; do
-            for s in "" -wal -shm .lock .manual-action.lock; do echo "$f$s $(file_fp "$f$s")"; done
+            for s in "" -wal -shm .lock .manual-action.lock .settings-journal.db .settings-journal.db.lock; do echo "$f$s $(file_fp "$f$s")"; done
         done
         ls -la "$src/scheduler" "/srv/gt-$ID-quiet" | awk '{print $1, $3, $4, $NF}'
         [[ -e "$STATE_ROOT" ]] && echo "root-present" || echo "root-absent"
@@ -556,6 +563,17 @@ PY
     expect_exit 0 tool apply --unit "$unit" --instance "$inst"
     grep -q "already applied" "$WORK/last.out" || fail "a repeated apply did not report already applied"
     expect_exit 0 tool status --instance "$inst"
+    local jsfx=".settings-journal.db" sid tid
+    grep -q "change: the settings journal $src/scheduler/state.db$jsfx moves beside its database to /opt/go-trader-$inst/scheduler/state.db$jsfx" "$WORK/plan.out" || { cat "$WORK/plan.out"; fail "plan did not name the settings journal move"; }
+    grep -q "preserved db_file settings journal: boundaries=" "$WORK/apply.out" || { cat "$WORK/apply.out"; fail "apply printed no settings journal proof"; }
+    sid=$(sql "$src/scheduler/state.db$jsfx" "SELECT journal_id FROM journal_pair")
+    tid=$(sql "/opt/go-trader-$inst/scheduler/state.db$jsfx" "SELECT journal_id FROM journal_pair")
+    [[ -n "$sid" && "$sid" == "$tid" ]] || fail "the settings journal did not move with its database: source '$sid', target '$tid'"
+    [[ -f "/var/lib/go-trader/$inst/paper-state.db$jsfx" ]] || fail "the paper settings journal does not take the target name of its database"
+    [[ "$(stat -c '%a %U' "/opt/go-trader-$inst/scheduler/state.db$jsfx" "/var/lib/go-trader/$inst/paper-state.db$jsfx" | sort -u)" == "600 go-trader" ]] || fail "a moved settings journal is not 600 go-trader"
+    journal_accepted "/opt/go-trader-$inst" "/var/lib/go-trader/$inst/config.json" || fail "the moved settings journal does not match its state file"
+    local jrows
+    jrows=$(sql "/opt/go-trader-$inst/scheduler/state.db$jsfx" "SELECT COUNT(*) FROM journal_points")
 
     note "rollback returns the target's newer records"
     local tdb="/opt/go-trader-$inst/scheduler/state.db" tpaper="/var/lib/go-trader/$inst/paper-state.db"
@@ -580,13 +598,20 @@ PY
     local scycle
     scycle=$(sql "$src/scheduler/state.db" "SELECT cycle_count FROM app_state WHERE id = 1")
     [[ "$scycle" -ge "$tcycle" ]] || fail "source cycle_count $scycle is older than the target's $tcycle"
+    [[ "$(sql "$src/scheduler/state.db$jsfx" "SELECT COUNT(*) FROM journal_points")" -ge "$jrows" ]] || fail "the rollback lost settings journal records of the target"
+    journal_accepted "$src" "$src/scheduler/config.json" || fail "the returned settings journal does not match its state file"
     ls -d "/opt/go-trader-$inst".rolled-back-* >/dev/null 2>&1 || fail "the target tree was not kept aside"
     [[ ! -e "$cpu_dropin" && ! -e "${cpu_dropin%/*}" ]] || fail "the rollback left the managed CPU weight drop-in or its directory"
     expect_exit 0 tool rollback --instance "$inst"
     grep -q "already closed" "$WORK/last.out" || fail "a repeated rollback did not report already closed"
 
-    note "apply again after the rollback"
+    note "apply again after the rollback, with no settings journal beside the paper database"
+    systemctl stop "$unit"
+    rm -f "/srv/gt-$ID-live/paper.db$jsfx" "/srv/gt-$ID-live/paper.db$jsfx-wal" "/srv/gt-$ID-live/paper.db$jsfx-shm"
+    systemctl start "$unit"
+    wait_health "$unit" "$port"
     expect_exit 0 tool apply --unit "$unit" --instance "$inst"
+    [[ ! -e "/var/lib/go-trader/$inst/paper-state.db$jsfx" ]] || fail "the move created a settings journal that the source did not have"
     [[ "$(systemctl is-active "go-trader@$inst.service")" == "active" ]] || fail "re-apply did not start the target"
     [[ -n "$(sql "/opt/go-trader-$inst/scheduler/state.db" "SELECT 1 FROM trades WHERE details = 'fixture-trade-$ID'")" ]] || fail "re-apply lost the returned trade"
     [[ "$(unit_prop "go-trader@$inst.service" CPUWeight)" == "20" ]] || fail "re-apply did not set CPUWeight=20"
@@ -796,7 +821,7 @@ scenario_resume() {
     INSTANCES+=("$inst")
     make_deployment rs "$port" split
     local stage rc n=0
-    for stage in "recovery-write-intent#2" recovery-transferred; do
+    for stage in "recovery-write-intent#2" recovery-transferred recovery-journal-intent; do
         n=$((n + 1))
         expect_exit 0 tool apply --unit "$unit" --instance "$inst"
         sql "/opt/go-trader-$inst/scheduler/source-btc.db" "INSERT INTO trades (strategy_id, timestamp, symbol, side, quantity, price, value, details) VALUES ('hl-rs-src', '2026-09-04T00:00:00Z', 'ETH', 'buy', 1, 1, 1, 'resume-$n-$ID')"
@@ -810,8 +835,39 @@ scenario_resume() {
         assert_source_running "$unit" "$port"
         assert_target_down "$inst"
         [[ -n "$(sql "$src/scheduler/source-btc.db" "SELECT 1 FROM trades WHERE details = 'resume-$n-$ID'")" ]] || fail "the resumed rollback after $stage lost the target's trade"
+        journal_accepted "$src" "$src/scheduler/config.json" || fail "the rollback resumed after $stage returned no settings journal that matches its state file"
         echo "rollback killed after $stage: resumed"
     done
+
+    local journal="scheduler/state.db.settings-journal.db" small="$WORK/rs-small"
+    expect_exit 0 tool apply --unit "$unit" --instance "$inst"
+    systemctl stop "go-trader@$inst.service"
+    sql "/opt/go-trader-$inst/$journal" "CREATE TABLE rs_pad AS SELECT zeroblob(50331648) AS pad"
+    sql "/opt/go-trader-$inst/scheduler/source-btc.db" "INSERT INTO trades (strategy_id, timestamp, symbol, side, quantity, price, value, details) VALUES ('hl-rs-src', '2026-09-05T00:00:00Z', 'ETH', 'buy', 1, 1, 1, 'small-$ID')"
+    mkdir -p "$small"
+    mount -t tmpfs -o size=32m tmpfs "$small"
+    rc=0
+    TMPDIR="$small" "$PY3" "$TOOL" rollback --instance "$inst" >"$WORK/last.out" 2>&1 || rc=$?
+    umount "$small"
+    [[ "$rc" == "0" ]] || { cat "$WORK/last.out"; fail "a rollback with a settings journal larger than the temporary directory exited $rc"; }
+    assert_source_running "$unit" "$port"
+    [[ -n "$(sql "$src/scheduler/source-btc.db" "SELECT 1 FROM trades WHERE details = 'small-$ID'")" ]] || fail "a small temporary directory lost the target's trade"
+    journal_accepted "$src" "$src/scheduler/config.json" || fail "a small temporary directory lost the settings journal"
+
+    systemctl stop "$unit"
+    rm -f "$src/$journal-wal" "$src/$journal-shm"
+    printf 'no database' >"$src/$journal"
+    systemctl start "$unit"
+    wait_health "$unit" "$port"
+    expect_exit 0 tool apply --unit "$unit" --instance "$inst"
+    grep -q "WARN db_file settings journal stays at $src/$journal and did not move" "$WORK/last.out" || { cat "$WORK/last.out"; fail "apply did not name the damaged settings journal"; }
+    sql "/opt/go-trader-$inst/scheduler/source-btc.db" "INSERT INTO trades (strategy_id, timestamp, symbol, side, quantity, price, value, details) VALUES ('hl-rs-src', '2026-09-06T00:00:00Z', 'ETH', 'buy', 1, 1, 1, 'kept-$ID')"
+    MIGRATE_SERVICE_LAYOUT_FAIL_AFTER="recovery-journal-intent" expect_exit 0 tool rollback --instance "$inst"
+    grep -q "settings journal was not returned (MIGRATE_SERVICE_LAYOUT_FAIL_AFTER=recovery-journal-intent)" "$WORK/last.out" || { cat "$WORK/last.out"; fail "the rollback did not name the settings journal it could not return"; }
+    assert_source_running "$unit" "$port"
+    assert_target_down "$inst"
+    [[ -n "$(sql "$src/scheduler/source-btc.db" "SELECT 1 FROM trades WHERE details = 'kept-$ID'")" ]] || fail "a settings journal failure lost the target's trade"
+    echo "a settings journal that cannot move never stops the trading files: OK"
     systemctl stop "$unit"
     echo "rollback resume OK"
 }
