@@ -20,6 +20,7 @@ const (
 	driftExportRetryTimeout     = 30 * time.Second
 	driftDefaultChildTimeout    = 180 * time.Second
 	driftFailureDetailMaxRunes  = 240
+	driftEngineSwitchReason     = "engine_switch_moved_start"
 )
 
 type driftWorkerDeps struct {
@@ -43,6 +44,11 @@ type driftChildStdout struct {
 	Error  string `json:"error,omitempty"`
 }
 
+type driftPlanCandidate struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
 type driftPlanOutput struct {
 	SchemaVersion int                     `json:"schema_version"`
 	StrategyID    string                  `json:"strategy_id"`
@@ -56,6 +62,7 @@ type driftPlanOutput struct {
 	ReasonCodes   []string                `json:"reason_codes"`
 	Reasons       []driftReason           `json:"reasons"`
 	Coverage      map[string]any          `json:"coverage"`
+	Candidates    []driftPlanCandidate    `json:"candidates"`
 	MarketRequest *driftPlanMarketRequest `json:"market_request"`
 	FrozenMatch   *driftPlanFrozenMatch   `json:"frozen_match"`
 	FrozenStatus  string                  `json:"frozen_status"`
@@ -340,6 +347,15 @@ func executeDriftStrategy(
 		}
 		return finish(verdict, planOut.ReasonCodes, planOut.Reasons, "")
 	}
+	if note := driftPlanSwitchReason(planOut); note != nil {
+		if len(planOut.Candidates) > 0 {
+			res.Interval.Start, res.Interval.End = planOut.Candidates[0].Start, planOut.Candidates[0].End
+		}
+		finishRun := finish
+		finish = func(verdict string, codes []string, reasons []driftReason, errMsg string) driftStrategyResult {
+			return finishRun(verdict, append(codes, note.Code), append(reasons, *note), errMsg)
+		}
+	}
 
 	// Phase C: stage market inputs (frozen manifest, per-run reuse, or budgeted venue acquire).
 	if err := stageDriftMarket(
@@ -411,6 +427,15 @@ func executeDriftStrategy(
 	res.Report = cmpOut.Report
 	res.CompletedAt = &done
 	return res
+}
+
+func driftPlanSwitchReason(plan driftPlanOutput) *driftReason {
+	for i := range plan.Reasons {
+		if plan.Reasons[i].Code == driftEngineSwitchReason {
+			return &plan.Reasons[i]
+		}
+	}
+	return nil
 }
 
 func exportDriftStrategyWithRetry(

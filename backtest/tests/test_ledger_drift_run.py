@@ -15,6 +15,7 @@ if _BACKTEST_DIR not in sys.path:
 
 import ledger_compare as lc
 import ledger_drift_run as ldr
+import ledger_export_contract as contract
 import offline_manifest as om
 
 FIXTURE_ROOT = Path(_BACKTEST_DIR) / "testdata" / "ledger_export"
@@ -383,19 +384,74 @@ def test_verdict_from_report_strict_incomplete_and_no_trades():
     assert ldr._verdict_from_report(no_trades_report) == "no_trades"
 
 
-@pytest.mark.parametrize("env,scenario,mode,code", [
-    ("python", "engine_go", "strict", lc.ENGINE_MISMATCH),
-    ("python", "engine_go", "approximate", lc.ENGINE_MISMATCH),
-    ("", "engine_switch", "approximate", lc.ENGINE_MISMATCH),
-    ("", "engine_go", "strict", ldr.ENGINE_UNAVAILABLE_REASON),
+MIXED_WINDOW = {"kind": "explicit", "start": "2026-01-05T00:00:00Z", "end": "2026-01-06T20:00:00Z"}
+
+
+@pytest.mark.parametrize("env,scenario,mode,interval,code", [
+    ("python", "engine_go", "strict", None, lc.ENGINE_MISMATCH),
+    ("python", "engine_go", "approximate", None, lc.ENGINE_MISMATCH),
+    ("", "engine_switch", "strict", MIXED_WINDOW, lc.ENGINE_MISMATCH),
+    ("", "engine_switch", "approximate", MIXED_WINDOW, lc.ENGINE_MISMATCH),
+    ("", "engine_go", "strict", None, ldr.ENGINE_UNAVAILABLE_REASON),
 ])
-def test_compare_refuses_a_mismatch_a_mixed_window_and_a_missing_go_engine(tmp_path, monkeypatch, env, scenario, mode, code):
+def test_compare_refuses_a_mismatch_a_mixed_window_and_a_missing_go_engine(tmp_path, monkeypatch, env, scenario, mode, interval, code):
     monkeypatch.setenv("GO_TRADER_STRATEGY_ENGINE", env)
     monkeypatch.setenv("GO_TRADER_SCHEDULER_BIN", str(tmp_path / "absent"))
     export = FIXTURE_ROOT / "v6" / "adopted" / f"{scenario}.json"
-    sdir = _setup_strategy_dir(tmp_path, export, mode=mode, warmup_bars=48)
+    sdir = _setup_strategy_dir(tmp_path, export, mode=mode, warmup_bars=48, interval=interval)
     plan = ldr.run_plan(str(sdir), frozen_dir=str(_setup_frozen_dir(tmp_path)))["plan"]
     _stage_from_frozen_match(sdir, plan["frozen_match"])
     res = ldr.run_compare(str(sdir))["result"]
     assert res["verdict"] == "refused" and code in res["reason_codes"]
     assert next(r["detail"] for r in res["reasons"] if r["code"] == code)
+
+
+def _engine_doc(scenario: str) -> dict:
+    return json.loads((FIXTURE_ROOT / "v5" / "adopted" / f"{scenario}.json").read_text(encoding="utf-8"))
+
+
+def _other_run_records(owner_key: str) -> tuple[list, list]:
+    ev = _engine_doc("engine_go")["engine_evidence"]
+    for rec in [r for c in ev["chains"] for r in (c["first"], c["last"])] + ev["changes"]:
+        rec["row"]["owner_key"] = rec["boundary"]["owner_key"] = owner_key
+        rec["row"]["record_digest"] = contract.journal_row_digest(contract.ENGINE_SPAN_TABLE, rec["row"])
+    return ev["chains"], ev["changes"]
+
+
+def _no_history(ev: dict) -> None:
+    ev.update(status="unavailable", reason="engine_table_absent", row_digests="not_applicable", owner_key=None, chains=[], changes=[])
+
+
+def _another_run_first(ev: dict) -> None:
+    chains, changes = _other_run_records(ev["owner_key"])
+    ev.update(chains=chains + ev["chains"], changes=changes + ev["changes"])
+
+
+def _only_another_run(ev: dict) -> None:
+    run_id = "another-run"
+    for rec in [r for c in ev["chains"] for r in (c["first"], c["last"])] + ev["changes"]:
+        rec["row"]["run_id"] = rec["boundary"]["run_id"] = run_id
+        rec["row"]["record_digest"] = contract.journal_row_digest(contract.ENGINE_SPAN_TABLE, rec["row"])
+    ev["chains"][0]["run_id"] = run_id
+
+
+@pytest.mark.parametrize("edit,stage,code,moved", [
+    (_no_history, "compare", lc.ENGINE_UNPROVEN, False),
+    (_only_another_run, "compare", lc.ENGINE_MISMATCH, False),
+    (_another_run_first, "plan", lc.ENGINE_UNPROVEN, True),
+])
+def test_only_the_history_of_the_selected_run_moves_the_automatic_start(tmp_path, monkeypatch, edit, stage, code, moved):
+    monkeypatch.delenv("GO_TRADER_STRATEGY_ENGINE", raising=False)
+    doc = _engine_doc("engine_switch")
+    edit(doc["engine_evidence"])
+    export = tmp_path / "edited.json"
+    export.write_text(json.dumps(doc), encoding="utf-8")
+    sdir = _setup_strategy_dir(tmp_path, export, mode="approximate", warmup_bars=48)
+    out = ldr.run_plan(str(sdir), frozen_dir=str(_setup_frozen_dir(tmp_path)))["plan"]
+    assert (out["status"] == "refused") == (stage == "plan")
+    if stage == "compare":
+        assert [c["start"] for c in out["candidates"]] == ["2026-01-04T04:00:00Z"]
+        _stage_from_frozen_match(sdir, out["frozen_match"])
+        out = ldr.run_compare(str(sdir))["result"]
+    assert out["verdict"] == "refused" and code in out["reason_codes"]
+    assert [r["code"] for r in out["reasons"]].count(ldr.ENGINE_SWITCH_REASON) == int(moved)
