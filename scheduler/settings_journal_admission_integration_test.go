@@ -150,6 +150,9 @@ func TestSettingsJournalMoveIsFencedOnlyWhenItCanFinish(t *testing.T) {
 			t.Fatalf("the reading must fall with the copy, it went from %d to %d", need, low)
 		}
 		src.requireOnce(t, db)
+		if _, err := sjOpenRaw(t, db).Exec(`UPDATE settings_journal_meta SET value = '1' WHERE key = 'schema_version'`); err == nil || !sjFenced(t, db) {
+			t.Fatalf("the finished move must keep the fence and its update guard (%v)", err)
+		}
 	})
 }
 

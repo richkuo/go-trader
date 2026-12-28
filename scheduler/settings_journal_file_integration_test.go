@@ -785,38 +785,6 @@ func TestSettingsJournalFileMigrationStopsOnAConflict(t *testing.T) {
 	}
 }
 
-func TestSettingsJournalFileMigrationWaitsForSpace(t *testing.T) {
-	sjCapacity(t, nil)
-	free := sjFreeSpace(t)
-	src := sjEmbeddedSource(t)
-	dir, cfgPath, db := src.clone(t)
-	free.Store(1 << 20)
-	h := sjStart(t, dir, cfgPath)
-	h.requireReason(storageRolePrimary, journalReasonMigrationSpace)
-	h.cycleOK()
-	_, captured := h.exportBoth("hl-ev")
-	if captured.Status != ledgerStatusAvailable || captured.Pair.Basis != journalBasisEmbedded || len(captured.Segments) == 0 {
-		t.Fatalf("the embedded journal must stay readable, got %s %s", captured.Status, captured.Pair.Basis)
-	}
-	h.stop()
-	if _, err := os.Lstat(settingsJournalPath(db)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("no journal file may exist before the fence (%v)", err)
-	}
-	free.Store(1 << 40)
-	h = sjStart(t, dir, cfgPath)
-	h.awaitJournals()
-	h.cycleOK()
-	h.stop()
-	src.requireOnce(t, db)
-	var version string
-	if err := sjOpenRaw(t, db).QueryRow(`SELECT value FROM settings_journal_meta WHERE key = 'schema_version'`).Scan(&version); err != nil || version != settingsJournalFenceVersion {
-		t.Fatalf("the embedded journal must be fenced, got %q (%v)", version, err)
-	}
-	if _, err := sjOpenRaw(t, db).Exec(`UPDATE settings_journal_meta SET value = '1' WHERE key = 'schema_version'`); err == nil {
-		t.Fatal("the fence must keep its update guard")
-	}
-}
-
 func sjEmbeddedPages(t *testing.T, db string) (used, journal int64) {
 	t.Helper()
 	raw := sjOpenRaw(t, db)
