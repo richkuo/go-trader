@@ -1,10 +1,19 @@
 import json
+import os
 import pathlib
+import re
+import shutil
 import subprocess
 import sys
 
 SCRIPT = pathlib.Path(__file__).with_name("check_test_budget.py")
-COMPOSITION = pathlib.Path(__file__).resolve().parent.parent / "shared_tools" / "strategy_composition.py"
+REPO = SCRIPT.resolve().parent.parent
+COMPOSITION = REPO / "shared_tools" / "strategy_composition.py"
+BASELINE = "scripts/test_budget_baseline.json"
+SCAN_ROOTS = ("scheduler", "shared_tools", "shared_strategies", "platforms", "backtest", "shared_scripts", "scripts",
+              ".github/scripts")
+GO_READER_FILES = ("scheduler/go.mod", "scheduler/go.sum", "scheduler/internal/testinventory/inventory.go",
+                   "scheduler/cmd/test-inventory/main.go")
 CANONICAL = "shared_scripts/test_no_edge_admission.py"
 CANONICAL_IDS = [
     f"{CANONICAL}::test_every_other_check_script_wires_each_refusal_class",
@@ -224,6 +233,15 @@ PERMITTED = {
         "            assert run(extra) == outcome",
     ],
 }
+GO_TEST_FILE = "scheduler/internal/nested/store_test.go"
+PY_TEST_FILE = "shared_tools/test_store.py"
+GO_TEST = ["", "func TestStoreRoundTrip(t *testing.T) {", "\tif got := save(t); got != 1 {",
+           '\t\tt.Fatalf("got %d", got)', "\t}", "}"]
+PY_TEST = ["", "    def test_store_round_trip(self):", "        assert save() == 1"]
+COUNTED = {
+    GO_TEST_FILE: ["//go:build windows", "", "package nested", "", 'import "testing"', *GO_TEST],
+    PY_TEST_FILE: ["class TestStore:", *PY_TEST[1:]],
+}
 
 
 def _write(root, rel, content):
@@ -237,7 +255,21 @@ def _write(root, rel, content):
         path.write_text(content)
 
 
+def _limits(root):
+    python = {path for pattern in ("test_*.py", "*_test.py") for path in root.rglob(pattern) if path.is_file()}
+    return {
+        "go_test_limit": sum(len(re.findall(rb"^func Test\w*\(\w+ \*testing\.T\)", path.read_bytes(), re.M))
+                             for path in (root / "scheduler").rglob("*_test.go")),
+        "python_test_limit": sum(len(re.findall(rb"^(?:    )?def test", path.read_bytes(), re.M)) for path in python),
+    }
+
+
 def _tree(tmp_path, files=None, baseline=None):
+    for rel in SCAN_ROOTS:
+        (tmp_path / rel).mkdir(parents=True, exist_ok=True)
+    for rel in GO_READER_FILES:
+        _write(tmp_path, rel, (REPO / rel).read_bytes())
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, timeout=60)
     _write(tmp_path, "scripts/check_test_budget.py", SCRIPT.read_text())
     _write(tmp_path, "shared_tools/strategy_composition.py", COMPOSITION.read_text())
     _write(tmp_path, CANONICAL, CANONICAL_SOURCE)
@@ -248,14 +280,14 @@ def _tree(tmp_path, files=None, baseline=None):
     if baseline is None:
         baseline = {"wording_only_tests": [], "refusal_grid_tests": list(CANONICAL_IDS), "contract_copy_tests": []}
     if baseline is not False:
-        _write(tmp_path, "scripts/test_budget_baseline.json",
-               baseline if isinstance(baseline, str) else json.dumps(baseline))
+        _write(tmp_path, BASELINE,
+               baseline if isinstance(baseline, str) else json.dumps({**_limits(tmp_path), **baseline}))
     return tmp_path
 
 
-def _cli(root, *flags):
+def _cli(root, *flags, env=None):
     return subprocess.run([sys.executable, str(root / "scripts" / "check_test_budget.py"), *flags],
-                          capture_output=True, text=True, cwd=root, timeout=120)
+                          capture_output=True, text=True, cwd=root, timeout=120, env=env)
 
 
 def _listed(proc, rule):
@@ -336,18 +368,20 @@ def test_cli_fails_on_an_unreadable_test_source(tmp_path):
 
 
 def test_cli_fails_on_invalid_baseline_data(tmp_path, subtests):
+    limits = {"go_test_limit": 0, "python_test_limit": 5}
     for index, baseline in enumerate([
         "{not json",
         json.dumps(CANONICAL_IDS),
-        json.dumps({"wording_only_tests": []}),
-        json.dumps({"wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS}),
-        json.dumps({"wording_only_tests": [], "refusal_grid_tests": "all", "contract_copy_tests": []}),
-        json.dumps({"wording_only_tests": [], "refusal_grid_tests": [1], "contract_copy_tests": []}),
-        json.dumps({"wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS + CANONICAL_IDS[:1],
+        json.dumps({**limits, "wording_only_tests": []}),
+        json.dumps({**limits, "wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS}),
+        json.dumps({**limits, "wording_only_tests": [], "refusal_grid_tests": "all", "contract_copy_tests": []}),
+        json.dumps({**limits, "wording_only_tests": [], "refusal_grid_tests": [1], "contract_copy_tests": []}),
+        json.dumps({**limits, "wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS + CANONICAL_IDS[:1],
                     "contract_copy_tests": []}),
-        json.dumps({"wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS, "contract_copy_tests": "all"}),
-        json.dumps({"wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS, "contract_copy_tests": [],
-                    "extra": []}),
+        json.dumps({**limits, "wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS,
+                    "contract_copy_tests": "all"}),
+        json.dumps({**limits, "wording_only_tests": [], "refusal_grid_tests": CANONICAL_IDS,
+                    "contract_copy_tests": [], "extra": []}),
     ]):
         with subtests.test(baseline=baseline):
             proc = _cli(_tree(tmp_path / f"case{index}", baseline=baseline))
@@ -378,7 +412,8 @@ def test_write_baseline_keeps_every_key_sorted_and_the_next_run_passes(tmp_path)
     proc = _cli(root, "--write-baseline")
     assert proc.returncode == 0, proc.stderr
     data = json.loads((root / "scripts" / "test_budget_baseline.json").read_text())
-    assert data == {"wording_only_tests": ["shared_tools/test_wording.py::test_message"],
+    assert data == {"go_test_limit": 0, "python_test_limit": 6,
+                    "wording_only_tests": ["shared_tools/test_wording.py::test_message"],
                     "refusal_grid_tests": CANONICAL_IDS, "contract_copy_tests": []}
     assert _cli(root).returncode == 0
 
@@ -408,7 +443,8 @@ def test_cli_rejects_a_per_strategy_copy_of_a_contract_test_and_passes_once_it_i
             else:
                 source = ["def test_check_contract():", "    assert True"]
                 name = "test_check_contract"
-            root = _tree(tmp_path / f"case{index}", {rel: source})
+            root = _tree(tmp_path / f"case{index}")
+            _write(root, rel, source)
             proc = _cli(root)
             assert proc.returncode == 1
             lines = proc.stderr.splitlines()
@@ -466,3 +502,82 @@ def test_cli_fails_on_a_malformed_replaced_name_list(tmp_path, subtests):
                                                                 "def test_check_contract(case):", "    assert case"]}))
             assert proc.returncode == 1
             assert f"{rel}: REPLACED_PER_STRATEGY_TESTS must be a tuple or list of test names" in proc.stderr
+
+
+def test_cli_fails_only_the_language_whose_copied_test_exceeds_its_limit(tmp_path, subtests):
+    root = _tree(tmp_path, COUNTED)
+    for rel, copied, over, within in [
+        (GO_TEST_FILE, GO_TEST, "(go_test_limit): 2 Go test declarations, limit 1", "python_test_limit"),
+        (PY_TEST_FILE, PY_TEST, "(python_test_limit): 7 Python test declarations, limit 6", "go_test_limit"),
+    ]:
+        with subtests.test(rel=rel):
+            renamed = [line.replace("RoundTrip", "RoundTripCopy").replace("round_trip", "round_trip_copy")
+                       for line in copied]
+            _write(root, rel, COUNTED[rel] + renamed)
+            for flags in ([], ["--list"]):
+                proc = _cli(root, *flags)
+                assert proc.returncode == 1
+                assert f"test budget exceeded {over}" in proc.stderr.splitlines()
+                assert within not in proc.stderr
+            _write(root, rel, COUNTED[rel])
+            for flags in ([], ["--list"]):
+                proc = _cli(root, *flags)
+                assert proc.returncode == 0, proc.stderr
+    written = []
+    for _ in range(2):
+        proc = _cli(root, "--write-baseline")
+        assert proc.returncode == 0, proc.stderr
+        written.append((root / BASELINE).read_bytes())
+    assert written[0] == written[1]
+
+
+def test_cli_refuses_an_altered_or_failed_go_result_and_keeps_the_baseline(tmp_path, subtests):
+    root = _tree(tmp_path / "tree", COUNTED)
+    before = (root / BASELINE).read_bytes()
+    _write(tmp_path, "bin/reader.py", [
+        "import json, os, subprocess, sys",
+        f"proc = subprocess.run([{shutil.which('go')!r}, *sys.argv[1:]], stdout=subprocess.PIPE, check=True)",
+        "data, fault = json.loads(proc.stdout), os.environ['READER_FAULT']",
+        "if fault == 'dropped file':",
+        "    data['files'].pop()",
+        "if fault == 'changed hash':",
+        "    data['files'][0]['sha256'] = '0' * 64",
+        "print(json.dumps(data)[:-1 if fault == 'truncated' else None])",
+        "sys.exit(3 if fault == 'failed' else 0)",
+    ])
+    _write(tmp_path, "bin/go", ["#!/bin/sh", f'exec "{sys.executable}" "{tmp_path}/bin/reader.py" "$@"'])
+    (tmp_path / "bin" / "go").chmod(0o755)
+    path = f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"
+    for fault, needle in [
+        ("none", None),
+        ("dropped file", "the files are not the requested files"),
+        ("changed hash", "internal/nested/store_test.go: the content hash differs"),
+        ("truncated", "the Go test reader returned an invalid result"),
+        ("failed", "the Go test reader failed with exit 3"),
+    ]:
+        with subtests.test(fault=fault):
+            for flags in ([], ["--write-baseline"]) if needle else ([],):
+                proc = _cli(root, *flags, env={**os.environ, "PATH": path, "READER_FAULT": fault})
+                assert proc.returncode == (0 if needle is None else 1), proc.stderr
+                assert (needle or "") in proc.stderr
+                assert (root / BASELINE).read_bytes() == before
+
+
+def test_cli_refuses_tests_that_the_scan_does_not_cover(tmp_path, subtests):
+    for index, (files, needle) in enumerate([
+        ({"scheduler/other/go.mod": ["module other"], "scheduler/other/store_test.go": COUNTED[GO_TEST_FILE]},
+         "scheduler/other/store_test.go: test file outside the budget scan"),
+        ({"tools/test_store.py": COUNTED[PY_TEST_FILE]}, "tools/test_store.py: test file outside the budget scan"),
+        ({"scheduler/dot_test.go": ["package main", 'import . "testing"', "func TestDot(t *T) {}"]},
+         "dot_test.go:3: TestDot has a test name but not the standard test signature"),
+        ({"platforms/test_nested.py": ["class TestOuter:", "    class TestInner:", "        def test_inner(self):",
+                                       "            assert True"]},
+         "platforms/test_nested.py:3: test_inner has a test name but is not a module function"),
+    ]):
+        with subtests.test(needle=needle):
+            root = _tree(tmp_path / f"case{index}")
+            for rel, content in files.items():
+                _write(root, rel, content)
+            proc = _cli(root)
+            assert proc.returncode == 1
+            assert "test budget scan failed:" in proc.stderr and needle in proc.stderr
