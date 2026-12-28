@@ -166,6 +166,12 @@ func (x *engineLiveEnv) run(id string, batch *hlBatchCycleResults) {
 		step.hlOnChainAbsQty["BTC"] = math.Abs(p.Size)
 		step.hlNetSideByCoin["BTC"] = map[bool]string{true: "long", false: "short"}[p.Size > 0]
 	}
+	if alloc := sc.RegimeProfileAllocation; alloc.IsConfigured() {
+		label := globalRegimeStore.PayloadForStrategy(sc, x.cfg.Regime).Label(alloc.Window, x.cfg.Regime)
+		step.hlProfileActive, step.hlProfileNext = resolveRegimeProfile(alloc, label, globalRegimeStore.BarTimeForStrategy(sc, x.cfg.Regime), s.RegimeProfile, pos.Ctx.Quantity, pos.Ctx.Profile)
+		applyRegimeProfileParams(&step.sc, alloc, step.hlProfileActive)
+		step.hlProfileResolved = true
+	}
 	if has {
 		step.hlPosCtx, step.hlPosSide, step.hlPosQty, step.hlAvgCost = pos.Ctx, pos.Ctx.Side, pos.Ctx.Quantity, pos.Ctx.AvgCost
 		step.hlPosLeverage, step.hlEntryATR, step.hlPosSnapshot = pos.Leverage, pos.EntryATR, pos.Snapshot
@@ -859,6 +865,208 @@ func TestLiveEngineLotReadingOutlivesALongCheckInterval(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLiveEngineRegimeProfilesChooseTheEngine(t *testing.T) {
+	const day = 86400
+	short := map[string]any{"slow_period": 15}
+	sets := func(first, second any) map[string]any {
+		return map[string]any{"first": map[string]any{"fast_period": first}, "second": map[string]any{"fast_period": second}}
+	}
+	profiled := func(id, engine string, base, params map[string]any) map[string]any {
+		return engineLiveStrategy(id, engine, map[string]any{"args": []any{"sma_crossover", "BTC", "1h", "--mode=live"}, "allow_no_edge": true, "interval_seconds": day,
+			"stop_loss_pct": nil, "stop_loss_atr_mult": 2, "open_strategy": map[string]any{"name": "sma_crossover", "params": base},
+			"regime_profile_allocation": map[string]any{"window": "medium", "profiles": map[string]any{"trending_up": "first", "trending_down": "first", "ranging": "first"},
+				"param_sets": params, "confirm_bars": 12, "initial_profile": "first"}})
+	}
+	start := func(t *testing.T, strategies ...map[string]any) (*engineLiveEnv, *hlMetaServer, *hlLotTestClock) {
+		t.Helper()
+		useEngineShadow(t, engineShadowQueueSize, engineShadowDeadline, true)
+		plain := make([]map[string]any, len(strategies))
+		for i, sc := range strategies {
+			plain[i] = engineLiveStrategy(sc["id"].(string), "", nil)
+		}
+		x := newEngineLiveEnv(t, plain...)
+		doc := map[string]any{}
+		if err := json.Unmarshal(latrITConfigBytes(t, x.dir, strategies...), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["regime"] = map[string]any{"enabled": true, "timeframe": "1h", "windows": map[string]any{"medium": map[string]any{"classifier": "adx", "period": 14}}}
+		blob, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(x.dir, "profiles.json")
+		if err := os.WriteFile(path, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if x.cfg, err = LoadConfigReadOnly(path); err != nil {
+			t.Fatal(err)
+		}
+		strategyEngineShadows.sync(x.cfg)
+		srv := newHLMetaServer(t, hlMetaBody(`{"name":"BTC","szDecimals":5}`))
+		useHLInfoURLs(t, srv.srv.URL, x.refused.URL)
+		cache, clock, _ := newHLLotTestCache(t, withFeedLedger(context.Background(), newFeedRequestLedger(nil, false, nil)))
+		hlLotMetadata = cache
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			keepStrategyEngineLots(ctx, cache, time.Millisecond)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+			strategyEngineLotsNeeded.Store(false)
+			globalRegimeStore.resetForCycle(time.Now())
+		})
+		refreshStrategyEngineLots(x.cfg)
+		return x, srv, clock
+	}
+	await := func(t *testing.T, srv *hlMetaServer, want int64) {
+		t.Helper()
+		for limit := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			hlLotMetadata.mu.Lock()
+			busy := len(hlLotMetadata.inflight)
+			hlLotMetadata.mu.Unlock()
+			if busy == 0 && srv.requests.Load() == want {
+				return
+			}
+			if time.Now().After(limit) {
+				t.Fatalf("%d metadata requests, want %d", srv.requests.Load(), want)
+			}
+		}
+	}
+	cycle := func(t *testing.T, x *engineLiveEnv, price float64) {
+		t.Helper()
+		x.seal(price)
+		globalRegimeStore.resetForCycle(time.Now())
+		populateRegimeStore(globalRegimeStore, x.cfg.Strategies, x.cfg.Regime, x.notifier(), x.feed)
+		batch := x.prepass()
+		for _, sc := range x.cfg.Strategies {
+			x.run(sc.ID, batch)
+		}
+	}
+	activate := func(x *engineLiveEnv, id, profile string) {
+		x.state.Strategies[id].RegimeProfile = &RegimeProfileState{ActiveProfile: profile}
+	}
+	inspect := func(t *testing.T, x *engineLiveEnv, id, line, effective string) {
+		t.Helper()
+		out := map[string]interface{}{}
+		strategyEngineInspectJSON(x.sc(t, id), x.cfg, out)
+		if got := formatStrategyEngineInspect(x.sc(t, id), x.cfg); !strings.Contains(got, line) || out["strategy_engine_effective"] != effective {
+			t.Errorf("inspect gives %q and %v, want %q and %s", got, out, line, effective)
+		}
+	}
+	ran := func(t *testing.T, x *engineLiveEnv, id, engine string) {
+		t.Helper()
+		if v := strategyEngineStatus.view(x.sc(t, id)); v == nil || v.Running != engine || v.GoErrors != 0 {
+			t.Errorf("%s: the check ran on %s, want %s\n%s", id, engineValueText(v), engine, x.log)
+		}
+	}
+	for _, c := range []struct {
+		name      string
+		base      map[string]any
+		sets      map[string]any
+		line      string
+		effective string
+	}{
+		{"refused base and two accepted sets", short, sets(5, 8), "go (per-strategy)", strategyEngineGo},
+		{"accepted base, one accepted and one refused set", map[string]any{}, sets(5, 90), "go (per-strategy); regime profile first: the check runs Go; regime profile second: the check runs Python: open strategy sma_crossover", strategyEngineMixed},
+		{"refused base, one accepted and one refused set", short, sets(5, 90), "regime profile second: the check runs Python: open strategy sma_crossover", strategyEngineMixed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x, srv, clock := start(t, profiled("a", strategyEngineGo, c.base, c.sets))
+			await(t, srv, 1)
+			inspect(t, x, "a", c.line, c.effective)
+			cycle(t, x, 100)
+			refreshStrategyEngineLots(x.cfg)
+			x.hold("a", "long", 0.1)
+			for hour := range int64(day / 3600) {
+				clock.Advance(time.Hour)
+				await(t, srv, hour+2)
+			}
+			orders, started := len(x.children.orders(t)), len(x.children.started(t))
+			cycle(t, x, 110)
+			ran(t, x, "a", strategyEngineGo)
+			if got := x.children.orders(t); len(got) != orders {
+				t.Fatalf("a close below the minimum reached the venue: %v\n%s", got[orders:], x.log)
+			}
+			if !strings.Contains(x.log.String(), "partial close rewritten to noop ("+venueCloseGateBelowMinimum+")") {
+				t.Fatalf("the log names no refused close\n%s", x.log)
+			}
+			children := x.children.started(t)[started:]
+			if n := engineChecks(children); n != 0 || !strings.Contains(strings.Join(children, "\n"), "--sync-protection") {
+				t.Fatalf("%d Python checks started, want none and one protection sync\n%s\n%s", n, strings.Join(children, "\n"), x.log)
+			}
+			t.Logf("%s\n%s", x.log, strings.Join(children, "\n"))
+		})
+	}
+	for _, engine := range []string{strategyEnginePython, strategyEngineShadow} {
+		t.Run("a reload from go to "+engine+" stops the requests", func(t *testing.T) {
+			x, srv, clock := start(t, profiled("a", strategyEngineGo, short, sets(5, 8)))
+			await(t, srv, 1)
+			clock.Advance(hlLotMetadataRefreshAfter)
+			await(t, srv, 2)
+			next := *x.cfg
+			next.Strategies = append([]StrategyConfig(nil), x.cfg.Strategies...)
+			next.Strategies[0].StrategyEngine = engine
+			changes, err := applyHotReloadConfig(x.cfg, &next, x.state, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refreshStrategyEngineLots(x.cfg)
+			for range 5 {
+				clock.Advance(hlLotMetadataExpiry)
+				time.Sleep(20 * time.Millisecond)
+			}
+			if n := srv.requests.Load(); n != 2 {
+				t.Fatalf("%d metadata requests after the reload", n-2)
+			}
+			next.Strategies = append([]StrategyConfig(nil), x.cfg.Strategies...)
+			next.Strategies[0].StrategyEngine = strategyEngineGo
+			back, err := applyHotReloadConfig(x.cfg, &next, x.state, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refreshStrategyEngineLots(x.cfg)
+			await(t, srv, 3)
+			want := map[string]string{strategyEnginePython: "python decides, comparison off)", strategyEngineShadow: "python decides, comparison on)"}[engine]
+			if first, last := strings.Join(changes, "\n"), strings.Join(back, "\n"); !strings.Contains(first, want) || !strings.Contains(last, "go decides, comparison off)") {
+				t.Fatalf("the reload lines are %q and %q", first, last)
+			}
+		})
+	}
+	t.Run("a batch leaves out the members that decide in Go", func(t *testing.T) {
+		x, _, _ := start(t, profiled("a", strategyEngineGo, short, sets(5, 8)), profiled("b", strategyEngineGo, short, sets(8, 5)))
+		cycle(t, x, 100)
+		for _, id := range []string{"a", "b"} {
+			ran(t, x, id, strategyEngineGo)
+		}
+		if n := engineChecks(x.children.started(t)); n != 0 {
+			t.Fatalf("%d Python checks started for two strategies that decide in Go\n%s", n, strings.Join(x.children.started(t), "\n"))
+		}
+	})
+	t.Run("shadow compares each profile that Go accepts", func(t *testing.T) {
+		x, srv, _ := start(t, profiled("a", strategyEngineShadow, short, sets(5, 8)), profiled("b", strategyEngineShadow, short, sets(90, 8)))
+		inspect(t, x, "a", "shadow (per-strategy); the check runs Python; the Go comparison is on", strategyEnginePython)
+		inspect(t, x, "b", "regime profile first: the check runs Python; no comparison runs: open strategy sma_crossover", strategyEnginePython)
+		activate(x, "b", "second")
+		cycle(t, x, 100)
+		for _, id := range []string{"a", "b"} {
+			v := x.settle(id, 1)
+			for limit := time.Now().Add(10 * time.Second); v.Regime.Pending > 0 && time.Now().Before(limit); v = strategyEngineShadows.view(id) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if v.Status != engineSessionCollecting || v.Matched != 1 || v.Regime.Matched != 1 || (id == "b") != strings.Contains(v.Reason, "regime profile first: ") {
+				t.Errorf("%s: %s\n%s", id, engineValueText(v), x.log)
+			}
+			ran(t, x, id, strategyEnginePython)
+		}
+		if n := srv.requests.Load(); n != 0 {
+			t.Errorf("shadow sent %d metadata requests", n)
+		}
+	})
 }
 
 func TestLiveEngineDecidingFailure(t *testing.T) {

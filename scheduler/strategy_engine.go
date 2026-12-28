@@ -16,6 +16,7 @@ const (
 	strategyEnginePython = "python"
 	strategyEngineShadow = "shadow"
 	strategyEngineGo     = "go"
+	strategyEngineMixed  = "mixed"
 )
 
 func normalizeStrategyEngine(raw string) string { return strings.ToLower(strings.TrimSpace(raw)) }
@@ -208,21 +209,97 @@ func strategyEngineSelect(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedC
 	return choice
 }
 
-func strategyEngineDecidesEveryProfile(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) bool {
-	if strategyEngineSelect(sc, rc, feed).Engine != strategyEngineGo {
-		return false
+type strategyEngineProfile struct {
+	Name   string
+	Choice strategyEngineChoice
+}
+
+// strategyEnginePlan is the engine of each parameter set that a check of one strategy can use. Own is the choice for the strategy's own
+// parameters: a check uses them when there is no regime profile allocation, or when its stored profile has no parameter set.
+type strategyEnginePlan struct {
+	Configured string
+	Engine     string
+	Comparison string
+	Reason     string
+	Own        strategyEngineChoice
+	Profiles   []strategyEngineProfile
+}
+
+func strategyEnginePlanFor(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) strategyEnginePlan {
+	own := strategyEngineSelect(sc, rc, feed)
+	plan := strategyEnginePlan{Configured: own.Configured, Engine: strategyEnginePython, Comparison: strategyEngineComparisonOff, Own: own}
+	if sc.Platform == "hyperliquid" && sc.RegimeProfileAllocation.IsConfigured() {
+		for _, name := range sortedKeys(sc.RegimeProfileAllocation.ParamSets) {
+			active := sc
+			applyRegimeProfileParams(&active, sc.RegimeProfileAllocation, name)
+			plan.Profiles = append(plan.Profiles, strategyEngineProfile{name, strategyEngineSelect(active, rc, feed)})
+		}
 	}
-	if sc.Platform != "hyperliquid" || !sc.RegimeProfileAllocation.IsConfigured() {
-		return true
+	used := plan.used()
+	decides, compares := 0, 0
+	var reasons []string
+	for _, p := range used {
+		if p.Choice.Engine == strategyEngineGo {
+			decides++
+		}
+		if p.Choice.Compare {
+			compares++
+		}
+		if p.Choice.Reason != "" {
+			reasons = append(reasons, fmt.Sprintf("regime profile %s: %s", p.Name, p.Choice.Reason))
+		}
 	}
-	for profile := range sc.RegimeProfileAllocation.ParamSets {
-		active := sc
-		applyRegimeProfileParams(&active, sc.RegimeProfileAllocation, profile)
-		if strategyEngineSelect(active, rc, feed).Engine != strategyEngineGo {
+	switch decides {
+	case 0:
+	case len(used):
+		plan.Engine = strategyEngineGo
+	default:
+		plan.Engine = strategyEngineMixed
+	}
+	if own.shadow() {
+		switch compares {
+		case 0:
+			plan.Comparison = strategyEngineComparisonUnsupported
+		case len(used):
+			plan.Comparison = strategyEngineComparisonOn
+		default:
+			plan.Comparison = strategyEngineComparisonPartial
+		}
+	}
+	plan.Reason = strings.Join(reasons, "; ")
+	if plan.uniform() {
+		plan.Reason = used[0].Choice.Reason
+	}
+	return plan
+}
+
+func (p strategyEnginePlan) used() []strategyEngineProfile {
+	if len(p.Profiles) == 0 {
+		return []strategyEngineProfile{{Choice: p.Own}}
+	}
+	return p.Profiles
+}
+
+func (p strategyEnginePlan) uniform() bool {
+	used := p.used()
+	for _, other := range used[1:] {
+		if other.Choice != used[0].Choice {
 			return false
 		}
 	}
 	return true
+}
+
+func (p strategyEnginePlan) canDecideInGo() bool {
+	return p.Engine != strategyEnginePython || p.Own.Engine == strategyEngineGo
+}
+
+func (p strategyEnginePlan) alwaysDecidesInGo() bool {
+	return p.Engine == strategyEngineGo && p.Own.Engine == strategyEngineGo
+}
+
+func (p strategyEnginePlan) compares() bool {
+	return p.Comparison == strategyEngineComparisonOn || p.Comparison == strategyEngineComparisonPartial
 }
 
 type strategyEngineView struct {
@@ -422,8 +499,8 @@ func observeStrategyEngineLot(sc StrategyConfig, lot hlLotLookup, logger *Strate
 	logger.Warn("Strategy engine: the lot size of %s is unknown (%s), so a live partial close is not checked against the venue minimum", lot.Coin, lot.Reason)
 }
 
-// strategyEngineByConfig is strategyEngineSelect for a scheduler that runs this config and has a healthy market feed.
-func strategyEngineByConfig(sc StrategyConfig, cfg *Config) strategyEngineChoice {
+// strategyEngineByConfig is strategyEnginePlanFor for a scheduler that runs this config and has a healthy market feed.
+func strategyEngineByConfig(sc StrategyConfig, cfg *Config) strategyEnginePlan {
 	feed := &marketFeedContext{}
 	if cfg != nil && cfg.marketFeedDeadlineScheduled() {
 		feed.Enabled, feed.Snapshot = true, &marketSnapshot{}
@@ -431,12 +508,12 @@ func strategyEngineByConfig(sc StrategyConfig, cfg *Config) strategyEngineChoice
 	if feedScopedStrategy(sc) {
 		feed.Requirements.Strategies = map[string]feedStrategyRequirement{sc.ID: {}}
 	}
-	return strategyEngineSelect(sc, regimeConfigOf(cfg), feed)
+	return strategyEnginePlanFor(sc, regimeConfigOf(cfg), feed)
 }
 
 func strategyEngineNeedsLiveLots(cfg *Config) bool {
 	for _, sc := range cfg.Strategies {
-		if strategyEngineLive(sc) && strategyEngineByConfig(sc, cfg).Engine == strategyEngineGo {
+		if strategyEngineLive(sc) && strategyEngineByConfig(sc, cfg).canDecideInGo() {
 			return true
 		}
 	}
@@ -471,6 +548,7 @@ func keepStrategyEngineLots(ctx context.Context, lots *hlLotMetadataCache, every
 const (
 	strategyEngineComparisonOff         = "off"
 	strategyEngineComparisonOn          = "on"
+	strategyEngineComparisonPartial     = "partial"
 	strategyEngineComparisonUnsupported = "unsupported"
 )
 
@@ -482,6 +560,22 @@ func (c strategyEngineChoice) comparison() string {
 		return strategyEngineComparisonUnsupported
 	}
 	return strategyEngineComparisonOff
+}
+
+func (p strategyEnginePlan) describe() string {
+	return p.text(strategyEngineChoice.describe)
+}
+
+func (p strategyEnginePlan) text(line func(strategyEngineChoice) string) string {
+	used := p.used()
+	if p.uniform() {
+		return line(used[0].Choice)
+	}
+	lines := make([]string, len(used))
+	for i, profile := range used {
+		lines[i] = "regime profile " + profile.Name + ": " + line(profile.Choice)
+	}
+	return strings.Join(lines, "; ")
 }
 
 func (c strategyEngineChoice) describe() string {
@@ -508,26 +602,33 @@ func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
 	if !strategyEngineEligible(sc) {
 		return ""
 	}
-	choice := strategyEngineByConfig(sc, cfg)
-	line := fmt.Sprintf("%s (%s)", choice.Configured, strategyEngineSource(sc))
-	switch {
-	case choice.shadow() && choice.Reason != "":
-		return line + "; the check runs Python; no comparison runs: " + choice.Reason
-	case choice.shadow():
-		return line + "; the check runs Python; the Go comparison is on"
-	case choice.Reason != "":
-		return line + "; the check runs Python: " + choice.Reason
+	plan := strategyEngineByConfig(sc, cfg)
+	line := fmt.Sprintf("%s (%s)", plan.Configured, strategyEngineSource(sc))
+	if plan.uniform() && plan.Reason == "" && !plan.Own.shadow() {
+		return line
 	}
-	return line
+	return line + "; " + plan.text(strategyEngineChoice.inspect)
+}
+
+func (c strategyEngineChoice) inspect() string {
+	switch {
+	case c.shadow() && c.Reason != "":
+		return "the check runs Python; no comparison runs: " + c.Reason
+	case c.shadow():
+		return "the check runs Python; the Go comparison is on"
+	case c.Reason != "":
+		return "the check runs Python: " + c.Reason
+	}
+	return "the check runs Go"
 }
 
 func strategyEngineInspectJSON(sc StrategyConfig, cfg *Config, out map[string]interface{}) {
 	if !strategyEngineEligible(sc) {
 		return
 	}
-	choice := strategyEngineByConfig(sc, cfg)
-	out["strategy_engine"] = choice.Configured
-	out["strategy_engine_effective"] = choice.Engine
-	out["strategy_engine_fallback_reason"] = choice.Reason
-	out["strategy_engine_comparison"] = choice.comparison()
+	plan := strategyEngineByConfig(sc, cfg)
+	out["strategy_engine"] = plan.Configured
+	out["strategy_engine_effective"] = plan.Engine
+	out["strategy_engine_fallback_reason"] = plan.Reason
+	out["strategy_engine_comparison"] = plan.Comparison
 }

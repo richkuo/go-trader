@@ -167,11 +167,14 @@ func strategyEngineInputsDigest(sc StrategyConfig, cfg *Config) string {
 }
 
 func (s *engineShadow) sync(cfg *Config) {
-	type wanted struct{ digest, reason string }
+	type wanted struct {
+		digest, reason string
+		compares       bool
+	}
 	shadowed := map[string]wanted{}
 	for _, sc := range cfg.Strategies {
-		if choice := strategyEngineByConfig(sc, cfg); choice.shadow() {
-			shadowed[sc.ID] = wanted{strategyEngineInputsDigest(sc, cfg), choice.Reason}
+		if plan := strategyEngineByConfig(sc, cfg); plan.Own.shadow() {
+			shadowed[sc.ID] = wanted{strategyEngineInputsDigest(sc, cfg), plan.Reason, plan.compares()}
 		}
 	}
 	now := time.Now().UTC()
@@ -186,7 +189,7 @@ func (s *engineShadow) sync(cfg *Config) {
 	for _, id := range sortedStringKeys(shadowed) {
 		want := shadowed[id]
 		status := engineSessionCollecting
-		if want.reason != "" {
+		if !want.compares {
 			status = engineSessionUnsupported
 		}
 		if session := s.sessions[id]; session != nil && session.Status != engineSessionEnded && want.digest != "" && session.InputsDigest == want.digest {

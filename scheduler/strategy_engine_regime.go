@@ -23,7 +23,7 @@ func regimeBundleEngine(req regimeBundleRequest, due []StrategyConfig, rc *Regim
 		if got, ok := strategyRegimeBundleRequest(sc, rc); !ok || got.Key != req.Key {
 			continue
 		}
-		if !strategyEngineDecidesEveryProfile(sc, rc, feed) {
+		if !strategyEnginePlanFor(sc, rc, feed).alwaysDecidesInGo() {
 			return strategyEnginePython
 		}
 		engine = strategyEngineGo
@@ -34,7 +34,7 @@ func regimeBundleEngine(req regimeBundleRequest, due []StrategyConfig, rc *Regim
 func regimeBundleShadowReaders(req regimeBundleRequest, due []StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) []string {
 	var readers []string
 	for _, sc := range due {
-		if got, ok := strategyRegimeBundleRequest(sc, rc); ok && got.Key == req.Key && strategyEngineSelect(sc, rc, feed).Compare {
+		if got, ok := strategyRegimeBundleRequest(sc, rc); ok && got.Key == req.Key && strategyEnginePlanFor(sc, rc, feed).compares() {
 			readers = append(readers, sc.ID)
 		}
 	}

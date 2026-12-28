@@ -795,6 +795,24 @@ func snapshotHyperliquidBatchGroups(groups []hlBatchGroup, state *AppState, mu *
 	return out
 }
 
+func hlBatchPythonInputs(inputs []hlBatchGroupInput, rc *RegimeConfig, feed *marketFeedContext) []hlBatchGroupInput {
+	out := make([]hlBatchGroupInput, 0, len(inputs))
+	for _, in := range inputs {
+		members := make([]StrategyConfig, 0, len(in.Members))
+		for _, sc := range in.Members {
+			if strategyEngineSelect(sc, rc, feed).Engine != strategyEngineGo {
+				members = append(members, sc)
+			}
+		}
+		if len(members) < 2 {
+			continue
+		}
+		in.Members = members
+		out = append(out, in)
+	}
+	return out
+}
+
 func runHyperliquidBatchPrePass(due []StrategyConfig, state *AppState, mu *sync.RWMutex, cfg *Config, prices map[string]float64, notifier *MultiNotifier, logf func(string, ...any), feed *marketFeedContext) *hlBatchCycleResults {
 	if !hyperliquidBatchEnabled() {
 		return nil
@@ -805,7 +823,7 @@ func runHyperliquidBatchPrePass(due []StrategyConfig, state *AppState, mu *sync.
 	}
 	python := make([]StrategyConfig, 0, len(due))
 	for _, sc := range due {
-		if strategyEngineSelect(sc, rc, feed).Engine != strategyEngineGo {
+		if !strategyEnginePlanFor(sc, rc, feed).alwaysDecidesInGo() {
 			python = append(python, sc)
 		}
 	}
@@ -826,7 +844,7 @@ func runHyperliquidBatchPrePass(due []StrategyConfig, state *AppState, mu *sync.
 	if len(batchable) == 0 {
 		return nil
 	}
-	inputs := snapshotHyperliquidBatchGroups(batchable, state, mu, cfg, prices)
+	inputs := hlBatchPythonInputs(snapshotHyperliquidBatchGroups(batchable, state, mu, cfg, prices), rc, feed)
 	if len(inputs) == 0 {
 		return nil
 	}
