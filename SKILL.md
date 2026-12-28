@@ -430,11 +430,14 @@ Checks: `systemctl show -p CPUWeight go-trader@<instance>.service` (20 on a pape
    Auto-Update, "Root on a tree another account owns"), writes the config (transition symlink in the new tree;
    the original stays as evidence) and a 0600 `.env` built from `Environment=` and `EnvironmentFile=`, runs the binary's `probe` and write checks as `go-trader` under the template sandbox, checks that systemd reads the new `.env` to the same values, and installs the shared template and journald config only where they are absent.
    It then stops, disables and masks the old unit, takes the ownership and manual-action locks of every source and target file (primary, paper, then sources by id), snapshots each stopped file with its WAL, copies the tuning run history to the new config directory, writes a checkpointed copy to the target, and proves identical content table by table plus a clean `storage-inspect` by the target binary before any target start.
+   After every state file is proven, it copies each settings journal file beside its target state file. A journal that is damaged, too large for the free space or not readable stays at its old path with a `WARN`, and the move continues.
    It releases only the target locks, installs with `NO_START=1`, starts the new unit, and requires `/health` with the unit's pid, the old version and the old port, then every strategy evaluated, skipped at zero capital, or held by the portfolio kill switch, and a later successful save (a strategy held for any other reason fails the proof at once), read back from the primary file.
    The old unit stays stopped, disabled and masked, and its tree stays in place.
 3. **`rollback --instance <name> [--confirm-live <old>]`** refuses with no change (exit 31) when a source file or config changed after the apply snapshot, or when the new unit's config names a state file (`db_file`, `paper_db_file`, a `paper_sources[].db_file`) that apply did not move and that the old unit would resolve to another path, or that lies inside a directory the rollback moves aside (a folded paper source that stays at its own absolute path passes).
    An automatic recovery holds both units stopped in that case (exit 30).
-   Otherwise it stops and disables the new unit, takes both lock types on both sides, copies the new unit's latest files to the recovery evidence, writes them back to the original canonical paths (a config the new unit changed is mapped back), restores the old unit's file, enable links and state, starts it, and moves `/opt/go-trader-<name>` and `/var/lib/go-trader/<name>` aside as `.rolled-back-<txn>` (tuning runs made meanwhile stay there).
+   Otherwise it stops and disables the new unit, takes both lock types on both sides, copies the new unit's latest files to the recovery evidence, writes them back to the original canonical paths (a config the new unit changed is mapped back), returns the settings journals, restores the old unit's file, enable links and state, starts it, and moves `/opt/go-trader-<name>` and `/var/lib/go-trader/<name>` aside as `.rolled-back-<txn>` (tuning runs made meanwhile stay there).
+   The journals return only after every state file is back. A journal that cannot return never stops the rollback: a `WARN` names the reason and the path in the `.rolled-back-<txn>` directory that keeps it, and the old unit starts with its earlier journal file. A rollback that runs again returns what is still missing.
+   The journal file that a returned one replaces stays beside it as `<state file>.settings-journal.before-rollback-<txn>.db`; delete it when no comparison needs it.
    A repeat is a no-op, and a later `apply` starts a new transaction.
 4. **`status [--instance <name>]`** is read-only and prints the journal, both units, the lock holders and `/health`.
 
@@ -785,7 +788,7 @@ When in doubt, treat a commit as a runtime default and prompt. Per-release narra
   Now a journal fault only stops journal records, and trading continues. The first start copies the old journal tables from the state file into the new file, a few rows at a time, and keeps the old tables. No comparison evidence is recorded until the copy is complete, so each strategy starts a new segment after it.
   Operator action: check the free space first. The copy needs room for a second journal, and the journal stops before free space falls below its reserve (§ Settings journal, Space). Back up and restore the state file and its journal file together. When a comparison no longer needs a return to the older release, stop the scheduler and run `./go-trader settings-journal drop-source --config <path> --apply` to remove the old tables; the state file keeps its size and uses the pages again.
 - **The scheduler warns the owner when a state disk runs low (#2279, runtime default, no config key, no SQLite change).** Before this change the first sign of a full disk was a failed state save in the cycle log.
-  Now the long-running scheduler measures each file system that holds a state file every 15 seconds and sends the owner one warning, one critical message and one recovery for each low-space episode (§ Storage Ownership, State disk space). `/status` shows `state_disk_space`.
+  Now the long-running scheduler measures each file system that holds a state file or a settings journal file every 15 seconds and sends the owner one warning, one critical message and one recovery for each low-space episode (§ Storage Ownership, State disk space). `/status` shows `state_disk_space`.
   Operator action: none to use it. A host that is already low sends one message at each start; free space on the file system that holds the named state files.
 - **The settings journal merges unchanged cycles and removes old runs (#2274, runtime default, restart-required root key `settings_journal_retention_days`, new append-only table `settings_journal_prunes` in each state file).** Before this change every due strategy wrote a full journal record at every cycle save and no record was ever removed, so the state files grew until the disk was full.
   Now unchanged cycles merge into one record per hour, and a change is still written in its own cycle; the book cash after a booked trade can wait in the held record for up to one hour. Records of a finished run are removed when they are older than 30 days (absent or `0` selects 30), so a comparison of an older window is refused as uncovered.
@@ -1131,7 +1134,7 @@ Each `/status` and `/api/strategies/<id>/status` momentum view carries a `reach`
 
 `/status` and `/status/settings-journal` carry the research settings journal (§ Storage Ownership, Settings journal).
 
-`/status` carries `state_disk_space`, the space left on each file system that holds a state file (§ Storage Ownership, State disk space).
+`/status` carries `state_disk_space`, the space left on each file system that holds a state file or a settings journal file (§ Storage Ownership, State disk space).
 
 Dashboard JSON endpoints: `/api/strategies`, `/api/strategies/overview`, `/api/strategies/<id>/(candles|trades|status|equity|config|simulate)`, `/api/regime/transitions` (each row carries `alert_status`), `/api/tuning/runs[/<id>]`. `/api/regime/history` is served only on a loopback-bound listener and only with a configured `status_token` (§ Regime history and transition alerts (issue 2212)). Equity is cached 30 seconds; candles follow § Dashboard Candle Sources. `config` (GET) and `simulate`/`config` (POST) need `status_token` plus a same-origin header; when `status_token` is set the dashboard page prompts for it and keeps it in browser local storage.
 When the browser blocks local storage, the dashboard and `/tuning` keep a submitted token in page memory for that page only; a reload or a new window discards it (§ Loopback UI and tuning).
@@ -1329,7 +1332,7 @@ Version 3 (issue 2194) moves `capture_manifest_sha256`, `capture` and `snapshot_
 Version 4 (issue 2208) adds `control_evidence`; every other section is unchanged, so a version 4 export of the same rows has the version 3 booked sections.
 Version 5 (issue 2268) adds `engine_evidence` in the same way.
 `backtest/ledger_export_contract.py` holds the version list (1, 2, 3, 4, 5, 6), the source-kind accessor (versions 1 and 2 read as `capture_snapshot`), `adopted_evidence_sha256`, `control_evidence_sha256`, `engine_evidence_sha256`, the journal row digest and the version 4 and version 5 shape checks.
-`ledger_compare.py`, `fee_evidence.py`, `resting_tp_capture.py` and `resting_tp_fill_study.py` read all five versions; the last three read captures only and refuse an in-process export with `in_process_export_unsupported` (the resting venue bundle keeps its own versions).
+`ledger_compare.py`, `fee_evidence.py`, `resting_tp_capture.py` and `resting_tp_fill_study.py` read all six versions; the last three read captures only and refuse an in-process export with `in_process_export_unsupported` (the resting venue bundle keeps its own versions).
 
 Version 6 (issue 2276) adds `adopted_evidence.pair` with exactly `basis` (`companion`, `embedded` or `none`), `relation` (`acknowledged`, `ahead_of_acknowledgement`, `not_acknowledged_yet` or `proven_prefix`), `state_id`, `journal_id`, `append_seq`, `append_head`, `commit_run_id`, `commit_seq` and `commit_id`, and the in-process `consistency` value `paired_read_transactions`. The comparison input version does not change: a version 6 export uses input version 7.
 
@@ -2859,7 +2862,8 @@ It exits 1 on a rejection: a book in the wrong file, a risk row whose scope the 
 ### State disk space (issue 2279)
 
 A full disk makes state saves fail, and a live order can fill before its cycle save.
-The long-running scheduler therefore measures the space available to it on each file system that holds a state file (`primary`, `paper` and every `paper:<id>`), and it warns the owner by direct message.
+The long-running scheduler therefore measures the space available to it on each file system that holds a state file (`primary`, `paper` and every `paper:<id>`) or its settings journal file (`primary journal`, `paper journal`, `paper:<id> journal`), and it warns the owner by direct message.
+A journal file that does not exist has no part in the reading: it gives no row and no `unknown` level, and it joins at the first interval after the worker creates it (issue 2276).
 The feed service, `--once`, `--summary`, `--leaderboard` and the subcommands never measure and never send. The monitor changes no trading decision, no save and no persistence hold.
 
 Files on one file system (the same device number) form one group. A group has one reading for each interval and one pair of thresholds.
@@ -2869,7 +2873,7 @@ Files on one file system (the same device number) form one group. A group has on
 | Interval | 15 s; the first reading runs at startup |
 | Read deadline | 5 s |
 | Send bound | 10 s for each attempt |
-| `S` | Sum of the main database file sizes in the group, without `-wal` and `-shm` |
+| `S` | Sum of the main state and journal file sizes in the group, without `-wal` and `-shm` |
 | Critical level | `max(S, 256 MiB)` |
 | Warning level | `max(2 x S, 1 GiB)` |
 | Recovery level | Warning level plus `max(256 MiB, 64 MiB x files in the group)` |
@@ -2890,7 +2894,7 @@ A slow destination delays only its own messages: a newer message of a file syste
 
 **Status.** `/status` carries `state_disk_space`: `interval_seconds` and `file_systems`, one row for each group, in layout order.
 A row has `roles`, `level` (`ok`, `warning`, `critical`, `unknown`), `sampled_at` (the last complete reading), `available_bytes`, `warning_bytes`, `critical_bytes`, `recovery_bytes`, and `announced_level` during an episode.
-An `unknown` row has no byte values and has a `reason`: `not_sampled`, `read_failed`, `read_timeout`, `file_system_changed` (a state file moved to another device; restart after the storage is correct), `membership_incomplete` (the device of another state file is not known yet, so a group cannot be `ok` or recover) or `overdue` (no reading in time). The log line has the error text.
+An `unknown` row has no byte values and has a `reason`: `not_sampled`, `read_failed`, `read_timeout`, `file_system_changed` (a state or journal file moved to another device; restart after the storage is correct), `membership_incomplete` (the device of another file is not known yet, so a group cannot be `ok` or recover) or `overdue` (no reading in time). The log line has the error text.
 
 **Limits.** A disk can fill between two readings, so a message cannot precede every failure.
 User quotas and free inodes are not measured. Volumes that share one storage pool alert separately.
@@ -2919,18 +2923,21 @@ Two limits remain. A journal copy that lacks only the writes after the newest ac
 
 **Space (issue 2276).** A journal file has a hard limit of 4 GiB (`max_page_count`). Normal records stop 64 MiB below it, so gap and retention rows still fit. The worker checkpoints the log at 32 MiB and refuses writes at 64 MiB.
 Before each write, the free space must stay above a reserve plus the unwritten log and 32 MiB. The reserve is the larger of 256 MiB and the size of all state and journal files on that file system, plus the larger of 256 MiB and 64 MiB per state file there. When it is not, every journal on that file system stops with `state_reserve` and state saves continue. The worker tries again each 60 s.
+A journal at its limit keeps the reason `capacity_limit` until retention brings its used pages below the point where normal records stop; gap and retention rows do not clear it.
 The scheduler cannot hold space against another program on the same volume.
 
 **Move from the state file (issue 2276).** The first start with this release fences the old tables in one transaction, when there is room for a full copy, and the worker then copies them in batches while its queue is empty (`settings_journal_migrate.go`). Row ids, digests and append-only guards stay the same. Every batch commits its rows with its cursor, so a stop at any point continues at the next start. Before the journal becomes the authority, each range is compared with the source; a different row stops the move with `migration_conflict` and the source stays whole.
 Until then owners report `migration_pending` and record nothing. With too little room, nothing changes and the reason is `migration_waiting_space`; captures then still read the old tables.
+The start also refuses to fence tables that do not fit in one journal file. It compares the journal tables with that limit, so a large state file with a small journal still moves. The reason is `migration_too_large`, or `migration_size_unknown` when the size was not measured in the 2 s start limit; the old tables stay readable for captures.
+A copy that meets the 4 GiB limit after the fence stops for good with `migration_too_large`; the old tables stay whole. In both cases `reset --leave-source --apply` starts an empty journal. After `migration_size_unknown`, `reset --apply` measures without a time limit first.
 An older release opens a moved file, trades normally and reports its journal unavailable. After a return to the new release a new segment starts.
 
 **Command.** `./go-trader settings-journal <inspect|reset|drop-source> --config <path> [--role <primary|paper|paper:<id>>]`. `inspect` (`--json`) is read-only and works beside a running scheduler. `reset` and `drop-source` are dry runs without `--apply`; with it they take every state and journal lock, so they refuse while a scheduler runs, and `--role` is required when the config names several state files.
 `reset` renames the journal file to a name with its old identity and lets the next start create a new history. Use it after `journal_missing`, `journal_damaged`, `migration_conflict` or a pair mismatch that no matching backup can repair. It copies the old tables again when the state file still holds them; `--leave-source` starts empty and leaves them, for a disk that has no room for a copy.
 `drop-source` compares each copied row again and removes the old tables from the state file, one table per transaction. After it, `reset` cannot rebuild the old history.
 
-**Reasons.** Pair: `state_older_than_journal`, `journal_older_than_state`, `journal_diverged`, `journal_foreign`, `journal_missing`, `journal_ancestry_unknown`. File: `journal_path_alias`, `journal_lock_held`, `journal_busy`, `journal_damaged`, `journal_replaced`, `journal_unavailable`, `journal_opening`, `journal_not_live`, `journal_moved`. Space: `capacity_limit`, `capacity_unknown`, `log_limit`, `state_reserve`, `batch_limit`. Move: `migration_pending`, `migration_waiting_space`, `migration_conflict`.
-Busy, lock and space reasons clear without help. A pair mismatch, a lost or damaged file and a conflict need a matching backup or `reset`. None of them stops trading.
+**Reasons.** Pair: `state_older_than_journal`, `journal_older_than_state`, `journal_diverged`, `journal_foreign`, `journal_missing`, `journal_ancestry_unknown`. File: `journal_path_alias`, `journal_lock_held`, `journal_busy`, `journal_damaged`, `journal_replaced`, `journal_unavailable`, `journal_opening`, `journal_not_live`, `journal_moved`. Space: `capacity_limit`, `capacity_unknown`, `log_limit`, `state_reserve`, `batch_limit`. Move: `migration_pending`, `migration_waiting_space`, `migration_too_large`, `migration_size_unknown`, `migration_conflict`.
+Busy, lock and space reasons clear without help; `capacity_limit` can wait for retention for days. `migration_waiting_space` is tested again at the next start. A pair mismatch, a lost or damaged file and a conflict need a matching backup or `reset`. `migration_too_large` needs `reset --leave-source`. None of them stops trading.
 **Backup.** Copy each state file and its journal file together while the scheduler is stopped, with the `-wal` files if they exist. A restore of only one of them keeps every trade and withholds the evidence.
 Strategy identifiers resolve through `StateStore.settingsJournalIdentity`, so the stored identifier is translated inside `StateDB`.
 

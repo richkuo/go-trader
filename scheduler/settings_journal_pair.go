@@ -27,6 +27,8 @@ const (
 	journalReasonMoved            = "journal_moved"
 	journalReasonMigrationPending = "migration_pending"
 	journalReasonMigrationSpace   = "migration_waiting_space"
+	journalReasonMigrationLarge   = "migration_too_large"
+	journalReasonMigrationUnsized = "migration_size_unknown"
 	journalReasonMigrationClash   = "migration_conflict"
 	journalReasonCapacityLimit    = "capacity_limit"
 	journalReasonCapacityUnknown  = "capacity_unknown"

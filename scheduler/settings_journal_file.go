@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	sqlite3 "modernc.org/sqlite/lib"
@@ -18,6 +19,7 @@ const (
 	settingsJournalCompanionSuffix = ".settings-journal.db"
 	settingsJournalFenceVersion    = "moved:2"
 	settingsJournalPageBytes       = 4096
+	settingsJournalStartEmpty      = "to record again, stop the scheduler and run go-trader settings-journal reset --leave-source --apply, which starts an empty journal and keeps the old tables"
 )
 
 var settingsJournalPairDDL = []string{
@@ -330,6 +332,9 @@ func admitSettingsJournalMigration(ctx context.Context, tx *sql.Tx, specs []sett
 	if err := tx.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&size); err != nil {
 		return fmt.Errorf("measure the state file: %w", err)
 	}
+	if used, err = boundEmbeddedSettingsJournal(ctx, tx, used, settingsJournalCapacity.softPages*settingsJournalPageBytes/size, size); err != nil {
+		return err
+	}
 	space, err := measureSettingsJournalSpace(specs, path)
 	if err != nil {
 		return journalUnavailable(journalReasonMigrationSpace, "the free space is unknown: %v", err)
@@ -338,6 +343,76 @@ func admitSettingsJournalMigration(ctx context.Context, tx *sql.Tx, specs []sett
 		return journalUnavailable(journalReasonMigrationSpace, "%d bytes are free, the copy of the embedded journal needs %d; the embedded journal stays complete and the next start tries again", space.Available, need)
 	}
 	return nil
+}
+
+func boundEmbeddedSettingsJournal(ctx context.Context, q ledgerCtxQueryer, used, limit, pageBytes int64) (int64, error) {
+	if used <= limit {
+		return used, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT name, tbl_name FROM sqlite_master WHERE rootpage > 0`)
+	if err != nil {
+		return 0, fmt.Errorf("list the tables of the state file: %w", err)
+	}
+	defer rows.Close()
+	others, journal := []string{"sqlite_schema"}, []string(nil)
+	tables := settingsJournalAllTables()
+	for rows.Next() {
+		var name, table string
+		if err := rows.Scan(&name, &table); err != nil {
+			return 0, fmt.Errorf("list the tables of the state file: %w", err)
+		}
+		if slices.ContainsFunc(tables, func(t settingsJournalTableSpec) bool { return t.name == table }) {
+			journal = append(journal, name)
+		} else {
+			others = append(others, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("list the tables of the state file: %w", err)
+	}
+	rows.Close()
+	tally := func(names []string, enough int64) (pages int64, complete bool, err error) {
+		part, cancel := ctx, context.CancelFunc(func() {})
+		if d, ok := ctx.Deadline(); ok {
+			part, cancel = context.WithTimeout(ctx, time.Until(d)/3)
+		}
+		defer cancel()
+		for _, name := range names {
+			var n int64
+			if err := q.QueryRowContext(part, `SELECT COUNT(*) FROM (SELECT 1 FROM dbstat WHERE name = ? LIMIT ?)`, name, enough-pages).Scan(&n); err != nil {
+				if part.Err() != nil {
+					return pages, false, nil
+				}
+				return pages, false, fmt.Errorf("measure %s: %w", name, err)
+			}
+			if pages += n; pages >= enough {
+				return pages, false, nil
+			}
+		}
+		return pages, true, nil
+	}
+	tooLarge := func(pages int64) error {
+		return journalUnavailable(journalReasonMigrationLarge, "the embedded journal holds at least %d bytes and a journal file takes %d; the old tables stay readable for captures; %s", pages*pageBytes, limit*pageBytes, settingsJournalStartEmpty)
+	}
+	rest, complete, err := tally(others, used-limit)
+	switch {
+	case err != nil:
+		return 0, err
+	case rest >= used-limit:
+		return used - rest, nil
+	case complete:
+		return 0, tooLarge(used - rest)
+	}
+	own, complete, err := tally(journal, limit+1)
+	switch {
+	case err != nil:
+		return 0, err
+	case own > limit:
+		return 0, tooLarge(own)
+	case complete:
+		return own, nil
+	}
+	return 0, journalUnavailable(journalReasonMigrationUnsized, "the state file holds %d bytes and the size of its embedded journal was not measured in time; the old tables stay readable for captures; stop the scheduler and run go-trader settings-journal reset --apply, which measures it without a time limit", used*pageBytes)
 }
 
 func fenceEmbeddedSettingsJournal(ctx context.Context, tx *sql.Tx, now string) error {

@@ -252,6 +252,12 @@ func TestSettingsJournalFileCapacityLimitStopsOnlyTheJournal(t *testing.T) {
 			if !reached {
 				t.Fatalf("the journal must reach its limit, got %+v", p.fileStatus(storageRolePrimary))
 			}
+			for i := 0; i < 100 && name == "soft limit"; i++ {
+				if st := p.fileStatus(storageRolePrimary); st.Available || !strings.HasPrefix(st.Reason, journalReasonCapacityLimit) {
+					t.Fatalf("check %d: the status must stay at the limit while normal records are refused, got %+v", i, st)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
 			p.trade("hl-ev")
 			p.cycleOK()
 			if n := sjTradeRows(t, p.db, "hl-ev"); n != int(p.cycle) {
@@ -808,6 +814,161 @@ func TestSettingsJournalFileMigrationWaitsForSpace(t *testing.T) {
 	}
 	if _, err := sjOpenRaw(t, db).Exec(`UPDATE settings_journal_meta SET value = '1' WHERE key = 'schema_version'`); err == nil {
 		t.Fatal("the fence must keep its update guard")
+	}
+}
+
+func sjEmbeddedPages(t *testing.T, db string) (used, journal int64) {
+	t.Helper()
+	raw := sjOpenRaw(t, db)
+	used, err := settingsJournalUsedPages(t.Context(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM dbstat WHERE name IN (SELECT name FROM sqlite_master WHERE tbl_name LIKE 'settings_journal_%')`).Scan(&journal); err != nil {
+		t.Fatal(err)
+	}
+	return used, journal
+}
+
+func TestSettingsJournalFileMoveThatCannotFitIsNeverFenced(t *testing.T) {
+	src := sjEmbeddedSource(t)
+	dir, cfgPath, db := src.clone(t)
+	_, pages := sjEmbeddedPages(t, db)
+	sjCapacity(t, func(l *settingsJournalCapacityLimits) { l.maxPages, l.softPages = pages+40, pages-1 })
+	h := sjStart(t, dir, cfgPath)
+	h.requireReason(storageRolePrimary, journalReasonMigrationLarge)
+	if st := h.fileStatus(storageRolePrimary); !strings.Contains(st.Reason, "reset --leave-source --apply") {
+		t.Fatalf("the reason must name the operator action, got %q", st.Reason)
+	}
+	h.trade("hl-ev")
+	h.cycleOK()
+	_, captured := h.exportBoth("hl-ev")
+	if captured.Status != ledgerStatusAvailable || captured.Pair.Basis != journalBasisEmbedded || len(captured.Segments) == 0 {
+		t.Fatalf("the embedded journal must stay readable, got %s %s", captured.Status, captured.Pair.Basis)
+	}
+	h.stop()
+	if _, err := os.Lstat(settingsJournalPath(db)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no journal file may exist without the fence (%v)", err)
+	}
+	var version string
+	if err := sjOpenRaw(t, db).QueryRow(`SELECT value FROM settings_journal_meta WHERE key = 'schema_version'`).Scan(&version); err != nil || version != settingsJournalSchemaVersion {
+		t.Fatalf("a move that cannot fit must not fence the embedded journal, got %q (%v)", version, err)
+	}
+	if rc := sjCommand(t, "reset", "--config", cfgPath, "--apply"); rc != 1 {
+		t.Fatalf("a reset that copies the old tables must refuse too, exit %d", rc)
+	}
+	if rc := sjCommand(t, "reset", "--config", cfgPath, "--leave-source", "--apply"); rc != 0 {
+		t.Fatalf("the named action must succeed, exit %d", rc)
+	}
+	settingsJournalCapacity.softPages, settingsJournalCapacity.maxPages = 1<<20-1, 1<<20
+	h = sjStart(t, dir, cfgPath)
+	defer h.stop()
+	h.awaitJournals()
+	h.cycleOK()
+	if a, _ := h.exportBoth("hl-ev"); a.Status != ledgerStatusAvailable || len(a.Segments) != 1 {
+		t.Fatalf("recording must start again in an empty journal, got %s with %d segments", a.Status, len(a.Segments))
+	}
+	if n := sjTradeRows(t, db, "hl-ev"); n != 2 {
+		t.Fatalf("trades must stay whole, got %d of 2", n)
+	}
+}
+
+func TestSettingsJournalFileMoveRunsBesideALargeStateFile(t *testing.T) {
+	src := sjEmbeddedSource(t)
+	dir, cfgPath, db := src.clone(t)
+	raw := sjOpenRaw(t, db)
+	if _, err := raw.Exec(`CREATE TABLE other_records AS SELECT zeroblob(8000000) AS body`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	used, pages := sjEmbeddedPages(t, db)
+	limit := pages + 60
+	if used < 4*limit {
+		t.Fatalf("the state file must be far above the limit, it uses %d pages of %d", used, limit)
+	}
+	sjCapacity(t, func(l *settingsJournalCapacityLimits) { l.maxPages, l.softPages = limit+200, limit })
+	h := sjStart(t, dir, cfgPath)
+	h.awaitJournals()
+	h.cycleOK()
+	h.stop()
+	src.requireOnce(t, db)
+}
+
+func TestSettingsJournalFileFencedMoveAtThePageLimitIsFinal(t *testing.T) {
+	src := sjEmbeddedSource(t)
+	dir, cfgPath, db := src.clone(t)
+	_, pages := sjEmbeddedPages(t, db)
+	sjCapacity(t, func(l *settingsJournalCapacityLimits) { l.batchRows = 4 })
+	var opens atomic.Int64
+	sjFault(t, func(point string, _ storageRole) error {
+		if point == "copy_before:settings_journal_boundaries" {
+			return errors.New("the process stopped")
+		}
+		return nil
+	})
+	h := sjStart(t, dir, cfgPath)
+	h.requireReason(storageRolePrimary, journalReasonUnavailable)
+	h.crash()
+	settingsJournalFault = func(point string, _ storageRole) error {
+		if point == "open" {
+			opens.Add(1)
+		}
+		return nil
+	}
+	settingsJournalCapacity.maxPages, settingsJournalCapacity.softPages = pages/2, pages/2-1
+	for start := int64(1); start <= 2; start++ {
+		h = sjStart(t, dir, cfgPath)
+		h.requireReason(storageRolePrimary, journalReasonMigrationLarge)
+		h.trade("hl-ev")
+		h.cycleOK()
+		time.Sleep(30 * settingsJournalCapacity.retry)
+		if st := h.fileStatus(storageRolePrimary); !strings.Contains(st.Reason, "reset --leave-source --apply") || opens.Load() != start {
+			t.Fatalf("start %d must name the action and never try again, %d opens, status %+v", start, opens.Load(), st)
+		}
+		h.stop()
+	}
+	state := sjOpenRaw(t, db)
+	for table, want := range src.rows {
+		var n int64
+		if err := state.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil || n != want {
+			t.Fatalf("the old tables must stay whole, %s holds %d of %d (%v)", table, n, want, err)
+		}
+	}
+	state.Close()
+	if rc := sjCommand(t, "reset", "--config", cfgPath, "--leave-source", "--apply"); rc != 0 {
+		t.Fatalf("the named action must succeed, exit %d", rc)
+	}
+	settingsJournalCapacity.softPages, settingsJournalCapacity.maxPages = 1<<20-1, 1<<20
+	h = sjStart(t, dir, cfgPath)
+	defer h.stop()
+	h.awaitJournals()
+	h.cycleOK()
+	if n := sjTradeRows(t, db, "hl-ev"); n != 3 {
+		t.Fatalf("trades must stay whole, got %d of 3", n)
+	}
+}
+
+func TestSettingsJournalFileFullStateEndsWhenRetentionFreesSpace(t *testing.T) {
+	sjPruneLimits(t, nil)
+	a := sjAgedFile(t, 60)
+	used, err := settingsJournalUsedPages(t.Context(), sjOpenJournal(t, a.db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sjCapacity(t, func(l *settingsJournalCapacityLimits) { l.maxPages, l.softPages = used+200, used })
+	h := a.start(t)
+	defer h.stop()
+	h.cycleOK()
+	h.requireReason(storageRolePrimary, journalReasonCapacityLimit)
+	h.j.startRetention(30)
+	for deadline := time.Now().Add(30 * time.Second); !h.fileStatus(storageRolePrimary).Available; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("retention must free the journal, got %+v", h.fileStatus(storageRolePrimary))
+		}
+	}
+	h.cycleOK()
+	if n := sjRunRows(t, a.db, "settings_journal_boundaries", "hl-ev", h.j.runID); n != 1 {
+		t.Fatalf("a full journal takes no normal record and an available one takes the next, got %d of 1", n)
 	}
 }
 

@@ -169,9 +169,12 @@ type settingsJournalWriteTx struct {
 func (jf *settingsJournalFile) write(parent context.Context, limit time.Duration, critical bool, digest string, rows int64, fn func(w settingsJournalWriteTx) error) (err error) {
 	jf.writeMu.Lock()
 	defer jf.writeMu.Unlock()
+	var used int64
 	defer func() {
 		if err != nil {
 			jf.noteWriteError(err)
+		} else if full := settingsJournalFull(used); full != nil {
+			jf.block(full)
 		} else {
 			jf.blocked.Store(nil)
 		}
@@ -203,20 +206,20 @@ func (jf *settingsJournalFile) write(parent context.Context, limit time.Duration
 		return fmt.Errorf("begin journal write: %w", err)
 	}
 	defer tx.Rollback()
-	if !critical {
-		used, err := settingsJournalUsedPages(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("measure the journal: %w", err)
-		}
-		if used >= settingsJournalCapacity.softPages {
-			return journalUnavailable(journalReasonCapacityLimit, "the journal uses %d of %d pages; retention must free space", used, settingsJournalCapacity.maxPages)
-		}
+	if used, err = settingsJournalUsedPages(ctx, tx); err != nil {
+		return fmt.Errorf("measure the journal: %w", err)
+	}
+	if full := settingsJournalFull(used); full != nil && !critical {
+		return full
 	}
 	if err := fn(settingsJournalWriteTx{ctx: ctx, tx: tx, commit: commit}); err != nil {
 		return err
 	}
 	if err := jf.addPoint(ctx, tx, rows, digest, commit); err != nil {
 		return err
+	}
+	if used, err = settingsJournalUsedPages(ctx, tx); err != nil {
+		return fmt.Errorf("measure the journal: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit journal write: %w", err)
@@ -227,6 +230,19 @@ func (jf *settingsJournalFile) write(parent context.Context, limit time.Duration
 	return nil
 }
 
+func settingsJournalFull(used int64) *settingsJournalUnavailable {
+	if used < settingsJournalCapacity.softPages {
+		return nil
+	}
+	return journalUnavailable(journalReasonCapacityLimit, "the journal uses %d of %d pages; retention must free space", used, settingsJournalCapacity.maxPages)
+}
+
+func (jf *settingsJournalFile) block(why *settingsJournalUnavailable) {
+	if prev := jf.blocked.Swap(why); prev == nil {
+		fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal stopped writing (%s); trading is unaffected and recording resumes when the cause ends\n", jf.role, why.Error())
+	}
+}
+
 func (jf *settingsJournalFile) noteWriteError(err error) {
 	late := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 	var u *settingsJournalUnavailable
@@ -235,9 +251,7 @@ func (jf *settingsJournalFile) noteWriteError(err error) {
 	}
 	switch u.Code {
 	case journalReasonStateReserve, journalReasonCapacityLimit, journalReasonCapacityUnknown, journalReasonLogLimit, journalReasonBusy:
-		if prev := jf.blocked.Swap(u); prev == nil {
-			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: %s journal stopped writing (%s); trading is unaffected and recording resumes when the cause ends\n", jf.role, u.Error())
-		}
+		jf.block(u)
 	case journalReasonMissing, journalReasonReplaced, journalReasonPathAlias, journalReasonDamaged:
 		if jf.isAvailable() {
 			jf.setUnavailable(u)

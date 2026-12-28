@@ -146,10 +146,10 @@ jobs:
 
       - name: Mount a small ext4 volume for the full disk test
         run: |
-          truncate -s 1G "$RUNNER_TEMP/journal-volume.img"
-          mkfs.ext4 -q -E "root_owner=$(id -u):$(id -g)" "$RUNNER_TEMP/journal-volume.img"
+          truncate -s 1G /dev/shm/journal-volume.img
+          mkfs.ext4 -q -E "root_owner=$(id -u):$(id -g)" /dev/shm/journal-volume.img
           mkdir -p "$RUNNER_TEMP/journal-volume"
-          sudo mount -o loop "$RUNNER_TEMP/journal-volume.img" "$RUNNER_TEMP/journal-volume"
+          sudo mount -o loop /dev/shm/journal-volume.img "$RUNNER_TEMP/journal-volume"
           echo "SETTINGS_JOURNAL_TEST_VOLUME=$RUNNER_TEMP/journal-volume" >>"$GITHUB_ENV"
 
       - name: Start the remaining Python-backed Go tests

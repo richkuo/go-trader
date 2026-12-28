@@ -107,7 +107,7 @@ func settingsJournalFenced(t settingsJournalTableSpec, rows []settingsJournalSou
 func (jf *settingsJournalFile) migrateStep(life context.Context) (done bool, err error) {
 	jf.writeMu.Lock()
 	defer jf.writeMu.Unlock()
-	defer func() { err = classifySettingsJournalError(err) }()
+	defer func() { err = jf.migrationError(err) }()
 	if err := jf.checkIdentity(); err != nil {
 		return false, err
 	}
@@ -158,6 +158,22 @@ func (jf *settingsJournalFile) migrateStep(life context.Context) (done bool, err
 		return false, jf.copyBatch(ctx, conn, t, step, present)
 	}
 	return false, jf.verifyBatch(ctx, conn, t, step, present)
+}
+
+func (jf *settingsJournalFile) migrationError(err error) error {
+	err = classifySettingsJournalError(err)
+	if code, _ := journalUnavailableCode(err); code != journalReasonCapacityLimit {
+		return err
+	}
+	space, spaceErr := measureSettingsJournalSpace(jf.specs, jf.path)
+	ctx, cancel := context.WithTimeout(context.Background(), settingsJournalReadTimeout)
+	defer cancel()
+	var pages int64
+	if spaceErr != nil || space.Available < settingsJournalCapacity.growth || jf.writer.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages) != nil ||
+		pages+settingsJournalCapacity.growth/settingsJournalPageBytes <= settingsJournalCapacity.maxPages {
+		return err
+	}
+	return journalUnavailable(journalReasonMigrationLarge, "the embedded journal does not fit in a journal file of %d bytes, and the copy stopped at %d; the old tables stay whole; %s", settingsJournalCapacity.maxPages*settingsJournalPageBytes, pages*settingsJournalPageBytes, settingsJournalStartEmpty)
 }
 
 const settingsJournalMaxRowID = int64(1<<63 - 1)

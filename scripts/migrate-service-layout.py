@@ -73,6 +73,8 @@ DEFAULT_STATUS_PORT = 8099
 HELD_KILL_SWITCH = "portfolio_kill_switch"
 DEFAULT_DB_FILE = "scheduler/state.db"
 SETTINGS_JOURNAL_SUFFIX = ".settings-journal.db"
+JOURNAL_WORK_PREFIX = ".service-layout-journal-"
+FREE_MARGIN = 64 << 20
 FORBIDDEN_ENV = {"PATH", "UV_CACHE_DIR"}
 SYSTEMD_ENV = {
     "LANG", "LANGUAGE", "PATH", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
@@ -246,6 +248,22 @@ def settings_journal_file(x):
 
 def storage_files(m):
     return [f for x in m["dbs"] for f in (x, settings_journal_file(x))]
+
+
+def size_or_zero(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def state_bytes_beside(directory, dbs, side):
+    dev = os.stat(directory).st_dev
+    return sum(size_or_zero(x[side] + sfx) for x in dbs for sfx in ("", "-wal") if os.stat(os.path.dirname(x[side])).st_dev == dev)
+
+
+def journal_copy_bytes(path):
+    return size_or_zero(path) + 2 * size_or_zero(path + "-wal")
 
 
 def db_fingerprint(canon):
@@ -1282,12 +1300,13 @@ def inspect(unit, instance, exec_timeout=None):
             plan.note("%s %s does not exist yet; the new service creates it" % (x["label"], x["source"]))
         j = settings_journal_file(x)
         if os.path.lexists(j["source"]):
+            recover = "stop the scheduler, then restore the file or run 'go-trader settings-journal reset --role %s --apply'" % x["role"]
             if os.path.islink(j["source"]) or not os.path.isfile(j["source"]):
-                plan.refuse(EXIT_CONFIG, "%s %s is not a regular file" % (j["label"], j["source"]))
+                plan.refuse(EXIT_CONFIG, "%s %s is not a regular file; %s" % (j["label"], j["source"], recover))
             elif os.path.exists(j["source"] + "-journal"):
-                plan.refuse(EXIT_CONFIG, "%s has a rollback journal %s-journal; the scheduler writes WAL only, so the file is in an unknown state" % (j["label"], j["source"]))
+                plan.refuse(EXIT_CONFIG, "%s has a rollback journal %s-journal; the scheduler writes WAL only, so the file is in an unknown state; %s" % (j["label"], j["source"], recover))
             else:
-                plan.change("the settings journal %s moves beside its database to %s; no config value names it" % (j["source"], j["target"]))
+                plan.change("the settings journal %s moves beside its database to %s; no config value names it; a journal that cannot be copied stays behind and the move continues" % (j["source"], j["target"]))
 
     replay = cfg.get("replay_log_path")
     d["replay"] = None
@@ -1588,8 +1607,9 @@ def inspect(unit, instance, exec_timeout=None):
     if au != "off":
         plan.change("auto_update=%s: the in-process upgrade cannot write the tree under the template sandbox; run scripts/update.sh --restart from a shell instead" % au)
 
-    total = sum(os.path.getsize(x["source"] + sfx) for x in storage_files(d) for sfx in ("", "-wal") if os.path.exists(x["source"] + sfx))
+    total = sum(os.path.getsize(x["source"]) + (os.path.getsize(x["source"] + "-wal") if os.path.exists(x["source"] + "-wal") else 0) for x in dbs if x["exists"])
     d["db_bytes"] = total
+    d["journal_bytes"] = sum(journal_copy_bytes(settings_journal_file(x)["source"]) for x in dbs)
     tree_bytes = 0
     for root, dirs, files in os.walk(wd_real):
         if os.path.relpath(root, wd_real).split("/")[0] == "logs":
@@ -1722,10 +1742,19 @@ class Txn:
         rec = {"txn": self.txn, "stage": stage, "at": now_iso()}
         rec.update(fields)
         path = journal_file(self.instance)
-        with open(path, "a") as f:
-            f.write(json.dumps(rec, sort_keys=True) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        data = (json.dumps(rec, sort_keys=True) + "\n").encode()
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            size = os.fstat(fd).st_size
+            try:
+                while data:
+                    data = data[os.write(fd, data):]
+                os.fsync(fd)
+            except OSError:
+                os.ftruncate(fd, size)
+                raise
+        finally:
+            os.close(fd)
         fsync_dir(os.path.dirname(path))
         STAGE_SEEN[stage] = STAGE_SEEN.get(stage, 0) + 1
         here = (stage, "%s#%d" % (stage, STAGE_SEEN[stage]))
@@ -1738,6 +1767,14 @@ class Txn:
                 time.sleep(0.2)
         if any(f in here for f in FAIL_AFTER.split(",") if f):
             raise StageFailure("MIGRATE_SERVICE_LAYOUT_FAIL_AFTER=%s" % FAIL_AFTER)
+
+    def note(self, stage, **fields):
+        try:
+            self.journal(stage, **fields)
+        except Interrupted:
+            raise
+        except Exception as e:
+            warn("could not record %s: %s" % (stage, e))
 
     def entries(self):
         return current_txn(read_journal(self.instance))[1]
@@ -2160,7 +2197,7 @@ def stage_lock_and_snapshot(t):
     acquire_db_locks(t.target_locks, m["dbs"], "target", uid_of_target(m))
     t.journal("locks", source=t.source_locks.paths(), target=t.target_locks.paths(), holder=os.getpid())
     snaps = []
-    for x in storage_files(m):
+    for x in m["dbs"]:
         canon = x["source"]
         before = db_fingerprint(canon)
         if before["journal"] != "none":
@@ -2200,7 +2237,7 @@ def stage_lock_and_snapshot(t):
 def stage_transfer(t, snaps):
     m = t.m
     results = []
-    for x, rec in zip(storage_files(m), snaps):
+    for x, rec in zip(m["dbs"], snaps):
         tgt = x["target"]
         if rec["db"] is None:
             for sfx in ("", "-wal", "-shm"):
@@ -2267,11 +2304,7 @@ def stage_validate(t, results):
         raise StageFailure("storage-inspect rejects the moved layout: %s" % "; ".join(rep["rejections"]))
     by_canon = {f.get("canonical_path"): f for f in rep.get("files") or []}
     summary = []
-    for x, r in zip(storage_files(m), results):
-        if x.get("journal"):
-            if r["digest"] is not None:
-                summary.append("%s: boundaries=%s gaps=%s" % (x["label"], r["counts"].get("settings_journal_boundaries", 0), r["counts"].get("settings_journal_gaps", 0)))
-            continue
+    for x, r in zip(m["dbs"], results):
         f = by_canon.get(x["target"])
         if f is None:
             raise StageFailure("storage-inspect does not list %s" % x["target"])
@@ -2283,13 +2316,107 @@ def stage_validate(t, results):
         summary.append("%s (%s): positions=%s trades=%s pending_manual_actions=%s portfolio_risk=%s partitions=%s" % (
             x["role"], x["label"], c.get("positions", 0), c.get("trades", 0), c.get("pending_manual_actions", 0),
             c.get("portfolio_risk", 0), ",".join(f.get("partitions_owned") or [])))
-    for x in storage_files(m):
+    for x in m["dbs"]:
         for sfx in ("", "-wal", "-shm"):
             if os.path.lexists(x["target"] + sfx):
                 os.lchown(x["target"] + sfx, m["target_uid"], m["target_gid"])
     for line in summary:
         log("preserved " + line)
     t.journal("validated", summary=summary)
+
+
+def settings_journal_digest(con, label):
+    ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+    if ok != "ok":
+        raise StageFailure("integrity_check of %s: %s" % (label, ok))
+    h = hashlib.sha256()
+    counts = {}
+    schema = sorted((r[0], r[1], r[2] or "") for r in con.execute("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
+    h.update(repr(schema).encode("utf-8", "surrogateescape"))
+    for kind, name, _sql in schema:
+        if kind != "table":
+            continue
+        counts[name] = 0
+        h.update(name.encode("utf-8", "surrogateescape") + b":")
+        for row in con.execute('SELECT * FROM "%s"' % name.replace('"', '""')):
+            h.update(repr(row).encode("utf-8", "surrogateescape") + b"\0")
+            counts[name] += 1
+    return h.hexdigest(), counts
+
+
+def place_settings_journal(m, j, origin, side, uid, gid, mode, begin=None):
+    src, dst = j[origin], j[side]
+    for x in m["dbs"]:
+        for path in (x["source"], x["target"]):
+            if path in (src, dst):
+                raise StageFailure("%s is also the state file of %s" % (path, x["label"]))
+    for sfx in ("", "-wal"):
+        if os.path.lexists(src + sfx) and not stat.S_ISREG(os.lstat(src + sfx).st_mode):
+            raise StageFailure("%s is not a regular file" % (src + sfx))
+    before = db_fingerprint(src)
+    if before["journal"] != "none":
+        raise StageFailure("%s has a rollback journal" % src)
+    directory = os.path.dirname(dst)
+    need = journal_copy_bytes(src) + state_bytes_beside(directory, m["dbs"], side) + FREE_MARGIN
+    free = shutil.disk_usage(directory).free
+    if need > free:
+        raise StageFailure("%s has %d bytes free, and the copy beside room for the state files needs %d" % (directory, free, need))
+    for name in os.listdir(directory):
+        if name.startswith(JOURNAL_WORK_PREFIX):
+            shutil.rmtree(os.path.join(directory, name), ignore_errors=True)
+    work = tempfile.mkdtemp(prefix=JOURNAL_WORK_PREFIX, dir=directory)
+    try:
+        staged = os.path.join(work, "j.db")
+        shutil.copyfile(src, staged)
+        if before["wal"] != "none":
+            shutil.copyfile(src + "-wal", staged + "-wal")
+        if db_fingerprint(src) != before:
+            raise StageFailure("%s changed while it was copied" % src)
+        digests = []
+        for _ in range(2):
+            con = sqlite3.connect(staged)
+            try:
+                con.execute("PRAGMA temp_store=MEMORY")
+                digests.append(settings_journal_digest(con, src))
+                con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                con.close()
+        if digests[0] != digests[1]:
+            raise StageFailure("the consolidated copy of %s differs in content" % src)
+        for sfx in ("-wal", "-shm"):
+            if os.path.exists(staged + sfx):
+                if sfx == "-wal" and os.path.getsize(staged + sfx) > 0:
+                    raise StageFailure("checkpoint of %s left a non-empty WAL" % src)
+                os.unlink(staged + sfx)
+        os.chmod(staged, mode)
+        os.chown(staged, uid, gid)
+        with open(staged, "rb") as f:
+            os.fsync(f.fileno())
+        if begin:
+            begin()
+        os.replace(staged, dst)
+        fsync_dir(directory)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return digests[0][1]
+
+
+def stage_journals(t):
+    m = t.m
+    for x in m["dbs"]:
+        j = settings_journal_file(x)
+        if not os.path.lexists(j["source"]):
+            continue
+        try:
+            counts = place_settings_journal(m, j, "source", "target", m["target_uid"], m["target_gid"], 0o600)
+        except Interrupted:
+            raise
+        except Exception as e:
+            warn("%s stays at %s and did not move (%s); every state file moved, trading is not affected, and the scheduler reports the journal state; 'go-trader settings-journal reset' starts a new history" % (j["label"], j["source"], e))
+            t.note("journal-left", file=j["source"], reason=str(e))
+            continue
+        log("preserved %s: boundaries=%s gaps=%s" % (j["label"], counts.get("settings_journal_boundaries", 0), counts.get("settings_journal_gaps", 0)))
+        t.note("journal-moved", file=j["source"], target=j["target"])
 
 
 def assert_exclusive(t, starting):
@@ -2546,6 +2673,10 @@ def reverse_transfer(t, why, explicit):
         else:
             rdir = done.get("dir") or ""
             log("the target's records were already returned in an earlier attempt; finishing the rollback")
+        try:
+            return_journals(t)
+        except Exception as e:
+            warn("a settings journal was not returned (%s); every state file was returned and trading is not affected" % e)
         t.target_locks.release()
         assert_exclusive(t, "source")
         t.source_locks.release()
@@ -2564,32 +2695,6 @@ def reverse_transfer(t, why, explicit):
         return False
 
 
-def return_file(t, x, rec):
-    src = x["source"]
-    os.makedirs(os.path.dirname(src), exist_ok=True)
-    work = tempfile.mkdtemp(prefix=".service-layout-", dir=os.path.dirname(src))
-    try:
-        staged = os.path.join(work, "s.db")
-        consolidate(rec["db"], rec["wal"], staged)
-        want = db_digest_pair(rec["db"], rec["wal"])
-        if db_digest(staged)["digest"] != want["digest"]:
-            raise StageFailure("the consolidated recovery copy of %s differs in content" % x["label"])
-        owner = x.get("source_owner") or x.get("source_dir_owner") or [0, 0]
-        os.chmod(staged, x["mode"])
-        os.chown(staged, owner[0], owner[1])
-        t.journal("recovery-write-intent", file=src, fp=fingerprint(staged))
-        for sfx in ("-wal", "-shm"):
-            if os.path.lexists(src + sfx):
-                os.unlink(src + sfx)
-        os.replace(staged, src)
-        fsync_dir(os.path.dirname(src))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    if db_digest(src)["digest"] != want["digest"]:
-        raise StageFailure("%s does not hold the target's records after the transfer" % src)
-    return want
-
-
 def transfer_back(t, snap, stamp):
     m = t.m
     t.source_locks.release()
@@ -2606,7 +2711,7 @@ def transfer_back(t, snap, stamp):
     rdir = os.path.join(t.evidence, "recovery-" + stamp)
     os.makedirs(rdir, exist_ok=True)
     plan = []
-    for x in storage_files(m):
+    for x in m["dbs"]:
         tgt = x["target"]
         before = db_fingerprint(tgt)
         rec = {"label": x["label"], "target": tgt, "source": x["source"], "before": before, "db": None, "wal": None}
@@ -2625,18 +2730,32 @@ def transfer_back(t, snap, stamp):
         plan.append(rec)
     t.journal("recovery-snapshot", files=plan, dir=rdir)
     moved = []
-    for x, rec in zip(storage_files(m), plan):
+    for x, rec in zip(m["dbs"], plan):
+        src = x["source"]
         if rec["db"] is None:
             continue
+        os.makedirs(os.path.dirname(src), exist_ok=True)
+        work = tempfile.mkdtemp(prefix=".service-layout-", dir=os.path.dirname(src))
         try:
-            want = return_file(t, x, rec)
-        except (StageFailure, sqlite3.DatabaseError) as e:
-            if not x.get("journal"):
-                raise
-            warn("%s was not returned (%s); its copy stays at %s, the trading records are not affected, and the scheduler reports the journal state" % (x["label"], e, rec["db"]))
-            t.journal("recovery-journal-kept", file=x["source"], evidence=rec["db"], reason=str(e))
-            continue
-        moved.append({"label": x["label"], "file": x["source"], "counts": want["counts"], "fp": fingerprint(x["source"]), "journal": bool(x.get("journal"))})
+            staged = os.path.join(work, "s.db")
+            consolidate(rec["db"], rec["wal"], staged)
+            want = db_digest_pair(rec["db"], rec["wal"])
+            if db_digest(staged)["digest"] != want["digest"]:
+                raise StageFailure("the consolidated recovery copy of %s differs in content" % x["label"])
+            owner = x.get("source_owner") or x.get("source_dir_owner") or [0, 0]
+            os.chmod(staged, x["mode"])
+            os.chown(staged, owner[0], owner[1])
+            t.journal("recovery-write-intent", file=src, fp=fingerprint(staged))
+            for sfx in ("-wal", "-shm"):
+                if os.path.lexists(src + sfx):
+                    os.unlink(src + sfx)
+            os.replace(staged, src)
+            fsync_dir(os.path.dirname(src))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if db_digest(src)["digest"] != want["digest"]:
+            raise StageFailure("%s does not hold the target's records after the transfer" % src)
+        moved.append({"label": x["label"], "file": src, "counts": want["counts"], "fp": fingerprint(src)})
     if cfg_data is not None:
         shutil.copyfile(m["source_config_real"], os.path.join(rdir, "source-config.before.json"))
         shutil.copyfile(m["target_config"], os.path.join(rdir, "target-config.json"))
@@ -2647,12 +2766,77 @@ def transfer_back(t, snap, stamp):
     t.journal("recovery-transferred", files=moved, dir=rdir)
     for mv in moved:
         c = mv["counts"]
-        if mv["journal"]:
-            log("returned %s to %s: boundaries=%s gaps=%s" % (mv["label"], mv["file"], c.get("settings_journal_boundaries", 0), c.get("settings_journal_gaps", 0)))
-            continue
         log("returned %s to %s: positions=%s trades=%s pending_manual_actions=%s portfolio_risk=%s" % (
             mv["label"], mv["file"], c.get("positions", 0), c.get("trades", 0), c.get("pending_manual_actions", 0), c.get("portfolio_risk", 0)))
     return rdir
+
+
+def aside_path(t, path):
+    for p in (t.m["target_dir"], t.m["target_config_dir"]):
+        if within(path, p):
+            return "%s.rolled-back-%s%s" % (p, t.txn, path[len(p):])
+    return path
+
+
+def move_sidecars(origin, dest):
+    for sfx in ("", "-wal"):
+        if os.path.lexists(origin + sfx) and not os.path.lexists(dest + sfx):
+            os.rename(origin + sfx, dest + sfx)
+
+
+def return_journals(t):
+    m = t.m
+    last = {}
+    for e in t.entries():
+        if e.get("stage") in ("recovery-journal-intent", "recovery-journal-returned", "recovery-journal-kept"):
+            last[e.get("file")] = e
+    waiting = []
+    for x in m["dbs"]:
+        j = settings_journal_file(x)
+        dst = j["source"]
+        old = "%s.before-rollback-%s.db" % (dst[:-len(".db")], t.txn)
+        mark = last.get(dst) or {}
+        placed = mark.get("stage") == "recovery-journal-intent" and os.path.lexists(dst) and (os.path.lexists(old) or not mark.get("replaces"))
+        if mark.get("stage") == "recovery-journal-returned" or placed:
+            continue
+        if os.path.lexists(j["target"]) or os.path.lexists(old):
+            waiting.append((x, j, dst, old))
+    if not waiting:
+        return
+    refused = None
+    if not t.source_locks.held:
+        try:
+            if unit_state(m["unit"])["active"] not in ("inactive", "failed"):
+                raise StageFailure("%s already runs" % m["unit"])
+            acquire_db_locks(t.source_locks, m["dbs"], "source", uid_of_source(m))
+            acquire_db_locks(t.target_locks, m["dbs"], "target", uid_of_target(m))
+        except Exception as e:
+            refused = e
+    for x, j, dst, old in waiting:
+        def begin():
+            t.journal("recovery-journal-intent", file=dst, replaces=os.path.lexists(dst) or os.path.lexists(old))
+            move_sidecars(dst, old)
+            for sfx in ("-wal", "-shm"):
+                if os.path.lexists(dst + sfx):
+                    os.unlink(dst + sfx)
+
+        try:
+            if refused:
+                raise refused
+            if not os.path.lexists(j["target"]):
+                raise StageFailure("%s is absent" % j["target"])
+            uid, gid = uid_of_source(m)(x)
+            counts = place_settings_journal(m, j, "target", "source", uid, gid, x["mode"], begin)
+        except Exception as e:
+            if not refused and not os.path.lexists(dst):
+                move_sidecars(old, dst)
+            warn("%s was not returned (%s); it stays at %s, every state file was returned, trading is not affected, and the scheduler reports the journal state" % (j["label"], e, aside_path(t, j["target"])))
+            t.note("recovery-journal-kept", file=dst, evidence=aside_path(t, j["target"]), reason=str(e))
+            continue
+        log("returned %s to %s: boundaries=%s gaps=%s%s" % (
+            j["label"], dst, counts.get("settings_journal_boundaries", 0), counts.get("settings_journal_gaps", 0),
+            "; the earlier journal of the source is kept at %s" % old if os.path.lexists(old) else ""))
+        t.note("recovery-journal-returned", file=dst, replaced=old if os.path.lexists(old) else None)
 
 
 def source_conflicts(t, snap):
@@ -2783,11 +2967,13 @@ def cmd_apply(args):
         die(EXIT_STALE, "the inspected inputs changed since plan %s (now %s); review 'plan' again. Nothing changed" % (args.plan_id, d["plan_id"]))
     txn = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
     free_state = shutil.disk_usage(STATE_ROOT).free
-    if d["db_bytes"] * 3 + (64 << 20) > free_state:
-        die(EXIT_RUNTIME, "%s needs about %d bytes free for snapshots and recovery copies; it has %d. Nothing changed" % (STATE_ROOT, d["db_bytes"] * 3, free_state))
+    need_state = d["db_bytes"] * 3 + d["journal_bytes"]
+    if need_state + FREE_MARGIN > free_state:
+        die(EXIT_RUNTIME, "%s needs about %d bytes free for snapshots, recovery copies and settings journals; it has %d. Nothing changed" % (STATE_ROOT, need_state, free_state))
     free_target = shutil.disk_usage("/opt").free
-    if d["tree_bytes"] + d["db_bytes"] * 2 + (64 << 20) > free_target:
-        die(EXIT_RUNTIME, "/opt needs about %d bytes for the tree copy and the state files; it has %d. Nothing changed" % (d["tree_bytes"] + d["db_bytes"] * 2, free_target))
+    need_target = d["tree_bytes"] + d["db_bytes"] * 2 + d["journal_bytes"]
+    if need_target + FREE_MARGIN > free_target:
+        die(EXIT_RUNTIME, "/opt needs about %d bytes for the tree copy, the state files and their settings journals; it has %d. Nothing changed" % (need_target, free_target))
     tdir = os.path.join(inst_dir(instance), txn)
     os.makedirs(os.path.join(tdir, "evidence"), mode=0o700)
     os.chmod(inst_dir(instance), 0o700)
@@ -2844,6 +3030,7 @@ def cmd_apply(args):
         snaps = stage_lock_and_snapshot(t)
         results = stage_transfer(t, snaps)
         stage_validate(t, results)
+        stage_journals(t)
     except Exception as e:
         if recover_source(t, str(e)):
             die(EXIT_SOURCE_RESTORED, "apply failed before %s started (%s); %s runs again on its own files" % (m["target_unit"], e, unit))
