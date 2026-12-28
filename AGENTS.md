@@ -2,7 +2,7 @@ Generated file. Do not edit it. Edit CLAUDE.md and the .claude/rules files it li
 
 # go-trader
 
-Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.`AGENTS.md`=generated,never hand-edit
+Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`
 Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
@@ -14,21 +14,18 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 
 ## Area rules
 - Rule files load per `paths:`;in subagent/worktree/post-compaction/pre new area file,Read first
-- `.claude/rules/backtest.md`:backtest harness,`shared_strategies/`,`shared_tools/`,registry
-- `.claude/rules/deploy.md`:update,layout+feed conversion scripts,units
-- `.claude/rules/discord.md`:Discord commands,config
-- `.claude/rules/hedge.md`:hedge legs(each scheduler file naming a hedge)
-- `.claude/rules/market-feed.md`:market feed,HL info reads,`shared_scripts/`
-- `.claude/rules/merge-paper.md`:paper merge,inspect,channel routing
-- `.claude/rules/robinhood.md`:Robinhood session
-- `.claude/rules/ui.md`:UI server,tuning,partition reads
+- `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
+- `.claude/rules/deploy.md`:update,layout+feed scripts,units
+- `.claude/rules/discord.md`:commands,config
+- `.claude/rules/hedge.md`:files naming a hedge
+- `.claude/rules/market-feed.md`:HL info reads,`shared_scripts/`
+- `.claude/rules/merge-paper.md`:inspect,channel routing
+- `.claude/rules/robinhood.md`:session
+- `.claude/rules/ui.md`:server,tuning,partition reads
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
 - Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=transition symlink
-
-## Priorities
-- Best solution:cost/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`,NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill.Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
@@ -36,11 +33,11 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - UI:lock `mu>strategiesMu`,loopback only(container wildcard+token)
 - `config*.go`:`close_strategy` canonical,unknown-key guard
   - On-chain TP gate!=`len(tiers)>0`
-  - `CircuitBreaker *bool` via accessors ONLY;`paper_circuit_breakers`(default off)=load-stamped paper-only(own `circuit_breaker` wins);`notify_paper_circuit_breakers`(default off)gates paper alerts ONLY
+  - `CircuitBreaker *bool` via accessors ONLY;`paper_circuit_breakers`=load-stamped paper-only(own `circuit_breaker` wins);`notify_paper_circuit_breakers` gates paper alerts ONLY;both default off
   - `portfolio_risk.paper`/`paper_sources[].portfolio_risk`:evaluators via `partitionRiskConfig`;nested `paper` rejected
   - `portfolio_warning.go`:paused off Top Contributors ONLY if flat(`Quantity==0` regular+option)
   - Live `type: options` refused everywhere(`optionsLiveModeConfigError`)
-  - HL perps `trailing_stop_pct:0` beside positive `stop_loss_pct`/`stop_loss_margin_pct`/`trailing_stop_atr_mult`=refused(loader+backtester `UNSUPPORTED_STOP_OWNER`),names each hidden field;beside `stop_loss_atr_mult` valid
+  - HL perps `trailing_stop_pct:0` beside positive `stop_loss_pct`/`stop_loss_margin_pct`/`trailing_stop_atr_mult`=refused(loader+backtester `UNSUPPORTED_STOP_OWNER`);beside `stop_loss_atr_mult` valid
 - `close_{defaults,profiles}.go`:system>user>1st-match profile>strategy;explicit `tp_tiers`/stop wins;profiles+`applyUserCloseDefaultRatchetRegimeTrails` pre scalar ATR-stop default;profile exit changes=flat-only(reload+restart)
 - `PortfolioScope` from `isLiveArgs`=SOLE mode classifier;`RiskPartition{Scope,Source}`(`live`/`paper`/`paper:<id>`;`paper_source`=`paper_sources` id,never live)=SOLE risk+storage owner.New surface:`activePartitions`,`filterStatesByPartition`/`strategiesInPartition`,never roster.Paper nice ONLY `checkChildPriority`/`hlBatchGroupPriority`;CPU drop-in ONLY `paper_only`
 - State:SQLite-only,idempotent migrations.`AppState.PortfolioRisk`/`CorrelationSnapshot`=per-`RiskPartition` maps,read only via `partitionRisk(IfPresent)`/`partitionCorrelation`;`initial_capital` only via `SetInitialCapital`
@@ -61,6 +58,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
+- `strategy_engine*.go`/`strategyengine/`:paper HL perps+`manual` ONLY;mirrors Python signal/regime/HTF/closed-bar/ATR/open/close/composer,edit both(SKILL.md Go Strategy Engine);frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
@@ -95,11 +93,11 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Limit rows:`decideLimitRowProof`=SOLE book+delete rule(reconcile,orphan,kill switch,manual close/add);delete ONLY terminal+off-book+proven fills==durable booked,guarded;no proof fields/unknown=hold,NEVER 0;uncertain coin peer holds group;book+trades+watermark ONE tx under try manual lock;marker ONLY terminal off-book evidence;`open_order_oids` raises,never empty on unreadable
   - Positive watermark proven ONLY by `fill_proof_binding`(in `CommitLimitFillAdoption` tx),never trade totals/version;unproven or ineligible-owner positive row=kept+marker,never deleted.Live persistence hold covers startup queue pass,unreadable queue,failed fill commit;saves clear only save failures
   - Unproven/ineligible-owner positive row holds its coin:new limit open refused pre-send under manual-action lock(`limitCoinOperatorHold`),eligible-owner resting orders on it cancel-queued;operator text states no booked size
-- `platforms/<name>/adapter.py`:1 `*ExchangeAdapter`,platform-qualified imports;options=`shared_tools/option_types.py`;HL `_sz_decimals()`=`name_to_asset`
+- `platforms/<name>/adapter.py`:platform-qualified imports;options=`shared_tools/option_types.py`;HL `_sz_decimals()`=`name_to_asset`
 - `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`
 
 ## Patterns
-- Git from repo root;`go -C scheduler build .`.New platform:SKILL.md Custom Platform Integration;per-strategy flag:Implementation Patterns;check scripts use public methods
+- Git from repo root;`go -C scheduler build .`.New platform:SKILL.md Custom Platform Integration;per-strategy flag:Implementation Patterns
 - Subprocess:stdout JSON,exit 1 on error;Go parses anyway.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
 - Locking:`mu RWMutex`,6 phases(RLock>Lock(CheckRisk)>no-lock subprocess>Lock(execute)>marks>RLock(status));symbol locks>`mu`
   - OUTSIDE `mu`:HL fill resolver,recon-close alerts,`cashflow_journal.go`
@@ -111,8 +109,8 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Owner=`OwnerStrategyID`;shared-coin reconcile non-destructive;SL attribution by OID+qty,else `hl_sync_external`
 - Trades:`is_close`/`realized_pnl`;`#T` counts opens by `(strategy_id,position_id)`
 - HL kill-switch shared-coin fill split fail-closed;close side short=buy else sell
-- Invert:composer(`invert_open_signal`+echo);Go never negates;same-side close zeroed
-- ALWAYS `sort.Strings(keys)` for output
+- Invert:composer ONLY(`invert_open_signal`+echo);same-side close zeroed
+- Output:`sort.Strings(keys)`
 - Regime:`adx` default,`composite` opt-in;bare `ranging_directional` covers `_up`/`_down` for gating,certs exact-match
 - Registries:every SKILL.md Add Or Change Strategies step;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable suppresses new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
 - HL stops(`EffectiveStopLossPct`):7 exclusive owners(none=`DefaultStopLossATRMult=1.0`);scalar-regime swap blocked while open.`risk_per_trade_pct`:unresolvable stop=fail-closed,exclusive vs sizing_leverage/margin/scale_in.Trailing SL replace only past `TrailingStopMinMovePct`;`stop/TP Q=hlOwnStopShare`;snapshot=full protection surface.Peers share `margin_mode`+`leverage`;`update_leverage` if flat
@@ -120,6 +118,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - `SendToPartitionChannels`:live=`SendToAllChannels`;paper=own roster(`resolveTradeChannel`,rebuilt on `ReloadConfig`),never suffix scan,`SendToAllChannels` only if empty
 
 ## PRs/issues
+- Best solution:cost/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
 - No bare `#N` in lists;verification after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
 - Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings restate invariant,list breaking states(inverse,compound)
 
