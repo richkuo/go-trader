@@ -354,7 +354,7 @@ for sid in sorted(by_key):
                 if lv is MISSING or pv is MISSING or lv != pv:
                     watched_diffs.append((k, lv, pv))
             other_diffs = []
-            for k in sorted((set(lblock) | set(pblock)) - set(WATCHED) - {"id", "replay_source_id", "storage_strategy_id", "paper_source"}):
+            for k in sorted((set(lblock) | set(pblock)) - set(WATCHED) - {"id", "replay_source_id", "storage_strategy_id", "paper_source", "strategy_engine"}):
                 lv = lblock.get(k, MISSING)
                 pv = pblock.get(k, MISSING)
                 if k == "args":

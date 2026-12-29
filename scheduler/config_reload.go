@@ -132,6 +132,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		sc := &cfg.Strategies[i]
 		ns := nextByID[sc.ID]
 		oldCapital := sc.Capital
+		engineBefore := strategyEngineMode(*sc)
 
 		if sc.MaxDrawdownPct != ns.MaxDrawdownPct {
 			addChange("strategy[%s].max_drawdown_pct: %.2f%% -> %.2f%%", sc.ID, sc.MaxDrawdownPct, ns.MaxDrawdownPct)
@@ -264,7 +265,8 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 			sc.ATRMethod = ns.ATRMethod
 		}
 		if normalizeStrategyEngine(sc.StrategyEngine) != normalizeStrategyEngine(ns.StrategyEngine) {
-			addChange("strategy[%s].strategy_engine: %q -> %q", sc.ID, sc.StrategyEngine, ns.StrategyEngine)
+			addChange("strategy[%s].strategy_engine: %q -> %q (configured %s -> %s; %s)", sc.ID, sc.StrategyEngine, ns.StrategyEngine,
+				engineBefore, strategyEngineMode(ns), strategyEngineByConfig(ns, next).describe())
 			sc.StrategyEngine = ns.StrategyEngine
 		}
 		if !floatPtrEqual(sc.TrailingStopPct, ns.TrailingStopPct) {

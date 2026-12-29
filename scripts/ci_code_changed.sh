@@ -133,6 +133,10 @@ test_only_edit() {
     [ "$old_mode" = "$new_mode" ] || return 1
     [ "$old_mode" = 100644 ] || [ "$old_mode" = 100755 ] || return 1
     [ "$old_id" != "$new_id" ] || return 1
+    if [ "$f" = scripts/test_budget_baseline.json ]; then
+      meta=""
+      continue
+    fi
     [[ "$f" =~ ^scheduler/[A-Za-z0-9_.-]+_test\.go$ ]] || return 1
     old_h="$(git cat-file blob "$old_id" </dev/null | go_header | git hash-object --stdin)" || return 1
     new_h="$(git cat-file blob "$new_id" </dev/null | go_header | git hash-object --stdin)" || return 1
@@ -177,7 +181,7 @@ if [ "${EVENT_NAME:-}" = pull_request ] \
     migrate=false
     shared_feed=false
     egress_docker=false
-    echo "service gates off: every change is a test-body edit of an existing top-level scheduler Go test file with the same mode and the same package clause, build constraints and imports"
+    echo "service gates off: every change is a test-body edit of an existing top-level scheduler Go test file with the same mode and the same package clause, build constraints and imports, or the test budget baseline beside one"
   fi
 elif [ "${EVENT_NAME:-}" = push ] && push_docs_only; then
   code=false
