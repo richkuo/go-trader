@@ -52,6 +52,7 @@ type HyperliquidResult struct {
 	Signal                          int                    `json:"signal"`
 	Price                           float64                `json:"price"`
 	Indicators                      map[string]interface{} `json:"indicators"`
+	IndicatorLabels                 map[string]string      `json:"indicator_labels,omitempty"`
 	Mode                            string                 `json:"mode"`
 	Platform                        string                 `json:"platform"`
 	Timestamp                       string                 `json:"timestamp"`
@@ -72,6 +73,7 @@ type HyperliquidResult struct {
 	EntrySubmitGate                 hlEntrySubmitGate      `json:"-"`
 	RegimeSide                      regimeSideResolution   `json:"-"`
 	StrategyEngine                  string                 `json:"-"`
+	raw                             engineRawOutput
 }
 
 type hlEntryOrderTags struct {
@@ -496,6 +498,7 @@ func runHyperliquidCheckStdout(stdout, stderr []byte, err error) (*HyperliquidRe
 	if err := json.Unmarshal(stdout, &result); err != nil {
 		return nil, stderrStr, fmt.Errorf("parse output: %w (stdout: %s)", err, string(stdout))
 	}
+	result.raw = engineRawOutput{Stdout: stdout}
 	return &result, stderrStr, nil
 }
 

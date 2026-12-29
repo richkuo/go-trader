@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,22 @@ type hlLotLookup struct {
 	Endpoint   string
 	Coin       string
 	Reason     string
+	Kind       string
+}
+
+const (
+	hlLotKnown   = "known"
+	hlLotCold    = "cold"
+	hlLotExpired = "expired"
+	hlLotAbsent  = "absent"
+	hlLotInvalid = "invalid"
+)
+
+func (l hlLotLookup) state() string {
+	if l.Known {
+		return hlLotKnown
+	}
+	return l.Kind
 }
 
 type hlLotMetadataCache struct {
@@ -154,50 +171,74 @@ func (c *hlLotMetadataCache) Ensure(coin string) {
 		c.mu.Unlock()
 		return
 	}
-	now := c.clock()
-	if snap := c.snaps[endpoint]; snap != nil {
-		if age := now.Sub(snap.FetchedAt); age >= 0 && age < hlLotMetadataRefreshAfter {
-			c.mu.Unlock()
-			return
-		}
-	}
-	if wait, ok := c.inflight[endpoint]; ok {
+	if wait, ok := c.inflight[endpoint]; ok && !c.freshLocked(endpoint) {
 		c.mu.Unlock()
 		<-wait
 		return
 	}
-	if at, ok := c.retryAt[endpoint]; ok && now.Before(at) {
-		c.mu.Unlock()
-		return
+	ctx, done := c.claimLocked(endpoint)
+	c.mu.Unlock()
+	if done != nil {
+		c.fetchClaimed(ctx, endpoint, done)
+	}
+}
+
+func (c *hlLotMetadataCache) RefreshInBackground() {
+	endpoint := c.endpoint()
+	c.mu.Lock()
+	ctx, done := c.claimLocked(endpoint)
+	c.mu.Unlock()
+	if done != nil {
+		go c.fetchClaimed(ctx, endpoint, done)
+	}
+}
+
+func (c *hlLotMetadataCache) freshLocked(endpoint string) bool {
+	snap := c.snaps[endpoint]
+	if snap == nil {
+		return false
+	}
+	age := c.clock().Sub(snap.FetchedAt)
+	return age >= 0 && age < hlLotMetadataRefreshAfter
+}
+
+func (c *hlLotMetadataCache) claimLocked(endpoint string) (context.Context, chan struct{}) {
+	if c.frozen || c.freshLocked(endpoint) || c.inflight[endpoint] != nil {
+		return nil, nil
+	}
+	if at, ok := c.retryAt[endpoint]; ok && c.clock().Before(at) {
+		return nil, nil
 	}
 	done := make(chan struct{})
 	c.inflight[endpoint] = done
-	ctx := c.baseCtx
-	c.mu.Unlock()
+	return c.baseCtx, done
+}
 
-	snap, err := c.refresh(ctx, endpoint)
-
-	c.mu.Lock()
-	delete(c.inflight, endpoint)
-	if err != nil {
-		wait := c.retryWait[endpoint] * 2
-		if wait < hlLotMetadataRetryInitial {
-			wait = hlLotMetadataRetryInitial
+func (c *hlLotMetadataCache) fetchClaimed(ctx context.Context, endpoint string, done chan struct{}) {
+	var snap *hlLotSnapshot
+	err := errors.New("the refresh did not finish")
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the refresh panicked: %v", r)
+			c.logf("[hl-lot] refresh at %s panicked: %v\n%s", endpoint, r, debug.Stack())
 		}
-		if wait > hlLotMetadataRetryMax {
-			wait = hlLotMetadataRetryMax
+		c.mu.Lock()
+		delete(c.inflight, endpoint)
+		if err != nil {
+			wait := min(max(c.retryWait[endpoint]*2, hlLotMetadataRetryInitial), hlLotMetadataRetryMax)
+			c.retryWait[endpoint] = wait
+			c.retryAt[endpoint] = c.clock().Add(wait)
+			c.lastErr[endpoint] = err.Error()
+		} else {
+			c.snaps[endpoint] = snap
+			delete(c.retryWait, endpoint)
+			delete(c.retryAt, endpoint)
+			delete(c.lastErr, endpoint)
 		}
-		c.retryWait[endpoint] = wait
-		c.retryAt[endpoint] = c.clock().Add(wait)
-		c.lastErr[endpoint] = err.Error()
-	} else {
-		c.snaps[endpoint] = snap
-		delete(c.retryWait, endpoint)
-		delete(c.retryAt, endpoint)
-		delete(c.lastErr, endpoint)
-	}
-	c.mu.Unlock()
-	close(done)
+		c.mu.Unlock()
+		close(done)
+	}()
+	snap, err = c.refresh(ctx, endpoint)
 }
 
 func (c *hlLotMetadataCache) refresh(base context.Context, endpoint string) (*hlLotSnapshot, error) {
@@ -236,7 +277,7 @@ func (c *hlLotMetadataCache) Lookup(coin string) hlLotLookup {
 
 func (c *hlLotMetadataCache) Peek(coin string) hlLotLookup {
 	if c == nil {
-		return hlLotLookup{Coin: coin, Reason: "no venue metadata source"}
+		return hlLotLookup{Coin: coin, Kind: hlLotCold, Reason: "no venue metadata source"}
 	}
 	endpoint := c.endpoint()
 	c.mu.Lock()
@@ -248,7 +289,7 @@ func (c *hlLotMetadataCache) lookupLocked(endpoint, coin string) hlLotLookup {
 	res := hlLotLookup{Endpoint: endpoint, Coin: coin}
 	snap := c.snaps[endpoint]
 	if snap == nil {
-		res.Reason = "no venue metadata fetched yet"
+		res.Kind, res.Reason = hlLotCold, "no venue metadata fetched yet"
 		if e := c.lastErr[endpoint]; e != "" {
 			res.Reason += " (last refresh: " + e + ")"
 		}
@@ -257,7 +298,7 @@ func (c *hlLotMetadataCache) lookupLocked(endpoint, coin string) hlLotLookup {
 	if c.frozen {
 		entry, ok := snap.Coins[coin]
 		if !ok {
-			res.Reason = "coin absent from the frozen replay lot metadata; the offline replay never fetches venue metadata"
+			res.Kind, res.Reason = hlLotAbsent, "coin absent from the frozen replay lot metadata; the offline replay never fetches venue metadata"
 			return res
 		}
 		res.Known = true
@@ -266,7 +307,7 @@ func (c *hlLotMetadataCache) lookupLocked(endpoint, coin string) hlLotLookup {
 	}
 	age := c.clock().Sub(snap.FetchedAt)
 	if age < 0 || age >= hlLotMetadataExpiry {
-		res.Reason = fmt.Sprintf("venue metadata expired (age %s, limit %s)", age.Round(time.Second), hlLotMetadataExpiry)
+		res.Kind, res.Reason = hlLotExpired, fmt.Sprintf("venue metadata expired (age %s, limit %s)", age.Round(time.Second), hlLotMetadataExpiry)
 		if e := c.lastErr[endpoint]; e != "" {
 			res.Reason += " (last refresh: " + e + ")"
 		}
@@ -274,11 +315,11 @@ func (c *hlLotMetadataCache) lookupLocked(endpoint, coin string) hlLotLookup {
 	}
 	entry, ok := snap.Coins[coin]
 	if !ok {
-		res.Reason = "coin absent from the venue perps universe"
+		res.Kind, res.Reason = hlLotAbsent, "coin absent from the venue perps universe"
 		return res
 	}
 	if entry.Problem != "" {
-		res.Reason = entry.Problem
+		res.Kind, res.Reason = hlLotInvalid, entry.Problem
 		return res
 	}
 	res.Known = true

@@ -97,12 +97,26 @@ def main() -> None:
     python_only = {"id": "python_option", "args": [*paper["args"], "--python-only"]}
     set_back = {"id": "set_back", "strategy_engine": "python"}
     ids = ("paper", "other_script", "python_option", "set_back", "absent")
+    live = {**paper, "args": [*paper["args"][:3], "--mode=live"], "allow_no_edge": True}
+    lives = [{**live, "id": "live"}, {**live, "id": "live_go", "strategy_engine": "go"}, {**live, "id": "live_shadow", "strategy_engine": "shadow"}]
+    labels = ("trending_up", "trending_down", "ranging")
+    for sid, first, second in (("profiles_go", 5, 8), ("profiles_mixed", 5, 90)):
+        lives.append({**live, "id": sid, "strategy_engine": "go", "args": ["sma_crossover", "ETH", "1h", "--mode=live"],
+                      "open_strategy": {"name": "sma_crossover", "params": {"slow_period": 15}},
+                      "regime_profile_allocation": {"window": "medium", "profiles": dict.fromkeys(labels, "first"), "confirm_bars": 12, "initial_profile": "first",
+                                                    "param_sets": {"first": {"fast_period": first}, "second": {"fast_period": second}}}})
+    live_ids = ("paper", *(sc["id"] for sc in lives))
+    regime = {"enabled": True, "timeframe": "1h", "windows": {"medium": {"classifier": "adx", "period": 14}}}
     with tempfile.TemporaryDirectory() as folder:
         for feed, want in (("websocket", ["go", "python", "python", "python", "python"]), ("rest", ["python"] * 5)):
             config = {"market_feed": feed, "strategies": [paper, *({**paper, **change} for change in (own, python_only, set_back))]}
             path = pathlib.Path(folder) / "config.json"
             path.write_text(json.dumps(config))
             assert list(engine.configured_engines(path, config, ids).values()) == want, feed
+        for feed, want in (("websocket", ["go", "python", "go", "python", "go", "python"]), ("rest", ["python"] * 6)):
+            config = {"market_feed": feed, "strategy_engine": "go", "regime": regime, "strategies": [paper, *lives]}
+            path.write_text(json.dumps(config))
+            assert list(engine.configured_engines(path, config, live_ids).values()) == want, feed
     refused(engine.EngineUnavailable, "has no Go version", lambda: load_registry("futures").apply_strategy("inventory_market_making", df, {}))
     refused(ValueError, "fast_period", lambda: load_registry("spot").apply_strategy("sma_crossover", df, {"fast_period": 90, "slow_period": 20}))
     print(f"ok: {trades} trades")
