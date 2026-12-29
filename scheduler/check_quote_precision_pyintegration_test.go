@@ -1415,9 +1415,9 @@ func qpStartOptionsSchedulerOutage(t *testing.T) *qpOptionsOutageRun {
 	root := robinhoodStdoutPyRoot(t)
 	sched := qpBuildScheduler(t, root)
 	sc := qpOptionsHarvestSC("qp-opt-sched")
-	sc.IntervalSeconds = 20
+	sc.IntervalSeconds = 60
 	spot := qpSpotSC("qp-opt-sched-spot", "BTC/USDT")
-	spot.IntervalSeconds = 20
+	spot.IntervalSeconds = 60
 	sched.env = qpChildEnv(t, root, map[string]string{"QP_QUOTE": "1000", "QP_CLOSE": "1000", "QP_DAILY": qpFlatRankDaily()})
 	cfg := sched.config([]StrategyConfig{sc, spot})
 	r := &qpOptionsOutageRun{sc: sc, db: filepath.Join(sched.dir, "state.db"), stop: make(chan struct{}), done: make(chan struct{})}
