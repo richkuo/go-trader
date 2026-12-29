@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"runtime/debug"
 	"time"
 
@@ -14,26 +15,37 @@ func regimeBundleFrameSpec(req regimeBundleRequest) marketPayloadFrameSpec {
 	return marketPayloadFrameSpec{Key: feedKeyFor(req.Key.Symbol, req.Key.Timeframe), Required: req.OhlcvLimit, Timing: req.ClosedHistory}
 }
 
-// regimeBundleEngine is "go" when every due consumer of a bundle runs the Go engine. One Python consumer keeps the Python bundle for all of
-// them.
+// regimeBundleEngine is "go" when every due consumer of a bundle decides in Go with each parameter set that it can use. One Python consumer
+// keeps the Python bundle for all of them.
 func regimeBundleEngine(req regimeBundleRequest, due []StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) string {
 	engine := strategyEnginePython
 	for _, sc := range due {
 		if got, ok := strategyRegimeBundleRequest(sc, rc); !ok || got.Key != req.Key {
 			continue
 		}
-		if engine, _ = strategyEngineRuns(sc, rc, feed); engine != strategyEngineGo {
-			return engine
+		if !strategyEnginePlanFor(sc, rc, feed).alwaysDecidesInGo() {
+			return strategyEnginePython
 		}
+		engine = strategyEngineGo
 	}
 	return engine
+}
+
+func regimeBundleShadowReaders(req regimeBundleRequest, due []StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) []string {
+	var readers []string
+	for _, sc := range due {
+		if got, ok := strategyRegimeBundleRequest(sc, rc); ok && got.Key == req.Key && strategyEnginePlanFor(sc, rc, feed).compares() {
+			readers = append(readers, sc.ID)
+		}
+	}
+	return readers
 }
 
 func runRegimeBundle(ctx context.Context, req regimeBundleRequest, marketStdin []byte, engine string, feed *marketFeedContext) (*RegimeBundle, error) {
 	if engine != strategyEngineGo {
 		return runRegimeBundleCheckFn(ctx, req, marketStdin)
 	}
-	bundle, err := runRegimeBundleEngine(req, feed)
+	bundle, err := runRegimeBundleEngine(req, feed.engineCycle(), time.Now().UTC())
 	strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
 	return bundle, err
 }
@@ -44,13 +56,14 @@ type engineRegimeView struct {
 }
 
 // runRegimeBundleEngine writes the document of check_regime.py and reads it back with the same parser and validation.
-func runRegimeBundleEngine(req regimeBundleRequest, feed *marketFeedContext) (bundle *RegimeBundle, err error) {
+func runRegimeBundleEngine(req regimeBundleRequest, cycle *engineCycle, now time.Time) (bundle *RegimeBundle, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			bundle, err = nil, fmt.Errorf("regime bundle %s: strategy engine panic: %v\n%s", req.Key, r, debug.Stack())
+			fmt.Fprintf(os.Stderr, "[ERROR] regime bundle %s: strategy engine panic: %v\n%s\n", req.Key, r, debug.Stack())
+			bundle, err = nil, fmt.Errorf("regime bundle %s: strategy engine panic: %v", req.Key, r)
 		}
 	}()
-	doc, err := engineRegimeDocument(req, feed)
+	doc, err := engineRegimeDocument(req, cycle)
 	if err != nil {
 		return nil, fmt.Errorf("regime bundle %s: strategy engine: %w", req.Key, err)
 	}
@@ -58,7 +71,6 @@ func runRegimeBundleEngine(req regimeBundleRequest, feed *marketFeedContext) (bu
 	if err != nil {
 		return nil, fmt.Errorf("regime bundle %s: strategy engine: %w", req.Key, err)
 	}
-	now := time.Now().UTC()
 	if bundle, err = parseRegimeBundleOutput(req.Key, raw, now); err != nil {
 		return nil, err
 	}
@@ -68,7 +80,7 @@ func runRegimeBundleEngine(req regimeBundleRequest, feed *marketFeedContext) (bu
 	return bundle, nil
 }
 
-func engineRegimeDocument(req regimeBundleRequest, feed *marketFeedContext) (map[string]any, error) {
+func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[string]any, error) {
 	specs, err := parseEngineRegimeSpecs(req.Key.SpecJSON)
 	if err != nil {
 		return nil, err
@@ -76,7 +88,6 @@ func engineRegimeDocument(req regimeBundleRequest, feed *marketFeedContext) (map
 	if len(specs) == 0 {
 		return nil, fmt.Errorf("empty regime window specification")
 	}
-	cycle := feed.engineCycle()
 	sealed, err := cycle.frame(regimeBundleFrameSpec(req))
 	if err != nil {
 		return nil, err

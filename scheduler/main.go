@@ -669,6 +669,10 @@ func main() {
 	var mu sync.RWMutex
 
 	initShutdownContexts()
+	if !readOnlyReport {
+		go strategyEngineShadows.run(shutdownReadOnlyCtx)
+		strategyEngineShadows.sync(cfg)
+	}
 
 	statusPort := resolveStatusPort(*statusPortFlag, cfg.StatusPort)
 	server := NewStatusServer(state, &mu, cfg.StatusToken, cfg.Strategies, store)
@@ -1047,6 +1051,10 @@ func main() {
 	}
 
 	hlLotMetadata.configure(feedOwnerCtx)
+	refreshStrategyEngineLots(cfg)
+	if !*once {
+		go keepStrategyEngineLots(shutdownReadOnlyCtx, hlLotMetadata, hlLotMetadataRetryInitial)
+	}
 	hlKillSwitchPositionReader := newHLKillSwitchPositionReader(feedOwnerCtx)
 	if driftManager != nil {
 		if vb := driftManager.getVenueBudget(); vb != nil {
@@ -1100,6 +1108,8 @@ func main() {
 		}
 
 		diagWorker.UpdateStrategies(cfg.Strategies)
+		strategyEngineShadows.sync(cfg)
+		refreshStrategyEngineLots(cfg)
 
 		if sharedFeed && sharedClient != nil {
 			nextReq, reqErr := deriveFeedRequirements(cfg)
@@ -3382,9 +3392,12 @@ func main() {
 		}
 
 		if *once {
+			strategyEngineShadows.drain()
 			fmt.Println("--once flag set, exiting after single cycle.")
 			return
 		}
+
+		refreshStrategyEngineLots(cfg)
 
 		mu.RLock()
 		endIntervals := effectiveStrategyIntervals(cfg.Strategies, state.Strategies, cfg.IntervalSeconds, drawdownWarnThresholdPct)
@@ -3880,7 +3893,8 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 			clearHLOnChainTPUnplaceable(sc.ID, hyperliquidSymbol(sc.Args))
 		}
 	}
-	engine := observeStrategyEngine(*sc, regime, feed, logger)
+	choice := observeStrategyEngine(*sc, regime, feed, logger)
+	engine := choice.Engine
 	engineMark := 0.0
 	if mid := prices[hyperliquidSymbol(sc.Args)]; mid > 0 {
 		engineMark = mid
@@ -3889,6 +3903,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		fp, fpErr := hyperliquidBatchSlotFingerprintWithSide(*sc, posCtx, regime, sentSide)
 		if fpErr == nil && fp == outcome.Fingerprint && outcome.RegimeSide == sentSide {
 			result := outcome.Result
+			submitEngineComparison(choice, sc.ID, outcome.shadow, enginePythonCheck{Raw: outcome.raw(sc.ID), Err: outcome.Err, Crashed: outcome.Mode == scriptFailureCrash})
 			if result != nil {
 				res := *result
 				res.StrategyEngine = engine
@@ -3908,6 +3923,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		logger.Warn("Batched check inputs changed since the pre-pass snapshot; running this strategy's own check (#1442)")
 	}
 	var marketStdin []byte
+	var market *marketPayload
 	if feed.covers(*sc) {
 		entry, _ := feed.entryFor(sc.ID)
 		degradedReason := ""
@@ -3919,11 +3935,13 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		} else if payload, err := feed.singleCheckMarket(*sc, engine == strategyEngineGo); err != nil {
 			degradedReason = err.Error()
 		} else if engine != strategyEngineGo {
+			market = payload
 			if marketStdin, err = marketStdinJSON(payload); err != nil {
 				degradedReason = err.Error()
 			}
 		}
 		if degradedReason != "" {
+			skipEngineComparison(choice, sc.ID, engineOutcomeDegraded)
 			logger.Warn("Market feed: %s - this evaluation is degraded, so no candle-derived signal runs; verified protection continues (#1524)", degradedReason)
 			notifyMarketFeedDegraded(notifier, degradedKey, feed.snapshotID(), degradedReason)
 			price := degradedFeedPrice(feed, prices, hyperliquidSymbol(sc.Args))
@@ -3937,7 +3955,12 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		feed.clearDegradedFor(notifier, sc.ID)
 	}
 	if engine == strategyEngineGo {
-		result, notes, err := runStrategyEngineCheck(*sc, posCtx, regime, atrMethod, engineMark, sentSide, feed)
+		var lot hlLotLookup
+		if hyperliquidIsLive(sc.Args) {
+			lot = feed.lotReading(hyperliquidSymbol(sc.Args))
+			observeStrategyEngineLot(*sc, lot, logger)
+		}
+		result, notes, err := runStrategyEngineCheck(*sc, posCtx, regime, atrMethod, engineMark, sentSide, feed, lot)
 		strategyEngineStatus.checked(sc.ID, err != nil)
 		errMsg := ""
 		if err != nil {
@@ -3960,6 +3983,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	withRule, ruleErr := appendRestingTPRuleArg(args, posCtx)
 	if ruleErr != nil {
 		logger.Error("Resting take-profit rule request could not be encoded: %v - skipping this strategy this cycle (#1727)", ruleErr)
+		skipEngineComparison(choice, sc.ID, engineOutcomePythonFailed)
 		return nil, "", 0, false
 	}
 	args = withRule
@@ -3972,6 +3996,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	if refsArgs, err := buildStrategyRefsArgWithSide(*sc, closeOwner, sentInvert, sentSide.sentSide()); err != nil {
 		if sc.RegimeSide {
 			logger.Error("Strategy refs with the regime_side request could not be encoded: %v - skipping this strategy this cycle", err)
+			skipEngineComparison(choice, sc.ID, engineOutcomePythonFailed)
 			return nil, "", 0, false
 		}
 		logger.Warn("Failed to marshal strategy refs: %v", err)
@@ -3986,6 +4011,10 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	args = appendAllowNoEdgeArg(args, *sc)
 	if marketStdin != nil {
 		args = append(args, marketStdinFlag)
+	}
+	var shadow *engineCheckCapture
+	if choice.Compare {
+		shadow = captureEngineCheck(*sc, posCtx, regime, atrMethod, engineMark, sentSide, feed, market)
 	}
 	logger.Running(sc.Script, args)
 
@@ -4008,6 +4037,11 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 	default:
 		result.StrategyEngine = engine
 	}
+	python := enginePythonCheck{Err: errMsg, Crashed: errMsg != "" && mode == scriptFailureCrash}
+	if result != nil {
+		python.Raw = result.raw
+	}
+	submitEngineComparison(choice, sc.ID, shadow, python)
 	if errMsg != "" {
 		logger.RunningOnFailure(sc.Script, args)
 	}

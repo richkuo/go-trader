@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trading-scheduler/strategyengine"
@@ -12,31 +14,32 @@ import (
 
 const (
 	strategyEnginePython = "python"
+	strategyEngineShadow = "shadow"
 	strategyEngineGo     = "go"
+	strategyEngineMixed  = "mixed"
 )
 
 func normalizeStrategyEngine(raw string) string { return strings.ToLower(strings.TrimSpace(raw)) }
 
-func validStrategyEngine(raw string) bool {
-	switch normalizeStrategyEngine(raw) {
-	case "", strategyEnginePython, strategyEngineGo:
-		return true
-	}
-	return false
+func strategyEngineEligible(sc StrategyConfig) bool {
+	return sc.Platform == "hyperliquid" && (sc.Type == "perps" || sc.Type == "manual")
 }
 
-func strategyEngineApplies(sc StrategyConfig) bool {
-	return sc.Platform == "hyperliquid" && (sc.Type == "perps" || sc.Type == "manual") && portfolioScopeFor(sc) == ScopePaper
+func strategyEngineLive(sc StrategyConfig) bool {
+	return strategyEngineEligible(sc) && portfolioScopeFor(sc) == ScopeLive
 }
 
-// strategyEngineMode is the configured engine, Go when the config names none. The root value and this default reach Hyperliquid paper checks
-// only, so a live check always runs Python.
+// strategyEngineMode is the configured engine. The root value and the Go default reach Hyperliquid paper checks only. A live strategy reads
+// its own value and otherwise runs Python.
 func strategyEngineMode(sc StrategyConfig) string {
-	if !strategyEngineApplies(sc) {
+	if !strategyEngineEligible(sc) {
 		return strategyEnginePython
 	}
 	if mode := normalizeStrategyEngine(sc.StrategyEngine); mode != "" {
 		return mode
+	}
+	if strategyEngineLive(sc) {
+		return strategyEnginePython
 	}
 	if sc.strategyEngineRoot != "" {
 		return sc.strategyEngineRoot
@@ -49,21 +52,25 @@ func strategyEngineIsDefault(sc StrategyConfig) bool {
 }
 
 func strategyEngineConfigErrors(cfg *Config) []string {
-	const want = `must be "python" or "go"`
+	const shadowScope = `"shadow" is valid only as the own value of one live Hyperliquid perps or manual strategy`
 	var errs []string
-	if !validStrategyEngine(cfg.StrategyEngine) {
-		errs = append(errs, fmt.Sprintf("strategy_engine %s, got %q", want, cfg.StrategyEngine))
+	switch normalizeStrategyEngine(cfg.StrategyEngine) {
+	case "", strategyEnginePython, strategyEngineGo:
+	case strategyEngineShadow:
+		errs = append(errs, "strategy_engine: "+shadowScope+", so the root value refuses it")
+	default:
+		errs = append(errs, fmt.Sprintf(`strategy_engine must be "python" or "go", got %q`, cfg.StrategyEngine))
 	}
 	for _, sc := range cfg.Strategies {
 		mode := normalizeStrategyEngine(sc.StrategyEngine)
 		switch {
-		case !validStrategyEngine(mode):
-			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine %s, got %q", sc.ID, want, sc.StrategyEngine))
-		case mode == "" || mode == strategyEnginePython || strategyEngineApplies(sc):
-		case portfolioScopeFor(sc) == ScopeLive:
-			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine %q is for paper strategies only: a live check runs Python, because its result can send an order", sc.ID, mode))
-		default:
-			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine %q is for Hyperliquid perps and manual paper strategies only (got platform=%s type=%s)", sc.ID, mode, sc.Platform, sc.Type))
+		case mode == "" || mode == strategyEnginePython:
+		case mode != strategyEngineGo && mode != strategyEngineShadow:
+			errs = append(errs, fmt.Sprintf(`strategy[%s].strategy_engine must be "python", "shadow" or "go", got %q`, sc.ID, sc.StrategyEngine))
+		case !strategyEngineEligible(sc):
+			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine %q is for Hyperliquid perps and manual strategies only (got platform=%s type=%s)", sc.ID, mode, sc.Platform, sc.Type))
+		case mode == strategyEngineShadow && !strategyEngineLive(sc):
+			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine: %s, and this strategy is paper", sc.ID, shadowScope))
 		}
 	}
 	return errs
@@ -178,16 +185,121 @@ func strategyEngineExplicitPaper(args []string) bool {
 	return len(modes) == 1 && modes[0] == string(ScopePaper)
 }
 
-// strategyEngineRuns is the engine that decides this check now, and the reason when a Go check falls back to Python.
-func strategyEngineRuns(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) (mode, fallback string) {
-	mode = strategyEngineMode(sc)
-	if mode == strategyEnginePython {
-		return mode, ""
+type strategyEngineChoice struct {
+	Configured string
+	Engine     string
+	Compare    bool
+	Reason     string
+}
+
+func (c strategyEngineChoice) shadow() bool { return c.Configured == strategyEngineShadow }
+
+func strategyEngineSelect(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) strategyEngineChoice {
+	choice := strategyEngineChoice{Configured: strategyEngineMode(sc), Engine: strategyEnginePython}
+	if choice.Configured == strategyEnginePython {
+		return choice
 	}
-	if why := strategyEngineUnsupported(sc, rc, feed); why != "" {
-		return strategyEnginePython, why
+	choice.Reason = strategyEngineUnsupported(sc, rc, feed)
+	if choice.Reason == "" {
+		choice.Compare = choice.shadow()
+		if !choice.Compare {
+			choice.Engine = strategyEngineGo
+		}
 	}
-	return mode, ""
+	return choice
+}
+
+type strategyEngineProfile struct {
+	Name   string
+	Choice strategyEngineChoice
+}
+
+// strategyEnginePlan is the engine of each parameter set that a check of one strategy can use. Own is the choice for the strategy's own
+// parameters: a check uses them when there is no regime profile allocation, or when its stored profile has no parameter set.
+type strategyEnginePlan struct {
+	Configured string
+	Engine     string
+	Comparison string
+	Reason     string
+	Own        strategyEngineChoice
+	Profiles   []strategyEngineProfile
+}
+
+func strategyEnginePlanFor(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) strategyEnginePlan {
+	own := strategyEngineSelect(sc, rc, feed)
+	plan := strategyEnginePlan{Configured: own.Configured, Engine: strategyEnginePython, Comparison: strategyEngineComparisonOff, Own: own}
+	if sc.Platform == "hyperliquid" && sc.RegimeProfileAllocation.IsConfigured() {
+		for _, name := range sortedKeys(sc.RegimeProfileAllocation.ParamSets) {
+			active := sc
+			applyRegimeProfileParams(&active, sc.RegimeProfileAllocation, name)
+			plan.Profiles = append(plan.Profiles, strategyEngineProfile{name, strategyEngineSelect(active, rc, feed)})
+		}
+	}
+	used := plan.used()
+	decides, compares := 0, 0
+	var reasons []string
+	for _, p := range used {
+		if p.Choice.Engine == strategyEngineGo {
+			decides++
+		}
+		if p.Choice.Compare {
+			compares++
+		}
+		if p.Choice.Reason != "" {
+			reasons = append(reasons, fmt.Sprintf("regime profile %s: %s", p.Name, p.Choice.Reason))
+		}
+	}
+	switch decides {
+	case 0:
+	case len(used):
+		plan.Engine = strategyEngineGo
+	default:
+		plan.Engine = strategyEngineMixed
+	}
+	if own.shadow() {
+		switch compares {
+		case 0:
+			plan.Comparison = strategyEngineComparisonUnsupported
+		case len(used):
+			plan.Comparison = strategyEngineComparisonOn
+		default:
+			plan.Comparison = strategyEngineComparisonPartial
+		}
+	}
+	plan.Reason = strings.Join(reasons, "; ")
+	if plan.uniform() {
+		plan.Reason = used[0].Choice.Reason
+	}
+	return plan
+}
+
+func (p strategyEnginePlan) used() []strategyEngineProfile {
+	if len(p.Profiles) == 0 {
+		return []strategyEngineProfile{{Choice: p.Own}}
+	}
+	return p.Profiles
+}
+
+func (p strategyEnginePlan) uniform() bool {
+	used := p.used()
+	for _, other := range used[1:] {
+		if other.Choice != used[0].Choice {
+			return false
+		}
+	}
+	return true
+}
+
+func (p strategyEnginePlan) canDecideInGo() bool {
+	return p.Engine != strategyEnginePython || p.Own.Engine == strategyEngineGo
+}
+
+func (p strategyEnginePlan) alwaysDecidesInGo() bool {
+	return p.Engine == strategyEngineGo && p.Own.Engine == strategyEngineGo
+}
+
+func (p strategyEnginePlan) compares() bool {
+	return p.Comparison == strategyEngineComparisonOn || p.Comparison == strategyEngineComparisonPartial
 }
 
 type strategyEngineView struct {
@@ -196,12 +308,15 @@ type strategyEngineView struct {
 	FallbackReason string `json:"fallback_reason,omitempty"`
 	GoChecks       int64  `json:"go_checks"`
 	GoErrors       int64  `json:"go_errors"`
+
+	Comparison *engineComparisonView `json:"comparison,omitempty"`
 }
 
 type strategyEngineTracker struct {
 	mu    sync.Mutex
 	since time.Time
 	views map[string]*strategyEngineView
+	lots  map[string]string
 }
 
 var strategyEngineStatus = &strategyEngineTracker{}
@@ -229,6 +344,24 @@ func (t *strategyEngineTracker) observe(id, configured, running, fallback string
 	return changed
 }
 
+func (t *strategyEngineTracker) known(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.views[id] != nil
+}
+
+func (t *strategyEngineTracker) observeLot(id string, lot hlLotLookup) (changed bool) {
+	state := lot.state()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lots == nil {
+		t.lots = map[string]string{}
+	}
+	previous, seen := t.lots[id]
+	t.lots[id] = state
+	return previous != state && (seen || !lot.Known)
+}
+
 func (t *strategyEngineTracker) checked(id string, failed bool) {
 	t.update(id, func(v *strategyEngineView) {
 		v.GoChecks++
@@ -238,7 +371,7 @@ func (t *strategyEngineTracker) checked(id string, failed bool) {
 	})
 }
 
-// view joins the counts of a strategy with the engine that the current config selects. Running is empty until the first check after a change.
+// view joins the counts of a strategy with the engine that the current config selects. Running is empty until the first check after a change to go.
 func (t *strategyEngineTracker) view(sc StrategyConfig) *strategyEngineView {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -247,19 +380,21 @@ func (t *strategyEngineTracker) view(sc StrategyConfig) *strategyEngineView {
 
 func (t *strategyEngineTracker) viewLocked(sc StrategyConfig) *strategyEngineView {
 	configured, v := strategyEngineMode(sc), t.views[sc.ID]
+	comparison := strategyEngineShadows.view(sc.ID)
 	if v == nil {
-		if configured == strategyEnginePython {
+		if configured == strategyEnginePython && comparison == nil && !strategyEngineLive(sc) {
 			return nil
 		}
-		return &strategyEngineView{Configured: configured}
+		v = &strategyEngineView{}
 	}
 	out := *v
 	if out.Configured != configured {
 		out.Configured, out.Running, out.FallbackReason = configured, "", ""
 	}
-	if configured == strategyEnginePython {
+	if configured != strategyEngineGo {
 		out.Running = strategyEnginePython
 	}
+	out.Comparison = comparison
 	return &out
 }
 
@@ -270,6 +405,15 @@ type strategyEngineSummary struct {
 	GoChecks  int64          `json:"go_checks"`
 	GoErrors  int64          `json:"go_errors"`
 	RegimeGo  int64          `json:"regime_go"`
+
+	Shadow *strategyEngineShadowSummary `json:"shadow,omitempty"`
+}
+
+type strategyEngineShadowSummary struct {
+	Strategies int   `json:"strategies"`
+	Compared   int64 `json:"compared"`
+	Differing  int64 `json:"differing"`
+	Incomplete int64 `json:"incomplete"`
 }
 
 // strategyEngineRegimeID holds the counts of the shared regime bundles. A strategy ID never contains a space.
@@ -294,8 +438,19 @@ func (t *strategyEngineTracker) summary(strategies []StrategyConfig) *strategyEn
 			running = "not_checked_yet"
 		}
 		out.Running[running]++
-		if v.FallbackReason != "" {
+		if v.FallbackReason != "" && v.Configured == strategyEngineGo {
 			out.Fallbacks++
+		}
+		if v.Configured == strategyEngineShadow && v.Comparison != nil {
+			if out.Shadow == nil {
+				out.Shadow = &strategyEngineShadowSummary{}
+			}
+			out.Shadow.Strategies++
+			for _, c := range []engineComparisonCounts{v.Comparison.engineComparisonCounts, v.Comparison.Regime} {
+				out.Shadow.Compared += c.Compared
+				out.Shadow.Differing += c.Differing
+				out.Shadow.Incomplete += c.incomplete()
+			}
 		}
 		add(v)
 	}
@@ -309,27 +464,43 @@ func (t *strategyEngineTracker) summary(strategies []StrategyConfig) *strategyEn
 	return out
 }
 
-// observeStrategyEngine returns the engine of this check and logs a new engine or a new fallback reason once.
-func observeStrategyEngine(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext, logger *StrategyLogger) string {
-	configured := strategyEngineMode(sc)
-	if configured == strategyEnginePython {
-		return configured
+// observeStrategyEngine selects the engine of this check and logs a new engine or a new fallback reason once.
+func observeStrategyEngine(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext, logger *StrategyLogger) strategyEngineChoice {
+	choice := strategyEngineSelect(sc, rc, feed)
+	if choice.Configured == strategyEnginePython && !strategyEngineStatus.known(sc.ID) {
+		return choice
 	}
-	running, fallback := strategyEngineRuns(sc, rc, feed)
-	if strategyEngineStatus.observe(sc.ID, configured, running, fallback) && logger != nil {
-		if fallback != "" && strategyEngineIsDefault(sc) {
-			logger.Info("Strategy engine: this check runs Python: %s", fallback)
-		} else if fallback != "" {
-			logger.Warn("Strategy engine: %s is configured, but this check runs Python: %s", configured, fallback)
-		} else {
-			logger.Info("Strategy engine: %s", running)
-		}
+	if !strategyEngineStatus.observe(sc.ID, choice.Configured, choice.Engine, choice.Reason) || logger == nil {
+		return choice
 	}
-	return running
+	switch {
+	case choice.shadow() && choice.Reason != "":
+		logger.Warn("Strategy engine: shadow is configured and Python decides, but no comparison runs: %s", choice.Reason)
+	case choice.shadow():
+		logger.Info("Strategy engine: shadow - Python decides and the Go engine is compared in the background")
+	case choice.Reason != "" && strategyEngineIsDefault(sc):
+		logger.Info("Strategy engine: this check runs Python: %s", choice.Reason)
+	case choice.Reason != "":
+		logger.Warn("Strategy engine: %s is configured, but this check runs Python: %s", choice.Configured, choice.Reason)
+	default:
+		logger.Info("Strategy engine: %s", choice.Engine)
+	}
+	return choice
 }
 
-// strategyEngineByConfig is strategyEngineRuns for a scheduler that runs this config and has a healthy market feed.
-func strategyEngineByConfig(sc StrategyConfig, cfg *Config) (mode, fallback string) {
+func observeStrategyEngineLot(sc StrategyConfig, lot hlLotLookup, logger *StrategyLogger) {
+	if !strategyEngineLive(sc) || !strategyEngineStatus.observeLot(sc.ID, lot) || logger == nil {
+		return
+	}
+	if lot.Known {
+		logger.Info("Strategy engine: the lot size of %s is known again (szDecimals=%d), so the live minimum rule for partial closes applies", lot.Coin, lot.SzDecimals)
+		return
+	}
+	logger.Warn("Strategy engine: the lot size of %s is unknown (%s), so a live partial close is not checked against the venue minimum", lot.Coin, lot.Reason)
+}
+
+// strategyEngineByConfig is strategyEnginePlanFor for a scheduler that runs this config and has a healthy market feed.
+func strategyEngineByConfig(sc StrategyConfig, cfg *Config) strategyEnginePlan {
 	feed := &marketFeedContext{}
 	if cfg != nil && cfg.marketFeedDeadlineScheduled() {
 		feed.Enabled, feed.Snapshot = true, &marketSnapshot{}
@@ -337,23 +508,127 @@ func strategyEngineByConfig(sc StrategyConfig, cfg *Config) (mode, fallback stri
 	if feedScopedStrategy(sc) {
 		feed.Requirements.Strategies = map[string]feedStrategyRequirement{sc.ID: {}}
 	}
-	return strategyEngineRuns(sc, regimeConfigOf(cfg), feed)
+	return strategyEnginePlanFor(sc, regimeConfigOf(cfg), feed)
+}
+
+func strategyEngineNeedsLiveLots(cfg *Config) bool {
+	for _, sc := range cfg.Strategies {
+		if strategyEngineLive(sc) && strategyEngineByConfig(sc, cfg).canDecideInGo() {
+			return true
+		}
+	}
+	return false
+}
+
+var strategyEngineLotsNeeded atomic.Bool
+
+func refreshStrategyEngineLots(cfg *Config) {
+	needed := strategyEngineNeedsLiveLots(cfg)
+	strategyEngineLotsNeeded.Store(needed)
+	if needed {
+		hlLotMetadata.RefreshInBackground()
+	}
+}
+
+func keepStrategyEngineLots(ctx context.Context, lots *hlLotMetadataCache, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if strategyEngineLotsNeeded.Load() {
+				lots.RefreshInBackground()
+			}
+		}
+	}
+}
+
+const (
+	strategyEngineComparisonOff         = "off"
+	strategyEngineComparisonOn          = "on"
+	strategyEngineComparisonPartial     = "partial"
+	strategyEngineComparisonUnsupported = "unsupported"
+)
+
+func (c strategyEngineChoice) comparison() string {
+	switch {
+	case c.Compare:
+		return strategyEngineComparisonOn
+	case c.shadow():
+		return strategyEngineComparisonUnsupported
+	}
+	return strategyEngineComparisonOff
+}
+
+func (p strategyEnginePlan) describe() string {
+	return p.text(strategyEngineChoice.describe)
+}
+
+func (p strategyEnginePlan) text(line func(strategyEngineChoice) string) string {
+	used := p.used()
+	if p.uniform() {
+		return line(used[0].Choice)
+	}
+	lines := make([]string, len(used))
+	for i, profile := range used {
+		lines[i] = "regime profile " + profile.Name + ": " + line(profile.Choice)
+	}
+	return strings.Join(lines, "; ")
+}
+
+func (c strategyEngineChoice) describe() string {
+	out := fmt.Sprintf("%s decides, comparison %s", c.Engine, c.comparison())
+	if c.Reason != "" {
+		out += ": " + c.Reason
+	}
+	return out
+}
+
+func strategyEngineSource(sc StrategyConfig) string {
+	switch {
+	case normalizeStrategyEngine(sc.StrategyEngine) != "":
+		return "per-strategy"
+	case strategyEngineLive(sc):
+		return "live default"
+	case sc.strategyEngineRoot != "":
+		return "inherited from global"
+	}
+	return "default"
 }
 
 func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
-	mode := strategyEngineMode(sc)
-	if mode == strategyEnginePython {
+	if !strategyEngineEligible(sc) {
 		return ""
 	}
-	source := "inherited from global"
-	if strategyEngineIsDefault(sc) {
-		source = "default"
-	} else if normalizeStrategyEngine(sc.StrategyEngine) != "" {
-		source = "per-strategy"
+	plan := strategyEngineByConfig(sc, cfg)
+	line := fmt.Sprintf("%s (%s)", plan.Configured, strategyEngineSource(sc))
+	if plan.uniform() && plan.Reason == "" && !plan.Own.shadow() {
+		return line
 	}
-	line := fmt.Sprintf("%s (%s)", mode, source)
-	if _, why := strategyEngineByConfig(sc, cfg); why != "" {
-		return line + "; the check runs Python: " + why
+	return line + "; " + plan.text(strategyEngineChoice.inspect)
+}
+
+func (c strategyEngineChoice) inspect() string {
+	switch {
+	case c.shadow() && c.Reason != "":
+		return "the check runs Python; no comparison runs: " + c.Reason
+	case c.shadow():
+		return "the check runs Python; the Go comparison is on"
+	case c.Reason != "":
+		return "the check runs Python: " + c.Reason
 	}
-	return line
+	return "the check runs Go"
+}
+
+func strategyEngineInspectJSON(sc StrategyConfig, cfg *Config, out map[string]interface{}) {
+	if !strategyEngineEligible(sc) {
+		return
+	}
+	plan := strategyEngineByConfig(sc, cfg)
+	out["strategy_engine"] = plan.Configured
+	out["strategy_engine_effective"] = plan.Engine
+	out["strategy_engine_fallback_reason"] = plan.Reason
+	out["strategy_engine_comparison"] = plan.Comparison
 }

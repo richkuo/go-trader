@@ -1296,12 +1296,15 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
     if shared["price_override"] > 0:
         price = shared["price_override"]
 
+    close_gate_input = None
     if open_close_enabled:
         decision = deps.finalize_decision(evaluation, position_side, signal, invert_open_signal)
         if mode == "live" and 0 < float(decision.get("close_fraction", 0.0) or 0.0) < 1:
+            lot_decimals = resolve_venue_lot_decimals(shared, symbol)
+            close_gate_input = {"lot_decimals": lot_decimals}
             gated = apply_venue_close_gate(
                 decision, position_ctx, price,
-                resolve_venue_lot_decimals(shared, symbol),
+                lot_decimals,
                 _venue_min_order_notional_usd(),
                 position_side,
                 min_notional_margin=_venue_min_order_notional_margin(),
@@ -1360,6 +1363,8 @@ def evaluate_signal_slot(shared, slot, deps=None, admission=None):
         output["indicator_labels"] = indicator_labels
     if decision:
         output.update(decision)
+    if close_gate_input is not None:
+        output["close_gate_input"] = close_gate_input
     if open_side_present:
         output["open_side_applied"] = open_side
     if htf_block is not None:

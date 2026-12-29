@@ -22,6 +22,23 @@ type marketFeedContext struct {
 
 	engineMu sync.Mutex
 	engine   *engineCycle
+	lots     map[string]hlLotLookup
+}
+
+func (c *marketFeedContext) lotReading(coin string) hlLotLookup {
+	endpoint := hlLotMetadata.endpoint()
+	key := endpoint + "|" + coin
+	c.engineMu.Lock()
+	defer c.engineMu.Unlock()
+	if lot, pinned := c.lots[key]; pinned {
+		return lot
+	}
+	if c.lots == nil {
+		c.lots = map[string]hlLotLookup{}
+	}
+	lot := hlLotMetadata.Peek(coin)
+	c.lots[key] = lot
+	return lot
 }
 
 func (c *marketFeedContext) logSharedPayload(kind, owner string, specs []marketPayloadFrameSpec, coins []string, payload *marketPayload) {

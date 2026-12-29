@@ -20,6 +20,11 @@ const engineMinCandles = 30
 var fullPrecisionIndicatorPrefixes = []string{"eom_", "mfi_", "ama_", "dt_", "erp_", "stc_", "rcr_", "trix_", "cpr_", "mir_",
 	"cce_", "smi_", "efp_", "tsi_", "klinger_", "vsb_", "sai_", "invfvg_"}
 
+var textIndicatorColumns = []string{"eom_reason", "ama_reason", "dt_reason", "erp_reason", "stc_reason", "rcr_reason",
+	"trix_reason", "cpr_reason", "mir_reason", "cce_reason", "smi_reason", "efp_reason",
+	"tsi_reason", "klinger_reason", "cvd_reason", "meb_reason", "bll_reason", "vpr_reason",
+	"ppr_reason", "obi_reason", "vsb_reason", "sai_reason", "invfvg_reason"}
+
 var engineHTFExcluded = []string{fundingScalarStrategyName, fundingRecordsStrategyName}
 
 type engineFrameKey struct {
@@ -64,10 +69,14 @@ func (c *marketFeedContext) engineCycle() *engineCycle {
 	c.engineMu.Lock()
 	defer c.engineMu.Unlock()
 	if c.engine == nil || c.engine.snapshot != c.Snapshot {
-		c.engine = &engineCycle{snapshot: c.Snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
-			sections: map[string]map[string]any{}}
+		c.engine = newEngineCycle(c.Snapshot)
 	}
 	return c.engine
+}
+
+func newEngineCycle(snapshot *marketSnapshot) *engineCycle {
+	return &engineCycle{snapshot: snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
+		sections: map[string]map[string]any{}}
 }
 
 func (c *engineCycle) frame(spec marketPayloadFrameSpec) (*engineFrame, error) {
@@ -159,22 +168,39 @@ type engineStrategyRefs struct {
 	RegimeOverride *strategyengine.RegimeOverride `json:"regime_override"`
 }
 
+type engineBooks struct {
+	Sections map[string]marketL2BookPayload
+	Refused  string
+}
+
+type engineCheckInput struct {
+	id             string
+	slot           hlBatchSlot
+	pos            PositionCtx
+	entry          feedStrategyRequirement
+	specs          []marketPayloadFrameSpec
+	snapshot       *marketSnapshot
+	symbol         string
+	tf             string
+	limit          int
+	atr            string
+	mark           float64
+	regimeEnabled  bool
+	regimeWindows  string
+	decisionTF     string
+	injectedRegime *string
+}
+
 type engineCheck struct {
-	sc     StrategyConfig
-	pos    PositionCtx
-	rc     *RegimeConfig
-	slot   hlBatchSlot
+	*engineCheckInput
 	refs   engineStrategyRefs
 	cycle  *engineCycle
 	frames map[marketFeedKey]*engineFrame
-	symbol string
-	tf     string
-	limit  int
-	atr    string
-	mark   float64
 	signal *engineSignalState
+	lot    hlLotLookup
+	books  *engineBooks
+	mark   float64
 	notes  []string
-	entry  feedStrategyRequirement
 	// closedFunding is the funding history that a closed-bar decision reads.
 	closedFunding []any
 }
@@ -191,31 +217,87 @@ func engineCandleLimit(sc StrategyConfig, rc *RegimeConfig) int {
 	return hlBatchPythonDefaultOhlcvLimit
 }
 
+func recoverStrategyEngine(notes *string, err *error) {
+	if r := recover(); r != nil {
+		*notes = strings.TrimSpace(*notes + fmt.Sprintf("\nstrategy engine panic: %v\n%s", r, debug.Stack()))
+		*err = fmt.Errorf("strategy engine panic: %v", r)
+	}
+}
+
 // runStrategyEngineCheck decides one Hyperliquid check in this process, from the sealed snapshot that the Python check would get.
 // The notes carry the text that Python writes to stderr.
-func runStrategyEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, mark float64, side regimeSideResolution, feed *marketFeedContext) (result *HyperliquidResult, notes string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			result, err = nil, fmt.Errorf("strategy engine panic: %v\n%s", r, debug.Stack())
-		}
-	}()
+func runStrategyEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, mark float64, side regimeSideResolution, feed *marketFeedContext, lot hlLotLookup) (*HyperliquidResult, string, error) {
+	in, notes, err := prepareEngineCheck(sc, posCtx, rc, atrMethod, mark, side, feed)
+	if err != nil {
+		return nil, notes, err
+	}
+	return in.decide(feed.engineCycle(), lot, nil)
+}
+
+func prepareEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, mark float64, side regimeSideResolution, feed *marketFeedContext) (in *engineCheckInput, notes string, err error) {
+	defer recoverStrategyEngine(&notes, &err)
 	specs, _, ok := feed.frameSpecs(sc)
 	if !ok {
 		return nil, "", fmt.Errorf("strategy %s is outside the market feed contract", sc.ID)
 	}
-	e := &engineCheck{sc: sc, pos: posCtx, rc: rc, cycle: feed.engineCycle(), frames: map[marketFeedKey]*engineFrame{}, atr: atrMethod, mark: mark,
-		symbol: hyperliquidSymbol(sc.Args), tf: hyperliquidTimeframe(sc.Args), limit: engineCandleLimit(sc, rc)}
-	if e.slot, err = buildHyperliquidBatchSlotWithSide(sc, posCtx, rc, side); err != nil {
+	in = &engineCheckInput{id: sc.ID, pos: posCtx, specs: specs, snapshot: feed.Snapshot, symbol: hyperliquidSymbol(sc.Args), tf: hyperliquidTimeframe(sc.Args),
+		limit: engineCandleLimit(sc, rc), atr: atrMethod, mark: mark, decisionTF: closedBarDecisionRegimeTimeframe(sc, rc)}
+	in.entry, _ = feed.entryFor(sc.ID)
+	if in.slot, err = buildHyperliquidBatchSlotWithSide(sc, posCtx, rc, side); err != nil {
 		return nil, "", err
 	}
-	if len(e.slot.StrategyRefs) > 0 {
-		if err := json.Unmarshal(e.slot.StrategyRefs, &e.refs); err != nil {
+	if err = in.ownPosition(); err != nil {
+		return nil, "", err
+	}
+	if rc != nil && rc.Enabled {
+		in.regimeEnabled, in.regimeWindows = true, regimeWindowsSpecJSON(regimeConfigForStrategy(sc, rc))
+	}
+	if raw, injected := globalRegimeStore.InjectionJSONForStrategy(sc, rc); injected {
+		in.injectedRegime = &raw
+	}
+	return in, "", nil
+}
+
+func (in *engineCheckInput) ownPosition() error {
+	in.pos.RegimeWindows, in.pos.RegimeSnapshots, in.pos.DirectionCertifiedStatesAtOpen = nil, nil, nil
+	if in.pos.RestingTP != nil {
+		in.pos.RestingTP = &restingTPRuleRequest{}
+		if err := json.Unmarshal(in.slot.RestingTPRule, in.pos.RestingTP); err != nil {
+			return fmt.Errorf("resting take-profit rule: %w", err)
+		}
+	}
+	if in.pos.StopATR != nil {
+		in.pos.StopATR = &stopATRRequest{}
+		if err := json.Unmarshal(in.slot.StopATR, in.pos.StopATR); err != nil {
+			return fmt.Errorf("live_atr_stop request: %w", err)
+		}
+	}
+	return nil
+}
+
+var runEngineCheckFn = (*engineCheck).run
+
+func (in *engineCheckInput) decide(cycle *engineCycle, lot hlLotLookup, books *engineBooks) (result *HyperliquidResult, notes string, err error) {
+	e := &engineCheck{engineCheckInput: in, cycle: cycle, frames: map[marketFeedKey]*engineFrame{}, mark: in.mark, lot: lot, books: books}
+	defer func() {
+		notes = strings.Join(e.notes, "\n")
+		if err != nil {
+			result = nil
+		}
+	}()
+	defer func() {
+		if r := recover(); r != nil {
+			e.note("strategy engine panic: %v\n%s", r, debug.Stack())
+			err = fmt.Errorf("strategy engine panic: %v", r)
+		}
+	}()
+	if len(in.slot.StrategyRefs) > 0 {
+		if err := json.Unmarshal(in.slot.StrategyRefs, &e.refs); err != nil {
 			return nil, "", fmt.Errorf("strategy refs: %w", err)
 		}
 	}
-	e.entry, _ = feed.entryFor(sc.ID)
-	for _, spec := range specs {
-		f, err := e.cycle.frame(spec)
+	for _, spec := range in.specs {
+		f, err := cycle.frame(spec)
 		if err != nil {
 			return nil, "", err
 		}
@@ -224,12 +306,12 @@ func runStrategyEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeCon
 		}
 	}
 	if e.mark <= 0 {
-		if mid, ok := feed.Snapshot.mids[e.symbol]; ok && mid.Px > 0 && feed.Snapshot.SealedAt.Sub(mid.RecvAt) <= feedMidStaleAfter {
+		if mid, ok := in.snapshot.mids[e.symbol]; ok && mid.Px > 0 && in.snapshot.SealedAt.Sub(mid.RecvAt) <= feedMidStaleAfter {
 			e.mark = mid.Px
 		}
 	}
-	result, err = e.run()
-	return result, strings.Join(e.notes, "\n"), err
+	result, err = runEngineCheckFn(e)
+	return result, "", err
 }
 
 func (e *engineCheck) run() (*HyperliquidResult, error) {
@@ -259,11 +341,11 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 		return nil, err
 	}
 	view, echo := strategyengine.ApplyRegimeOverride(view, e.refs.RegimeOverride, e.slot.RegimeATRWindow)
-	payload, err := engineRegimePayload(view.Payload)
+	payload, regimeText, err := engineRegimePayload(view.Payload)
 	if err != nil {
 		return nil, err
 	}
-	out := &HyperliquidResult{Strategy: e.slot.Strategy, Symbol: e.symbol, Timeframe: e.tf, Price: price, Indicators: map[string]interface{}{},
+	out := &HyperliquidResult{raw: engineRawOutput{Regimes: map[string]json.RawMessage{"regime": regimeText}}, Strategy: e.slot.Strategy, Symbol: e.symbol, Timeframe: e.tf, Price: price, Indicators: map[string]interface{}{},
 		Mode: e.slot.Mode, Platform: "hyperliquid", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")}
 
 	openName := e.slot.Strategy
@@ -305,11 +387,12 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 		if err != nil {
 			return nil, err
 		}
+		composed = e.applyVenueCloseGate(&fields, composed, out.Price)
 		fields.OpenSideApplied, fields.ClosedBar, fields.DecisionRegime = out.OpenSideApplied, out.ClosedBar, out.DecisionRegime
 		out.StrategyDecisionFields, signal = fields, composed
 	}
 	out.Signal, out.Regime, out.HTFFilter = signal, payload, htf.echo()
-	e.indicators(out.Indicators, last, decision)
+	e.indicators(out, last, decision)
 	for name, v := range htf.indicators {
 		out.Indicators[name] = v
 	}
@@ -323,6 +406,37 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 		out.StopATR = e.stopATR(*e.pos.StopATR)
 	}
 	return out, nil
+}
+
+func (e *engineCheck) applyVenueCloseGate(fields *StrategyDecisionFields, signal int, price float64) int {
+	fraction := fields.CloseFraction
+	if e.slot.Mode != string(ScopeLive) || fraction <= 0 || fraction >= 1 {
+		return signal
+	}
+	fields.CloseGateInput = &venueCloseGateInput{}
+	if !e.lot.Known {
+		return signal
+	}
+	decimals := e.lot.SzDecimals
+	fields.CloseGateInput.LotDecimals = &decimals
+	quantity, _ := e.slot.PositionCtx["current_quantity"].(float64)
+	if quantity <= 0 {
+		return signal
+	}
+	detail := &venueCloseGateDetail{RequestedQty: quantity * fraction, LotDecimals: decimals, MinNotionalUSD: hlVenueMinOrderNotionalUSD, GateThresholdUSD: hlVenueCloseGateThresholdUSD()}
+	detail.FlooredQty = hlFloorLotSize(detail.RequestedQty, decimals)
+	notional := "None"
+	if price > 0 {
+		value := detail.FlooredQty * price
+		detail.NotionalUSD, notional = &value, fmt.Sprint(value)
+	}
+	if detail.FlooredQty > 0 && (detail.NotionalUSD == nil || *detail.NotionalUSD >= detail.GateThresholdUSD) {
+		return signal
+	}
+	e.note("Venue close gate: %s close_fraction %.6g -> 0 (requested %.10g, floored %.10g at %d decimals, notional %s, min %v, gate %.4g)",
+		e.symbol, fraction, detail.RequestedQty, detail.FlooredQty, decimals, notional, detail.MinNotionalUSD, detail.GateThresholdUSD)
+	fields.CloseFraction, fields.CloseGate, fields.CloseGateDetail = 0, venueCloseGateBelowMinimum, detail
+	return composeOpenCloseSignal(fields.OpenAction, 0, e.slot.PositionSide)
 }
 
 func applyOpenSide(signal int, side string) int {
@@ -351,28 +465,25 @@ func parseEngineRegimeSpecs(raw string) (map[string]strategyengine.RegimeSpec, e
 }
 
 func (e *engineCheck) regime(frame *strategyengine.Frame) (strategyengine.RegimeView, map[string]strategyengine.RegimeSpec, error) {
-	request := strategyengine.RegimeRequest{Enabled: e.rc != nil && e.rc.Enabled, ATRWindow: e.slot.RegimeATRWindow}
+	request := strategyengine.RegimeRequest{Enabled: e.regimeEnabled, ATRWindow: e.slot.RegimeATRWindow, Injected: e.injectedRegime}
 	if request.Enabled {
 		var err error
-		if request.Windows, err = parseEngineRegimeSpecs(regimeWindowsSpecJSON(regimeConfigForStrategy(e.sc, e.rc))); err != nil {
+		if request.Windows, err = parseEngineRegimeSpecs(e.regimeWindows); err != nil {
 			return strategyengine.RegimeView{}, nil, err
 		}
-	}
-	if raw, ok := globalRegimeStore.InjectionJSONForStrategy(e.sc, e.rc); ok {
-		request.Injected = &raw
 	}
 	view, err := strategyengine.PrepareRegime(frame, request)
 	return view, request.Windows, err
 }
 
 // engineRegimePayload reads the payload as the scheduler reads the text of a Python check, so both engines pass the same validation.
-func engineRegimePayload(p strategyengine.RegimePayload) (*RegimePayload, error) {
+func engineRegimePayload(p strategyengine.RegimePayload) (*RegimePayload, json.RawMessage, error) {
 	raw, err := json.Marshal(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := &RegimePayload{}
-	return out, json.Unmarshal(raw, out)
+	return out, raw, json.Unmarshal(raw, out)
 }
 
 // closedDecision returns the closed frame that decides an entry, or nil when this check must hold its entry.
@@ -397,9 +508,9 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		}
 	}
 	var payload *RegimePayload
-	if e.rc != nil && e.rc.Enabled {
+	if e.regimeEnabled {
 		regimeFrame := frame
-		tf := closedBarDecisionRegimeTimeframe(e.sc, e.rc)
+		tf := e.decisionTF
 		if tf == "" {
 			tf = e.tf
 		}
@@ -419,7 +530,7 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		if _, applied := strategyengine.ApplyRegimeOverride(view, e.refs.RegimeOverride, ""); applied != nil && echo != nil {
 			echo.DecisionApplied = applied.Applied
 		}
-		if payload, err = engineRegimePayload(view.Payload); err != nil {
+		if payload, out.raw.Regimes["decision_regime"], err = engineRegimePayload(view.Payload); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -488,7 +599,7 @@ func (e *engineCheck) evaluate(openName string, params map[string]interface{}, f
 	return evaluation, evaluation.Open, evaluation.OpenSignal, nil
 }
 
-func (e *engineCheck) indicators(out map[string]interface{}, last *strategyengine.Result, decision *strategyengine.Frame) {
+func (e *engineCheck) indicators(out *HyperliquidResult, last *strategyengine.Result, decision *strategyengine.Frame) {
 	if last == nil || decision == nil {
 		return
 	}
@@ -497,17 +608,22 @@ func (e *engineCheck) indicators(out map[string]interface{}, last *strategyengin
 		hasATR = hasATR || c.Name == "atr"
 		switch {
 		case c.Name == "position":
+		case c.Text != nil && slices.Contains(textIndicatorColumns, c.Name):
+			if out.IndicatorLabels == nil {
+				out.IndicatorLabels = map[string]string{}
+			}
+			out.IndicatorLabels[c.Name] = c.Text[len(c.Text)-1]
 		case c.Text != nil:
 			// Python also reports a text cell that reads as a number, such as a quote price.
 			if v, ok := strategyengine.PythonFloat(c.Text[len(c.Text)-1]); ok {
-				putEngineIndicator(out, c.Name, v)
+				putEngineIndicator(out.Indicators, c.Name, v)
 			}
 		default:
-			putEngineIndicator(out, c.Name, c.Values[len(c.Values)-1])
+			putEngineIndicator(out.Indicators, c.Name, c.Values[len(c.Values)-1])
 		}
 	}
 	if !hasATR {
-		putEngineIndicator(out, "atr", strategyengine.LastATR(decision, e.atr))
+		putEngineIndicator(out.Indicators, "atr", strategyengine.LastATR(decision, e.atr))
 	}
 }
 
