@@ -708,6 +708,10 @@ def main():
                 for ident in hits[rule]:
                     print(f"{rule} {ident}")
         if args.write_baseline:
+            added = {rule: compare(hits[rule], [] if baseline is None else baseline[rule])[0] for rule in RULES}
+            if added[CONTRACT_RULE]:
+                report(CONTRACT_RULE, added[CONTRACT_RULE], [])
+                raise BudgetError(f"baseline not written: {CONTRACT_RULE} accepts no new identifier")
             write_baseline({**{key: totals[key] for key in LIMITS}, **{rule: hits[rule] for rule in RULES}})
             print(f"baseline written: {len(hits[WORDING_RULE])} wording-only tests, "
                   f"{len(hits[REFUSAL_GRID_RULE])} refusal-grid tests, "
@@ -716,6 +720,9 @@ def main():
                 old = None if baseline is None else baseline[key]
                 note = " RAISED, needs review" if old is None or totals[key] > old else ""
                 print(f"{key}: {'none' if old is None else old} -> {totals[key]}{note}")
+            for rule in RULES:
+                for ident in added[rule]:
+                    print(f"{rule}: added {ident}, needs review")
             return 0
     except BudgetError as exc:
         print(str(exc), file=sys.stderr)

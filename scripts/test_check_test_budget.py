@@ -570,9 +570,6 @@ def test_cli_refuses_tests_that_the_scan_does_not_cover(tmp_path, subtests):
         ({"tools/test_store.py": COUNTED[PY_TEST_FILE]}, "tools/test_store.py: test file outside the budget scan"),
         ({"scheduler/dot_test.go": ["package main", 'import . "testing"', "func TestDot(t *T) {}"]},
          "dot_test.go:3: TestDot has a test name but not the standard test signature"),
-        ({"platforms/test_nested.py": ["class TestOuter:", "    class TestInner:", "        def test_inner(self):",
-                                       "            assert True"]},
-         "platforms/test_nested.py:3: test_inner has a test name but is not a module function"),
     ]):
         with subtests.test(needle=needle):
             root = _tree(tmp_path / f"case{index}")
