@@ -111,7 +111,7 @@ func TestLiveEngineSwitchThroughTheScheduler(t *testing.T) {
 
 	daemon := e.startDaemon(cfgPath, 0, pyPath)
 	daemon.waitCycles(1)
-	book := latrITBook(t, cfgPath)
+	book := latrITBook(t, cfgPath, mrpCycles(daemon.output()))
 	seen := 0
 	stage := func(name string, a, b, running string, checks, bundles int) {
 		t.Helper()
@@ -128,7 +128,7 @@ func TestLiveEngineSwitchThroughTheScheduler(t *testing.T) {
 		if v := got["sw-b"].StrategyEngine; v == nil || v.Configured != b {
 			t.Errorf("%s: /status of sw-b %+v, want %s", name, v, b)
 		}
-		if now := latrITBook(t, cfgPath); !reflect.DeepEqual(now, book) {
+		if now := latrITBook(t, cfgPath, mrpCycles(daemon.output())); !reflect.DeepEqual(now, book) {
 			t.Errorf("%s: positions, stops or trades changed\nbefore %s\nafter  %s", name, book, now)
 		}
 		if v := venue.read(); len(v.Placed)+len(v.Cancelled)+len(v.Modified) != 0 || len(v.Orders) != 2 {
@@ -247,7 +247,7 @@ func TestLiveEngineSwitchThroughTheScheduler(t *testing.T) {
 	}
 }
 
-func latrITBook(t *testing.T, cfgPath string) string {
+func latrITBook(t *testing.T, cfgPath string, cycles int) string {
 	t.Helper()
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
@@ -258,9 +258,14 @@ func latrITBook(t *testing.T, cfgPath string) string {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	state, _, err := LoadStateWithStore(cfg, store)
-	if err != nil {
-		t.Fatal(err)
+	var state *AppState
+	for limit := time.Now().Add(20 * time.Second); state == nil || state.CycleCount < cycles; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(limit) {
+			t.Fatalf("cycle %d ended, but the state file holds cycle %d", cycles, state.CycleCount)
+		}
+		if state, _, err = LoadStateWithStore(cfg, store); err != nil {
+			t.Fatal(err)
+		}
 	}
 	book := map[string]any{}
 	for id, s := range state.Strategies {
