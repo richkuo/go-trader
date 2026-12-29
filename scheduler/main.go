@@ -661,6 +661,7 @@ func main() {
 		recordStartupCashEvents(settingsJournalRun, cfg, startupCash)
 		if !*once {
 			settingsJournalRun.startRetention(cfg.settingsJournalRetentionDays())
+			settingsJournalRun.serveCaptureSync()
 		}
 		defer settingsJournalRun.close()
 	}

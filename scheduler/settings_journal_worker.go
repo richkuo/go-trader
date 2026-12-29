@@ -58,6 +58,8 @@ type settingsJournalOwnerState struct {
 	ctlLast      *settingsJournalControlView
 	ctlLost      int64
 	ctlLastLoss  string
+	dueAt        time.Time
+	dueSeq       int64
 }
 
 type settingsJournalPendingCash struct {
@@ -142,6 +144,13 @@ func (w *settingsJournalWorker) handle(in settingsJournalInput) {
 	if in.kind == settingsInputSync {
 		defer close(in.done)
 	}
+	captured := refuseJournalSync(journalSyncWorkerFault)
+	if in.kind == settingsInputCapture {
+		defer func() {
+			w.j.capturing.Store(false)
+			in.capture.reply <- captured
+		}()
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: worker recovered from %v; affected evidence shows a gap\n", r)
@@ -164,6 +173,8 @@ func (w *settingsJournalWorker) handle(in settingsJournalInput) {
 		w.handleRetire(in.retire)
 	case settingsInputSync:
 		w.handleSync(in.sync)
+	case settingsInputCapture:
+		captured = w.handleCapture(in.capture)
 	case settingsInputFlush:
 		w.handleFlush()
 		if in.done != nil {
@@ -179,6 +190,7 @@ func (w *settingsJournalWorker) owner(ref settingsJournalOwnerRef) *settingsJour
 		if prev := w.owners[ref.StrategyID]; prev != nil {
 			w.flushTail(prev)
 			o.lastSeq = prev.lastSeq
+			o.dueAt, o.dueSeq = prev.dueAt, prev.dueSeq
 		}
 		w.owners[ref.StrategyID] = o
 	}
@@ -543,6 +555,7 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 	for _, bo := range in.Owners {
 		o := w.owner(bo.Ref)
 		w.checkSeq(o, bo.Seq)
+		o.dueAt, o.dueSeq = in.At, bo.Seq
 		if in.Generation > o.gen {
 			o.gen = in.Generation
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"sync"
@@ -48,6 +49,7 @@ const (
 	settingsInputRoster
 	settingsInputFlush
 	settingsInputSync
+	settingsInputCapture
 )
 
 type settingsJournalOwnerRef struct {
@@ -117,6 +119,7 @@ type settingsJournalInput struct {
 	roster   map[storageRole]map[string]bool
 	sync     string
 	done     chan struct{}
+	capture  *settingsJournalCaptureInput
 }
 
 func (b *settingsJournalBoundaryInput) release() {
@@ -239,10 +242,14 @@ type settingsJournal struct {
 	closed   atomic.Bool
 	dropped  atomic.Int64
 
+	capturing atomic.Bool
+	endpoint  net.Listener
+
 	cmu        sync.Mutex
 	generation int64
 	adopting   bool
 	seq        map[string]int64
+	boundaries map[string]int64
 	current    map[string]settingsJournalCurrent
 	retry      map[string]*settingsJournalRevisionInput
 	retired    map[string]bool
@@ -281,9 +288,10 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 		source:      settingsJournalSourceCommit(),
 		coalesce:    settingsJournalCoalesceInterval,
 		files:       make(map[storageRole]*settingsJournalFile),
-		queue:       make(chan settingsJournalInput, settingsJournalQueueSize),
+		queue:       make(chan settingsJournalInput, settingsJournalQueueSize+1),
 		stopped:     make(chan struct{}),
 		seq:         make(map[string]int64),
+		boundaries:  make(map[string]int64),
 		current:     make(map[string]settingsJournalCurrent),
 		retry:       make(map[string]*settingsJournalRevisionInput),
 		retired:     make(map[string]bool),
@@ -626,7 +634,9 @@ func (p *settingsJournalCyclePlan) finish(outcomes map[RiskPartition]error) {
 	j.cmu.Lock()
 	j.flushRetriesLocked()
 	for i := range p.input.Owners {
-		p.input.Owners[i].Seq = j.nextSeqLocked(p.input.Owners[i].Ref.StrategyID)
+		id := p.input.Owners[i].Ref.StrategyID
+		p.input.Owners[i].Seq = j.nextSeqLocked(id)
+		j.boundaries[id] = p.input.Owners[i].Seq
 	}
 	j.cmu.Unlock()
 	j.enqueue(settingsJournalInput{kind: settingsInputBoundary, boundary: p.input})
@@ -644,6 +654,9 @@ func (j *settingsJournal) close() {
 		return
 	}
 	j.halt()
+	if j.endpoint != nil {
+		j.endpoint.Close()
+	}
 	done := make(chan struct{})
 	select {
 	case j.queue <- settingsJournalInput{kind: settingsInputFlush, done: done}:

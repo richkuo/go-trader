@@ -10,6 +10,14 @@ Now the hourly pass also removes the expired part of the current run and of the 
 Operator action: none to use it. The first pass after the update can remove expired records of the previous run. To keep older comparison evidence, set a larger `settings_journal_retention_days` before the update. The journal must hold the retention period plus one day; a host that writes more than 4 GiB in that time needs a smaller period.
 Rollback: restore the previous Go and Python release together. The older release opens the journal file, records and removes finished runs as before, and refuses a segment with a removed range as uncovered. After a return to this release the records are valid again. Removed rows do not come back. An older Python release refuses a version 7 export.
 
+### Issue 2277: a ledger capture asks the running scheduler for its newest settings records
+
+Runtime default; no config key; new Unix socket `<primary state file>.settings-journal.sock` (Linux, mode 0600); capture manifest version 3; no SQLite, ledger export or comparison input change.
+Before this change the scheduler could hold the newest record of each strategy in memory for up to one hour, and `export capture` could not ask for it, so a comparison of recent trades could fail with no earlier notice.
+Now the command asks the scheduler to write these records, waits at most 5 seconds, copies the files as before, and compares the copies with the answer. It prints and records `confirmed`, or `unconfirmed` with a reason. A failed request never fails the capture, and a confirmation never makes an uncovered window valid.
+Operator action: none. Run the capture as root or as the account of the scheduler. When the primary state path is longer than 85 bytes, the scheduler prints one `WARN`, opens no socket, and captures report `no_endpoint`.
+Rollback: restore the previous Go and Python release together. An older release ignores a socket that is left, and it refuses a version 3 manifest, so export such a capture with this release.
+
 ### Issue 2283: a live Hyperliquid strategy can run or test the Go engine
 
 Opt-in; hot-reloadable per-strategy key `strategy_engine` on a live Hyperliquid `perps` or `manual` strategy; no SQLite change.

@@ -239,7 +239,7 @@ func (j *captureManifestJournal) validate(role string) error {
 }
 
 func (v *verifiedLedgerSnapshot) journalCopies() map[storageRole]ledgerJournalCopy {
-	if v.Manifest.ManifestVersion < CaptureManifestVersion {
+	if v.Manifest.ManifestVersion < captureManifestCompanion {
 		return nil
 	}
 	out := make(map[storageRole]ledgerJournalCopy, len(v.Manifest.Files))

@@ -23,6 +23,7 @@
 **/*.db
 **/*.db-*
 **/*.db.lock
+**/*.settings-journal.sock
 **/*.manual-regime-owner.json
 **/*.manual-regime-hold-*.json
 **/*.sqlite
