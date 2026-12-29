@@ -11,25 +11,42 @@ import (
 )
 
 type StrategyDecisionFields struct {
-	RegimeReadinessHold string              `json:"-"`
-	OpenStrategy        string              `json:"open_strategy,omitempty"`
-	CloseStrategies     []string            `json:"close_strategies,omitempty"`
-	OpenAction          string              `json:"open_action,omitempty"`
-	CloseFraction       float64             `json:"close_fraction"`
-	CloseStrategy       string              `json:"close_strategy,omitempty"`
-	CloseGate           string              `json:"close_gate,omitempty"`
-	CloseOwner          string              `json:"close_owner,omitempty"`
-	CloseTierFillPrice  float64             `json:"close_tier_fill_price,omitempty"`
-	OpenSignalInverted  bool                `json:"open_signal_inverted,omitempty"`
-	OpenSideApplied     *string             `json:"open_side_applied,omitempty"`
-	Regime              *RegimePayload      `json:"regime,omitempty"`
-	ClosedBar           *ClosedBarDecision  `json:"closed_bar_decision,omitempty"`
-	DecisionRegime      *RegimePayload      `json:"decision_regime,omitempty"`
-	RestingTPRule       *RestingTPRuleEcho  `json:"resting_tp_rule,omitempty"`
-	CloseRestingFill    json.RawMessage     `json:"close_resting_fill,omitempty"`
-	HTFFilter           *HTFFilterEcho      `json:"htf_filter,omitempty"`
-	RegimeOverride      *RegimeOverrideEcho `json:"regime_override,omitempty"`
-	StopATR             *StopATREcho        `json:"stop_atr,omitempty"`
+	RegimeReadinessHold string                `json:"-"`
+	OpenStrategy        string                `json:"open_strategy,omitempty"`
+	CloseStrategies     []string              `json:"close_strategies,omitempty"`
+	OpenAction          string                `json:"open_action,omitempty"`
+	CloseFraction       float64               `json:"close_fraction"`
+	CloseStrategy       string                `json:"close_strategy,omitempty"`
+	CloseGate           string                `json:"close_gate,omitempty"`
+	CloseGateDetail     *venueCloseGateDetail `json:"close_gate_detail,omitempty"`
+	CloseGateInput      *venueCloseGateInput  `json:"close_gate_input,omitempty"`
+	CloseOwner          string                `json:"close_owner,omitempty"`
+	CloseTierFillPrice  float64               `json:"close_tier_fill_price,omitempty"`
+	OpenSignalInverted  bool                  `json:"open_signal_inverted,omitempty"`
+	OpenSideApplied     *string               `json:"open_side_applied,omitempty"`
+	Regime              *RegimePayload        `json:"regime,omitempty"`
+	ClosedBar           *ClosedBarDecision    `json:"closed_bar_decision,omitempty"`
+	DecisionRegime      *RegimePayload        `json:"decision_regime,omitempty"`
+	RestingTPRule       *RestingTPRuleEcho    `json:"resting_tp_rule,omitempty"`
+	CloseRestingFill    json.RawMessage       `json:"close_resting_fill,omitempty"`
+	HTFFilter           *HTFFilterEcho        `json:"htf_filter,omitempty"`
+	RegimeOverride      *RegimeOverrideEcho   `json:"regime_override,omitempty"`
+	StopATR             *StopATREcho          `json:"stop_atr,omitempty"`
+}
+
+const venueCloseGateBelowMinimum = "below_venue_minimum"
+
+type venueCloseGateDetail struct {
+	RequestedQty     float64  `json:"requested_qty"`
+	FlooredQty       float64  `json:"floored_qty"`
+	LotDecimals      int      `json:"lot_decimals"`
+	NotionalUSD      *float64 `json:"notional_usd"`
+	MinNotionalUSD   float64  `json:"min_notional_usd"`
+	GateThresholdUSD float64  `json:"gate_threshold_usd"`
+}
+
+type venueCloseGateInput struct {
+	LotDecimals *int `json:"lot_decimals"`
 }
 
 type PositionCtx struct {

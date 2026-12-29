@@ -14,6 +14,7 @@ const (
 	engineFundingMaxAgeMs  = 300_000 // FUNDING_RECORDS_MAX_AGE_MS in market_payload.py
 	engineAbsorptionHTF    = "1h"
 	engineLeadLagContextV1 = "bitcoin_lead_lag_inputs/v1"
+	engineBookGroup        = "l2_books"
 )
 
 // sealedSections decodes the market sections that a strategy reads, from the same JSON text that a Python check gets.
@@ -43,10 +44,37 @@ func (c *engineCycle) sealedSections(entry feedStrategyRequirement) (map[string]
 	return sections, nil
 }
 
-func (e *engineCheck) section(group, id, kind string) (any, error) {
-	sections, err := e.cycle.sealedSections(e.entry)
+func (e *engineCheck) bookSections() (map[string]any, error) {
+	if e.books == nil {
+		return e.cycle.sealedSections(e.entry)
+	}
+	return decodeEngineBooks(*e.books)
+}
+
+func decodeEngineBooks(books engineBooks) (map[string]any, error) {
+	raw, err := json.Marshal(&marketPayload{L2Books: books.Sections, L2BooksRefused: books.Refused})
 	if err != nil {
 		return nil, err
+	}
+	decoded, err := strategyengine.DecodeSealed(raw)
+	if err != nil {
+		return nil, err
+	}
+	sections, _ := decoded.(map[string]any)
+	return sections, nil
+}
+
+func (e *engineCheck) section(group, id, kind string) (any, error) {
+	read := func() (map[string]any, error) { return e.cycle.sealedSections(e.entry) }
+	if group == engineBookGroup {
+		read = e.bookSections
+	}
+	sections, err := read()
+	if err != nil {
+		return nil, err
+	}
+	if refused, _ := sections["l2_books_refused"].(string); group == engineBookGroup && refused != "" {
+		return map[string]any{"available": false, "kind": kind, "coin": e.symbol, "reason": refused}, nil
 	}
 	entries, _ := sections[group].(map[string]any)
 	if section, ok := entries[id]; ok {
@@ -169,7 +197,7 @@ func (e *engineCheck) sealedInputs(openName string, params map[string]interface{
 	case perpetualPremiumStrategyName:
 		add("premium_observations", "perp_premiums", premiumKeyFor(e.symbol).PayloadID(), feedObservationPerpPremium)
 	case orderBookImbalanceStrategyName:
-		add("l2_book_observations", "l2_books", l2BookKeyFor(e.symbol).PayloadID(), feedObservationL2Book)
+		add("l2_book_observations", engineBookGroup, l2BookKeyFor(e.symbol).PayloadID(), feedObservationL2Book)
 	case macroEventBreakoutStrategyName:
 		add("event_records", "macro_events", digest("calendar_sha256"), "macro_calendar")
 		add("spread_records", "macro_quotes", e.symbol+"|"+digest("quote_sha256"), "macro_quotes")

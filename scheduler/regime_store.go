@@ -205,20 +205,21 @@ func (s *RegimeStore) beginPopulation(now time.Time, exports map[string]manualRe
 	return gen
 }
 
-func (s *RegimeStore) set(b *RegimeBundle, gen uint64) {
+func (s *RegimeStore) set(b *RegimeBundle, gen uint64) bool {
 	if b == nil {
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sealed || gen != s.gen {
-		return
+		return false
 	}
 	if s.entries == nil {
 		s.entries = make(map[regimeBundleKey]*RegimeBundle)
 	}
 	s.entries[b.Key] = b
 	delete(s.active, b.Key)
+	return true
 }
 
 func (s *RegimeStore) retire(key regimeBundleKey, gen uint64) {
@@ -600,10 +601,12 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 	errs := make([]error, len(reqs))
 	inputs := make([][]byte, len(reqs))
 	engines := make([]string, len(reqs))
+	shadows := make([][]engineShadowReader, len(reqs))
 	runnable := make(map[regimeBundleKey]bool, len(reqs))
 	for i, req := range reqs {
 		if feed.ownsRegimeBundle(req) {
 			engines[i] = regimeBundleEngine(req, due, rc, feed)
+			shadows[i] = engineRegimeReaders(regimeBundleShadowReaders(req, due, rc, feed))
 			var blob []byte
 			var perr error
 			if engines[i] == strategyEngineGo && feed.SharedKey == 0 {
@@ -613,6 +616,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 			}
 			if perr != nil {
 				errs[i] = fmt.Errorf("regime bundle %s: sealed market frame unavailable: %w", req.Key, perr)
+				strategyEngineShadows.skip(shadows[i], true, engineOutcomeDegraded)
 				continue
 			}
 			inputs[i] = blob
@@ -642,9 +646,12 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 				if err != nil {
 					errs[i] = err
 					store.set(&RegimeBundle{Key: req.Key, Err: err.Error(), At: time.Now().UTC()}, gen)
-					return
+				} else if !store.set(bundle, gen) {
+					err = errors.New("the bundle arrived after the store was sealed")
 				}
-				store.set(bundle, gen)
+				if len(shadows[i]) > 0 {
+					submitRegimeComparison(shadows[i], req, feed.Snapshot, bundle, err)
+				}
 			}()
 		}
 		wg.Wait()
