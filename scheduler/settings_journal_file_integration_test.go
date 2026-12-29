@@ -1326,6 +1326,7 @@ func TestSettingsJournalFileOldCaptureReadsTheEmbeddedJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc["manifest_version"] = 1
+	delete(doc, "journal_sync")
 	for _, f := range doc["files"].([]any) {
 		delete(f.(map[string]any), "journal")
 	}

@@ -1867,7 +1867,7 @@ def chown_tree(path, uid, gid):
 def build_excludes(m):
     ex = ["/scheduler/config.json", "/.env", "/logs/*", "/go-trader.pid", "/go-trader.new", "__pycache__/",
           "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.db.lock", "*.manual-action.lock", "*.manual-regime-owner.json", "*.manual-regime-hold-*.json",
-          "*.service-layout-*"]
+          "*.settings-journal.sock", "*.service-layout-*"]
     src = m["source_dir_real"]
     for x in storage_files(m):
         for sfx in ("", "-wal", "-shm", "-journal", ".lock", ".manual-action.lock", ".manual-regime-owner.json", ".manual-regime-hold-*.json"):

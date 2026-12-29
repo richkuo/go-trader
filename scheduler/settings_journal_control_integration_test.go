@@ -472,7 +472,8 @@ func ctlCaptureSnapshot(t *testing.T, h *sjHarness, cfgPath string, mutate func(
 	m := captureManifest{Manifest: captureManifestKind, ManifestVersion: CaptureManifestVersion, StartedAt: now, CompletedAt: now,
 		CaptureMethod: captureMethodVacuumInto, Consistency: ledgerCaptureConsistency, Driver: "test", SQLiteVersion: "test",
 		SourceConfig: captureSourceConfig{Path: absCfg, SHA256: hex.EncodeToString(srcSum[:])},
-		ConfigCopy:   captureFileRef{RelativePath: "config.json", SHA256: hex.EncodeToString(cfgSum[:])}, Files: files}
+		ConfigCopy:   captureFileRef{RelativePath: "config.json", SHA256: hex.EncodeToString(cfgSum[:])}, Files: files,
+		JournalSync: &captureJournalSync{Status: journalSyncUnconfirmed, Reason: journalSyncNoEndpoint, RequestedAt: now, CompletedAt: now}}
 	blob, _ := json.MarshalIndent(m, "", "  ")
 	manifest := filepath.Join(out, ledgerManifestName)
 	if err := os.WriteFile(manifest, blob, 0o600); err != nil {

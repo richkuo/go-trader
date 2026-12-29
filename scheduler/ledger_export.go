@@ -524,8 +524,8 @@ func (m captureManifest) validate() error {
 	if m.Manifest != captureManifestKind {
 		return fmt.Errorf("manifest kind %q is not %q", m.Manifest, captureManifestKind)
 	}
-	if m.ManifestVersion != CaptureManifestVersion && m.ManifestVersion != captureManifestEmbedded {
-		return fmt.Errorf("unsupported capture manifest version %d (want %d or %d)", m.ManifestVersion, captureManifestEmbedded, CaptureManifestVersion)
+	if m.ManifestVersion < captureManifestEmbedded || m.ManifestVersion > CaptureManifestVersion {
+		return fmt.Errorf("unsupported capture manifest version %d (want %d to %d)", m.ManifestVersion, captureManifestEmbedded, CaptureManifestVersion)
 	}
 	if m.CaptureMethod != captureMethodVacuumInto {
 		return fmt.Errorf("unsupported capture method %q", m.CaptureMethod)
@@ -554,7 +554,7 @@ func (m captureManifest) validate() error {
 			return fmt.Errorf("manifest lists state role %q twice", f.SourceRole)
 		}
 		roles[f.SourceRole] = true
-		if m.ManifestVersion == CaptureManifestVersion {
+		if m.ManifestVersion >= captureManifestCompanion {
 			if err := f.Journal.validate(f.SourceRole); err != nil {
 				return err
 			}
@@ -579,6 +579,12 @@ func (m captureManifest) validate() error {
 	}
 	if !roles[string(storageRolePrimary)] {
 		return fmt.Errorf("manifest has no primary state file")
+	}
+	if m.ManifestVersion >= CaptureManifestVersion {
+		return m.JournalSync.validate(m.Files)
+	}
+	if m.JournalSync != nil {
+		return fmt.Errorf("a version %d manifest cannot hold a settings journal sync result", m.ManifestVersion)
 	}
 	return nil
 }
