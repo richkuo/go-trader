@@ -477,25 +477,31 @@ func (c *settingsJournalCommand) removeTables(ctx context.Context, spec settings
 
 type settingsJournalPruneSpan struct{ first, last int64 }
 
-func settingsJournalPruneSpans(ctx context.Context, q ledgerCtxQueryer) (map[[2]string]settingsJournalPruneSpan, error) {
-	rows, err := q.QueryContext(ctx, `SELECT owner_key, run_id, first_boundary_seq, last_boundary_seq FROM settings_journal_prunes`)
+func settingsJournalPruneSpans(ctx context.Context, q ledgerCtxQueryer) (map[[2]string][]settingsJournalPruneSpan, error) {
+	out := map[[2]string][]settingsJournalPruneSpan{}
+	query := `SELECT owner_key, run_id, first_boundary_seq, last_boundary_seq FROM settings_journal_prunes`
+	if _, present, err := ledgerTableColumnsCtx(ctx, q, "settings_journal_trims"); err != nil {
+		return nil, err
+	} else if present {
+		query += ` UNION ALL SELECT owner_key, run_id, first_boundary_seq, last_boundary_seq FROM settings_journal_trims`
+	}
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[[2]string]settingsJournalPruneSpan{}
 	for rows.Next() {
 		var key [2]string
 		var s settingsJournalPruneSpan
 		if err := rows.Scan(&key[0], &key[1], &s.first, &s.last); err != nil {
 			return nil, err
 		}
-		out[key] = s
+		out[key] = append(out[key], s)
 	}
 	return out, rows.Err()
 }
 
-func verifySettingsJournalSource(ctx context.Context, state, journal ledgerCtxQueryer, t settingsJournalTableSpec, prunes map[[2]string]settingsJournalPruneSpan) (int64, error) {
+func verifySettingsJournalSource(ctx context.Context, state, journal ledgerCtxQueryer, t settingsJournalTableSpec, prunes map[[2]string][]settingsJournalPruneSpan) (int64, error) {
 	var total, after int64
 	owner, run, seq := slices.Index(t.columns, "owner_key"), slices.Index(t.columns, "run_id"), slices.Index(t.columns, "boundary_seq")
 	prunable := slices.Contains(settingsJournalPrunableTables, t.name)
@@ -529,7 +535,7 @@ func verifySettingsJournalSource(ctx context.Context, state, journal ledgerCtxQu
 				o, _ := r.vals[owner].(string)
 				id, _ := r.vals[run].(string)
 				n, _ := r.vals[seq].(int64)
-				if s, ok := prunes[[2]string{o, id}]; ok && n >= s.first && n <= s.last {
+				if slices.ContainsFunc(prunes[[2]string{o, id}], func(s settingsJournalPruneSpan) bool { return n >= s.first && n <= s.last }) {
 					continue
 				}
 			}

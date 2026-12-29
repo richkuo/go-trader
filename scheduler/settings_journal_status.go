@@ -51,7 +51,7 @@ func settingsAnchorStatus(raw string) (string, string) {
 	return a.Status, a.Reason
 }
 
-func deriveSettingsJournalHistory(newestFirst []settingsJournalBoundaryRow, gapRows []settingsJournalGapRow) ([]settingsJournalSegmentRecord, []settingsJournalDerivedGap) {
+func deriveSettingsJournalHistory(newestFirst []settingsJournalBoundaryRow, gapRows []settingsJournalGapRow, cuts map[[2]string]bool) ([]settingsJournalSegmentRecord, []settingsJournalDerivedGap) {
 	var segs []settingsJournalSegmentRecord
 	for i := len(newestFirst) - 1; i >= 0; i-- {
 		b := newestFirst[i]
@@ -89,6 +89,8 @@ func deriveSettingsJournalHistory(newestFirst []settingsJournalBoundaryRow, gapR
 				g.Cause = g.Reason
 			}
 			g.Reason = settingsJournalGapRestart
+		} else if g.Reason == "" && cuts[[2]string{next.RunID, next.StartAt}] {
+			g.Reason = settingsGapRetentionPruned
 		} else if g.Reason == "" {
 			g.Reason = settingsJournalCauseUnknown
 		}
@@ -125,7 +127,11 @@ func (j *settingsJournal) history(id string, limit int) (*settingsJournalHistory
 	if err != nil {
 		return nil, http.StatusServiceUnavailable, "journal read failed: " + err.Error()
 	}
-	segs, gaps := deriveSettingsJournalHistory(rows, gapRows)
+	cuts, err := jf.trimCuts(v.OwnerKey)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, "journal read failed: " + err.Error()
+	}
+	segs, gaps := deriveSettingsJournalHistory(rows, gapRows, cuts)
 	out := &settingsJournalHistory{StrategyID: id, OwnerKey: v.OwnerKey, StateFile: v.Role, Segments: segs, Gaps: gaps, GapRows: gapRows, Truncated: len(rows) >= limit, Pruned: pruned}
 	if out.Segments == nil {
 		out.Segments = []settingsJournalSegmentRecord{}

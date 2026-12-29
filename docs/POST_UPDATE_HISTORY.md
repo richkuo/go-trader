@@ -2,6 +2,14 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2275: the settings journal removes expired records while the run is active
+
+Runtime default; no config key; adds the append-only table `settings_journal_trims` to each journal file and replaces its three delete triggers at the next daemon start; ledger export version 7 for a strategy with a removed range, and version 6 for every other strategy; no change to the comparison input version.
+Before this change retention removed only finished runs that a later run had replaced. A run that never restarted kept every record. A journal that was full at a restart stayed full, because the new run could record no boundary and so could not replace the old run.
+Now the hourly pass also removes the expired part of the current run and of the newest finished run of a strategy, at least 24 hours at a time. It keeps the first boundary of the segment in use, which holds the cash anchor, and the newest boundary before the cutoff. Each removed range leaves one record that names the rows before and after it. Both export paths and the comparator prove that record before they use the rows after it, so a retained window keeps its verdict, and a window that needs a removed row is refused with `retention_pruned`.
+Operator action: none to use it. The first pass after the update can remove expired records of the previous run. To keep older comparison evidence, set a larger `settings_journal_retention_days` before the update. The journal must hold the retention period plus one day; a host that writes more than 4 GiB in that time needs a smaller period.
+Rollback: restore the previous Go and Python release together. The older release opens the journal file, records and removes finished runs as before, and refuses a segment with a removed range as uncovered. After a return to this release the records are valid again. Removed rows do not come back. An older Python release refuses a version 7 export.
+
 ### Issue 2277: a ledger capture asks the running scheduler for its newest settings records
 
 Runtime default; no config key; new Unix socket `<primary state file>.settings-journal.sock` (Linux, mode 0600); capture manifest version 3; no SQLite, ledger export or comparison input change.

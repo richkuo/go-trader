@@ -541,6 +541,9 @@ func (jf *settingsJournalFile) openCompanion(runID string) (err error) {
 	if side.JournalID != jf.prep.JournalID || side.StateID != jf.prep.StateID {
 		return journalUnavailable(journalReasonForeign, "%s holds journal %s of state %s, the state file %s expects journal %s", jf.path, side.JournalID, side.StateID, jf.prep.StateID, jf.prep.JournalID)
 	}
+	if err := jf.addTrimSchema(ctx, conn); err != nil {
+		return err
+	}
 	jf.fileID, jf.phase = side.FileID, side.Status
 	return nil
 }

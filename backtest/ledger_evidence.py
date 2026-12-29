@@ -40,6 +40,8 @@ STOP_DEFAULT_KEYS = ("default_stop_loss_atr_mult", "user_close_defaults", "user_
                      "platform_max_drawdown_pct")
 PREFIX_BREAKING_GAPS = ("dropped_input", "append_failed", "unobserved_run")
 CLEAN_SHUTDOWN_GAP = "shutdown"
+RETENTION_REMOVED = "retention_pruned"
+RETENTION_UNPROVEN = "removed_range_not_proven"
 CONTROL_REASON = "control_non_intervention_unproven"
 CONTROL_RULE = "control_span_proof"
 CONTROL_ACTED = "control_acted"
@@ -156,12 +158,52 @@ def _field(ev: dict, name: str):
     return item.get("value") if item.get("status") == "available" else None
 
 
-def _segment_record(seg: dict) -> dict:
-    return {"run_id": seg["run_id"], "start_seq": seg["segment_start_seq"], "first_seq": seg["min_boundary_seq"],
-            "last_seq": seg["max_boundary_seq"], "first_at": parse_instant(seg["first"]["boundary_at"], "boundary_at"),
-            "last_at": parse_instant(seg["last"]["boundary_at"], "boundary_at"), "digest": seg["projection_digest"],
-            "revision_seq": seg["revision_seq"], "source_commit": seg["source_commit"], "first": seg["first"],
-            "last": seg["last"], "raw": seg}
+def journal_cut(ev: Optional[dict], run_id: str) -> Optional[dict]:
+    return max((t for t in (ev or {}).get("trims") or [] if t["run_id"] == run_id),
+               key=lambda t: t["last_boundary_seq"], default=None)
+
+
+def segment_cut(ev: dict, seg: dict) -> Optional[dict]:
+    cut = journal_cut(ev, seg.get("run_id"))
+    if cut is None or cut["last_boundary_seq"] < seg["segment_start_seq"]:
+        return None
+    start, last = seg["segment_start_seq"], seg["max_boundary_seq"]
+    removed = start
+    for t in sorted((t for t in ev["trims"] if t["run_id"] == seg["run_id"] and t["segment_start_seq"] == start),
+                    key=lambda t: t["last_boundary_seq"]):
+        if t["first_boundary_seq"] != removed + 1:
+            raise EvidenceError(RETENTION_UNPROVEN)
+        removed = t["last_boundary_seq"]
+    if removed != cut["last_boundary_seq"] or seg["min_boundary_seq"] != start:
+        raise EvidenceError(RETENTION_UNPROVEN)
+    if last == start and seg["boundaries"] == 1:
+        return None
+    if removed >= last or seg["boundaries"] != last - removed + 1:
+        raise EvidenceError(RETENTION_UNPROVEN)
+    first_at, next_at, last_at = (parse_instant(at, "boundary_at") for at in (
+        seg["first"]["boundary_at"], cut["next_boundary_at"], seg["last"]["boundary_at"]))
+    if not first_at <= next_at <= last_at or removed + 1 == last and (
+            cut["next_boundary_digest"] != seg["last"]["record_digest"] or next_at != last_at):
+        raise EvidenceError(RETENTION_UNPROVEN)
+    return cut
+
+
+def _segment_record(ev: dict, seg: dict) -> dict:
+    out = {"run_id": seg["run_id"], "start_seq": seg["segment_start_seq"], "first_seq": seg["min_boundary_seq"],
+           "last_seq": seg["max_boundary_seq"], "first_at": parse_instant(seg["first"]["boundary_at"], "boundary_at"),
+           "last_at": parse_instant(seg["last"]["boundary_at"], "boundary_at"), "digest": seg["projection_digest"],
+           "revision_seq": seg["revision_seq"], "source_commit": seg["source_commit"], "first": seg["first"],
+           "last": seg["last"], "raw": seg,
+           "invalid": None if seg["valid"] else seg["invalid_reason"] or "segment_invalid"}
+    if out["invalid"] is None:
+        try:
+            cut = segment_cut(ev, seg)
+        except EvidenceError as exc:
+            out["invalid"] = str(exc)
+        else:
+            if cut is not None:
+                out["first_seq"], out["first_at"] = cut["next_boundary_seq"], parse_instant(cut["next_boundary_at"], "boundary_at")
+    return out
 
 
 def _projection_ok(rev: dict, digest: str, source: str) -> Optional[str]:
@@ -378,15 +420,15 @@ def derive_coverage(doc: dict, start: int, end: int, bar_seconds: Optional[float
             reasons.append("owner_retired")
     segs = []
     for raw in ev["segments"]:
-        rec = _segment_record(raw)
+        rec = _segment_record(ev, raw)
         overlaps = rec["first_at"] < end and rec["last_at"] > window_start
         out["segments"].append({"run_id": rec["run_id"], "segment_start_seq": rec["start_seq"],
                                 "first_at": iso(rec["first_at"]), "last_at": iso(rec["last_at"]),
-                                "valid": raw["valid"], "invalid_reason": raw["invalid_reason"],
+                                "valid": rec["invalid"] is None, "invalid_reason": raw["invalid_reason"] or rec["invalid"],
                                 "projection_digest": rec["digest"], "overlaps_window": overlaps})
-        if not raw["valid"]:
+        if rec["invalid"] is not None:
             if overlaps:
-                reasons.append(raw["invalid_reason"] or "segment_invalid")
+                reasons.append(rec["invalid"])
             continue
         segs.append(rec)
     covering = [s for s in segs if s["first_at"] <= window_start and s["last_at"] >= end]
@@ -404,6 +446,11 @@ def derive_coverage(doc: dict, start: int, end: int, bar_seconds: Optional[float
         at = parse_instant(g.get("at"), "gap time")
         if window_start <= at <= end:
             reasons.append(g.get("reason"))
+    for t in ev.get("trims") or []:
+        until = "last_boundary_at" if t["first_boundary_seq"] == t["segment_start_seq"] else "next_boundary_at"
+        if (parse_instant(t["first_boundary_at"], "removed range") <= end
+                and parse_instant(t[until], "removed range") > window_start):
+            reasons.append(RETENTION_REMOVED)
     runs = {s["run_id"] for s in segs if s["first_at"] < end and s["last_at"] > window_start}
     if len(runs) > 1:
         reasons.append("restart")
@@ -455,7 +502,7 @@ def derive_historical_configuration(doc: dict, coverage: dict) -> dict:
 
 def _cut_check(ev: dict, seg: dict) -> Optional[dict]:
     for c in ev["cut_checks"]:
-        if c["run_id"] == seg["run_id"] and c["boundary_seq"] == seg["first_seq"]:
+        if c["run_id"] == seg["run_id"] and c["boundary_seq"] == seg["start_seq"]:
             return c
     return None
 
@@ -498,7 +545,7 @@ def _cash_path_anchor(ev: dict, events: list, coverage: dict, start: int, tol: f
     base = check["anchor_cash"]
     if not _num(base) or not _num(anchor.get("cash")) or base != anchor["cash"]:
         reasons.append("anchor_unknown:anchor_cash_unbound")
-    out = {"ok": False, "reasons": sorted(set(reasons)), "anchor": {"run_id": seg["run_id"], "boundary_seq": seg["first_seq"],
+    out = {"ok": False, "reasons": sorted(set(reasons)), "anchor": {"run_id": seg["run_id"], "boundary_seq": seg["start_seq"],
                                                                      "cash": base, "max_row_id": max_row}}
     if reasons:
         return out
@@ -534,6 +581,10 @@ def _cash_path_seed(ev: dict, events: list, coverage: dict, start: int, tol: flo
             at = parse_instant(at_text, "run activity")
             if seed_at <= at < start:
                 first_seen[run] = min(first_seen.get(run, at), at)
+    for t in ev.get("trims") or []:
+        at = parse_instant(t["first_boundary_at"], "run activity")
+        if seed_at <= at < start:
+            first_seen[t["run_id"]] = min(first_seen.get(t["run_id"], at), at)
     runs = sorted(first_seen, key=lambda r: first_seen[r])
     for run in runs[:-1]:
         if not any(g.get("run_id") == run and g.get("reason") == CLEAN_SHUTDOWN_GAP for g in ev["gaps"]):
@@ -556,15 +607,16 @@ def _cash_path_seed(ev: dict, events: list, coverage: dict, start: int, tol: flo
         if abs(replay(at) - c["before_cash"]) > tol:
             return {"ok": False, "reasons": ["book_cash_replay_mismatch"]}
     checked = 0
-    for raw in ev["segments"]:
-        if not raw["valid"]:
-            continue
-        for row in (raw["first"], raw["last"]):
-            at = parse_instant(row["boundary_at"], "boundary_at")
-            if seed_at <= at <= start:
-                checked += 1
-                if not _num(row.get("book_cash")) or abs(replay(at) - row["book_cash"]) > tol:
-                    return {"ok": False, "reasons": ["book_cash_replay_mismatch"]}
+    books = [(row["boundary_at"], row.get("book_cash")) for raw in ev["segments"] if raw["valid"]
+             for row in (raw["first"], raw["last"])]
+    books += [(t[f"{end}_boundary_at"], float(t[f"{end}_book_cash"])) for t in ev.get("trims") or []
+              if t["first_boundary_seq"] == t["segment_start_seq"] for end in ("first", "last")]
+    for at_text, book in books:
+        at = parse_instant(at_text, "boundary_at")
+        if seed_at <= at <= start:
+            checked += 1
+            if not _num(book) or abs(replay(at) - book) > tol:
+                return {"ok": False, "reasons": ["book_cash_replay_mismatch"]}
     if checked == 0:
         return {"ok": False, "reasons": ["book_cash_unavailable"]}
     return {"ok": True, "reasons": [], "value": replay(start), "seed": {"run_id": seed["run_id"], "event_seq": seed["event_seq"]}}
@@ -878,25 +930,33 @@ def _engine_record(raw: dict, owner_key: str, partition: str, run_id: str) -> di
             "to": parse_instant(row["covered_to"], "covered_to"), "changes": changes}
 
 
-def _engine_chain_timeline(ev: dict, chain: dict, owner_key: str, partition: str) -> dict:
+def _engine_chain_timeline(ev: dict, chain: dict, owner_key: str, partition: str, cut: Optional[dict]) -> dict:
     if not chain["valid"]:
         raise EvidenceError(chain["invalid_reason"] or "engine_chain_invalid")
     run_id, start_seq = chain["run_id"], chain["chain_start_seq"]
     first = _engine_record(chain["first"], owner_key, partition, run_id)
     last = _engine_record(chain["last"], owner_key, partition, run_id)
-    if (first["seq"] != start_seq or chain["min_boundary_seq"] != start_seq or last["seq"] != chain["max_boundary_seq"]
+    if cut is None or cut["last_boundary_seq"] < start_seq:
+        first_seq, previous, base = start_seq, "", 0
+    else:
+        first_seq, previous = cut["next_boundary_seq"], cut["last_boundary_digest"]
+        base = first["row"]["changes_total"] - first["row"]["change_count"]
+        if (first["row"]["covered_from"] != cut["last_boundary_at"] or base < 0
+                or first["row"]["boundary_digest"] != cut["next_boundary_digest"]):
+            raise EvidenceError("engine_span_chain_broken")
+    if (first["seq"] != first_seq or chain["min_boundary_seq"] != first_seq or last["seq"] != chain["max_boundary_seq"]
             or chain["boundaries"] != last["seq"] - first["seq"] + 1 or first["row"]["chain_start_seq"] != start_seq
-            or last["row"]["chain_start_seq"] != start_seq or first["row"]["previous_boundary_digest"] != ""):
+            or last["row"]["chain_start_seq"] != start_seq or first["row"]["previous_boundary_digest"] != previous):
         raise EvidenceError("engine_chain_mismatch")
     timeline = [(first["from"], first["row"]["engine_from"])] if first["row"]["engine_from"] else []
-    seen, total, at = set(), 0, first["from"]
+    seen, total, at = set(), base, first["from"]
     spans = sorted((_engine_record(raw, owner_key, partition, run_id) for raw in ev["changes"]
                     if raw["row"].get("run_id") == run_id and raw["row"].get("chain_start_seq") == start_seq),
                    key=lambda r: r["seq"])
     covered_from = first["from"]
     if spans and ev["truncated"]:
         total = spans[0]["row"]["changes_total"] - spans[0]["row"]["change_count"]
-        if total > 0:
+        if total > base:
             covered_from = at = spans[0]["from"]
             timeline = [(covered_from, spans[0]["row"]["engine_from"])]
     for span in spans:
@@ -916,7 +976,7 @@ def _engine_chain_timeline(ev: dict, chain: dict, owner_key: str, partition: str
             at = change_at
         if span["row"]["engine_to"] != timeline[-1][1]:
             raise EvidenceError("engine_change_missing")
-    if last["row"]["changes_total"] != total or chain["changes"] != total or last["row"]["engine_to"] != (
+    if last["row"]["changes_total"] != total or chain["changes"] != total - base or last["row"]["engine_to"] != (
             timeline[-1][1] if timeline else ""):
         raise EvidenceError("engine_change_missing")
     return {"from": covered_from, "to": last["to"], "timeline": timeline}
@@ -936,9 +996,11 @@ def _engine_owner(doc: dict, ev: dict) -> tuple[Optional[str], Optional[str]]:
 
 
 def _engine_timelines(doc: dict, ev: dict, owner_key: str, reasons: set):
+    adopted = contract.adopted_evidence(doc)
     for chain in ev["chains"]:
         try:
-            got = _engine_chain_timeline(ev, chain, owner_key, doc["selection"]["partition"])
+            got = _engine_chain_timeline(ev, chain, owner_key, doc["selection"]["partition"],
+                                         journal_cut(adopted, chain["run_id"]))
         except EvidenceError as exc:
             reasons.add(str(exc))
         except (KeyError, TypeError, ValueError):

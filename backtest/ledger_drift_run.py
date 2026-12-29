@@ -156,7 +156,7 @@ def _extract_coin_and_interval(doc: dict, projection: dict) -> tuple[str, str, s
     return coin, interval, stype
 
 
-def _segment_summary(seg: Optional[dict]) -> Optional[dict]:
+def _segment_summary(seg: Optional[dict], cut: Optional[dict] = None) -> Optional[dict]:
     if not isinstance(seg, dict):
         return None
     first = seg.get("first") or {}
@@ -166,7 +166,7 @@ def _segment_summary(seg: Optional[dict]) -> Optional[dict]:
         "segment_start_seq": seg.get("segment_start_seq"),
         "revision_seq": seg.get("revision_seq"),
         "projection_digest": seg.get("projection_digest"),
-        "first_at": first.get("boundary_at"),
+        "first_at": cut["next_boundary_at"] if cut else first.get("boundary_at"),
         "last_at": last.get("boundary_at"),
     }
 
@@ -368,7 +368,7 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
 
     ev = contract.adopted_evidence(doc) or {}
     valid_segments = [s for s in (ev.get("segments") or []) if isinstance(s, dict) and s.get("valid")]
-    latest_seg = None
+    latest_seg = latest_cut = None
     latest_seg_last_ns = -1
     for seg in valid_segments:
         last_at = (seg.get("last") or {}).get("boundary_at")
@@ -376,10 +376,11 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
             continue
         try:
             last_ns = le.parse_instant(last_at, "segment.last.boundary_at")
+            cut = le.segment_cut(ev, seg)
         except le.EvidenceError:
             continue
         if latest_seg is None or last_ns > latest_seg_last_ns:
-            latest_seg = seg
+            latest_seg, latest_cut = seg, cut
             latest_seg_last_ns = last_ns
 
     projection = _extract_projection(doc, latest_seg)
@@ -410,7 +411,7 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
         "coverage": {
             "status": "uncovered",
             "journal_reasons": [],
-            "segment": _segment_summary(latest_seg),
+            "segment": _segment_summary(latest_seg, latest_cut),
         },
         "status": "refused",
         "verdict": "refused",
@@ -472,7 +473,7 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
         base["coverage"] = {
             "status": cov_status,
             "journal_reasons": sorted(set(cov.get("reasons") or [])),
-            "segment": _segment_summary(latest_seg),
+            "segment": _segment_summary(latest_seg, latest_cut),
         }
         if cov.get("journal_coverage") != "covered":
             j_reasons = sorted(set(cov.get("reasons") or []))
@@ -498,7 +499,8 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
             }]
             return _finish(base)
 
-        first_ns = le.parse_instant(latest_seg["first"]["boundary_at"], "segment.first.boundary_at")
+        first_at = latest_cut["next_boundary_at"] if latest_cut else latest_seg["first"]["boundary_at"]
+        first_ns = le.parse_instant(first_at, "segment.first.boundary_at")
         last_ns = le.parse_instant(latest_seg["last"]["boundary_at"], "segment.last.boundary_at")
         first_ms = _ns_to_ms(first_ns)
         end_ms = min(end_bar_ms, _floor_bar_ms(_ns_to_ms(last_ns), step_ms))
@@ -581,7 +583,7 @@ def run_plan(strategy_dir: str, frozen_dir: Optional[str] = None) -> dict:
         base["coverage"] = {
             "status": "covered",
             "journal_reasons": [],
-            "segment": _segment_summary(latest_seg),
+            "segment": _segment_summary(latest_seg, latest_cut),
         }
 
     first_start_ms = candidates[0]["start_ms"]

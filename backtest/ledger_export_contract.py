@@ -2,11 +2,12 @@ import hashlib
 import json
 
 EXPORT_SCHEMA = "go-trader.booked-ledger"
-SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4, 5, 6)
+SUPPORTED_EXPORT_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 SOURCE_KIND_VERSION = 3
 CONTROL_EVIDENCE_VERSION = 4
 ENGINE_EVIDENCE_VERSION = 5
 JOURNAL_PAIR_VERSION = 6
+TRIM_EVIDENCE_VERSION = 7
 SOURCE_CAPTURE = "capture_snapshot"
 SOURCE_IN_PROCESS = "in_process_read"
 SOURCE_KINDS = (SOURCE_CAPTURE, SOURCE_IN_PROCESS)
@@ -29,6 +30,12 @@ ENGINE_CHAIN_KEYS = ("run_id", "chain_start_seq", "boundaries", "min_boundary_se
                      "invalid_reason", "first", "last")
 ENGINE_RECORD_KEYS = ("row", "boundary")
 ENGINE_SPAN_TABLE = "settings_journal_engine_spans"
+TRIM_TABLE = "settings_journal_trims"
+TRIM_SEQUENCES = ("segment_start_seq", "first_boundary_seq", "last_boundary_seq", "boundaries", "next_boundary_seq")
+TRIM_COUNTS = ("control_spans", "engine_spans")
+TRIM_TEXT = ("owner_key", "run_id", "first_boundary_at", "first_book_cash", "last_boundary_at", "last_book_cash",
+             "last_boundary_digest", "next_boundary_at", "next_boundary_digest", "cutoff", "trimmed_at", "trimmed_by_run",
+             "record_digest")
 JOURNAL_DIGEST_PREFIX = "go-trader/settings-journal/v1/{table}\n"
 CONTROL_EVIDENCE_KEYS = ("status", "reason", "detail", "row_digests", "owner_key", "truncated", "max_records",
                          "controls", "records", "rule")
@@ -217,7 +224,32 @@ def _is_count(value) -> bool:
 
 
 def adopted_evidence_keys(version: int) -> tuple:
-    return ADOPTED_EVIDENCE_KEYS + (("pair",) if version >= JOURNAL_PAIR_VERSION else ())
+    return (ADOPTED_EVIDENCE_KEYS + (("pair",) if version >= JOURNAL_PAIR_VERSION else ())
+            + (("trims",) if version >= TRIM_EVIDENCE_VERSION else ()))
+
+
+def validate_journal_trims(ev: dict) -> None:
+    trims, owner = ev["trims"], ((ev["owner"] or {}).get("row") or {}).get("owner_key")
+    if not isinstance(trims, list) or not trims:
+        raise ExportContractError("export adopted_evidence.trims is not a list of removed ranges")
+    for i, trim in enumerate(trims):
+        label = f"export adopted_evidence.trims[{i}]"
+        if not isinstance(trim, dict) or set(trim) != set(TRIM_SEQUENCES + TRIM_COUNTS + TRIM_TEXT):
+            raise ExportContractError(f"{label} must have exactly the keys {list(TRIM_SEQUENCES + TRIM_COUNTS + TRIM_TEXT)}")
+        if (not all(_is_count(trim[key]) for key in TRIM_SEQUENCES)
+                or not all(trim[key] == 0 or _is_count(trim[key]) for key in TRIM_COUNTS)
+                or not all(isinstance(trim[key], str) and trim[key] for key in TRIM_TEXT)):
+            raise ExportContractError(f"{label} is malformed")
+        if journal_row_digest(TRIM_TABLE, trim) != trim["record_digest"]:
+            raise ExportContractError(f"{label} was altered")
+        if owner is None or trim["owner_key"] != owner:
+            raise ExportContractError(f"{label} belongs to another owner")
+        first, last, following = trim["first_boundary_seq"], trim["last_boundary_seq"], trim["next_boundary_seq"]
+        explained = following > last + 1 and first == trim["segment_start_seq"] and any(
+            isinstance(gap, dict) and gap.get("run_id") == trim["run_id"] and gap.get("last_boundary_seq") == last
+            for gap in ev["gaps"])
+        if not trim["segment_start_seq"] <= first <= last or not (following == last + 1 or explained):
+            raise ExportContractError(f"{label} names no closed range")
 
 
 def validate_journal_pair(ev: dict) -> None:
@@ -281,3 +313,5 @@ def validate_v3_source(doc: dict) -> None:
         raise ExportContractError("a capture export can carry persisted journal evidence only")
     if schema_version(doc) >= JOURNAL_PAIR_VERSION:
         validate_journal_pair(ev)
+    if schema_version(doc) >= TRIM_EVIDENCE_VERSION:
+        validate_journal_trims(ev)

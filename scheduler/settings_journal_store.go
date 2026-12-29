@@ -201,11 +201,12 @@ var settingsJournalControlTables = []settingsJournalTableSpec{
 }
 
 func settingsJournalAllTables() []settingsJournalTableSpec {
-	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables)+len(settingsJournalEngineTables)+len(settingsJournalPruneTables))
+	out := make([]settingsJournalTableSpec, 0, len(settingsJournalTables)+len(settingsJournalControlTables)+len(settingsJournalEngineTables)+len(settingsJournalPruneTables)+len(settingsJournalTrimTables))
 	out = append(out, settingsJournalTables...)
 	out = append(out, settingsJournalControlTables...)
 	out = append(out, settingsJournalEngineTables...)
-	return append(out, settingsJournalPruneTables...)
+	out = append(out, settingsJournalPruneTables...)
+	return append(out, settingsJournalTrimTables...)
 }
 
 func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
@@ -215,7 +216,8 @@ func settingsJournalGuardDDL(t settingsJournalTableSpec) []string {
 	}
 	deletable := ""
 	if sjContainsString(settingsJournalPrunableTables, t.name) {
-		deletable = "WHEN NOT EXISTS (SELECT 1 FROM settings_journal_prunes p WHERE p.owner_key = OLD.owner_key AND p.run_id = OLD.run_id AND OLD.boundary_seq BETWEEN p.first_boundary_seq AND p.last_boundary_seq) "
+		deletable = "WHEN NOT EXISTS (SELECT 1 FROM settings_journal_prunes p WHERE p.owner_key = OLD.owner_key AND p.run_id = OLD.run_id AND OLD.boundary_seq BETWEEN p.first_boundary_seq AND p.last_boundary_seq) " +
+			"AND NOT EXISTS (SELECT 1 FROM settings_journal_trims t WHERE t.owner_key = OLD.owner_key AND t.run_id = OLD.run_id AND t.last_boundary_seq >= OLD.boundary_seq AND t.first_boundary_seq <= OLD.boundary_seq) "
 	}
 	return []string{
 		fmt.Sprintf(`CREATE TRIGGER %s_no_update BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, 'settings journal rows are append-only'); END`, t.name, t.name),
@@ -416,6 +418,13 @@ func ensureSettingsJournalSchema(ctx context.Context, tx *sql.Tx) error {
 }
 
 func validateSettingsJournalSchemaAll(ctx context.Context, q settingsJournalQueryer) error {
+	if err := validateSettingsJournalEarlierSchema(ctx, q); err != nil {
+		return err
+	}
+	return validateSettingsJournalTrimSchemaTx(ctx, q)
+}
+
+func validateSettingsJournalEarlierSchema(ctx context.Context, q settingsJournalQueryer) error {
 	for _, check := range []func(context.Context, settingsJournalQueryer) error{validateSettingsJournalSchemaTx, validateSettingsJournalControlSchemaTx, validateSettingsJournalEngineSchemaTx, validateSettingsJournalPruneSchemaTx} {
 		if err := check(ctx, q); err != nil {
 			return err
@@ -791,12 +800,48 @@ func (jf *settingsJournalFile) prunedThrough(ownerKey string) (string, error) {
 		return "", err
 	}
 	defer cancel()
-	var at string
-	err = jf.reader().QueryRowContext(ctx, `SELECT last_boundary_at FROM settings_journal_prunes WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey).Scan(&at)
-	if err == sql.ErrNoRows {
-		return "", nil
+	var through string
+	var newest time.Time
+	for _, table := range []string{"settings_journal_prunes", "settings_journal_trims"} {
+		var raw string
+		err := jf.reader().QueryRowContext(ctx, `SELECT last_boundary_at FROM `+table+` WHERE owner_key = ? ORDER BY id DESC LIMIT 1`, ownerKey).Scan(&raw)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return "", err
+		}
+		if through == "" || at.After(newest) {
+			through, newest = raw, at
+		}
 	}
-	return at, err
+	return through, nil
+}
+
+func (jf *settingsJournalFile) trimCuts(ownerKey string) (map[[2]string]bool, error) {
+	ctx, cancel, err := jf.readCtx()
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	rows, err := jf.reader().QueryContext(ctx, `SELECT run_id, next_boundary_at FROM settings_journal_trims WHERE owner_key = ? ORDER BY id DESC LIMIT ?`, ownerKey, settingsJournalMaxReadRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]bool{}
+	for rows.Next() {
+		var cut [2]string
+		if err := rows.Scan(&cut[0], &cut[1]); err != nil {
+			return nil, err
+		}
+		out[cut] = true
+	}
+	return out, rows.Err()
 }
 
 type settingsJournalGapRow struct {

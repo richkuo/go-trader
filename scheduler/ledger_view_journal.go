@@ -93,12 +93,14 @@ type ledgerAdoptedEvidence struct {
 	Gaps          []ledgerJournalRow         `json:"gaps"`
 	CashEvents    []ledgerJournalRow         `json:"cash_events"`
 	CutChecks     []ledgerJournalCutCheck    `json:"cut_checks"`
+	Trims         []ledgerJournalRow         `json:"trims,omitempty"`
 	SegmentRule   string                     `json:"segment_rule"`
 	ProjectionKey string                     `json:"projection_rule"`
 }
 
 const (
 	ledgerJournalSegmentRule = "a segment is valid when its boundaries are consecutive from segment_start_seq, the first has extends_previous=0 and the rest 1, and every boundary names one revision, projection digest and non-empty source commit"
+	ledgerJournalTrimRule    = ledgerJournalSegmentRule + "; trims[] lists the ranges that retention removed: boundaries counts the retained rows only, a segment keeps its first boundary for the cash anchor and is covered from next_boundary_seq of its last range, and its ranges must be contiguous from segment_start_seq + 1; an engine chain that a range cuts starts at the first retained span, which names last_boundary_digest"
 	ledgerJournalProjection  = "revisions[].projection_json is the stored allowlisted settings projection; projection_digest = sha256(\"go-trader/settings-projection/v<projection_version>\\n\" + projection_json)"
 	ledgerJournalCutRule     = "recomputed is the trades-v1 digest of this owner's rows with rowid <= anchor_cut.max_row_id in the export transaction; late_rows are rows with rowid > max_row_id whose parsed timestamp precedes the parsed effective_cutoff"
 )
@@ -401,7 +403,22 @@ func readLedgerJournalEvidence(ctx context.Context, state ledgerCtxQueryer, src 
 	if ev.CashEvents, err = readLedgerJournalRows(ctx, q, budget, "settings_journal_cash_events", "owner_key = ?", ownerKey); err != nil {
 		return nil, err
 	}
-	if ev.Segments, err = readLedgerJournalSegments(ctx, q, budget, ownerKey); err != nil {
+	trimmed, gaps, err := ledgerJournalTableGaps(ctx, q, settingsJournalTrimTables, settingsJournalTrimTriggerNames())
+	if err != nil {
+		return nil, err
+	}
+	if len(gaps) > 0 {
+		return ev.unavailable(ledgerJournalReasonIncomplete, "missing: "+strings.Join(gaps, ", ")), nil
+	}
+	if trimmed {
+		if ev.Trims, err = readLedgerJournalRows(ctx, q, budget, "settings_journal_trims", "owner_key = ?", ownerKey); err != nil {
+			return nil, err
+		}
+	}
+	if len(ev.Trims) > 0 {
+		ev.SegmentRule = ledgerJournalTrimRule
+	}
+	if ev.Segments, err = readLedgerJournalSegments(ctx, q, budget, ownerKey, ev.Trims); err != nil {
 		return nil, err
 	}
 	if ev.CutChecks, err = readLedgerJournalCutChecks(ctx, state, budget, role, ident.StorageID, ownerKey, ev.Segments, req.Kind == ledgerSourceCapture); err != nil {
@@ -418,13 +435,57 @@ func readLedgerJournalEvidence(ctx context.Context, state ledgerCtxQueryer, src 
 	return ev, nil
 }
 
-func readLedgerJournalSegments(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, ownerKey string) ([]ledgerJournalSegment, error) {
+const ledgerJournalTrimmed = ` AND NOT EXISTS (SELECT 1 FROM settings_journal_trims t WHERE t.owner_key = b.owner_key AND t.run_id = b.run_id AND t.last_boundary_seq >= b.boundary_seq AND t.first_boundary_seq <= b.boundary_seq)`
+
+func ledgerJournalRemovedRange(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, ownerKey string, s ledgerJournalSegment, trims []ledgerJournalRow) (string, error) {
+	const hole, unproven = "boundary_sequence_not_consecutive", "removed_range_not_proven"
+	removed := s.SegmentStartSeq
+	var newest ledgerJournalRow
+	for _, t := range trims {
+		first, _ := t["first_boundary_seq"].(int64)
+		if t["run_id"] != s.RunID || t["segment_start_seq"] != s.SegmentStartSeq || first == s.SegmentStartSeq {
+			continue
+		}
+		if first != removed+1 {
+			return hole, nil
+		}
+		removed, _ = t["last_boundary_seq"].(int64)
+		newest = t
+	}
+	if newest == nil {
+		if s.Boundaries != s.MaxBoundarySeq-s.MinBoundarySeq+1 {
+			return hole, nil
+		}
+		return "", nil
+	}
+	if s.MaxBoundarySeq == s.SegmentStartSeq {
+		return "", nil
+	}
+	next, err := readLedgerJournalRows(ctx, q, budget, "settings_journal_boundaries", "owner_key = ? AND run_id = ? AND boundary_seq = ?", ownerKey, s.RunID, removed+1)
+	if err != nil {
+		return "", err
+	}
+	if len(next) != 1 || newest["next_boundary_seq"] != removed+1 || next[0]["segment_start_seq"] != s.SegmentStartSeq ||
+		next[0]["boundary_at"] != newest["next_boundary_at"] || next[0]["record_digest"] != newest["next_boundary_digest"] {
+		return unproven, nil
+	}
+	if s.Boundaries != s.MaxBoundarySeq-removed+1 {
+		return hole, nil
+	}
+	return "", nil
+}
+
+func readLedgerJournalSegments(ctx context.Context, q ledgerCtxQueryer, budget *ledgerRowBudget, ownerKey string, trims []ledgerJournalRow) ([]ledgerJournalSegment, error) {
+	kept := ""
+	if len(trims) > 0 {
+		kept = ledgerJournalTrimmed
+	}
 	rows, err := q.QueryContext(ctx, `SELECT run_id, segment_start_seq, COUNT(*), MIN(boundary_seq), MAX(boundary_seq),
 		MIN(revision_seq), MAX(revision_seq), MIN(projection_digest), MAX(projection_digest), MIN(source_commit), MAX(source_commit),
 		SUM(CASE WHEN boundary_seq = segment_start_seq AND extends_previous = 0 THEN 1 ELSE 0 END),
 		SUM(CASE WHEN boundary_seq <> segment_start_seq AND extends_previous = 1 THEN 1 ELSE 0 END),
 		MIN(id)
-		FROM settings_journal_boundaries WHERE owner_key = ? GROUP BY run_id, segment_start_seq ORDER BY MIN(id)`, ownerKey)
+		FROM settings_journal_boundaries b WHERE owner_key = ?`+kept+` GROUP BY run_id, segment_start_seq ORDER BY MIN(id)`, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("group journal boundaries: %w", err)
 	}
@@ -445,7 +506,7 @@ func readLedgerJournalSegments(ctx context.Context, q ledgerCtxQueryer, budget *
 		s.RevisionSeq, s.ProjectionDigest, s.SourceCommit = minRev, minDigest, minSource
 		var why string
 		switch {
-		case s.Boundaries != s.MaxBoundarySeq-s.MinBoundarySeq+1:
+		case len(trims) == 0 && s.Boundaries != s.MaxBoundarySeq-s.MinBoundarySeq+1:
 			why = "boundary_sequence_not_consecutive"
 		case s.MinBoundarySeq != s.SegmentStartSeq:
 			why = "first_boundary_is_not_the_segment_start"
@@ -471,6 +532,15 @@ func readLedgerJournalSegments(ctx context.Context, q ledgerCtxQueryer, budget *
 	}
 	for i := range segs {
 		s := &segs[i]
+		if s.Valid && len(trims) > 0 {
+			why, err := ledgerJournalRemovedRange(ctx, q, budget, ownerKey, *s, trims)
+			if err != nil {
+				return nil, err
+			}
+			if why != "" {
+				s.Valid, s.InvalidReason = false, ledgerReason(why)
+			}
+		}
 		for _, end := range []struct {
 			seq int64
 			dst *ledgerJournalRow
