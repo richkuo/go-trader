@@ -18,15 +18,16 @@ import (
 )
 
 const (
-	CaptureManifestVersion  = 2
-	captureManifestEmbedded = 1
-	captureManifestKind     = "go-trader.ledger-capture"
-	captureMethodVacuumInto = "vacuum_into"
-	captureSourceDSNQuery   = "mode=ro&cache=private&readonly_shm=1"
-	captureWorkerTarget     = "__capture-worker"
-	captureConfigCopyName   = "config.json"
-	captureStateDirName     = "state"
-	captureMechanism        = "linux_private_mount_namespace_readonly_bind"
+	CaptureManifestVersion   = 3
+	captureManifestCompanion = 2
+	captureManifestEmbedded  = 1
+	captureManifestKind      = "go-trader.ledger-capture"
+	captureMethodVacuumInto  = "vacuum_into"
+	captureSourceDSNQuery    = "mode=ro&cache=private&readonly_shm=1"
+	captureWorkerTarget      = "__capture-worker"
+	captureConfigCopyName    = "config.json"
+	captureStateDirName      = "state"
+	captureMechanism         = "linux_private_mount_namespace_readonly_bind"
 )
 
 type captureConfinement struct {
@@ -80,6 +81,7 @@ type captureManifest struct {
 	SourceConfig    captureSourceConfig   `json:"source_config"`
 	ConfigCopy      captureFileRef        `json:"config_copy"`
 	Files           []captureManifestFile `json:"files"`
+	JournalSync     *captureJournalSync   `json:"journal_sync,omitempty"`
 }
 
 type captureWorkerFile struct {
@@ -112,12 +114,18 @@ func runLedgerCapture(args []string) int {
 		fmt.Fprintf(os.Stderr, "export capture: %v\n%s\n", err, ledgerCaptureUsage)
 		return 2
 	}
-	manifestPath, err := captureLedgerSnapshot(vals["config"], vals["output-dir"])
+	var sync captureJournalSync
+	manifestPath, err := captureLedgerSnapshot(vals["config"], vals["output-dir"], &sync)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "export capture refused: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "Captured snapshot set; manifest %s\n", manifestPath)
+	if sync.Reason == "" {
+		fmt.Fprintf(os.Stderr, "Settings journal sync: %s\n", sync.Status)
+	} else {
+		fmt.Fprintf(os.Stderr, "Settings journal sync: %s (%s)\n", sync.Status, sync.Reason)
+	}
 	return 0
 }
 
@@ -443,7 +451,7 @@ func (c *captureCleanup) run() {
 	}
 }
 
-func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
+func captureLedgerSnapshot(configPath, outputDir string, journalSync *captureJournalSync) (string, error) {
 	if err := ledgerCaptureConfinementAvailable(); err != nil {
 		return "", err
 	}
@@ -461,7 +469,8 @@ func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve storage layout: %w", err)
 	}
-	if _, err := buildStorageIdentityMap(cfg, layout); err != nil {
+	ident, err := buildStorageIdentityMap(cfg, layout)
+	if err != nil {
 		return "", fmt.Errorf("build storage identity map: %w", err)
 	}
 	sources := make([]captureSourceFile, 0, len(layout.Files))
@@ -507,6 +516,7 @@ func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
 		return "", fmt.Errorf("create %s/%s: %w", target.Final, captureStateDirName, err)
 	}
 	cleanup.dirs = append(cleanup.dirs, captureStateDirName)
+	journalIDs := journalSync.request(layout, sources)
 
 	plan := captureWorkerPlan{Protect: protect, DestinationDir: filepath.Join(target.Final, captureStateDirName)}
 	relPaths := make(map[storageRole]string, len(sources))
@@ -609,6 +619,9 @@ func captureLedgerSnapshot(configPath, outputDir string) (string, error) {
 			Attempts:            outcome.Attempts,
 		})
 	}
+
+	journalSync.confirm(target.Final, ident, manifest.Files, journalIDs)
+	manifest.JournalSync = journalSync
 
 	copyData, err := rewriteCaptureConfigStorage(configData, relPaths)
 	if err != nil {

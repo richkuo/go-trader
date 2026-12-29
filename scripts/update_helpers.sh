@@ -2841,6 +2841,7 @@ PY
     done < <(update_db_rsync_excludes)
     UPDATE_MANAGED_EXCLUDES+=(
         --exclude='*.db.manual-action.lock'
+        --exclude='*.settings-journal.sock'
         --exclude='*.manual-regime-owner.json'
         --exclude='*.manual-regime-hold-*.json'
         --exclude='.venv/'
