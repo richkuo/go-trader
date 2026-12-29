@@ -2,10 +2,7 @@ package main
 
 import (
 	"fmt"
-	"go/ast"
 	"go/build"
-	"go/parser"
-	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +12,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"unicode"
-	"unicode/utf8"
+
+	"trading-scheduler/internal/testinventory"
 )
 
 type shellSuiteWiring struct {
@@ -992,7 +989,6 @@ func pyIntegrationBuildTests(t *testing.T, schedDir string) ([]string, map[strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	fset := token.NewFileSet()
 	var tests []string
 	tagged := map[string]bool{}
 	for _, path := range paths {
@@ -1007,7 +1003,7 @@ func pyIntegrationBuildTests(t *testing.T, schedDir string) ([]string, map[strin
 		if err != nil {
 			t.Fatalf("read build constraints of %s: %v", filepath.Base(path), err)
 		}
-		for _, name := range goTestRunnersInFile(t, fset, path) {
+		for _, name := range goTestRunnersInFile(t, path) {
 			tests = append(tests, name)
 			if !untagged {
 				tagged[name] = true
@@ -1021,33 +1017,20 @@ func pyIntegrationBuildTests(t *testing.T, schedDir string) ([]string, map[strin
 	return tests, tagged
 }
 
-func goTestRunnersInFile(t *testing.T, fset *token.FileSet, path string) []string {
+func goTestRunnersInFile(t *testing.T, path string) []string {
 	t.Helper()
-	file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declarations, err := testinventory.Parse(filepath.Base(path), src)
 	if err != nil {
 		t.Fatalf("parse %s: %v", filepath.Base(path), err)
 	}
-	testingName := ""
-	for _, imp := range file.Imports {
-		if imp.Path.Value != `"testing"` {
-			continue
-		}
-		testingName = "testing"
-		if imp.Name != nil {
-			testingName = imp.Name.Name
-		}
-	}
-	if testingName == "" {
-		return nil
-	}
 	var names []string
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil {
-			continue
-		}
-		if goTestRunnerName(fn, testingName, "Test", "T") || goTestRunnerName(fn, testingName, "Fuzz", "F") {
-			names = append(names, fn.Name.Name)
+	for _, decl := range declarations {
+		if decl.Kind == testinventory.KindTest || decl.Kind == testinventory.KindFuzz {
+			names = append(names, decl.Name)
 		}
 	}
 	return names
@@ -1165,7 +1148,6 @@ func checkReplaySuiteTests(t *testing.T, names []string, schedDir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fset := token.NewFileSet()
 	declared := map[string]bool{}
 	for _, path := range paths {
 		ok, err := ordinary.MatchFile(schedDir, filepath.Base(path))
@@ -1175,7 +1157,7 @@ func checkReplaySuiteTests(t *testing.T, names []string, schedDir string) {
 		if !ok {
 			continue
 		}
-		for _, name := range goTestRunnersInFile(t, fset, path) {
+		for _, name := range goTestRunnersInFile(t, path) {
 			declared[name] = true
 		}
 	}
@@ -1224,7 +1206,6 @@ func checkFeedWeightSplit(t *testing.T, jobs map[string]*ciWorkflowJob, schedDir
 	ordinary.BuildTags = nil
 	race := ordinary
 	race.BuildTags = []string{"race"}
-	fset := token.NewFileSet()
 	skippedRoot := map[string]string{}
 	var outside []string
 	raced := map[string]string{}
@@ -1266,7 +1247,7 @@ func checkFeedWeightSplit(t *testing.T, jobs map[string]*ciWorkflowJob, schedDir
 		if !inOrdinary && !inRace {
 			return nil
 		}
-		for _, name := range goTestRunnersInFile(t, fset, path) {
+		for _, name := range goTestRunnersInFile(t, path) {
 			if inOrdinary && skip.MatchString(name) {
 				if dir == schedDir {
 					skippedRoot[name] = rel
@@ -1320,32 +1301,6 @@ func checkFeedWeightSplit(t *testing.T, jobs map[string]*ciWorkflowJob, schedDir
 			}
 		}
 	}
-}
-
-func goTestRunnerName(fn *ast.FuncDecl, testingName, prefix, param string) bool {
-	name := fn.Name.Name
-	if !strings.HasPrefix(name, prefix) {
-		return false
-	}
-	if len(name) > len(prefix) {
-		if r, _ := utf8.DecodeRuneInString(name[len(prefix):]); unicode.IsLower(r) {
-			return false
-		}
-	}
-	params := fn.Type.Params.List
-	if len(params) != 1 || len(params[0].Names) > 1 || fn.Type.Results != nil {
-		return false
-	}
-	star, ok := params[0].Type.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	sel, ok := star.X.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != param {
-		return false
-	}
-	pkg, ok := sel.X.(*ast.Ident)
-	return ok && pkg.Name == testingName
 }
 
 func checkPyIntegrationPartition(t *testing.T, shards []ciPyIntegrationShard, tests []string, tagged map[string]bool) {
