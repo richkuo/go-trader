@@ -1,21 +1,33 @@
 #!/usr/bin/env python3
 import argparse
 import ast
+import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
+import shutil
+import signal
+import stat
+import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "scripts" / "test_budget_baseline.json"
 COMPOSITION = ROOT / "shared_tools" / "strategy_composition.py"
+GO_ROOT = "scheduler"
 PY_ROOTS = ["shared_tools", "shared_strategies", "platforms", "backtest", "shared_scripts", "scripts", ".github/scripts"]
 
 WORDING_RULE = "wording_only_tests"
 REFUSAL_GRID_RULE = "refusal_grid_tests"
 CONTRACT_RULE = "contract_copy_tests"
 RULES = (WORDING_RULE, REFUSAL_GRID_RULE, CONTRACT_RULE)
+GO_LIMIT = "go_test_limit"
+PY_LIMIT = "python_test_limit"
+LIMITS = {GO_LIMIT: "Go", PY_LIMIT: "Python"}
+KEYS = (*LIMITS, *RULES)
 CONTRACT_MODULES = (
     "backtest/tests/test_strategy_backtest_contract.py",
     "shared_scripts/test_strategy_check_contract.py",
@@ -26,6 +38,13 @@ REFUSAL_GRID_MIN_CASES = 3
 REFERENCE_TOKENS = ("--strategy-refs", "--open-strategy", "--close-strateg")
 STRATEGY_SECTION = "SKILL.md section Add Or Change Strategies (no-edge registration step)"
 CONTRACT_SECTION = "SKILL.md section Add Or Change Strategies (strategy contract suites)"
+BUDGET_SECTION = "SKILL.md section Python CI and the test budget"
+WRITE_COMMAND = "scripts/check_test_budget.py --write-baseline"
+GO_READER = ("run", "-trimpath", "-buildvcs=false", "-mod=readonly", "./cmd/test-inventory")
+GO_READER_SCHEMA = 1
+GO_READER_KINDS = ("test", "fuzz", "runner")
+GO_READER_TIMEOUT = 90
+GIT_TIMEOUT = 10
 REPLACED_NAMES = "REPLACED_PER_STRATEGY_TESTS"
 NAME_DEPTH = 8
 
@@ -295,40 +314,238 @@ def _replaced_names(module):
     return names
 
 
-def _read(path, errors):
+def _rel(path):
+    return path.relative_to(ROOT).as_posix()
+
+
+def _is_go_test(name):
+    return name.endswith("_test.go") and not name.startswith(("_", "."))
+
+
+def _is_python_test(name):
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _skips_go_directory(path):
+    return path.name in ("testdata", "vendor") or path.name.startswith((".", "_")) or os.path.exists(path / "go.mod")
+
+
+def _walk(root, matches, skips, errors, blocked):
+    top = ROOT / root
+    if os.path.islink(top) or not os.path.isdir(top):
+        errors.append(f"{root}: required scan root is missing or is not a real directory")
+        blocked.append(root)
+        return []
+
+    def failed(exc):
+        rel = _rel(pathlib.Path(exc.filename))
+        errors.append(f"{rel}: unreadable directory ({exc})")
+        blocked.append(rel)
+
+    found = []
+    for current, dirs, files in os.walk(top, onerror=failed):
+        base = pathlib.Path(current)
+        for name in list(dirs):
+            path = base / name
+            if os.path.islink(path):
+                errors.append(f"{_rel(path)}: directory symlink inside a scan root")
+                blocked.append(_rel(path))
+                dirs.remove(name)
+            elif skips(path):
+                dirs.remove(name)
+        found.extend(_rel(base / name) for name in files if matches(name))
+    return sorted(found)
+
+
+def _git_test_files():
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     try:
-        return path.read_text()
-    except (OSError, UnicodeDecodeError) as exc:
-        errors.append(f"{path.relative_to(ROOT)}: unreadable test source ({exc})")
+        proc = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                              cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BudgetError(f"cannot list the repository files with git: {exc}") from exc
+    if proc.returncode != 0:
+        raise BudgetError("cannot list the repository files with git: " + os.fsdecode(proc.stderr).strip())
+    listed = {os.fsdecode(name) for name in proc.stdout.split(b"\0") if name}
+    if "scripts/check_test_budget.py" not in listed:
+        raise BudgetError("the git file list does not hold scripts/check_test_budget.py, so it is not complete")
+    return {rel for rel in listed if _is_go_test(pathlib.PurePosixPath(rel).name)
+            or _is_python_test(pathlib.PurePosixPath(rel).name)}
+
+
+def _check_coverage(walked, errors, blocked):
+    try:
+        listed = _git_test_files()
+    except BudgetError as exc:
+        errors.append(str(exc))
+        return
+    for rel in sorted(listed - walked):
+        if any(rel.startswith(prefix + "/") for prefix in blocked):
+            continue
+        if os.path.lexists(ROOT / rel):
+            errors.append(f"{rel}: test file outside the budget scan; move it into a scanned directory")
+        else:
+            errors.append(f"{rel}: tracked test file missing from the working tree; restore it or stage its deletion")
+    errors.extend(f"{rel}: git ignores this test file, so CI cannot see it" for rel in sorted(walked - listed))
+
+
+def _read(rel, errors):
+    try:
+        return (ROOT / rel).read_bytes()
+    except OSError as exc:
+        errors.append(f"{rel}: unreadable test source ({exc})")
         return None
+
+
+def _decode(rel, data, errors):
+    try:
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError as exc:
+        errors.append(f"{rel}: unreadable test source ({exc})")
+        return None
+
+
+def _unique_object(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("an object repeats a key")
+    return data
+
+
+def _parse_json(data):
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
+    except RecursionError as exc:
+        raise ValueError("the data is nested too deeply") from exc
+
+
+def _run_go_reader(files):
+    go = shutil.which("go")
+    if go is None:
+        raise BudgetError("go is not on PATH; the test budget needs Go 1.26.2 or newer to read the Go tests")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GOFLAGS", "GOOS", "GOARCH", "GO111MODULE", "GOEXPERIMENT")}
+    env.update(GOENV="off", GOWORK="off", GOPROXY="off", CGO_ENABLED="0")
+    request = json.dumps({"schema": GO_READER_SCHEMA, "files": files}).encode()
+    try:
+        proc = subprocess.Popen([go, *GO_READER], cwd=ROOT / GO_ROOT, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as exc:
+        raise BudgetError(f"cannot start the Go test reader: {exc}") from exc
+    try:
+        out, err = proc.communicate(request, timeout=GO_READER_TIMEOUT)
+    except BaseException as exc:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.communicate()
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise BudgetError(f"the Go test reader did not finish in {GO_READER_TIMEOUT} s") from exc
+        raise
+    if proc.returncode != 0:
+        detail = err.decode("utf-8", "replace").strip().replace("\n", "\n    ")
+        raise BudgetError(f"the Go test reader failed with exit {proc.returncode}:\n    {detail}")
+    return out
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _go_test_total(output, sources):
+    data = _parse_json(output)
+    _require(isinstance(data, dict) and set(data) == {"schema", "files"}, "unexpected top-level keys")
+    _require(type(data["schema"]) is int and data["schema"] == GO_READER_SCHEMA, "unexpected schema")
+    files = data["files"]
+    _require(isinstance(files, list) and all(isinstance(f, dict) and set(f) == {"path", "sha256", "declarations"}
+                                             for f in files), "unexpected file entry")
+    _require([f["path"] for f in files] == list(sources), "the files are not the requested files")
+    total = 0
+    for file in files:
+        path, source, last = file["path"], sources[file["path"]], -1
+        _require(file["sha256"] == hashlib.sha256(source).hexdigest(), f"{path}: the content hash differs")
+        _require(isinstance(file["declarations"], list), f"{path}: no declaration list")
+        for item in file["declarations"]:
+            _require(isinstance(item, dict) and set(item) == {"kind", "name", "line", "offset"}
+                     and item["kind"] in GO_READER_KINDS and isinstance(item["name"], str) and item["name"]
+                     and type(item["line"]) is int and type(item["offset"]) is int,
+                     f"{path}: unexpected declaration")
+            name, offset = item["name"].encode(), item["offset"]
+            _require(offset > last and source[offset:offset + len(name)] == name,
+                     f"{path}: {item['name']} is not at offset {offset}")
+            last = offset
+            total += item["kind"] == "test"
+    return total
+
+
+def _scan_go(files, hits, errors):
+    if not os.path.isfile(ROOT / GO_ROOT / "go.mod"):
+        errors.append(f"{GO_ROOT}/go.mod: Go module file missing")
+        return 0
+    sources = {}
+    for rel in files:
+        data = _read(rel, errors)
+        if data is None:
+            continue
+        inner = rel[len(GO_ROOT) + 1:]
+        sources[inner] = data
+        text = _decode(rel, data, errors) if "/" not in inner else None
+        for name, body in go_bodies(text or ""):
+            if go_wording_only(body):
+                hits[WORDING_RULE].append(f"{rel}::{name}")
+    try:
+        return _go_test_total(_run_go_reader(list(sources)), sources)
+    except BudgetError as exc:
+        errors.append(str(exc))
+    except ValueError as exc:
+        errors.append(f"the Go test reader returned an invalid result: {exc}")
+    return 0
+
+
+def _scan_python(files, hits, errors):
+    modules = {}
+    total = 0
+    for rel in files:
+        data = _read(rel, errors)
+        text = None if data is None else _decode(rel, data, errors)
+        if text is None:
+            continue
+        try:
+            module = SourceModule(ROOT / rel, text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+            errors.append(f"{rel}: invalid test source ({exc})")
+            continue
+        counted = {id(func) for _, func in _test_functions(module.tree)}
+        total += len(counted)
+        for node in ast.walk(module.tree):
+            if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")
+                    and id(node) not in counted):
+                errors.append(f"{rel}:{node.lineno}: {node.name} has a test name but is not a module function or a "
+                              "direct method of a top-level Test class")
+        if not module.path.name.startswith("test_"):
+            continue
+        modules[module.path] = module
+        for name, body in py_bodies(text):
+            if py_wording_only(body):
+                hits[WORDING_RULE].append(f"{rel}::{name}")
+    return modules, total
 
 
 def scan():
     hits = {rule: [] for rule in RULES}
     errors = []
-    for path in sorted((ROOT / "scheduler").glob("*_test.go")):
-        text = _read(path, errors)
-        if text is None:
-            continue
-        for name, body in go_bodies(text):
-            if go_wording_only(body):
-                hits[WORDING_RULE].append(f"{path.relative_to(ROOT)}::{name}")
-    modules = {}
-    for root in PY_ROOTS:
-        for path in sorted((ROOT / root).rglob("test_*.py")):
-            text = _read(path, errors)
-            if text is None:
-                continue
-            for name, body in py_bodies(text):
-                if py_wording_only(body):
-                    hits[WORDING_RULE].append(f"{path.relative_to(ROOT)}::{name}")
-            try:
-                modules[path] = SourceModule(path, text)
-            except (SyntaxError, ValueError) as exc:
-                errors.append(f"{path.relative_to(ROOT)}: invalid test source ({exc})")
+    blocked = []
+    go_files = _walk(GO_ROOT, _is_go_test, _skips_go_directory, errors, blocked)
+    python_files = [rel for root in PY_ROOTS
+                    for rel in _walk(root, _is_python_test, lambda _path: False, errors, blocked)]
+    _check_coverage(set(go_files) | set(python_files), errors, blocked)
+    totals = {GO_LIMIT: _scan_go(go_files, hits, errors)}
+    modules, totals[PY_LIMIT] = _scan_python(python_files, hits, errors)
     contract_paths = [ROOT / rel for rel in CONTRACT_MODULES]
     for path in contract_paths:
-        if not path.is_file():
+        if not os.path.isfile(path):
             errors.append(f"{path.relative_to(ROOT)}: strategy contract suite missing")
     if errors:
         raise BudgetError("test budget scan failed:\n" + "\n".join(f"  {e}" for e in errors))
@@ -350,7 +567,7 @@ def scan():
         for owner, func in _test_functions(modules[path].tree):
             if func.name in contract_names:
                 hits[CONTRACT_RULE].append("::".join([str(path.relative_to(ROOT))] + owner + [func.name]))
-    return {rule: sorted(set(ids)) for rule, ids in hits.items()}
+    return {rule: sorted(set(ids)) for rule, ids in hits.items()}, totals
 
 
 def compare(hits, baseline):
@@ -359,21 +576,30 @@ def compare(hits, baseline):
     return sorted(hit_set - base_set), sorted(base_set - hit_set)
 
 
-def load_baseline():
-    if not BASELINE.exists():
-        return {rule: [] for rule in RULES}
+def load_baseline(path=BASELINE, missing_ok=False):
     name = BASELINE.relative_to(ROOT)
     try:
-        data = json.loads(BASELINE.read_text())
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise BudgetError(f"invalid baseline {name}: not a regular file")
+        data = _parse_json(path.read_bytes())
+    except FileNotFoundError as exc:
+        if missing_ok:
+            return None
+        raise BudgetError(f"missing baseline {name}: restore it, or run {WRITE_COMMAND} and have a person review "
+                          "the new file") from exc
+    except (OSError, ValueError) as exc:
         raise BudgetError(f"invalid baseline {name}: {exc}") from exc
     if not isinstance(data, dict):
-        raise BudgetError(f"invalid baseline {name}: expected an object with keys {', '.join(RULES)}")
-    unknown = sorted(set(data) - set(RULES))
-    missing = [rule for rule in RULES if rule not in data]
+        raise BudgetError(f"invalid baseline {name}: expected an object with keys {', '.join(KEYS)}")
+    unknown = sorted(set(data) - set(KEYS))
+    missing = [key for key in KEYS if key not in data]
     if unknown or missing:
         raise BudgetError(f"invalid baseline {name}: unknown keys {unknown}, missing keys {missing}")
     out = {}
+    for key in LIMITS:
+        if type(data[key]) is not int or data[key] < 0:
+            raise BudgetError(f"invalid baseline {name}: {key} must be a whole number, zero or higher")
+        out[key] = data[key]
     for rule in RULES:
         entries = data[rule]
         if not isinstance(entries, list) or not all(isinstance(e, str) and e for e in entries):
@@ -382,6 +608,47 @@ def load_baseline():
             raise BudgetError(f"invalid baseline {name}: {rule} repeats an identifier")
         out[rule] = entries
     return out
+
+
+def write_baseline(data):
+    name = BASELINE.relative_to(ROOT)
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=".test_budget_baseline.", suffix=".tmp", dir=BASELINE.parent)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write((json.dumps(data, indent=2) + "\n").encode())
+            handle.flush()
+            os.fchmod(handle.fileno(), 0o644)
+            os.fsync(handle.fileno())
+        if load_baseline(pathlib.Path(temporary)) != data:
+            raise BudgetError("the written data differs from the measured data")
+        os.replace(temporary, BASELINE)
+        temporary = None
+    except (OSError, BudgetError) as exc:
+        raise BudgetError(f"cannot write baseline {name}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            pathlib.Path(temporary).unlink(missing_ok=True)
+    try:
+        directory = os.open(BASELINE.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        raise BudgetError(f"baseline {name} is written, but its directory did not flush: {exc}") from exc
+
+
+def report_limit(key, total, limit):
+    label = LIMITS[key]
+    if total > limit:
+        print(f"test budget exceeded ({key}): {total} {label} test declarations, limit {limit}", file=sys.stderr)
+        print(f"remove or merge a test, or run {WRITE_COMMAND} and have a person review the higher limit; "
+              f"see {BUDGET_SECTION}", file=sys.stderr)
+    elif total < limit:
+        print(f"stale limit ({key}): {total} {label} test declarations, limit {limit}", file=sys.stderr)
+        print(f"run {WRITE_COMMAND} to lower it", file=sys.stderr)
+    return int(total != limit)
 
 
 def report(rule, new, stale):
@@ -434,26 +701,43 @@ def main():
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
     try:
-        hits = scan()
+        baseline = load_baseline(missing_ok=args.write_baseline)
+        hits, totals = scan()
         if args.list:
             for rule in RULES:
                 for ident in hits[rule]:
                     print(f"{rule} {ident}")
         if args.write_baseline:
-            BASELINE.write_text(json.dumps({rule: hits[rule] for rule in RULES}, indent=2) + "\n")
+            added = {rule: compare(hits[rule], [] if baseline is None else baseline[rule])[0] for rule in RULES}
+            if added[CONTRACT_RULE]:
+                report(CONTRACT_RULE, added[CONTRACT_RULE], [])
+                raise BudgetError(f"baseline not written: {CONTRACT_RULE} accepts no new identifier")
+            write_baseline({**{key: totals[key] for key in LIMITS}, **{rule: hits[rule] for rule in RULES}})
             print(f"baseline written: {len(hits[WORDING_RULE])} wording-only tests, "
                   f"{len(hits[REFUSAL_GRID_RULE])} refusal-grid tests, "
                   f"{len(hits[CONTRACT_RULE])} contract-copy tests")
+            for key in LIMITS:
+                old = None if baseline is None else baseline[key]
+                note = " RAISED, needs review" if old is None or totals[key] > old else ""
+                print(f"{key}: {'none' if old is None else old} -> {totals[key]}{note}")
+            for rule in RULES:
+                for ident in added[rule]:
+                    print(f"{rule}: added {ident}, needs review")
             return 0
-        baseline = load_baseline()
     except BudgetError as exc:
         print(str(exc), file=sys.stderr)
+        if args.write_baseline and str(exc).startswith("invalid baseline"):
+            print("fix it, or delete it and review the new file", file=sys.stderr)
         return 1
     rc = 0
+    for key, label in LIMITS.items():
+        print(f"{label} test declarations: {totals[key]} (limit {baseline[key]})")
     labels = {WORDING_RULE: "wording-only tests", REFUSAL_GRID_RULE: "refusal-grid tests",
               CONTRACT_RULE: "contract-copy tests"}
     for rule in RULES:
         print(f"{labels[rule]}: {len(hits[rule])} (baseline {len(baseline[rule])})")
+    for key in LIMITS:
+        rc |= report_limit(key, totals[key], baseline[key])
     for rule in RULES:
         new, stale = compare(hits[rule], baseline[rule])
         rc |= report(rule, new, stale)

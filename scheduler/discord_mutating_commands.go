@@ -436,6 +436,8 @@ func removeStrategyFromRoot(root map[string]json.RawMessage, id string) error {
 	return setConfigStrategies(root, list)
 }
 
+const promotionEngineNote = "Its signal checks start on the Python strategy engine; a strategy_engine value of the paper strategy is removed."
+
 func flipStrategyToLive(root map[string]json.RawMessage, id string) (before, after []string, err error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -475,6 +477,7 @@ func flipStrategyToLive(root map[string]json.RawMessage, id string) (before, aft
 		return nil, nil, err
 	}
 	item["args"] = nb
+	delete(item, "strategy_engine")
 	rawItem, err := json.Marshal(item)
 	if err != nil {
 		return nil, nil, err
@@ -1049,7 +1052,7 @@ func (d *DiscordNotifier) handlePaperToLive(s discordTransport, i *discordgo.Int
 		followupText(s, i, "Refused: "+reason)
 		return
 	}
-	if !d.confirmDestructive(interactionUserID(i), fmt.Sprintf("⚠️ Switch strategy `%s` from PAPER to LIVE? After restart it places **real orders with real funds**.", id)) {
+	if !d.confirmDestructive(interactionUserID(i), fmt.Sprintf("⚠️ Switch strategy `%s` from PAPER to LIVE? After restart it places **real orders with real funds**. %s", id, promotionEngineNote)) {
 		followupText(s, i, "Cancelled — no confirmation received.")
 		return
 	}

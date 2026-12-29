@@ -788,9 +788,7 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	if sc.RestingTPTradeThrough {
 		out["resting_tp_trade_through"] = true
 	}
-	if strategyEngineApplies(sc) {
-		out["strategy_engine"] = strategyEngineMode(sc)
-	}
+	strategyEngineInspectJSON(sc, cfg, out)
 	if sc.RiskPerTradePct != nil {
 		out["risk_per_trade_pct"] = *sc.RiskPerTradePct
 	} else {

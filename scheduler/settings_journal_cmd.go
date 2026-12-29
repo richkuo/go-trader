@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const settingsJournalCommandUsage = "Usage: go-trader settings-journal <inspect|reset|drop-source> [--config <path>] [--role <primary|paper|paper:<id>>] [--json] [--leave-source] [--discard-history] [--apply]\nRun reset and drop-source " + settingsJournalAccountRule + "."
+const settingsJournalCommandUsage = "Usage: go-trader settings-journal <inspect|reset|drop-source|compact> [--config <path>] [--role <primary|paper|paper:<id>>] [--json] [--leave-source] [--discard-history] [--kind <state|journal>] [--apply]\nRun reset, drop-source and compact " + settingsJournalAccountRule + "."
 
 type settingsJournalCommand struct {
 	action  string
@@ -26,6 +26,7 @@ type settingsJournalCommand struct {
 	ident   storageIdentityMap
 	specs   []settingsJournalFileSpec
 	role    storageRole
+	kind    string
 	leave   bool
 	discard bool
 	apply   bool
@@ -33,7 +34,7 @@ type settingsJournalCommand struct {
 }
 
 func runSettingsJournalCommand(args []string) int {
-	if len(args) == 0 || !slices.Contains([]string{"inspect", "reset", "drop-source"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"inspect", "reset", "drop-source", "compact"}, args[0]) {
 		fmt.Fprintln(os.Stderr, settingsJournalCommandUsage)
 		return 2
 	}
@@ -44,11 +45,13 @@ func runSettingsJournalCommand(args []string) int {
 	jsonOut := flags.Bool("json", false, "Print the inspection as JSON")
 	leave := flags.Bool("leave-source", false, "Start an empty journal and keep the old tables in the state file")
 	discard := flags.Bool("discard-history", false, "Confirm the loss of old tables that no journal file holds")
+	kind := flags.String("kind", "", "File to compact: state or journal")
 	apply := flags.Bool("apply", false, "Make the change")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
-	if flags.NArg() > 0 || (*jsonOut && action != "inspect") || (*leave && action != "reset") || (*discard && action != "drop-source") || (*apply && action == "inspect") {
+	if flags.NArg() > 0 || (*jsonOut && action != "inspect") || (*leave && action != "reset") || (*discard && action != "drop-source") || (*apply && action == "inspect") ||
+		(action != "compact" && *kind != "") || (action == "compact" && *kind != settingsJournalCompactState && *kind != settingsJournalCompactJournal) {
 		fmt.Fprintln(os.Stderr, settingsJournalCommandUsage)
 		return 2
 	}
@@ -57,7 +60,7 @@ func runSettingsJournalCommand(args []string) int {
 		fmt.Fprintf(os.Stderr, "settings-journal: failed to load config %s: %v\n", *configPath, err)
 		return 1
 	}
-	c := settingsJournalCommand{action: action, cfg: cfg, role: storageRole(*role), leave: *leave, discard: *discard, apply: *apply, out: os.Stdout}
+	c := settingsJournalCommand{action: action, cfg: cfg, role: storageRole(*role), kind: *kind, leave: *leave, discard: *discard, apply: *apply, out: os.Stdout}
 	if err := c.resolve(); err != nil {
 		fmt.Fprintf(os.Stderr, "settings-journal: %v\n", err)
 		return 1
@@ -70,6 +73,11 @@ func runSettingsJournalCommand(args []string) int {
 		err = c.inspect(*jsonOut)
 	} else {
 		err = c.change()
+	}
+	var unproven *settingsJournalUnproven
+	if errors.As(err, &unproven) {
+		fmt.Fprintf(os.Stderr, "settings-journal %s: %v\n", action, err)
+		return 3
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "settings-journal %s refused: %v\n", action, err)
@@ -154,11 +162,19 @@ func (c *settingsJournalCommand) change() error {
 		return err
 	}
 	if c.apply {
-		owned, err := acquireStateOwnershipAs(c.layout.Files, "")
-		if err != nil {
-			return settingsJournalLockError(err)
+		if c.action == "compact" {
+			release, err := acquireBackfillOwnership(c.cfg)
+			if err != nil {
+				return settingsJournalLockError(err)
+			}
+			defer release()
+		} else {
+			owned, err := acquireStateOwnershipAs(c.layout.Files, "")
+			if err != nil {
+				return settingsJournalLockError(err)
+			}
+			defer owned.Release()
 		}
-		defer owned.Release()
 		for _, s := range c.specs {
 			if info, err := os.Lstat(s.Path); err == nil && !info.Mode().IsRegular() {
 				continue
@@ -170,8 +186,11 @@ func (c *settingsJournalCommand) change() error {
 			defer lock.Release()
 		}
 	}
-	if c.action == "reset" {
+	switch c.action {
+	case "reset":
 		return c.reset(spec)
+	case "compact":
+		return c.compact(spec)
 	}
 	return c.dropSource(spec)
 }
@@ -452,7 +471,7 @@ func (c *settingsJournalCommand) removeTables(ctx context.Context, spec settings
 	if err := mark(stateJournalSourceDropped); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "%s: the old journal tables are gone; the state file keeps its size and reuses the free pages\n", spec.Role)
+	fmt.Fprintf(c.out, "%s: the old journal tables are gone; the state file keeps its size until settings-journal compact --kind state returns the free pages\n", spec.Role)
 	return nil
 }
 

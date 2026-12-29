@@ -174,7 +174,7 @@ func (ss *StatusServer) confirmStructuralAction(action, strategyID string, param
 		if reason := ss.paperToLiveBlockedReason(strategyID, false); reason != "" {
 			return "", "", "", fmt.Errorf("%s", reason)
 		}
-		desc := fmt.Sprintf("paper-to-live: ⚠️ switch %s from PAPER to LIVE — after restart it places REAL ORDERS WITH REAL FUNDS. %s", sc.ID, structuralApplyMessage(p.Restart))
+		desc := fmt.Sprintf("paper-to-live: ⚠️ switch %s from PAPER to LIVE — after restart it places REAL ORDERS WITH REAL FUNDS. %s %s", sc.ID, promotionEngineNote, structuralApplyMessage(p.Restart))
 		return sc.ID, desc, "", nil
 	case "apply-regime-gate":
 		preset, target, alsoActivated, gerr := ss.regimeGateConfirmContext(strategyID, p.Gate)
@@ -405,7 +405,7 @@ func (ss *StatusServer) executePaperToLive(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Strategy %s switched to LIVE (args: %s).", id, strings.Join(after, " ")), nil
+	return fmt.Sprintf("Strategy %s switched to LIVE (args: %s). %s", id, strings.Join(after, " "), promotionEngineNote), nil
 }
 
 func (ss *StatusServer) executeApplyRegimeGate(id string, p structuralParams, payload string) (string, error) {

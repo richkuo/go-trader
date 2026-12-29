@@ -94,7 +94,7 @@ func runStrategyEval(args []string) int {
 		}
 		engines := make(map[string]string, len(cfg.Strategies))
 		for _, sc := range cfg.Strategies {
-			engines[sc.ID], _ = strategyEngineByConfig(sc, cfg)
+			engines[sc.ID] = strategyEngineByConfig(sc, cfg).Engine
 		}
 		json.NewEncoder(os.Stdout).Encode(engines)
 		return 0
