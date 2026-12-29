@@ -66,7 +66,7 @@ func qpEnv(t *testing.T, root string, vars map[string]string) {
 func qpChildEnv(t *testing.T, root string, vars map[string]string) []string {
 	t.Helper()
 	env := append(os.Environ(),
-		"QP_STUB=1", paperChildNiceEnv+"=0",
+		"QP_STUB=1",
 		"PYTHONPATH="+filepath.Join(root, "shared_scripts", "testdata", "quote_precision"),
 		"HOME="+t.TempDir())
 	for _, k := range qpEnvKeys {

@@ -235,7 +235,7 @@ func htfITCaseHTFFilterIntegrationSchedulerOnceHoldsEntriesAndKeepsCloses(t *tes
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(),
 			"PYTHONPATH="+filepath.Join(root, "shared_scripts", "testdata", "htf_offline"),
-			"HTF_OFFLINE_FIXTURE="+fixture, paperChildNiceEnv+"=0",
+			"HTF_OFFLINE_FIXTURE="+fixture,
 			"DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=")
 		out, err := cmd.CombinedOutput()
 		log := string(out)

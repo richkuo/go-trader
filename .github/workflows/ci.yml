@@ -68,7 +68,7 @@ jobs:
 
       - name: Build the Python-backed Go tests and each scheduler program once for every lane
         env:
-          GO_TRADER_TEST_PREBUILD: pyintegration untagged
+          GO_TRADER_TEST_PREBUILD: pyintegration settings-journal
           GO_TRADER_TEST_BIN_DIR: ${{ runner.temp }}/ci-test-bins
         run: go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./...
 

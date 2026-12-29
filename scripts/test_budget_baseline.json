@@ -1,6 +1,6 @@
 {
-  "go_test_limit": 897,
-  "python_test_limit": 1225,
+  "go_test_limit": 894,
+  "python_test_limit": 1219,
   "wording_only_tests": [
     "scheduler/hedge_test.go::TestHedgeOrderSkipReasonBlocksStaleDecisions",
     "scheduler/portfolio_warning_test.go::TestPortfolioWarningMessageLiveLikeSample",

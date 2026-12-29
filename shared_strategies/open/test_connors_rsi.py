@@ -15,6 +15,8 @@ if _TOOLS not in sys.path:
 _FUTURES = load_module(
     "_crsi_futures_strategies_test", os.path.join(_HERE, "futures", "strategies.py"))
 
+from close_registry_loader import evaluate as close_evaluate
+from strategy_composition import evaluate_open_close, finalize_decision
 
 NAME = "connors_rsi_reversion"
 DEFAULTS = {"price_period": 3, "streak_period": 2, "rank_window": 100,
@@ -70,6 +72,12 @@ def test_unchanged_close_resets_streak():
     assert out["crsi_streak"].iloc[-1] == 0.0
 
 
+def _first_entry(out, side):
+    hits = np.flatnonzero(out["signal"].to_numpy() == side)
+    assert len(hits) > 0
+    return int(hits[0])
+
+
 BAD_CLOSE_CASES = [
     (float("nan"), "nonfinite_input"),
     (float("inf"), "nonfinite_input"),
@@ -97,9 +105,6 @@ def test_missing_column_and_timestamp_order_hold():
     missing = run(frame([100.0] * 160).drop(columns=["close"]))
     assert (missing["signal"] == 0).all()
     assert missing["crsi_reason"].iloc[-1] == "missing_columns:close"
-    no_close = run(frame([float("nan")] * 160))
-    assert (no_close["signal"] == 0).all()
-    assert no_close["crsi_reason"].iloc[-1] == "nonfinite_input"
     df = market(200)
     idx = list(df.index)
     idx[-1] = idx[-2]
@@ -129,3 +134,33 @@ INVALID_PARAMS = [
     {"oversold": float("nan")},
     {"overbought": False},
 ]
+
+
+def _compose(df, position_side, position_ctx=None, params=None):
+    evaluation = evaluate_open_close(
+        _FUTURES.apply_strategy, _FUTURES.get_strategy, df, NAME, NAME,
+        ["time_stop"], position_side, params, position_ctx,
+        close_evaluate=close_evaluate,
+        market_ctx={"mark_price": float(df["close"].iloc[-1])},
+        close_params_by_name={"time_stop": {"max_bars": 5}},
+    )
+    return evaluation, finalize_decision(evaluation, position_side)
+
+
+def test_composer_close_wins_and_survives_bad_entry_data():
+    df = market()
+    out = run(df)
+    i = _first_entry(out, 1)
+    window = df.iloc[: i + 1]
+    due = {"side": "long", "bars_held": 5, "avg_cost": 100.0, "current_quantity": 1.0}
+    _, both = _compose(window, "long", due)
+    assert both["close_fraction"] == 1.0 and both["signal"] == -1
+    bad = window.copy()
+    bad.iloc[-1, bad.columns.get_loc("close")] = float("nan")
+    evaluation, decision = _compose(bad, "long", due)
+    assert evaluation.open_result_df["crsi_reason"].iloc[-1] == "nonfinite_input"
+    assert decision["open_action"] == "none"
+    assert decision["close_fraction"] == 1.0 and decision["signal"] == -1
+    short_due = {"side": "short", "bars_held": 7, "avg_cost": 100.0, "current_quantity": 1.0}
+    _, short_close = _compose(window.drop(columns=["close"]).assign(close=np.nan), "short", short_due)
+    assert short_close["close_fraction"] == 1.0 and short_close["signal"] == 1

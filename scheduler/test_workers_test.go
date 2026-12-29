@@ -30,6 +30,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	workers, _ := strconv.Atoi(os.Getenv(testWorkersEnv))
 	os.Unsetenv(testWorkersEnv)
+	os.Setenv(paperChildNiceEnv, "0")
 	prebuild := strings.Fields(os.Getenv(testPrebuildEnv))
 	os.Unsetenv(testPrebuildEnv)
 	if len(prebuild) > 0 {

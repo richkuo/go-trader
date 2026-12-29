@@ -70,7 +70,7 @@ func TestPaperOnlyConfigIntegration(t *testing.T) {
 			doc["db_file"], doc["log_dir"] = filepath.Join(dir, "state.db"), filepath.Join(dir, "logs")
 			doc["strategies"] = []any{mrpPaperManualStrategy("mr-ready", "short"), mrpPaperManualStrategy("mr-warming", "long")}
 		})
-		run := e.command(cfg, nil, "--once", "--status-port", strconv.Itoa(htfITFreePort(t)))
+		run := e.command(cfg, []string{paperChildNiceEnv + "="}, "--once", "--status-port", strconv.Itoa(htfITFreePort(t)))
 		if run.code != 0 {
 			t.Fatalf("--once failed:\n%s", run)
 		}
