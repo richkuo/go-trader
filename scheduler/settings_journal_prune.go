@@ -104,6 +104,7 @@ type settingsJournalPruneStatus struct {
 	At            string `json:"at,omitempty"`
 	Running       bool   `json:"running,omitempty"`
 	Cutoff        string `json:"cutoff"`
+	ClockAheadSec int64  `json:"clock_ahead_seconds,omitempty"`
 	RunID         string `json:"run_id"`
 	OwnerRuns     int64  `json:"owner_runs"`
 	TrimmedRanges int64  `json:"trimmed_ranges"`
@@ -163,6 +164,7 @@ type settingsJournalPruner struct {
 	start  time.Time
 	roles  []storageRole
 	cutoff time.Time
+	ahead  int64
 	file   *settingsJournalPruneFile
 }
 
@@ -170,12 +172,15 @@ func newSettingsJournalPruner(j *settingsJournal) *settingsJournalPruner {
 	return &settingsJournalPruner{j: j, limits: j.pruneLimits, next: time.Now().Add(j.pruneLimits.first), clock: settingsJournalNow(), start: time.Now()}
 }
 
-func (p *settingsJournalPruner) now() time.Time {
+func (p *settingsJournalPruner) now() (at time.Time, ahead int64) {
 	now, limit := settingsJournalNow(), p.clock.Add(settingsJournalUptime(p.start))
-	if now.After(limit) {
-		return limit
+	if !now.After(limit) {
+		return now, 0
 	}
-	return now
+	if by := now.Sub(limit); by >= time.Minute {
+		ahead = int64(by / time.Second)
+	}
+	return limit, ahead
 }
 
 func (j *settingsJournal) startRetention(days int) {
@@ -214,7 +219,11 @@ func (p *settingsJournalPruner) step() (wait time.Duration) {
 			return d
 		}
 		p.next = time.Now().Add(p.limits.every)
-		p.cutoff = p.now().AddDate(0, 0, -int(days))
+		now, ahead := p.now()
+		if ahead > 0 && p.ahead == 0 {
+			fmt.Fprintf(os.Stderr, "[settings-journal] WARN: the host clock is %d seconds ahead of the clock of this process, so retention uses the earlier time and keeps rows longer; when the host clock is correct, restart the scheduler\n", ahead)
+		}
+		p.cutoff, p.ahead = now.AddDate(0, 0, -int(days)), ahead
 		p.roles = append([]storageRole(nil), p.j.order...)
 	}
 	if p.file == nil {
@@ -222,7 +231,7 @@ func (p *settingsJournalPruner) step() (wait time.Duration) {
 		p.roles = p.roles[1:]
 		if jf := p.j.files[role]; jf.isAvailable() {
 			p.file = &settingsJournalPruneFile{jf: jf, cutoff: p.cutoff, batch: p.limits.startBatch, count: p.limits.startCount, walStart: jf.walSize(),
-				out: settingsJournalPruneStatus{Cutoff: formatTime(p.cutoff), RunID: p.j.runID, Running: true}}
+				out: settingsJournalPruneStatus{Cutoff: formatTime(p.cutoff), ClockAheadSec: p.ahead, RunID: p.j.runID, Running: true}}
 		}
 		return 0
 	}

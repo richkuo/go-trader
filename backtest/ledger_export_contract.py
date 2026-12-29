@@ -244,8 +244,11 @@ def validate_journal_trims(ev: dict) -> None:
             raise ExportContractError(f"{label} was altered")
         if owner is None or trim["owner_key"] != owner:
             raise ExportContractError(f"{label} belongs to another owner")
-        if (not trim["segment_start_seq"] <= trim["first_boundary_seq"] <= trim["last_boundary_seq"]
-                or trim["next_boundary_seq"] != trim["last_boundary_seq"] + 1):
+        first, last, following = trim["first_boundary_seq"], trim["last_boundary_seq"], trim["next_boundary_seq"]
+        explained = following > last + 1 and first == trim["segment_start_seq"] and any(
+            isinstance(gap, dict) and gap.get("run_id") == trim["run_id"] and gap.get("last_boundary_seq") == last
+            for gap in ev["gaps"])
+        if not trim["segment_start_seq"] <= first <= last or not (following == last + 1 or explained):
             raise ExportContractError(f"{label} names no closed range")
 
 

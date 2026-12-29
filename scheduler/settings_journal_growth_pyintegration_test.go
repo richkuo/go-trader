@@ -142,61 +142,14 @@ func TestSettingsJournalCoalescedEvidenceGivesTheSameVerdict(t *testing.T) {
 
 func TestSettingsJournalRetentionKeepsComparatorVerdicts(t *testing.T) {
 	root := htfITRoot(t)
-	sjPruneLimits(t, nil)
-	r := sjWindowStart(t, "2025-11-20T00:00:00Z")
-	r.cycles("2025-11-20T00:07:00Z", "2025-11-20T06:00:00Z", 7*time.Minute, nil)
-	r.h.crash()
-
-	r.clk.set("2026-01-04T18:00:00Z")
-	r.start(t)
-	r.cycles("2026-01-04T18:10:00Z", "2026-01-06T21:07:00Z", 7*time.Minute, nil)
-	seed := func(when string) string {
-		out := filepath.Join(t.TempDir(), "export.json")
-		if _, err := exportLedgerInProcess(t.Context(), lvRequest(r.h, "hl-ev", out)); err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(lvPython(t, root, "-c", `
-import json, sys
-sys.path.insert(0, "backtest")
-import ledger_evidence as le
-doc = json.load(open(sys.argv[1]))
-at = le.parse_instant(sys.argv[2], "start")
-print(le._cash_path_seed(le.contract.adopted_evidence(doc), le._events(doc), {}, at, 0.01)["reasons"])
-`, out, when)))
-	}
-	before, seedBefore := sjVerdict(t, root, r.h, "hl-ev"), seed("2026-01-05T00:00:00Z")
-	if got := sjPrune(t, r.h, 30)[storageRolePrimary]; got.Error != "" || got.OwnerRuns != 1 {
-		t.Fatalf("the killed run must be removed, got %+v", got)
-	}
-	after := sjVerdict(t, root, r.h, "hl-ev")
-	if before != after || !strings.Contains(before, `"coverage": ["covered"`) {
-		t.Fatalf("a window in a retained run must keep its verdict:\nbefore %s\nafter  %s", before, after)
-	}
-	if got := seed("2026-01-05T00:00:00Z"); got != "['incomplete_prefix']" || got != seedBefore {
-		t.Fatalf("a removed run that was killed must still refuse the seed cash rule, got %s, before %s", got, seedBefore)
-	}
-	r.h.stop()
-
-	r.clk.set("2026-03-01T00:00:00Z")
-	r.start(t)
-	defer r.h.stop()
-	r.h.runCycle()
-	if got := sjPrune(t, r.h, 30)[storageRolePrimary]; got.Error != "" || got.OwnerRuns != 1 {
-		t.Fatalf("the finished run must be removed once it is old, got %+v", got)
-	}
-	gone := sjVerdict(t, root, r.h, "hl-ev")
-	if strings.Contains(gone, `"covered"`) || !strings.Contains(gone, "no_covering_segment") || !strings.Contains(gone, "no_covering_engine_history") || !strings.Contains(gone, `"outcome": "refused"`) {
-		t.Fatalf("a window inside a removed run must be refused as uncovered, got %s", gone)
-	}
-	t.Logf("removed window verdict %s", gone)
-}
-
-func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
-	root := htfITRoot(t)
 	const days = 2
 	sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.every = 20 * time.Millisecond })
-	r := sjWindowStart(t, "2025-12-29T00:00:00Z")
+	r := sjWindowStart(t, "2025-11-20T00:00:00Z")
 	defer func() { r.h.stop() }()
+	r.cycles("2025-11-20T00:07:00Z", "2025-11-20T06:00:00Z", 7*time.Minute, nil)
+	r.h.crash()
+	r.clk.set("2025-12-29T00:00:00Z")
+	r.start(t)
 	began, uptime := lvAt("2025-12-29T00:00:00Z"), settingsJournalUptime
 	settingsJournalUptime = func(time.Time) time.Duration { return settingsJournalNow().Sub(began) }
 	t.Cleanup(func() { settingsJournalUptime = uptime })
@@ -215,6 +168,20 @@ func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
 	r.cycles("2026-01-04T18:07:00Z", "2026-01-06T21:07:00Z", 7*time.Minute, nil)
 
 	db := sjOpenJournal(t, filepath.Join(r.dir, "state.db"))
+	seed := func() string {
+		out := filepath.Join(t.TempDir(), "export.json")
+		if _, err := exportLedgerInProcess(t.Context(), lvRequest(r.h, "hl-ev", out)); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(lvPython(t, root, "-c", `
+import json, sys
+sys.path.insert(0, "backtest")
+import ledger_evidence as le
+doc = json.load(open(sys.argv[1]))
+at = le.parse_instant("2026-01-05T00:00:00Z", "start")
+print(le._cash_path_seed(le.contract.adopted_evidence(doc), le._events(doc), {}, at, 0.01)["reasons"])
+`, out)))
+	}
 	kept := func(table string) (seqs []int64) {
 		rows, err := db.Query(`SELECT boundary_seq FROM ` + table + ` ORDER BY boundary_seq`)
 		if err != nil {
@@ -244,7 +211,7 @@ func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
 		return settingsJournalPruneStatus{}
 	}
 
-	before := sjVerdict(t, root, r.h, "hl-ev")
+	before, seedBefore := sjVerdict(t, root, r.h, "hl-ev"), seed()
 	for _, want := range []string{`"coverage": ["covered"`, `"cash": ["verified", "journal_anchor_replay"`, `"engines": ["verified", ["python"]`, `"controls": ["verified"`} {
 		if !strings.Contains(before, want) {
 			t.Fatalf("the window must hold %s before a removal, got %s", want, before)
@@ -265,8 +232,8 @@ func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
 		}
 		return nil
 	})
-	if got := pass(true); got.TrimmedRanges != 1 || got.OwnerRuns != 0 {
-		t.Fatalf("the pass must stop inside the second range, got %+v", got)
+	if got := pass(true); got.TrimmedRanges != 1 || got.OwnerRuns != 1 {
+		t.Fatalf("the pass must remove the killed run and stop inside the second range, got %+v", got)
 	}
 	open := kept("settings_journal_boundaries")
 	if n := int64(len(open)); open[0] != second || n <= last-cut+2 || n >= last-second+1 {
@@ -289,6 +256,15 @@ func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
 	if got := sjVerdict(t, root, r.h, "hl-ev"); got != before {
 		t.Fatalf("a removal must not change the verdict of a retained window:\nbefore %s\nafter  %s", before, got)
 	}
+	if got := seed(); got != "['incomplete_prefix']" || got != seedBefore {
+		t.Fatalf("a removed run that was killed must still refuse the seed cash rule, got %s, before %s", got, seedBefore)
+	}
+	ended := &sjWindowRun{dir: t.TempDir(), clk: r.clk}
+	ended.cfgPath = filepath.Join(ended.dir, "config.json")
+	sjWriteConfig(t, ended.cfgPath, ended.dir, nil, sjStrategy("hl-ev", 1000, map[string]interface{}{"max_drawdown_pct": 40.0}))
+	for _, name := range []string{"state.db", "state.db-wal", "state.db.settings-journal.db", "state.db.settings-journal.db-wal"} {
+		sjCopyFile(t, filepath.Join(r.dir, name), filepath.Join(ended.dir, name))
+	}
 
 	r.cycles("2026-01-06T21:37:00Z", "2026-01-10T00:07:00Z", 30*time.Minute, nil)
 	pass(false)
@@ -303,4 +279,17 @@ func TestSettingsJournalRetentionKeepsVerdictsOfAnActiveRun(t *testing.T) {
 		}
 	}
 	t.Logf("kept %d of %d boundaries, removed window verdict %s", len(want), len(all), gone)
+
+	r.clk.set("2026-03-01T00:00:00Z")
+	sjPruneLimits(t, func(l *settingsJournalPruneLimits) { l.every = time.Hour })
+	ended.start(t)
+	defer ended.h.stop()
+	ended.h.runCycle()
+	if got := sjPrune(t, ended.h, 30)[storageRolePrimary]; got.Error != "" || got.OwnerRuns != 1 {
+		t.Fatalf("the finished run must be removed once it is old, got %+v", got)
+	}
+	gone = sjVerdict(t, root, ended.h, "hl-ev")
+	if strings.Contains(gone, `"covered"`) || !strings.Contains(gone, "no_covering_segment") || !strings.Contains(gone, "no_covering_engine_history") || !strings.Contains(gone, `"outcome": "refused"`) {
+		t.Fatalf("a window inside a removed run must be refused as uncovered, got %s", gone)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -174,6 +175,23 @@ func settingsJournalNewestWithin(ctx context.Context, q ledgerCtxQueryer, owner,
 	return seq.Int64, nil
 }
 
+func settingsJournalNextSegment(ctx context.Context, q ledgerCtxQueryer, owner, run string, end int64) (next int64, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT boundary_seq FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? AND boundary_seq > ? ORDER BY boundary_seq LIMIT 1`, owner, run, end).Scan(&next); err != nil {
+		return 0, fmt.Errorf("first boundary after %d: %w", end, err)
+	}
+	if next == end+1 {
+		return next, nil
+	}
+	gaps, err := readLedgerJournalRows(ctx, q, nil, "settings_journal_gaps", "owner_key = ? AND run_id = ? AND last_boundary_seq = ?", owner, run, end)
+	if err != nil {
+		return 0, err
+	}
+	if len(gaps) == 0 {
+		return 0, fmt.Errorf("no gap record explains the missing boundaries %d to %d", end+1, next-1)
+	}
+	return next, nil
+}
+
 func planSettingsJournalRemoval(ctx context.Context, q ledgerCtxQueryer, owner, run, currentRun string, cutoff time.Time, keep time.Duration) (settingsJournalPruneUnit, error) {
 	u := settingsJournalPruneUnit{owner: owner, run: run}
 	record, seqs, err := newestSettingsJournalTrim(ctx, q, owner, run)
@@ -234,64 +252,73 @@ func planSettingsJournalTrim(ctx context.Context, q ledgerCtxQueryer, owner, run
 		}
 		t.after = t.newest
 	}
-	point := func(seq int64) (at time.Time, segment int64, err error) {
-		var raw string
-		if err := q.QueryRowContext(ctx, `SELECT boundary_at, segment_start_seq FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? AND boundary_seq = ?`, owner, run, seq).Scan(&raw, &segment); err != nil {
-			return at, 0, fmt.Errorf("boundary %d: %w", seq, err)
-		}
-		at, err = time.Parse(time.RFC3339Nano, raw)
-		return at, segment, err
+	type row struct {
+		seq, segment int64
+		at           time.Time
 	}
-	bisect := func(lo, hi int64, holds func(at time.Time, segment int64) bool) (int64, error) {
+	upTo := func(seq int64) (r row, err error) {
+		var raw string
+		if err := q.QueryRowContext(ctx, `SELECT boundary_seq, segment_start_seq, boundary_at FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? AND boundary_seq <= ? ORDER BY boundary_seq DESC LIMIT 1`, owner, run, seq).Scan(&r.seq, &r.segment, &raw); err != nil {
+			return r, fmt.Errorf("newest boundary up to %d: %w", seq, err)
+		}
+		r.at, err = time.Parse(time.RFC3339Nano, raw)
+		return r, err
+	}
+	from, err := upTo(start.seq)
+	if err != nil {
+		return u, err
+	}
+	if !from.at.Before(cutoff) {
+		return u, errSettingsJournalPruneProtected
+	}
+	newest := func(holds func(r row) bool) (row, error) {
+		found, lo, hi := from, from.seq, latest.Int64
 		for lo < hi {
 			mid := lo + (hi-lo+1)/2
-			at, segment, err := point(mid)
+			r, err := upTo(mid)
 			if err != nil {
-				return 0, err
+				return r, err
 			}
-			if holds(at, segment) {
-				lo = mid
+			if holds(r) {
+				found, lo = r, mid
 			} else {
-				hi = mid - 1
+				hi = r.seq - 1
 			}
 		}
-		return lo, nil
+		return found, nil
 	}
-	from, _, err := point(start.seq)
+	expired, err := newest(func(r row) bool { return r.at.Before(cutoff) })
 	if err != nil {
 		return u, err
 	}
-	if !from.Before(cutoff) {
-		return u, errSettingsJournalPruneProtected
-	}
-	expired, err := bisect(start.seq, latest.Int64, func(at time.Time, _ int64) bool { return at.Before(cutoff) })
+	end, err := newest(func(r row) bool { return r.segment == t.segment.seq })
 	if err != nil {
 		return u, err
 	}
-	until, _, err := point(expired)
-	if err != nil {
-		return u, err
-	}
-	if until.Sub(from) < keep {
-		return u, errSettingsJournalPruneProtected
-	}
-	end, err := bisect(start.seq, min(expired+1, latest.Int64), func(_ time.Time, segment int64) bool { return segment == t.segment.seq })
-	if err != nil {
-		return u, err
-	}
-	whole := end <= expired && end < latest.Int64
+	whole, next := end.seq <= expired.seq && end.seq < latest.Int64, expired
 	if whole {
-		u.first, u.last = t.segment.seq, end
+		u.first, u.last = t.segment.seq, end.seq
+		if next.seq, err = settingsJournalNextSegment(ctx, q, owner, run, end.seq); err != nil {
+			return u, err
+		}
+		if next, err = upTo(next.seq); err != nil {
+			return u, err
+		}
 	} else {
-		u.first, u.last = max(start.seq, t.segment.seq+1), expired-1
+		u.first, u.last, end = max(start.seq, t.segment.seq+1), expired.seq-1, expired
 	}
-	if u.first > u.last {
+	times := []time.Time{from.at, end.at, expired.at}
+	if next.at.Before(cutoff) {
+		times = append(times, next.at)
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	if u.first > u.last || times[len(times)-1].Sub(times[0]) < keep {
 		return u, errSettingsJournalPruneProtected
 	}
 	for _, edge := range []struct {
 		seq int64
 		dst *settingsJournalEdge
-	}{{u.first, &t.first}, {u.last, &t.last}, {u.last + 1, &t.next}} {
+	}{{u.first, &t.first}, {u.last, &t.last}, {next.seq, &t.next}} {
 		if *edge.dst, err = settingsJournalEdgeAt(ctx, q, owner, run, edge.seq); err != nil {
 			return u, err
 		}
@@ -307,9 +334,11 @@ func planSettingsJournalTrim(ctx context.Context, q ledgerCtxQueryer, owner, run
 func (u *settingsJournalPruneUnit) proveTrim(ctx context.Context, q ledgerCtxQueryer, from, to int64, cutoff time.Time) (n int64, err error) {
 	defer func() { err = settingsJournalTrimError(err) }()
 	t := u.trim
-	limit, err := time.Parse(time.RFC3339Nano, t.next.at)
-	if err != nil {
-		return 0, err
+	limit := cutoff
+	if u.first != t.segment.seq {
+		if limit, err = time.Parse(time.RFC3339Nano, t.next.at); err != nil {
+			return 0, err
+		}
 	}
 	rows, err := q.QueryContext(ctx, `SELECT boundary_seq, segment_start_seq, revision_seq, extends_previous, projection_digest, source_commit, boundary_at
 		FROM settings_journal_boundaries WHERE owner_key = ? AND run_id = ? AND boundary_seq BETWEEN ? AND ? ORDER BY boundary_seq`, u.owner, u.run, from, to)
