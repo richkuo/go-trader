@@ -59,6 +59,7 @@ type settingsJournalOwnerState struct {
 	ctlLost      int64
 	ctlLastLoss  string
 	dueAt        time.Time
+	dueSeq       int64
 }
 
 type settingsJournalPendingCash struct {
@@ -189,7 +190,7 @@ func (w *settingsJournalWorker) owner(ref settingsJournalOwnerRef) *settingsJour
 		if prev := w.owners[ref.StrategyID]; prev != nil {
 			w.flushTail(prev)
 			o.lastSeq = prev.lastSeq
-			o.dueAt = prev.dueAt
+			o.dueAt, o.dueSeq = prev.dueAt, prev.dueSeq
 		}
 		w.owners[ref.StrategyID] = o
 	}
@@ -554,7 +555,7 @@ func (w *settingsJournalWorker) handleBoundary(in *settingsJournalBoundaryInput)
 	for _, bo := range in.Owners {
 		o := w.owner(bo.Ref)
 		w.checkSeq(o, bo.Seq)
-		o.dueAt = in.At
+		o.dueAt, o.dueSeq = in.At, bo.Seq
 		if in.Generation > o.gen {
 			o.gen = in.Generation
 		}

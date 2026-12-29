@@ -96,8 +96,9 @@ type journalSyncReply struct {
 }
 
 type settingsJournalCaptureTarget struct {
-	ref settingsJournalOwnerRef
-	seq int64
+	ref      settingsJournalOwnerRef
+	seq      int64
+	boundary int64
 }
 
 type settingsJournalCaptureInput struct {
@@ -143,7 +144,7 @@ func (w *settingsJournalWorker) handleCapture(in *settingsJournalCaptureInput) j
 func (w *settingsJournalWorker) captureOwner(t settingsJournalCaptureTarget) journalSyncOwner {
 	out := journalSyncOwner{Role: string(t.ref.Role), StorageID: t.ref.StorageID}
 	o := w.owners[t.ref.StrategyID]
-	if o == nil || o.ref != t.ref || o.lastSeq < t.seq {
+	if o == nil || o.ref != t.ref || o.lastSeq < t.seq || o.dueSeq != t.boundary {
 		out.Reason = journalSyncInputMissing
 		return out
 	}
@@ -181,7 +182,7 @@ func (j *settingsJournal) enqueueCapture(ctx context.Context) (*settingsJournalC
 	}
 	for id, cur := range j.current {
 		if !j.retired[id] {
-			in.targets = append(in.targets, settingsJournalCaptureTarget{ref: cur.ref, seq: j.seq[id]})
+			in.targets = append(in.targets, settingsJournalCaptureTarget{ref: cur.ref, seq: j.seq[id], boundary: j.boundaries[id]})
 		}
 	}
 	sort.Slice(in.targets, func(a, b int) bool { return in.targets[a].ref.StrategyID < in.targets[b].ref.StrategyID })

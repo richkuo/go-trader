@@ -1,9 +1,9 @@
-//go:build linux
-
 package main
 
 import (
 	"errors"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +36,9 @@ func TestSettingsJournalSyncNeverConfirmsLostEvidence(t *testing.T) {
 
 	ask := func(status, reason, ownerReason string) captureJournalSync {
 		t.Helper()
+		if runtime.GOOS != "linux" {
+			return captureJournalSync{}
+		}
 		layout := p.store.Layout()
 		var sources []captureSourceFile
 		for _, spec := range layout.Files {
@@ -74,34 +77,71 @@ func TestSettingsJournalSyncNeverConfirmsLostEvidence(t *testing.T) {
 		}
 	}
 
+	fillQueue := func(blocker settingsJournalInput) {
+		p.j.queue <- blocker
+		for len(p.j.queue) > 0 {
+			time.Sleep(time.Millisecond)
+		}
+		for len(p.j.queue) < cap(p.j.queue) {
+			p.j.queue <- settingsJournalInput{kind: settingsInputSync, sync: "none", done: make(chan struct{})}
+		}
+	}
+	dropCycle := func(release func()) {
+		t.Helper()
+		dropped := p.j.dropped.Load()
+		p.saveOnly()
+		if p.j.dropped.Load() != dropped+1 {
+			t.Fatal("the full queue must drop the boundary")
+		}
+		release()
+		for len(p.j.queue) > 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	laterInputs := func() {
+		t.Helper()
+		cash := p.state.Strategies["hl-ev"].Cash
+		p.j.noteCash(p.cfg.Strategies[0], "startup_other_adjustment", &cash, cash)
+		p.cfg.Strategies[1].Capital++
+		if p.j.captureRuntime(p.cfg, "runtime_change") != 1 {
+			t.Fatal("the fixture must send one later revision")
+		}
+		p.settle()
+	}
+
+	blocker := &settingsJournalCaptureInput{reply: make(chan journalSyncReply)}
+	fillQueue(settingsJournalInput{kind: settingsInputCapture, capture: blocker})
+	dropCycle(func() { <-blocker.reply })
+	laterInputs()
+	ask(journalSyncUnconfirmed, journalSyncOwnerIncomplete, journalSyncInputMissing)
+	p.cycleOK()
+	ask(journalSyncConfirmed, "", "")
+
 	holdTails()
 	want := p.j.strategyView("hl-lab").PendingTail.CoveredTo
 	got := ask(journalSyncConfirmed, "", "")
-	if len(got.Owners) != 2 || got.Owners[1].StorageID != "hl-lab" || got.Owners[1].BoundaryAt != want {
+	if runtime.GOOS == "linux" && (len(got.Owners) != 2 || got.Owners[1].StorageID != "hl-lab" || got.Owners[1].BoundaryAt != want) {
 		t.Fatalf("the confirmation must name the newest cycle %s of both files, got %+v", want, got.Owners)
 	}
 
 	holdTails()
 	hold.Store(true)
-	p.j.queue <- settingsJournalInput{kind: settingsInputSync, sync: "hl-ev", done: make(chan struct{})}
+	view := p.j.strategyView("hl-ev")
+	written, held := view.LastSealed.BoundaryAt, view.PendingTail.CoveredTo
+	fillQueue(settingsJournalInput{kind: settingsInputSync, sync: "hl-ev", done: make(chan struct{})})
 	<-entered
-	for len(p.j.queue) < cap(p.j.queue) {
-		p.j.queue <- settingsJournalInput{kind: settingsInputSync, sync: "none", done: make(chan struct{})}
-	}
 	ask(journalSyncUnconfirmed, journalSyncQueueFull, "")
-	p.cycle++
-	plan := p.j.prepareCycle(p.cfg, p.cfg.Strategies, p.state, p.cycle)
-	saved := p.store.SaveAllCycle(p.state, plan.probe)
-	for part, err := range saved {
-		if err != nil {
-			t.Fatalf("the %s save must not wait for the journal: %v", part, err)
-		}
+	out := filepath.Join(t.TempDir(), "full.json")
+	if _, err := exportLedgerInProcess(t.Context(), lvRequest(p.sjHarness, "hl-ev", out)); err != nil {
+		t.Fatalf("an export must succeed while the queue is full: %v", err)
 	}
-	plan.finish(saved)
-	close(release)
-	for len(p.j.queue) > 0 {
-		time.Sleep(time.Millisecond)
+	segs := lvReadDoc(t, out).AdoptedEvidence.Segments
+	if len(segs) != 1 || written == held || segs[0].Last["boundary_at"] != written {
+		t.Fatalf("the export must carry the older written coverage %s without the held %s, got %+v", written, held, segs)
 	}
+	dropCycle(func() { close(release) })
+	ask(journalSyncUnconfirmed, journalSyncOwnerIncomplete, journalSyncInputMissing)
+	laterInputs()
 	ask(journalSyncUnconfirmed, journalSyncOwnerIncomplete, journalSyncInputMissing)
 
 	holdTails()

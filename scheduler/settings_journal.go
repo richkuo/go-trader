@@ -249,6 +249,7 @@ type settingsJournal struct {
 	generation int64
 	adopting   bool
 	seq        map[string]int64
+	boundaries map[string]int64
 	current    map[string]settingsJournalCurrent
 	retry      map[string]*settingsJournalRevisionInput
 	retired    map[string]bool
@@ -290,6 +291,7 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 		queue:       make(chan settingsJournalInput, settingsJournalQueueSize+1),
 		stopped:     make(chan struct{}),
 		seq:         make(map[string]int64),
+		boundaries:  make(map[string]int64),
 		current:     make(map[string]settingsJournalCurrent),
 		retry:       make(map[string]*settingsJournalRevisionInput),
 		retired:     make(map[string]bool),
@@ -632,7 +634,9 @@ func (p *settingsJournalCyclePlan) finish(outcomes map[RiskPartition]error) {
 	j.cmu.Lock()
 	j.flushRetriesLocked()
 	for i := range p.input.Owners {
-		p.input.Owners[i].Seq = j.nextSeqLocked(p.input.Owners[i].Ref.StrategyID)
+		id := p.input.Owners[i].Ref.StrategyID
+		p.input.Owners[i].Seq = j.nextSeqLocked(id)
+		j.boundaries[id] = p.input.Owners[i].Seq
 	}
 	j.cmu.Unlock()
 	j.enqueue(settingsJournalInput{kind: settingsInputBoundary, boundary: p.input})
