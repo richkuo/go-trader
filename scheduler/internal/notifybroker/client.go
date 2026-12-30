@@ -17,10 +17,39 @@ import (
 var (
 	ErrBrokerUnavailable = errors.New("notification broker unavailable")
 	ErrConnectionLost    = errors.New("the notification broker connection closed or was replaced")
+	errNoFrameSent       = errors.New("no frame was sent")
 )
 
 func connectionLost() error {
 	return fmt.Errorf("%w: %w", ErrBrokerUnavailable, ErrConnectionLost)
+}
+
+func noFrameSent(err error) error {
+	return fmt.Errorf("%w: %w", errNoFrameSent, err)
+}
+
+type writeLock chan struct{}
+
+func newWriteLock() writeLock { return make(writeLock, 1) }
+
+func (l writeLock) Lock() { l <- struct{}{} }
+
+func (l writeLock) Unlock() { <-l }
+
+func (l writeLock) LockContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		l.Unlock()
+		return err
+	}
+	return nil
 }
 
 type CallError struct {
@@ -41,7 +70,7 @@ type callResult struct {
 
 type clientConn struct {
 	conn     net.Conn
-	wmu      sync.Mutex
+	wmu      writeLock
 	pending  map[uint64]chan callResult
 	hello    HelloResponse
 	helloSeq uint64
@@ -227,7 +256,7 @@ func (c *Client) connect(ctx context.Context) error {
 	if c.afterDial != nil {
 		c.afterDial()
 	}
-	cc := &clientConn{conn: conn, pending: map[uint64]chan callResult{}}
+	cc := &clientConn{conn: conn, wmu: newWriteLock(), pending: map[uint64]chan callResult{}}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -386,12 +415,12 @@ func (c *Client) sendCancel(cc *clientConn, id uint64) {
 func (c *Client) roundTrip(ctx context.Context, cc *clientConn, requireReady, cancellable bool, op string, req any) (json.RawMessage, error) {
 	payload, err := json.Marshal(req)
 	if err != nil {
-		return nil, err
+		return nil, noFrameSent(err)
 	}
 	c.mu.Lock()
 	if c.closed || c.cur != cc || cc.detached || (requireReady && !cc.ready) {
 		c.mu.Unlock()
-		return nil, connectionLost()
+		return nil, noFrameSent(connectionLost())
 	}
 	c.nextID++
 	id := c.nextID
@@ -403,15 +432,24 @@ func (c *Client) roundTrip(ctx context.Context, cc *clientConn, requireReady, ca
 		c.mu.Lock()
 		delete(cc.pending, id)
 		c.mu.Unlock()
-		return nil, err
+		return nil, noFrameSent(err)
 	}
-	cc.wmu.Lock()
+	if ctxErr := cc.wmu.LockContext(ctx); ctxErr != nil {
+		c.mu.Lock()
+		delete(cc.pending, id)
+		c.mu.Unlock()
+		return nil, noFrameSent(ctxErr)
+	}
 	_ = cc.conn.SetWriteDeadline(time.Now().Add(requestTimeout))
-	_, err = cc.conn.Write(data)
+	written, err := cc.conn.Write(data)
 	cc.wmu.Unlock()
 	if err != nil {
 		c.detach(cc)
-		return nil, fmt.Errorf("%w: %w: %v", ErrBrokerUnavailable, ErrConnectionLost, err)
+		lost := fmt.Errorf("%w: %w: %v", ErrBrokerUnavailable, ErrConnectionLost, err)
+		if written == 0 {
+			return nil, noFrameSent(lost)
+		}
+		return nil, lost
 	}
 	select {
 	case res := <-ch:

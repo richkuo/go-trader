@@ -99,6 +99,8 @@ type diMomFakeNotifier struct {
 	name      string
 	mu        sync.Mutex
 	outcome   string
+	refuse    string
+	hold      chan struct{}
 	sends     []diMomSend
 	broadcast int
 }
@@ -114,12 +116,23 @@ func (f *diMomFakeNotifier) AskDM(string, string, time.Duration) (string, error)
 	return "", errors.New("unused")
 }
 func (f *diMomFakeNotifier) Close() {}
-func (f *diMomFakeNotifier) diMomentumSendOnce(_ context.Context, dest string, dm bool, content string) notifybroker.SendOnceResponse {
+func (f *diMomFakeNotifier) sendOnce(ctx context.Context, dest string, dm bool, content string) notifybroker.SendOnceResponse {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.sends = append(f.sends, diMomSend{Backend: f.name, Dest: dest, DM: dm, Content: content})
-	if f.outcome != "" {
-		return notifybroker.SendOnceResponse{Outcome: f.outcome, Detail: "fake " + f.outcome}
+	outcome, hold := f.outcome, f.hold
+	if f.refuse != "" && strings.Contains(content, f.refuse) {
+		outcome = notifybroker.SendOutcomeFailed
+	}
+	f.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return notifybroker.SendOnceResponse{Outcome: notifybroker.SendOutcomeUnknown, Detail: ctx.Err().Error()}
+		}
+	}
+	if outcome != "" {
+		return notifybroker.SendOnceResponse{Outcome: outcome, Detail: "fake " + outcome}
 	}
 	return notifybroker.SendOnceResponse{Outcome: notifybroker.SendOutcomeDelivered}
 }
@@ -204,7 +217,7 @@ func newDIMomHarnessFor(t *testing.T, cfg *Config, discord, telegram notifierBac
 	h.registry = newDIMomentumRegistry(h.cfg)
 	h.views = newDIMomentumViewStore()
 	h.worker = newDIMomentumWorker(diMomentumDeps{
-		Mu: &h.mu, State: h.state, Config: h.cfg, Store: newDIMomentumStore(h.store), Notifier: notifier,
+		Mu: &h.mu, State: h.state, Config: h.cfg, Store: newDIMomentumStore(h.store), Notifier: notifier, Delivery: newAlertDeliveryService(h.logf),
 		Registry: h.registry, Views: h.views, Now: func() time.Time { return h.now },
 		RunPython: func(ctx context.Context, stdin []byte) ([]byte, error) {
 			var env struct {
@@ -214,16 +227,28 @@ func newDIMomHarnessFor(t *testing.T, cfg *Config, discord, telegram notifierBac
 			h.children = append(h.children, len(env.Jobs))
 			return runDIMomentumChild(ctx, stdin)
 		},
-		Logf: func(format string, a ...any) {
-			h.logMu.Lock()
-			h.logs = append(h.logs, strings.ReplaceAll(fmt.Sprintf(format, a...), "\n", " "))
-			h.logMu.Unlock()
-		},
+		Logf: h.logf,
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	h.worker.ctx = ctx
-	t.Cleanup(cancel)
+	t.Cleanup(h.worker.deps.Delivery.stop)
 	return h
+}
+
+func (h *diMomHarness) logf(format string, a ...any) {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	h.logs = append(h.logs, strings.ReplaceAll(fmt.Sprintf(format, a...), "\n", " "))
+}
+
+func (h *diMomHarness) logged(needle string) int {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	n := 0
+	for _, line := range h.logs {
+		if strings.Contains(line, needle) {
+			n++
+		}
+	}
+	return n
 }
 
 func (h *diMomHarness) setPosition(id string, pos *Position) {
@@ -532,6 +557,12 @@ func TestDIMomentumFormingRowIsExcluded(t *testing.T) {
 }
 
 func TestDIMomentumRacesRoutesAndReloads(t *testing.T) {
+	t.Run("routes and reloads", diMomRoutesAndReloads)
+	t.Run("a saturated lane", diMomSaturatedLane)
+	t.Run("a restart with unfinished attempts", diMomUnfinishedRestart)
+}
+
+func diMomRoutesAndReloads(t *testing.T) {
 	db, tg := diMomBackends()
 	tg.notifier.(*diMomFakeNotifier).outcome = notifybroker.SendOutcomeFailed
 	strategies := []StrategyConfig{
@@ -646,6 +677,164 @@ func TestDIMomentumRacesRoutesAndReloads(t *testing.T) {
 		t.Fatal("a reload during a queued observation must stop it before commit")
 	}
 	_ = sql.ErrNoRows
+}
+
+const (
+	diMomDiscordOwner  = "900000000000000001"
+	diMomTelegramOwner = "555"
+)
+
+func newDIMomOwnerHarness(t *testing.T, strategies []StrategyConfig) *diMomHarness {
+	t.Helper()
+	db, tg := diMomBackends()
+	db.ownerID, tg.ownerID = diMomDiscordOwner, diMomTelegramOwner
+	h := newDIMomHarness(t, strategies, db, tg)
+	h.cfg.Discord = DiscordConfig{DMChannels: map[string]string{"hyperliquid": diMomDiscordOwner}}
+	h.cfg.Telegram = TelegramConfig{DMChannels: map[string]string{"hyperliquid": diMomTelegramOwner}}
+	h.worker.deps.Notifier.ReloadConfig(h.cfg)
+	h.worker.deps.Delivery.attemptLimit = 5 * time.Minute
+	h.discord.hold = make(chan struct{})
+	bars := h.fx.bars["5m"]
+	h.cycle(diMomCutoff(bars, 76))
+	for _, sc := range strategies {
+		h.setPosition(sc.ID, &Position{TradePositionID: sc.ID + "-1", Side: "long", Quantity: 1, AvgCost: 1500, OpenedAt: time.UnixMilli(diMomCutoff(bars, 77) - 60000).UTC()})
+	}
+	return h
+}
+
+func diMomSaturatedLane(t *testing.T) {
+	const extra = 2
+	var strategies []StrategyConfig
+	for i := range 1 + alertMomentumQueueLimit + extra {
+		strategies = append(strategies, diMomStrategy(fmt.Sprintf("hl-s%02d", i), "live", "", diMomProfile5m))
+	}
+	h := newDIMomOwnerHarness(t, strategies)
+	h.discord.refuse, h.telegram.refuse = "hl-s03 ", "hl-s05 "
+	bars := h.fx.bars["5m"]
+	live := diMomentumRawFile(t, h.cfg.DBFile)
+	tally := func(backend, outcome string) int {
+		t.Helper()
+		return diMomentumCount(t, live, `SELECT COUNT(*) FROM di_momentum_attempts WHERE backend = ? AND outcome = ?`, backend, outcome)
+	}
+
+	h.worker.deps.Store.fault = func(stage string) error {
+		if stage == "commit" {
+			return errors.New("disk I/O error")
+		}
+		return nil
+	}
+	h.cycle(diMomCutoff(bars, 77))
+	h.worker.deps.Store.fault = nil
+	if ds, _ := h.discord.snapshot(); len(ds) != 0 || h.logged("not recorded: disk I/O error") != len(strategies) {
+		t.Fatalf("a failed reservation must send nothing: %d sends, %d logs", len(ds), h.logged("not recorded: disk I/O error"))
+	}
+
+	delivery := h.worker.deps.Delivery
+	h.worker.deps.Hook = func(stage string, _ diMomentumProfileKey) {
+		if stage != "before_handoff" {
+			return
+		}
+		alertWait(t, "room at the healthy destination", func() bool {
+			delivery.mu.Lock()
+			defer delivery.mu.Unlock()
+			for key, lane := range delivery.lanes {
+				if key.dest == diMomTelegramOwner && len(lane.pending[alertFeatureMomentum]) > 0 {
+					return false
+				}
+			}
+			return true
+		})
+	}
+	h.cycle(diMomCutoff(bars, 78))
+	h.worker.deps.Hook = nil
+	alerts := feedAlertProducer{delivery: h.worker.deps.Delivery, notifier: h.worker.deps.Notifier, logf: h.logf}
+	alerts.send("feed alert")
+	monitor := newStateDiskMonitor(h.store.Layout(), h.worker.deps.Notifier, h.worker.deps.Delivery)
+	monitor.readFile = func(string) (stateDiskFile, error) { return stateDiskFile{Device: 1, Inode: 1, Size: 1}, nil }
+	monitor.readSpace = func(string) (stateDiskSpace, error) { return stateDiskSpace{Available: 1, TotalBlocks: 1}, nil }
+	monitor.logf = h.logf
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go monitor.run(ctx)
+	alertWait(t, "all three producers at the healthy destination", func() bool {
+		ts, _ := h.telegram.snapshot()
+		return len(ts) == len(strategies)+2 && tally("telegram", "delivered") == len(strategies)-1
+	})
+	if ds, _ := h.discord.snapshot(); len(ds) != 1 {
+		t.Fatalf("the stalled destination has %d started sends, want 1", len(ds))
+	}
+	if n := tally("discord", "skipped"); n != extra || tally("discord", "reserved") != 1+alertMomentumQueueLimit {
+		t.Fatalf("the full lane: %d skipped and %d reserved attempts", n, tally("discord", "reserved"))
+	}
+	if n := diMomentumCount(t, live, `SELECT COUNT(*) FROM di_momentum_attempts WHERE outcome = 'skipped' AND detail = 'the sender queue is full'`); n != extra {
+		t.Fatalf("%d attempts name the full queue, want %d", n, extra)
+	}
+
+	h.mu.Lock()
+	for i := range h.cfg.Strategies {
+		h.cfg.Strategies[i].DIMomentumAlert = &DIMomentumAlertConfig{Profiles: []DIMomentumProfile{diMomProfile5m}}
+	}
+	h.views.clearKeys(h.registry.rebuild(h.cfg))
+	h.mu.Unlock()
+	close(h.discord.hold)
+	h.waitSettled()
+	alertWait(t, "every message at the released destination", func() bool {
+		ds, _ := h.discord.snapshot()
+		return len(ds) == 1+alertMomentumQueueLimit+2
+	})
+	ds, _ := h.discord.snapshot()
+	if !strings.HasPrefix(ds[1].Content, "**STATE DISK SPACE CRITICAL**") || ds[2].Content != "feed alert" {
+		t.Fatalf("the features must take turns: %q then %q", ds[1].Content, ds[2].Content)
+	}
+	seen := map[string]bool{}
+	for _, s := range ds {
+		if seen[s.Content] || s.Dest != diMomDiscordOwner || !s.DM {
+			t.Fatalf("a repeated or redirected send: %+v", s)
+		}
+		seen[s.Content] = true
+	}
+	for backend, refused := range map[string]string{"discord": "hl-s03", "telegram": "hl-s05"} {
+		var got string
+		if err := live.QueryRow(`SELECT group_concat(v.strategy_id) FROM di_momentum_attempts a JOIN di_momentum_events e USING (event_id) JOIN di_momentum_activations v USING (activation_id)
+WHERE a.backend = ? AND a.outcome = 'failed'`, backend).Scan(&got); err != nil || got != refused {
+			t.Fatalf("%s: the failed result belongs to %q (%v), want %s", backend, got, err, refused)
+		}
+	}
+	if n := tally("discord", "delivered"); n != alertMomentumQueueLimit {
+		t.Fatalf("a reload after the handoff lost results: %d delivered, want %d", n, alertMomentumQueueLimit)
+	}
+}
+
+func diMomUnfinishedRestart(t *testing.T) {
+	h := newDIMomOwnerHarness(t, []StrategyConfig{diMomStrategy("hl-live", "live", "", diMomProfile5m)})
+	bars := h.fx.bars["5m"]
+	h.cycle(diMomCutoff(bars, 77))
+	live := diMomentumRawFile(t, h.cfg.DBFile)
+	outcome := func(backend string) (out string) {
+		t.Helper()
+		if err := live.QueryRow(`SELECT outcome FROM di_momentum_attempts WHERE backend = ?`, backend).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	alertWait(t, "the healthy result", func() bool { return outcome("telegram") == "delivered" })
+
+	deps := h.worker.deps
+	h.registry = newDIMomentumRegistry(h.cfg)
+	deps.Store, deps.Registry, deps.Delivery = newDIMomentumStore(h.store), h.registry, newAlertDeliveryService(h.logf)
+	t.Cleanup(deps.Delivery.stop)
+	h.worker = newDIMomentumWorker(deps)
+	h.cycle(diMomCutoff(bars, 77))
+	if d, tg := outcome("discord"), outcome("telegram"); d != "unknown" || tg != "delivered" {
+		t.Fatalf("after a restart: discord %s, telegram %s", d, tg)
+	}
+	close(h.discord.hold)
+	alertWait(t, "the late result of the earlier run", func() bool { return h.logged("not recorded: no matching reserved attempt exists") == 1 })
+	ds, _ := h.discord.snapshot()
+	ts, _ := h.telegram.snapshot()
+	if len(ds) != 1 || len(ts) != 1 || outcome("discord") != "unknown" {
+		t.Fatalf("a restart must not send again: %d discord and %d telegram sends, outcome %s", len(ds), len(ts), outcome("discord"))
+	}
 }
 
 func (h *diMomHarness) expectStatus(want map[string]string) {

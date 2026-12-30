@@ -20,13 +20,13 @@ type diMomentumRuntime struct {
 	panicked sync.Once
 }
 
-func startDIMomentumRuntime(ctx context.Context, cfg *Config, state *AppState, mu *sync.RWMutex, store *StateStore, notifier *MultiNotifier) *diMomentumRuntime {
+func startDIMomentumRuntime(ctx context.Context, cfg *Config, state *AppState, mu *sync.RWMutex, store *StateStore, notifier *MultiNotifier, delivery *alertDeliveryService) *diMomentumRuntime {
 	rt := &diMomentumRuntime{registry: newDIMomentumRegistry(cfg), views: globalDIMomentumViews, reach: newDIMomentumReachHolder()}
 	rt.views.bindRegistry(rt.registry)
 	advisoryStore := newDIMomentumStore(store)
 	policy := cfg.diMomentumOutcomePolicy()
 	rt.worker = newDIMomentumWorker(diMomentumDeps{
-		Mu: mu, State: state, Config: cfg, Store: advisoryStore, Notifier: notifier,
+		Mu: mu, State: state, Config: cfg, Store: advisoryStore, Notifier: notifier, Delivery: delivery,
 		Registry: rt.registry, Views: rt.views, Reach: rt.reach, Outcome: policy,
 	})
 	go rt.worker.run(ctx)
