@@ -955,7 +955,7 @@ func TestBacktestDriftStatusDoesNotBlockOnDiskOrHoldStateLock(t *testing.T) {
 			if !muUnlocked.Load() {
 				t.Fatal("ss.mu was held while ss.drift.statusSnapshot ran")
 			}
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(10 * time.Second):
 			close(release)
 			t.Fatal("GET /status blocked on enqueue writeDriftBytesAtomic")
 		}

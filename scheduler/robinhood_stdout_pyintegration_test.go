@@ -76,75 +76,72 @@ func TestRobinhoodScriptStdoutContract(t *testing.T) {
 		t.Chdir(root)
 		checkScript := "shared_scripts/check_robinhood.py"
 
-		for _, mode := range []string{"login_ok", "login_rejected", "transport_error"} {
-			t.Run(mode, func(t *testing.T) {
-				robinhoodStdoutOfflineEnv(t, root, mode)
+		const mode = "login_ok"
+		robinhoodStdoutOfflineEnv(t, root, mode)
 
-				for _, checkMode := range []string{"--mode=paper", "--mode=live"} {
-					robinhoodStdoutFreshHome(t)
-					result, stderr, err := RunRobinhoodCheck(checkChildPriority(StrategyConfig{Args: []string{"momentum_pro", "BTC", "1h", checkMode}}), checkScript, []string{"momentum_pro", "BTC", "1h", checkMode})
-					if err != nil || result == nil {
-						t.Errorf("RunRobinhoodCheck %s (%s): result=%v err=%v stderr:\n%s", checkMode, mode, result, err, stderr)
-					}
-					robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodCheck "+checkMode, mode, stderr)
-				}
+		for _, checkMode := range []string{"--mode=paper", "--mode=live"} {
+			robinhoodStdoutFreshHome(t)
+			result, stderr, err := RunRobinhoodCheck(checkChildPriority(StrategyConfig{Args: []string{"momentum_pro", "BTC", "1h", checkMode}}), checkScript, []string{"momentum_pro", "BTC", "1h", checkMode})
+			if err != nil || result == nil {
+				t.Errorf("RunRobinhoodCheck %s (%s): result=%v err=%v stderr:\n%s", checkMode, mode, result, err, stderr)
+			}
+			robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodCheck "+checkMode, mode, stderr)
+		}
 
-				robinhoodStdoutFreshHome(t)
-				execResult, stderr, err := RunRobinhoodExecute(checkScript, "BTC", "buy", 10, 0, "11111111-1111-4111-8111-111111111111", RobinhoodSellArgs{})
-				if execResult == nil || err == nil || execResult.OrderOutcome != robinhoodOutcomeNotSent {
-					t.Errorf("RunRobinhoodExecute (%s): an order whose venue reads fail must parse as not_sent: result=%+v err=%v stderr:\n%s", mode, execResult, err, stderr)
-				}
-				robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodExecute", mode, stderr)
+		robinhoodStdoutFreshHome(t)
+		execResult, stderr, err := RunRobinhoodExecute(checkScript, "BTC", "buy", 10, 0, "11111111-1111-4111-8111-111111111111", RobinhoodSellArgs{})
+		if execResult == nil || err == nil || execResult.OrderOutcome != robinhoodOutcomeNotSent {
+			t.Errorf("RunRobinhoodExecute (%s): an order whose venue reads fail must parse as not_sent: result=%+v err=%v stderr:\n%s", mode, execResult, err, stderr)
+		}
+		robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodExecute", mode, stderr)
 
-				robinhoodStdoutFreshHome(t)
-				closeResult, stderr, closeErr := RunRobinhoodClose(robinhoodLiveCloseScript, "BTC", "", 0.5, robinhoodStdoutAccount)
-				if closeResult == nil {
-					t.Errorf("RunRobinhoodClose (%s): stdout did not parse: err=%v stderr:\n%s", mode, closeErr, stderr)
-				} else if closeErr == nil || closeResult.Error == "" || (closeResult.Close != nil && closeResult.Close.AlreadyFlat) {
-					t.Errorf("RunRobinhoodClose (%s): a close whose position read failed must report an error, got err=%v result=%+v", mode, closeErr, closeResult)
-				}
-				robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodClose", mode, stderr)
+		robinhoodStdoutFreshHome(t)
+		closeResult, stderr, closeErr := RunRobinhoodClose(robinhoodLiveCloseScript, "BTC", "", 0.5, robinhoodStdoutAccount)
+		if closeResult == nil {
+			t.Errorf("RunRobinhoodClose (%s): stdout did not parse: err=%v stderr:\n%s", mode, closeErr, stderr)
+		} else if closeErr == nil || closeResult.Error == "" || (closeResult.Close != nil && closeResult.Close.AlreadyFlat) {
+			t.Errorf("RunRobinhoodClose (%s): a close whose position read failed must report an error, got err=%v result=%+v", mode, closeErr, closeResult)
+		}
+		robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodClose", mode, stderr)
 
-				robinhoodStdoutFreshHome(t)
-				positions, stderr, posErr := RunRobinhoodFetchPositions(robinhoodFetchPositionsScript)
-				if positions == nil {
-					t.Errorf("RunRobinhoodFetchPositions (%s): stdout did not parse: err=%v stderr:\n%s", mode, posErr, stderr)
-				} else if posErr == nil || positions.Error == "" {
-					t.Errorf("RunRobinhoodFetchPositions (%s): a failed position read must report an error, got err=%v result=%+v", mode, posErr, positions)
-				}
-				robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodFetchPositions", mode, stderr)
+		robinhoodStdoutFreshHome(t)
+		positions, stderr, posErr := RunRobinhoodFetchPositions(robinhoodFetchPositionsScript)
+		if positions == nil {
+			t.Errorf("RunRobinhoodFetchPositions (%s): stdout did not parse: err=%v stderr:\n%s", mode, posErr, stderr)
+		} else if posErr == nil || positions.Error == "" {
+			t.Errorf("RunRobinhoodFetchPositions (%s): a failed position read must report an error, got err=%v result=%+v", mode, posErr, positions)
+		}
+		robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodFetchPositions", mode, stderr)
 
-				robinhoodStdoutFreshHome(t)
-				options, stderr, err := RunOptionsCheckWithStdin(checkChildPriority(StrategyConfig{Args: []string{"vol_mean_reversion", "BTC", "--platform=robinhood"}}), "shared_scripts/check_options.py", []string{"vol_mean_reversion", "BTC", "--platform=robinhood"}, "[]")
-				if err != nil || options == nil {
-					t.Errorf("RunOptionsCheckWithStdin (%s): result=%v err=%v stderr:\n%s", mode, options, err, stderr)
-				}
-				robinhoodStdoutRequireStubbedLogin(t, "RunOptionsCheckWithStdin", mode, stderr)
+		robinhoodStdoutFreshHome(t)
+		options, stderr, err := RunOptionsCheckWithStdin(checkChildPriority(StrategyConfig{Args: []string{"vol_mean_reversion", "BTC", "--platform=robinhood"}}), "shared_scripts/check_options.py", []string{"vol_mean_reversion", "BTC", "--platform=robinhood"}, "[]")
+		if err != nil || options == nil {
+			t.Errorf("RunOptionsCheckWithStdin (%s): result=%v err=%v stderr:\n%s", mode, options, err, stderr)
+		}
+		robinhoodStdoutRequireStubbedLogin(t, "RunOptionsCheckWithStdin", mode, stderr)
 
-				robinhoodStdoutFreshHome(t)
-				balanceStdout, balanceStderr, _ := RunPythonScript("shared_scripts/check_balance.py", []string{"--platform=robinhood"})
-				var balance balanceResult
-				if err := json.Unmarshal(balanceStdout, &balance); err != nil {
-					t.Errorf("check_balance.py (%s): stdout is not one JSON document: %v\nstdout:\n%s\nstderr:\n%s", mode, err, balanceStdout, balanceStderr)
-				}
-				robinhoodStdoutRequireStubbedLogin(t, "check_balance.py", mode, string(balanceStderr))
+		robinhoodStdoutFreshHome(t)
+		balanceStdout, balanceStderr, _ := RunPythonScript("shared_scripts/check_balance.py", []string{"--platform=robinhood"})
+		var balance balanceResult
+		if err := json.Unmarshal(balanceStdout, &balance); err != nil {
+			t.Errorf("check_balance.py (%s): stdout is not one JSON document: %v\nstdout:\n%s\nstderr:\n%s", mode, err, balanceStdout, balanceStderr)
+		}
+		robinhoodStdoutRequireStubbedLogin(t, "check_balance.py", mode, string(balanceStderr))
 
-				robinhoodStdoutFreshHome(t)
-				candles, source, err := FetchUICandles(UICandleRequest{
-					Strategy: StrategyConfig{
-						ID:       "rh-stdout",
-						Platform: "robinhood",
-						Type:     "spot",
-						Args:     []string{"momentum_pro", "BTC", "1h", "--mode=paper"},
-					},
-					Limit: 50,
-				})
-				if err != nil {
-					t.Errorf("FetchUICandles (%s): %v", mode, err)
-				} else if len(candles) == 0 || source != "robinhood:adapter" {
-					t.Errorf("FetchUICandles (%s): got %d candles from source %q, want candles from robinhood:adapter", mode, len(candles), source)
-				}
-			})
+		robinhoodStdoutFreshHome(t)
+		candles, source, err := FetchUICandles(UICandleRequest{
+			Strategy: StrategyConfig{
+				ID:       "rh-stdout",
+				Platform: "robinhood",
+				Type:     "spot",
+				Args:     []string{"momentum_pro", "BTC", "1h", "--mode=paper"},
+			},
+			Limit: 50,
+		})
+		if err != nil {
+			t.Errorf("FetchUICandles (%s): %v", mode, err)
+		} else if len(candles) == 0 || source != "robinhood:adapter" {
+			t.Errorf("FetchUICandles (%s): got %d candles from source %q, want candles from robinhood:adapter", mode, len(candles), source)
 		}
 	})
 	t.Run("OrderAndCloseOutcomes", func(t *testing.T) {

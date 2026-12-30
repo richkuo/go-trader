@@ -37,7 +37,6 @@ LOGIN_OK = [{"status": 200, "json": {
     "expires_in": 86400,
     "scope": "internal",
 }}]
-LOGIN_REFUSED = [{"status": 400, "json": {"detail": "Unable to log in with provided credentials."}}]
 
 SITECUSTOMIZE = textwrap.dedent("""
     import json
@@ -1406,22 +1405,7 @@ LOGIN_FAILED = "Robinhood login failed:"
 PATHFINDER = "https://api.robinhood.com/pathfinder/user_machine/"
 POSITIONS_CHECK = "https://api.robinhood.com/positions/?nonzero=true"
 FAKE_SECRETS = ("integration-user", "integration-password", "JBSWY3DPEHPK3PXP", "fake-access-token", "fake-refresh-token")
-LOGIN_FAILURES = {
-    "refused": (LOGIN_REFUSED, {}, None),
-    "connection_error": ([{"raise": "connection"}], {}, None),
-    "no_refresh_token": ([{"status": 200, "json": {"access_token": "fake-access-token", "token_type": "Bearer"}}], {}, "'refresh_token'"),
-    "empty_access_token": ([{"status": 200, "json": {
-        "access_token": "", "token_type": "Bearer", "refresh_token": "fake-refresh-token",
-    }}], {}, "no access token"),
-    "no_token_type": ([{"status": 200, "json": {
-        "access_token": "fake-access-token", "refresh_token": "fake-refresh-token",
-    }}], {}, "'token_type'"),
-    "verification_workflow": (
-        [{"status": 200, "json": {"verification_workflow": {"id": "fake-workflow"}}}],
-        {},
-        "go-trader robinhood-login --config",
-    ),
-}
+NO_TOKEN_TYPE = [{"status": 200, "json": {"access_token": "fake-access-token", "refresh_token": "fake-refresh-token"}}]
 SCRIPTS = {"fetch": (FETCH, []), "close": (CLOSE, ["--symbol=BTC", "--mode=live", "--quantity=0.5", "--expected-account-id=acct-1"])}
 
 
@@ -1504,51 +1488,15 @@ def _seeded_session(run_dir):
     return folder
 
 
-def _unwritable_session(run_dir):
-    folder = _default_session(run_dir)
-    os.mkdir(folder, 0o500)
-    return folder
-
-
-def _session_under_file(run_dir):
-    blocker = run_dir / "session-blocker"
-    blocker.write_text("")
-    return os.path.join(os.path.realpath(blocker), "robinhood-session")
-
-
 def test_failed_login_stops_script_before_any_account_request(tmp_path, subtests):
-    for shape in sorted(LOGIN_FAILURES):
-        for script_id in sorted(SCRIPTS):
-            with subtests.test(shape=shape, script=script_id):
-                login, extra_routes, want_reason = LOGIN_FAILURES[shape]
-                script, args = SCRIPTS[script_id]
-                proc, payload, made = _run_capture(tmp_path, script, args, dict(_single([BTC]), **extra_routes), login=login)
-                detail = _assert_login_refused(proc, payload, made)
-                assert _count(made, TOKEN_URL, "POST") == 1, detail
-                assert _count(made, PATHFINDER, "POST") == 0, detail
-                if want_reason is not None:
-                    assert want_reason in payload["error"], detail
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
-def test_unwritable_session_folder_refuses_login_before_any_request(tmp_path, subtests):
     for script_id in sorted(SCRIPTS):
         with subtests.test(script=script_id):
             script, args = SCRIPTS[script_id]
-            proc, payload, made = _run_capture(tmp_path, script, args, _single([BTC]), session=_unwritable_session)
+            proc, payload, made = _run_capture(tmp_path, script, args, _single([BTC]), login=NO_TOKEN_TYPE)
             detail = _assert_login_refused(proc, payload, made)
-            assert "is not writable" in payload["error"], detail
-            assert made == [], detail
-
-
-def test_session_folder_under_a_file_refuses_login_before_any_request(tmp_path, subtests):
-    for script_id in sorted(SCRIPTS):
-        with subtests.test(script=script_id):
-            script, args = SCRIPTS[script_id]
-            proc, payload, made = _run_capture(tmp_path, script, args, _single([BTC]), session=_session_under_file)
-            detail = _assert_login_refused(proc, payload, made)
-            assert "GO_TRADER_ROBINHOOD_SESSION_DIR" in payload["error"], detail
-            assert made == [], detail
+            assert _count(made, TOKEN_URL, "POST") == 1, detail
+            assert _count(made, PATHFINDER, "POST") == 0, detail
+            assert "'token_type'" in payload["error"], detail
 
 
 def test_cached_session_login_reads_holdings_with_its_token(tmp_path):

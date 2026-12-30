@@ -2199,7 +2199,7 @@ def cmd_report(args):
         row["unmeasured_dependencies"] = unmeasured
         if cov and rec["lang"] == "go" and cov["processes"]["go"] <= 1:
             src = (tree / rec["file"]).read_text()
-            if "pyintegrationBinary(" in src or re.search(r'"go", "build"', src):
+            if re.search(r'(pyintegration|sharedTest)Binary\(|"go", "build"', src):
                 gaps.append("the test file builds a Go binary, but no child Go process wrote coverage for this test; a child that clears its environment is not measured")
         if cov and (cov.get("copied_py_files") or cov.get("copied_sh_files")):
             gaps.append("some code ran from copies outside the scratch tree; mutations reach those copies only through the committed mutant")

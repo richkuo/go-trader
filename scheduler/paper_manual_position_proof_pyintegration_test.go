@@ -70,7 +70,7 @@ type pmpRow struct {
 
 func pmpPosition(t *testing.T, dbPath, storageID string) pmpRow {
 	t.Helper()
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func pmpPosition(t *testing.T, dbPath, storageID string) pmpRow {
 
 func pmpExec(t *testing.T, dbPath, stmt string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

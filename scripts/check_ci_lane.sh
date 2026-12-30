@@ -34,6 +34,12 @@ says() {
   esac
 }
 
+warned() {
+  local got
+  got="$(printf '%s\n' "$out" | grep -c "^::warning::lane $2 is unfinished")"
+  [ "$got" = "$3" ] || bad "$1: $got deadline warnings for lane $2, want $3"
+}
+
 fresh pass
 expect 0 "start of a passing lane" start one -- bash -c 'sleep 1; echo first lane output'
 expect 0 "start of a second lane" start --no-skips two -- echo '--- PASS: TestTwo (0.00s)'
@@ -82,7 +88,8 @@ says "a join stopped before the slow lane ends" "quick lane output"
 pkill -P "$(cat "$RUNNER_TEMP/ci-lanes/slow/pid")" 2>/dev/null
 
 fresh deadline
-export CI_LANE_LIMIT=5 CI_LANE_GRACE=3
+export CI_LANE_LIMIT=10 CI_LANE_GRACE=3
+echo $(($(date +%s) - 5)) >"$RUNNER_TEMP/ci-job-started"
 expect 0 "start of a lane that outlives the deadline" start outlives -- bash -c 'echo partial-out; sleep 600'
 expect 0 "start of a lane that ends before the deadline" start early -- echo early lane output
 began="$(date +%s)"
@@ -93,6 +100,8 @@ says "join at the deadline" "partial-out"
 says "join at the deadline" "LANE: early exit 0"
 says "join at the deadline" "lane outlives did not end before the job deadline"
 says "join at the deadline" "LANE: outlives exit timeout"
+warned "join at the deadline" outlives 1
+warned "join at the deadline" early 0
 pkill -P "$(cat "$RUNNER_TEMP/ci-lanes/outlives/pid")" 2>/dev/null
 
 fresh deadline-test-binary
@@ -121,6 +130,7 @@ export CI_LANE_LIMIT=30
 expect 0 "start of a lane that ends in time" start intime -- bash -c 'sleep 2; echo in time'
 expect 0 "join before the deadline" join
 says "join before the deadline" "LANE: intime exit 0"
+warned "join before the deadline" intime 0
 unset CI_LANE_LIMIT CI_LANE_GRACE
 
 fresh no-start-time
@@ -152,4 +162,4 @@ expect 2 "no action"
 if [ "$fail" != 0 ]; then
   exit 1
 fi
-echo "PASS: ci lanes (every started lane is joined once; a non-zero exit, a lost lane, a missing command and a forbidden --- SKIP fail the join; each lane is printed when it ends; at the job deadline the join stops the test binary of each unfinished lane, prints its output and fails; a missing job start time, a repeated name, a start after the join and an empty join fail)"
+echo "PASS: ci lanes (every started lane is joined once; a non-zero exit, a lost lane, a missing command and a forbidden --- SKIP fail the join; each lane is printed when it ends; an unfinished lane gives one warning near the job deadline and a lane that ends early gives none; at the job deadline the join stops the test binary of each unfinished lane, prints its output and fails; a missing job start time, a repeated name, a start after the join and an empty join fail)"

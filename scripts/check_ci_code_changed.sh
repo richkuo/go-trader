@@ -406,7 +406,7 @@ feed_race_prefix="${feed_lane_prefix}--ram-tmp feed-weight -- go -C scheduler te
 feed_quote_prefix="${feed_lane_prefix}--ram-tmp quote -- go -C scheduler test "
 feed_py_prefix="${feed_lane_prefix}--ram-tmp --no-skips "
 feed_race_build="        run: go -C scheduler test -race -run '^\$' ."
-feed_py_build="        run: go -C scheduler test -tags pyintegration -run '^\$' ./..."
+feed_py_build="        run: go -C scheduler test -v -count=1 -tags pyintegration -run '^\$' ./..."
 feed_go_filter="'^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)\$'"
 feed_code_if="    if: \${{ needs.changes.outputs.code == 'true' }}"
 feed_quote_if="        if: \${{ needs.changes.outputs.quote == 'true' }}"

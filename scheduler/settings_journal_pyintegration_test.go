@@ -9,42 +9,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
 
-var (
-	sjBinOnce sync.Once
-	sjBinPath string
-	sjBinErr  error
-)
-
 func sjStampedBinary(t *testing.T) string {
 	t.Helper()
-	sjBinOnce.Do(func() {
-		_, thisFile, _, ok := runtime.Caller(0)
-		if !ok {
-			sjBinErr = fmt.Errorf("runtime.Caller failed")
-			return
-		}
-		sjBinPath, sjBinErr = buildSharedTestBinary("settings-journal", func(out string) error {
-			cmd := exec.Command("go", "build", "-tags", "pyintegration", "-ldflags", "-X main.SourceCommit="+sjTestCommit, "-o", out, ".")
-			cmd.Dir = filepath.Dir(thisFile)
-			if msg, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("go build: %v: %s", err, msg)
-			}
-			return nil
-		})
-	})
-	if sjBinErr != nil {
-		t.Fatal(sjBinErr)
-	}
-	return sjBinPath
+	return sharedTestBinary(t, "settings-journal")
 }
 
 type sjStatusView struct {

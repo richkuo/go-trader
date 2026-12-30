@@ -929,7 +929,7 @@ func TestSettingsJournalFileFullStateEndsWhenRetentionFreesSpace(t *testing.T) {
 	h.cycleOK()
 	h.requireReason(storageRolePrimary, journalReasonCapacityLimit)
 	h.j.startRetention(30)
-	for deadline := time.Now().Add(30 * time.Second); !h.fileStatus(storageRolePrimary).Available; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); !h.fileStatus(storageRolePrimary).Available || !sjPruned(h); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("retention must free the journal, got %+v", h.fileStatus(storageRolePrimary))
 		}

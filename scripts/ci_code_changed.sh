@@ -23,7 +23,7 @@ gate_patterns() {
         scripts/test_merge_paper_instance.sh 'systemd/*' scheduler/merge_paper_instance_test.go
         'scheduler/config*.go' 'scheduler/*db*.go' 'scheduler/state*.go' 'scheduler/storage*.go' 'scheduler/inspect*.go' 'scheduler/settings_journal*.go'
         'scheduler/risk_partition*.go' 'scheduler/singleton_lock*.go' 'scheduler/manual_action_lock*.go'
-        scheduler/main.go scheduler/version.go scheduler/server.go scheduler/update_sh_feature_test.go
+        scheduler/main.go scheduler/version.go scheduler/server.go scheduler/update_sh_feature_test.go scheduler/test_workers_test.go
         scheduler/go.mod scheduler/go.sum scripts/ci_lane.sh)
       ;;
     update)

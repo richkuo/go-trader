@@ -57,12 +57,7 @@ func TestMergePaperInstance(t *testing.T) {
 	schedDir := filepath.Dir(thisFile)
 	repoRoot := filepath.Join(schedDir, "..")
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "go-trader")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = schedDir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
+	bin := sharedTestBinary(t, "untagged")
 	fixtures := filepath.Join(tmp, "fixtures")
 	if err := os.MkdirAll(fixtures, 0o755); err != nil {
 		t.Fatal(err)

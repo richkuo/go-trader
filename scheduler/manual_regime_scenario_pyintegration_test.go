@@ -493,13 +493,8 @@ func (l *mrpLocalRoute) publish(bundle *RegimeBundle) {
 func mrpFreePortPair(t *testing.T) (int, net.Listener) {
 	t.Helper()
 	for i := 0; i < 50; i++ {
-		first, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := first.Addr().(*net.TCPAddr).Port
+		port := htfITFreePort(t)
 		second, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port+1))
-		first.Close()
 		if err == nil {
 			t.Cleanup(func() { second.Close() })
 			return port, second

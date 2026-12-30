@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,15 +20,25 @@ import (
 )
 
 const (
-	testWorkersEnv = "GO_TRADER_TEST_WORKERS"
-	testBinDirEnv  = "GO_TRADER_TEST_BIN_DIR"
-	testBatchCap   = 12
+	testWorkersEnv  = "GO_TRADER_TEST_WORKERS"
+	testBinDirEnv   = "GO_TRADER_TEST_BIN_DIR"
+	testPrebuildEnv = "GO_TRADER_TEST_PREBUILD"
+	testBatchCap    = 12
 )
 
 func TestMain(m *testing.M) {
 	flag.Parse()
 	workers, _ := strconv.Atoi(os.Getenv(testWorkersEnv))
 	os.Unsetenv(testWorkersEnv)
+	os.Setenv(paperChildNiceEnv, "0")
+	prebuild := strings.Fields(os.Getenv(testPrebuildEnv))
+	os.Unsetenv(testPrebuildEnv)
+	if len(prebuild) > 0 {
+		if err := prebuildSharedTestBinaries(prebuild); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
 	if workers < 2 || !testWorkersApply() {
 		os.Exit(m.Run())
 	}
@@ -160,17 +173,73 @@ func runTestWorkers(names []string, workers int) int {
 	return 0
 }
 
-func buildSharedTestBinary(name string, build func(out string) error) (string, error) {
+var sharedTestBinaryArgs = map[string][]string{
+	"pyintegration":      {"-tags", "pyintegration"},
+	"pyintegration-race": {"-race", "-tags", "pyintegration"},
+	"settings-journal":   {"-tags", "pyintegration", "-ldflags", "-X main.SourceCommit=" + sjTestCommit},
+	"untagged":           nil,
+}
+
+var sharedTestBinaries sync.Map
+
+func sharedTestBinary(t *testing.T, kind string) string {
+	t.Helper()
+	build, _ := sharedTestBinaries.LoadOrStore(kind, sync.OnceValues(func() (string, error) { return buildSharedTestBinary(kind) }))
+	path, err := build.(func() (string, error))()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func prebuildSharedTestBinaries(kinds []string) error {
+	if os.Getenv(testBinDirEnv) == "" {
+		return fmt.Errorf("%s needs %s", testPrebuildEnv, testBinDirEnv)
+	}
+	errs := make([]error, len(kinds))
+	var builds sync.WaitGroup
+	for i, kind := range kinds {
+		builds.Go(func() { _, errs[i] = buildSharedTestBinary(kind) })
+	}
+	builds.Wait()
+	return errors.Join(errs...)
+}
+
+func buildSharedTestBinary(kind string) (string, error) {
+	args, ok := sharedTestBinaryArgs[kind]
+	if !ok {
+		return "", fmt.Errorf("no shared test program has the kind %q", kind)
+	}
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("runtime.Caller failed")
+	}
+	source := filepath.Dir(thisFile)
+	run := func(name string, args ...string) (string, error) {
+		cmd := exec.Command(name, args...)
+		cmd.Dir = source
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("shared test program %s: %s %s: %v: %s%s", kind, name, strings.Join(args, " "), err, out, stderr.Bytes())
+		}
+		return string(out), nil
+	}
+	build := func(out string) error {
+		_, err := run("go", slices.Concat([]string{"build"}, args, []string{"-o", out, "."})...)
+		return err
+	}
 	dir := os.Getenv(testBinDirEnv)
 	if dir == "" {
-		tmp, err := os.MkdirTemp("", name+"-bin-")
+		tmp, err := os.MkdirTemp("", kind+"-bin-")
 		if err != nil {
 			return "", err
 		}
 		out := filepath.Join(tmp, "go-trader")
 		return out, build(out)
 	}
-	dir = filepath.Join(dir, name)
+	dir = filepath.Join(dir, kind)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -182,12 +251,41 @@ func buildSharedTestBinary(name string, build func(out string) error) (string, e
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return "", err
 	}
-	out := filepath.Join(dir, "go-trader")
-	if _, err := os.Stat(out); err == nil {
-		return out, nil
+	toolchain, err := run("go", "env", "GOVERSION", "GOFLAGS", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT")
+	if err != nil {
+		return "", err
+	}
+	revision, err := run("git", "rev-parse", "HEAD", "HEAD:./")
+	if err != nil {
+		return "", err
+	}
+	changed, err := run("git", "--no-optional-locks", "status", "--porcelain", "--", ".")
+	if err != nil {
+		return "", err
+	}
+	identity := strings.Join(args, " ") + "\n" + toolchain + revision
+	out, identityPath := filepath.Join(dir, "go-trader"), filepath.Join(dir, "identity")
+	if changed == "" {
+		if built, err := os.ReadFile(identityPath); err == nil && string(built) == identity {
+			if _, err := os.Stat(out); err == nil {
+				return out, nil
+			}
+		}
+	}
+	if err := os.Remove(identityPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	if err := build(out + ".tmp"); err != nil {
 		return "", err
 	}
-	return out, os.Rename(out+".tmp", out)
+	if err := os.Rename(out+".tmp", out); err != nil {
+		return "", err
+	}
+	if changed == "" {
+		if err := os.WriteFile(identityPath, []byte(identity), 0o600); err != nil {
+			return "", err
+		}
+	}
+	fmt.Printf("shared test program built: %s\n", kind)
+	return out, nil
 }

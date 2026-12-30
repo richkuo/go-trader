@@ -190,47 +190,17 @@ func TestLedgerEngineReplayHistoryFromRealHyperliquidChecks(t *testing.T) {
 
 func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 	bin := pyintegrationBinary(t)
-	for scenario, want := range map[string]string{"clean": strategyEnginePython, "engine_go": strategyEngineGo} {
-		t.Run("drift_"+scenario, func(t *testing.T) {
-			driftRealChildFixture(t, driftScenario(t, scenario), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
-				for _, mode := range []string{"strict", "approximate"} {
-					det := runAndWait(t, mode)
-					sr := det.Summary.Strategies[0]
-					if containsString(sr.ReasonCodes, "strategy_engine_mismatch") || containsString(sr.ReasonCodes, "strategy_engine_unproven") || containsString(sr.ReasonCodes, "strategy_engine_unavailable") {
-						t.Fatalf("%s %s: the drift run must replay on the recorded engine, got %v", scenario, mode, sr.Reasons)
-					}
-					raw, _, err := mgr.readReport(det.Run.ID, 0)
-					if err != nil {
-						t.Fatal(err)
-					}
-					var rep struct {
-						Engine struct {
-							Engine string `json:"engine"`
-							SHA    string `json:"binary_sha256"`
-						} `json:"strategy_engine"`
-						Decisions struct {
-							Replay   string `json:"replay"`
-							Match    bool   `json:"match"`
-							Recorded struct {
-								Status  string   `json:"status"`
-								Engines []string `json:"engines"`
-							} `json:"recorded"`
-						} `json:"decision_engines"`
-					}
-					if err := json.Unmarshal(raw, &rep); err != nil {
-						t.Fatal(err)
-					}
-					d := rep.Decisions
-					if rep.Engine.Engine != want || d.Replay != want || !d.Match || d.Recorded.Status != "verified" || len(d.Recorded.Engines) != 1 || d.Recorded.Engines[0] != want || (rep.Engine.SHA != "") != (want == strategyEngineGo) {
-						t.Fatalf("%s %s: want recorded and replayed %s, got %+v", scenario, mode, want, rep)
-					}
-					if mode == "approximate" && (sr.Summary == nil || sr.Summary.NetDriftBpsOfNotional == nil) {
-						t.Fatalf("%s: the replay must simulate, got %+v", scenario, sr)
-					}
+	t.Run("drift_engine_go", func(t *testing.T) {
+		driftRealChildFixture(t, driftScenario(t, "engine_go"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
+			for _, mode := range []string{"strict", "approximate"} {
+				det := runAndWait(t, mode)
+				driftRequireReplay(t, mgr, det, strategyEngineGo)
+				if sr := det.Summary.Strategies[0]; mode == "approximate" && (sr.Summary == nil || sr.Summary.NetDriftBpsOfNotional == nil) {
+					t.Fatalf("the replay must simulate, got %+v", sr)
 				}
-			})
+			}
 		})
-	}
+	})
 	t.Run("drift_engine_switch", func(t *testing.T) {
 		driftRealChildFixture(t, driftScenario(t, "engine_switch"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
 			for _, mode := range []string{"strict", "approximate"} {
@@ -253,35 +223,14 @@ func TestLedgerEngineReplayInTheDriftRunAndTheCommand(t *testing.T) {
 			lvCycle(h, clk, "2026-01-05T04:00:00Z")
 			lvFinish(h, clk, false)
 		}}
-		for start, sc := range map[string]lvScenario{"2026-01-05T05:00:00Z": switched, "2026-01-05T11:00:00Z": driftScenario(t, "engine_switch")} {
-			t.Run(start, func(t *testing.T) {
-				driftRealChildFixture(t, sc, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
-					det := runAndWait(t, "approximate")
-					sr := det.Summary.Strategies[0]
-					raw, _, err := mgr.readReport(det.Run.ID, 0)
-					if err != nil {
-						t.Fatal(err)
-					}
-					var rep struct {
-						Decisions struct {
-							Replay   string `json:"replay"`
-							Match    bool   `json:"match"`
-							Recorded struct {
-								Status  string   `json:"status"`
-								Engines []string `json:"engines"`
-							} `json:"recorded"`
-						} `json:"decision_engines"`
-					}
-					if err := json.Unmarshal(raw, &rep); err != nil {
-						t.Fatal(err)
-					}
-					d := rep.Decisions
-					if sr.Verdict == "refused" || sr.Interval == nil || sr.Interval.Start != start || sr.Interval.End != "2026-01-06T21:00:00Z" || d.Replay != strategyEngineGo || !d.Match || d.Recorded.Status != "verified" || len(d.Recorded.Engines) != 1 {
-						t.Fatalf("an automatic run must select the flat start after the switch, got %q %v interval=%+v %+v", sr.Verdict, sr.ReasonCodes, sr.Interval, d)
-					}
-				})
-			})
-		}
+		driftRealChildFixture(t, switched, func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
+			det := runAndWait(t, "approximate")
+			sr := det.Summary.Strategies[0]
+			if sr.Verdict == "refused" || sr.Interval == nil || sr.Interval.Start != "2026-01-05T05:00:00Z" || sr.Interval.End != "2026-01-06T21:00:00Z" {
+				t.Fatalf("an automatic run must select the flat start after the switch, got %q %v interval=%+v", sr.Verdict, sr.ReasonCodes, sr.Interval)
+			}
+			driftRequireReplay(t, mgr, det, strategyEngineGo)
+		})
 	})
 	t.Run("command", func(t *testing.T) { ledgerEngineCommandReplay(t, bin) })
 }

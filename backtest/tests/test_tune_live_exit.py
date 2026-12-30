@@ -1,7 +1,5 @@
 import json
 import os
-import re
-import shutil
 import subprocess
 import sys
 import types
@@ -85,32 +83,6 @@ def _emulated_validator(monkeypatch):
     monkeypatch.setattr(tx, "resolve_validator", lambda explicit: ({"path": "python-emulation"}, None))
     monkeypatch.setattr(tx, "go_validate", fake)
     return seen
-
-
-@pytest.fixture(scope="session")
-def scheduler_bin(tmp_path_factory):
-    explicit = os.environ.get(tx.VALIDATOR_ENV)
-    if explicit:
-        return explicit
-    go = shutil.which("go")
-    if not go:
-        pytest.skip("no Go toolchain to build the scheduler validator")
-    want = None
-    with open(os.path.join(_REPO, "scheduler", "go.mod")) as fh:
-        for line in fh:
-            if line.startswith("go "):
-                want = tuple(int(x) for x in line.split()[1].split(".")[:2])
-    env = dict(os.environ, GOTOOLCHAIN="local")
-    got = subprocess.run([go, "env", "GOVERSION"], capture_output=True, text=True, env=env).stdout.strip()
-    m = re.match(r"go(\d+)\.(\d+)", got)
-    if not m or (want and tuple(int(x) for x in m.groups()) < want):
-        pytest.skip(f"local Go {got!r} is older than the scheduler's go.mod")
-    out = tmp_path_factory.mktemp("gobin") / "go-trader"
-    proc = subprocess.run([go, "-C", os.path.join(_REPO, "scheduler"), "build", "-o", str(out), "."],
-                          capture_output=True, text=True, timeout=900, env=env)
-    if proc.returncode != 0:
-        pytest.skip(f"scheduler build failed: {proc.stderr[-400:]}")
-    return str(out)
 
 
 def _hl_strategy(sid="hl-sma-btc", **over):
@@ -807,12 +779,4 @@ def test_exit_stop_owner_and_regime_fixtures_real_go(tmp_path, scheduler_bin, su
         with subtests.test(case=case_id):
             rc, art, _ = _run_main(tmp_path, _config(strategies, **root), "--dry-run",
                                    "--scheduler-bin", scheduler_bin, name=case_id)
-            _assert_owner_fixture(art["strategies"][0], key, value)
-
-
-def test_exit_stop_owner_and_regime_fixtures_emulated(tmp_path, monkeypatch, subtests):
-    _emulated_validator(monkeypatch)
-    for case_id, strategies, root, key, value in STOP_OWNER_FIXTURES:
-        with subtests.test(case=case_id):
-            rc, art, _ = _run_main(tmp_path, _config(strategies, **root), "--dry-run", name=case_id)
             _assert_owner_fixture(art["strategies"][0], key, value)

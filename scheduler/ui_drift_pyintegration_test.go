@@ -267,7 +267,7 @@ func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T,
 		deadline := time.Now().Add(45 * time.Second)
 		for time.Now().Before(deadline) {
 			cur, _ := mgr.record(rec.ID)
-			if driftRunStatusIsTerminal(cur.Status) {
+			if _, err := os.Stat(filepath.Join(mgr.rootDir, rec.ID, driftRunWorkDir)); driftRunStatusIsTerminal(cur.Status) && os.IsNotExist(err) {
 				break
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -287,6 +287,41 @@ func driftRealChildFixture(t *testing.T, sc lvScenario, check func(t *testing.T,
 	check(t, mgr, part, runAndWait)
 }
 
+func driftRequireReplay(t *testing.T, mgr *driftRunManager, det driftRunDetail, want string) {
+	t.Helper()
+	sr := det.Summary.Strategies[0]
+	for _, code := range []string{"strategy_engine_mismatch", "strategy_engine_unproven", "strategy_engine_unavailable"} {
+		if containsString(sr.ReasonCodes, code) {
+			t.Fatalf("the drift run must replay on the recorded engine, got %v", sr.Reasons)
+		}
+	}
+	raw, _, err := mgr.readReport(det.Run.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Engine struct {
+			Engine string `json:"engine"`
+			SHA    string `json:"binary_sha256"`
+		} `json:"strategy_engine"`
+		Decisions struct {
+			Replay   string `json:"replay"`
+			Match    bool   `json:"match"`
+			Recorded struct {
+				Status  string   `json:"status"`
+				Engines []string `json:"engines"`
+			} `json:"recorded"`
+		} `json:"decision_engines"`
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+	d := rep.Decisions
+	if rep.Engine.Engine != want || d.Replay != want || !d.Match || d.Recorded.Status != "verified" || len(d.Recorded.Engines) != 1 || d.Recorded.Engines[0] != want || (rep.Engine.SHA != "") != (want == strategyEngineGo) {
+		t.Fatalf("want recorded and replayed %s, got %+v", want, rep)
+	}
+}
+
 func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 	driftRealChildFixture(t, driftScenario(t, "clean"), func(t *testing.T, mgr *driftRunManager, part RiskPartition, runAndWait driftRunFn) {
 		t.Run("StrictRefusesWithConcreteReasons", func(t *testing.T) {
@@ -294,6 +329,7 @@ func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 			if det.Summary == nil || len(det.Summary.Strategies) != 1 {
 				t.Fatalf("unexpected summary: %+v", det.Summary)
 			}
+			driftRequireReplay(t, mgr, det, strategyEnginePython)
 			sr := det.Summary.Strategies[0]
 			if sr.Verdict != "refused" || sr.Approximate {
 				t.Fatalf("strict strategy result = verdict:%q approx:%v reasons:%+v err:%q", sr.Verdict, sr.Approximate, sr.Reasons, sr.Error)
@@ -317,6 +353,7 @@ func TestBacktestDriftRealChildFixtureRun(t *testing.T) {
 
 		t.Run("ApproximateSimulatesAndComputesNetDriftBps", func(t *testing.T) {
 			det := runAndWait(t, "approximate")
+			driftRequireReplay(t, mgr, det, strategyEnginePython)
 			sr := det.Summary.Strategies[0]
 			if !sr.Approximate || sr.Verdict == "refused" || sr.Verdict == "failed" {
 				t.Fatalf("approx strategy result = verdict:%q approx:%v reasons:%+v err:%q", sr.Verdict, sr.Approximate, sr.Reasons, sr.Error)
@@ -415,6 +452,7 @@ func TestBacktestDriftRealAutomaticStartAfterAnEngineSwitch(t *testing.T) {
 		moved   bool
 		at      string
 		detail  string
+		replay  string
 	}
 	for _, c := range []struct {
 		name string
@@ -422,7 +460,7 @@ func TestBacktestDriftRealAutomaticStartAfterAnEngineSwitch(t *testing.T) {
 		runs []run
 	}{
 		{"the committed scenario", driftScenario(t, "engine_switch"), []run{
-			{verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z"},
+			{verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z", replay: strategyEngineGo},
 			{mode: "strict", verdict: "refused", codes: []string{"capability_exit_model", "stop_inputs_unverified"}, starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z"},
 			{edit: maxWindow(35), verdict: "incomplete", starts: []string{"2026-01-05T11:00:00Z"}, start: "2026-01-05T11:00:00Z", tried: []string{"2026-01-05T11:00:00Z"}, moved: true, at: "2026-01-05T10:00:00Z"},
 			{edit: maxWindow(34), verdict: "refused", codes: []string{noFlat}},
@@ -585,6 +623,9 @@ func TestBacktestDriftRealAutomaticStartAfterAnEngineSwitch(t *testing.T) {
 					}
 					if (plan.MarketRequest != nil) != (r.starts != nil) {
 						fail("a refused plan must stop before the market request")
+					}
+					if r.replay != "" {
+						driftRequireReplay(t, mgr, det, r.replay)
 					}
 				}
 			})

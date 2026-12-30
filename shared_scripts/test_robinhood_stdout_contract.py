@@ -259,7 +259,7 @@ def _assert_failed_login(case, mode, tmp_path):
         assert want in proc.stderr, detail
     for unwanted in MODE_STDERR_ABSENT.get(mode, ()):
         assert unwanted not in proc.stderr, detail
-    assert len([r for r in made if r["method"] == "POST" and r["url"] == TOKEN_URL]) <= 1, detail
+    assert len([r for r in made if r["method"] == "POST" and r["url"] == TOKEN_URL]) == 1, detail
 
     if case_id in LIVE_CASE_IDS:
         assert proc.returncode == 1, detail
@@ -268,7 +268,7 @@ def _assert_failed_login(case, mode, tmp_path):
         assert "fill" not in (doc.get("execution") or {}), detail
         if case_id.startswith("execute_"):
             assert doc.get("order_outcome") == "not_sent", detail
-        assert [r for r in made if "nummus.robinhood.com" in r["url"]] == [], detail
+        assert {r["url"] for r in robinhood_requests} == {TOKEN_URL}, detail
     else:
         assert case_id in PAPER_CASE_IDS, detail
         assert proc.returncode == 0, detail
