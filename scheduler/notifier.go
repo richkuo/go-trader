@@ -1,14 +1,11 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"trading-scheduler/internal/notifybroker"
 )
 
 type Notifier interface {
@@ -27,6 +24,7 @@ type notifierBackend struct {
 	dmChannels         map[string]string
 	plainText          bool
 	service            string
+	identity           string
 	// partitionChannels is each paper partition's own destination set, rebuilt
 	// from that partition's roster on every ReloadConfig.
 	partitionChannels map[RiskPartition][]string
@@ -45,6 +43,7 @@ func NewMultiNotifier(backends ...notifierBackend) *MultiNotifier {
 			b.tradeAlertChannels = cloneStringMap(b.tradeAlertChannels)
 			b.dmChannels = cloneStringMap(b.dmChannels)
 			b.partitionChannels = clonePartitionChannels(b.partitionChannels)
+			b.identity = fmt.Sprintf("%s#%d", b.serviceName(), len(valid))
 			valid = append(valid, b)
 		}
 	}
@@ -254,9 +253,10 @@ func (m *MultiNotifier) SendOwnerDMDelivered(content string) bool {
 }
 
 type ownerDMDestination struct {
-	Service  string
-	OwnerID  string
-	notifier Notifier
+	BackendID string
+	Service   string
+	OwnerID   string
+	notifier  Notifier
 }
 
 type confirmedDMSender interface {
@@ -280,7 +280,7 @@ func (m *MultiNotifier) ownerDMDestinations() []ownerDMDestination {
 		if b.ownerID == "" {
 			continue
 		}
-		d := ownerDMDestination{Service: b.serviceName(), OwnerID: b.ownerID, notifier: b.notifier}
+		d := ownerDMDestination{BackendID: b.identity, Service: b.serviceName(), OwnerID: b.ownerID, notifier: b.notifier}
 		key := d.Service + "\x00" + d.OwnerID
 		if seen[key] {
 			continue
@@ -306,8 +306,8 @@ func (d ownerDMDestination) sendConfirmed(content string) (bool, error) {
 	return strings.TrimSpace(id) != "", nil
 }
 
-func (d ownerDMDestination) sendOnce(ctx context.Context, content string) notifybroker.SendOnceResponse {
-	return diMomentumDeliver(ctx, diMomentumDestination{Backend: d.Service, Dest: d.OwnerID, DM: true, notifier: d.notifier}, content)
+func (d ownerDMDestination) route() alertRoute {
+	return alertRoute{BackendID: d.BackendID, Service: d.Service, Dest: d.OwnerID, DM: true, notifier: d.notifier}
 }
 
 func (m *MultiNotifier) AskOwnerDM(question string, timeout time.Duration) (string, error) {

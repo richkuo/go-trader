@@ -12,6 +12,14 @@ Extra requests: a paper scheduler with no orders sent no `meta` request before. 
 Operator action: none.
 Rollback: restore the previous Go and Python release together. No stored data changes.
 
+### Issue 2284: background owner alerts share one delivery service
+
+Runtime default; no config key; no SQLite, HTTP or message text change.
+Before this change market feed alerts, momentum warnings and state disk notices used three separate senders. The feed sender had one worker and 64 waiting slots for all owners, so one slow destination delayed later alerts, and a full queue dropped an alert for every owner. Momentum warnings to different destinations of one backend could delay each other. When Discord refused a direct message channel lookup, a momentum or disk message could still go to the user identifier as if it were a channel.
+Now each process has one delivery service with a separate lane for each backend, destination and mode. A lane keeps 64 waiting feed alerts, 16 momentum warnings and one disk notice for each file system, and the features take turns. A full lane drops only the new copy for its own destination. Each queued feed alert gets one 10-second attempt; before, Discord rate limits were retried. A failed channel lookup sends nothing. At shutdown the state save and the database close run first, then accepted feed alerts drain for at most 10 seconds; the service manager can stop that drain early.
+Operator action: update and restart the scheduler, each feed service and a running notification broker together with `bash scripts/update.sh --restart`. With `notifications_direct: true`, queued feed alerts need a broker that offers `send_once.v1`; an older broker makes each one fail with a log line. A broker on the previous build still has the old lookup behavior.
+Rollback: restore the previous release of the scheduler, feed services and broker together. Stored momentum records stay valid in both directions.
+
 ### Issue 2275: the settings journal removes expired records while the run is active
 
 Runtime default; no config key; adds the append-only table `settings_journal_trims` to each journal file and replaces its three delete triggers at the next daemon start; ledger export version 7 for a strategy with a removed range, and version 6 for every other strategy; no change to the comparison input version.

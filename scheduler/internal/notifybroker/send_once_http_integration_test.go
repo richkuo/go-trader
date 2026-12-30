@@ -32,6 +32,7 @@ type sendOnceServer struct {
 	messages atomic.Int64
 	channels atomic.Int64
 	status   atomic.Int64
+	lookup   atomic.Int64
 	hang     atomic.Bool
 }
 
@@ -44,6 +45,11 @@ func newSendOnceServer(t *testing.T) *sendOnceServer {
 		case strings.HasSuffix(r.URL.Path, "/users/@me/channels"):
 			s.channels.Add(1)
 			w.Header().Set("Content-Type", "application/json")
+			if code := int(s.lookup.Load()); code != 0 {
+				w.WriteHeader(code)
+				w.Write([]byte(`{"message":"no","code":50007}`))
+				return
+			}
 			w.Write([]byte(`{"id":"777","type":1}`))
 			return
 		case strings.Contains(r.URL.Path, "/messages"), strings.HasSuffix(r.URL.Path, "/sendMessage"):
@@ -139,6 +145,18 @@ func TestBrokerSendOnceMakesOneUpstreamRequestPerOutcome(t *testing.T) {
 		}
 		if strings.Contains(out.Detail, "tg-token") || strings.Contains(out.Detail, "test-token") {
 			t.Fatalf("%s: detail leaks a token: %s", c.name, out.Detail)
+		}
+	}
+	s.status.Store(200)
+	s.hang.Store(false)
+	for _, code := range []int64{403, 500} {
+		s.messages.Store(0)
+		s.lookup.Store(code)
+		payload, _ := json.Marshal(DiscordSendOnceRequest{Destination: "124", DM: true, Content: "hi"})
+		raw, err := b.handle(context.Background(), nil, &Frame{Op: OpDiscordSendOnce, Payload: payload})
+		var out SendOnceResponse
+		if err != nil || json.Unmarshal(raw, &out) != nil || out.Outcome != SendOutcomeFailed || s.messages.Load() != 0 {
+			t.Fatalf("a channel lookup answered with %d: outcome %+v (%v), %d message requests, want failed and none", code, out, err, s.messages.Load())
 		}
 	}
 	if _, err := b.handle(context.Background(), nil, &Frame{Op: OpDiscordSendOnce, Payload: json.RawMessage(`{"destination":"abc","content":"x"}`)}); err == nil {

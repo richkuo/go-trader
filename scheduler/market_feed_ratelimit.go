@@ -8,15 +8,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
+
+	"trading-scheduler/internal/notifybroker"
 )
 
 const (
 	feedRateLimitPause         = feedBudgetWindow
 	feedRetryAfterMaxBytes     = 64
-	feedAlertSenderDepth       = 64
-	feedAlertSenderDrainBound  = 10 * time.Second
 	feedRateLimitStatePaused   = "paused"
 	feedRateLimitStateRecovery = "recovering"
 	feedRateLimitStateClear    = "clear"
@@ -504,54 +503,27 @@ func formatFeedRateLimitAlert(ev feedRateLimitEvent, source, instance string) st
 		source, ev.Host, ev.Until.UTC().Format(time.RFC3339), joinFeedNames(ev.Inputs), instance)
 }
 
-type feedAlertSender struct {
-	ch      chan string
-	pending atomic.Int64
-	logf    func(string, ...any)
+type feedAlertProducer struct {
+	delivery *alertDeliveryService
+	notifier *MultiNotifier
+	logf     func(string, ...any)
 }
 
-func newFeedAlertSender(send func(string), logf func(string, ...any)) *feedAlertSender {
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
-	s := &feedAlertSender{ch: make(chan string, feedAlertSenderDepth), logf: logf}
-	go func() {
-		for msg := range s.ch {
-			if send != nil {
-				send(msg)
+func (p feedAlertProducer) send(msg string) {
+	for _, d := range p.notifier.ownerDMDestinations() {
+		route := d.route()
+		admission := p.delivery.submit(alertRequest{Feature: alertFeatureFeed, Route: route, Content: msg, OnResult: func(res alertResult) {
+			if res.Outcome != notifybroker.SendOutcomeDelivered {
+				p.logf("[feed-alert] %s: outcome %s, the alert is not sent again (%s): %s", route, res.Outcome, res.Detail, msg)
 			}
-			s.pending.Add(-1)
+		}})
+		switch admission.State {
+		case alertFull:
+			p.logf("[feed-alert] %s: alert queue full (%d); dropped: %s", route, alertFeedQueueLimit, msg)
+		case alertStopped:
+			p.logf("[feed-alert] %s: the delivery service is stopping; not sent: %s", route, msg)
 		}
-	}()
-	return s
-}
-
-func (s *feedAlertSender) enqueue(msg string) {
-	if s == nil {
-		return
 	}
-	s.pending.Add(1)
-	select {
-	case s.ch <- msg:
-	default:
-		s.pending.Add(-1)
-		s.logf("[feed-ratelimit] alert queue full (%d); dropped: %s", feedAlertSenderDepth, msg)
-	}
-}
-
-func (s *feedAlertSender) drain(bound time.Duration) bool {
-	if s == nil {
-		return true
-	}
-	deadline := time.Now().Add(bound)
-	for s.pending.Load() > 0 {
-		if time.Now().After(deadline) {
-			s.logf("[feed-ratelimit] %d alert(s) still unsent after %s", s.pending.Load(), bound)
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return true
 }
 
 func (o *marketFeedOwner) markRateLimitedLocked(st *feedKeyState, detail string) {

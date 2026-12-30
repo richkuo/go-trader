@@ -240,11 +240,11 @@ func (w *diMomentumWorker) evaluate(job diMomentumJob, it diMomentumItem, p diMo
 	}
 	w.deps.Logf("[di-momentum] %s profile=%s %s event=%s reserved for bar %d (%s; destinations=%d)", it.StrategyID, p.Profile.Name, ev.Kind, ev.ID[:12], r.BarOpenMs, ev.Outcome, len(ev.Attempts))
 	for _, at := range ev.Attempts {
-		w.handoff(it, p, ev, at, r.BoundaryMs+interval)
+		w.handoff(it, p, ev, at, r.BoundaryMs+interval, admitted)
 	}
 }
 
-func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, ev *diMomentumEventRecord, at diMomentumAttemptRecord, expiresMs int64) {
+func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, ev *diMomentumEventRecord, at diMomentumAttemptRecord, expiresMs int64, admitted map[storageRole]bool) {
 	key := diMomentumProfileKey{StrategyID: it.StrategyID, Profile: p.Profile.Name}
 	if w.deps.Hook != nil {
 		w.deps.Hook("before_handoff", key)
@@ -264,10 +264,13 @@ func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, e
 		if !resolveDIMomentumRoutes(w.deps.Notifier, w.deps.Config.Strategies, sc).has(at.dest) {
 			reason = "the route changed"
 		} else {
-			select {
-			case w.senderFor(at.Backend) <- diMomentumSendTask{ProcID: it.StrategyID, AttemptID: at.ID, EventID: ev.ID, Dest: at.dest, Content: content, Note: note}:
-			default:
+			admission := w.deps.Delivery.submit(alertRequest{Feature: alertFeatureMomentum, Route: at.dest.route(), Content: content,
+				OnResult: func(res alertResult) { w.finishAttempt(it.StrategyID, admitted, ev, at, note, res) }})
+			switch admission.State {
+			case alertFull:
 				reason = "the sender queue is full"
+			case alertStopped:
+				reason = "the delivery service is stopping"
 			}
 		}
 	}
@@ -276,9 +279,7 @@ func (w *diMomentumWorker) handoff(it diMomentumItem, p diMomentumItemProfile, e
 		return
 	}
 	w.deps.Logf("[di-momentum] %s event=%s backend=%s skipped before handoff: %s", it.StrategyID, ev.ID[:12], at.Backend, reason)
-	if err := w.deps.Store.recordAttempt(it.StrategyID, w.admittedRoles(), at.ID, diMomentumOutcomeSkipped, reason); err != nil {
-		w.deps.Logf("[di-momentum] %s event=%s skip not recorded (%v); the attempt stays reserved and reads as unknown after restart", it.StrategyID, ev.ID[:12], err)
-	}
+	w.recordOutcome(it.StrategyID, admitted, ev, at, diMomentumOutcomeSkipped, reason)
 }
 
 func (w *diMomentumWorker) reachDraft(it diMomentumItem, p diMomentumItemProfile, calc diMomentumCalc, stop *diMomentumStopView, now time.Time,

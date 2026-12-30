@@ -19,9 +19,9 @@ func (n diMomReachLimitNotifier) SendDM(string, string) error      { return nil 
 func (n diMomReachLimitNotifier) AskDM(string, string, time.Duration) (string, error) {
 	return "", errors.New("unused")
 }
-func (n diMomReachLimitNotifier) Close()                      {}
-func (n diMomReachLimitNotifier) diMomentumContentLimit() int { return n.limit }
-func (n diMomReachLimitNotifier) diMomentumSendOnce(context.Context, string, bool, string) notifybroker.SendOnceResponse {
+func (n diMomReachLimitNotifier) Close()            {}
+func (n diMomReachLimitNotifier) messageLimit() int { return n.limit }
+func (n diMomReachLimitNotifier) sendOnce(context.Context, string, bool, string) notifybroker.SendOnceResponse {
 	return notifybroker.SendOnceResponse{Outcome: notifybroker.SendOutcomeDelivered}
 }
 

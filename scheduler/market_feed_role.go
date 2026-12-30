@@ -604,6 +604,8 @@ func runFeedRole(configPath string, statusPortFlag int, once bool, summary strin
 
 	notifier, cleanupNotifier := buildNotifierFromConfig(cfg)
 	defer cleanupNotifier()
+	delivery := newAlertDeliveryService(nil)
+	defer delivery.stop()
 
 	go runEgressAttestationMonitor(context.Background(), func(err error) {
 		fmt.Fprintf(os.Stderr, "[egress] CRITICAL: %s; exiting so the service rejoins the enforced namespace\n", processEgress.redact(err.Error()))
@@ -698,10 +700,13 @@ func runFeedRole(configPath string, statusPortFlag int, once bool, summary strin
 			notifier.SendOwnerDM(msg)
 		}
 	}
-	alertSender := newFeedAlertSender(sealer.alertHook, feedLogf)
-	defer alertSender.drain(feedAlertSenderDrainBound)
-	sealer.rateLimitSend = alertSender.enqueue
-	sealer.keyAlertSend = alertSender.enqueue
+	alerts := feedAlertProducer{delivery: delivery, notifier: notifier, logf: feedLogf}
+	sendAlert := func(msg string) {
+		fmt.Printf("[feed] %s\n", msg)
+		alerts.send(msg)
+	}
+	sealer.rateLimitSend = sendAlert
+	sealer.keyAlertSend = sendAlert
 	sealer.setGeneration(feedRequirements{}, cadences, startedAt)
 
 	rt := &feedRuntime{

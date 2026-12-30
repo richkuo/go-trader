@@ -66,7 +66,22 @@ func ClassifyDiscordSendError(err error) string {
 
 type DiscordOnceSession interface {
 	ChannelMessageSend(channelID string, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
-	UserChannelCreate(recipientID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
+	RequestWithBucketID(method, urlStr string, data interface{}, bucketID string, options ...discordgo.RequestOption) ([]byte, error)
+}
+
+func discordOnceDMChannel(ctx context.Context, s DiscordOnceSession, recipient string) (string, error) {
+	raw, err := s.RequestWithBucketID(http.MethodPost, discordgo.EndpointUserChannels("@me"), map[string]string{"recipient_id": recipient},
+		discordgo.EndpointUserChannels("")+recipient, DiscordSingleAttemptOptions(ctx)...)
+	if err != nil {
+		return "", fmt.Errorf("direct message channel lookup did not succeed; no message was sent: %w", err)
+	}
+	var ch struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &ch) != nil || ch.ID == "" {
+		return "", errors.New("direct message channel lookup returned no channel id; no message was sent")
+	}
+	return ch.ID, nil
 }
 
 func DiscordSendOnce(ctx context.Context, s DiscordOnceSession, destination string, dm bool, content string) SendOnceResponse {
@@ -75,15 +90,11 @@ func DiscordSendOnce(ctx context.Context, s DiscordOnceSession, destination stri
 	}
 	channelID := destination
 	if dm {
-		ch, err := s.UserChannelCreate(destination, DiscordSingleAttemptOptions(ctx)...)
-		switch {
-		case err == nil && ch != nil && ch.ID != "":
-			channelID = ch.ID
-		case err == nil:
-			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: "direct message channel lookup returned no channel id; no message was sent"}
-		case ClassifyDiscordSendError(err) != SendOutcomeFailed:
-			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: "direct message channel lookup did not finish; no message was sent: " + err.Error()}
+		id, err := discordOnceDMChannel(ctx, s, destination)
+		if err != nil {
+			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: err.Error()}
 		}
+		channelID = id
 	}
 	_, err := s.ChannelMessageSend(channelID, content, DiscordSingleAttemptOptions(ctx)...)
 	out := SendOnceResponse{Outcome: ClassifyDiscordSendError(err)}
@@ -179,6 +190,9 @@ func (c *Client) SendOnce(ctx context.Context, op string, req any) SendOnceRespo
 		var callErr *CallError
 		if errors.As(err, &callErr) {
 			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: "the notification broker refused the request: " + callErr.Message}
+		}
+		if errors.Is(err, errNoFrameSent) {
+			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: err.Error()}
 		}
 		return SendOnceResponse{Outcome: SendOutcomeUnknown, Detail: err.Error()}
 	}

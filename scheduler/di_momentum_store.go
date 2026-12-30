@@ -36,6 +36,8 @@ var (
 	errDIMomentumContention  = errors.New("skipped_contention")
 	errDIMomentumNotAdmitted = errors.New("advisory writes are not admitted for this state file")
 	errDIMomentumLatched     = errors.New("advisory writes are disabled for this state file")
+
+	errDIMomentumNoReservedAttempt = errors.New("no matching reserved attempt exists")
 )
 
 var diMomentumSchemaDDL = []string{
@@ -552,9 +554,19 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, at.ID, ev.ID, at.Backend, at.Destination, diMomen
 
 func (s *diMomentumStore) recordAttempt(procID string, admitted map[storageRole]bool, attemptID, outcome, detail string) error {
 	return s.withTx(procID, admitted, func(ctx context.Context, tx *sql.Tx, db *StateDB, _ storageRole, _ *diMomentumFileState) error {
-		_, err := tx.ExecContext(ctx, `UPDATE di_momentum_attempts SET outcome = ?, detail = ?, finished_at = ? WHERE attempt_id = ? AND outcome = ?`,
+		r, err := tx.ExecContext(ctx, `UPDATE di_momentum_attempts SET outcome = ?, detail = ?, finished_at = ? WHERE attempt_id = ? AND outcome = ?`,
 			outcome, detail, time.Now().UTC().Format(time.RFC3339Nano), attemptID, diMomentumOutcomeReserved)
-		return err
+		if err != nil {
+			return err
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errDIMomentumNoReservedAttempt
+		}
+		return nil
 	})
 }
 
