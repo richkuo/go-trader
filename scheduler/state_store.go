@@ -753,7 +753,13 @@ func (st *StateStore) InsertPendingManualAction(a PendingManualAction) error {
 	if err != nil {
 		return err
 	}
-	return db.InsertPendingManualAction(a)
+	if err := db.InsertPendingManualAction(a); err != nil {
+		return err
+	}
+	if a.ExchangeOrderID != "" {
+		settleBookedHLSends(st, a.StrategyID)
+	}
+	return nil
 }
 
 // InsertTradeDiagnostics stamps the owning scope on the row so the background

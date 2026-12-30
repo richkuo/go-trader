@@ -481,6 +481,9 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	if cur, nxt := hyperliquidClientReads(cfg), hyperliquidClientReads(next); cur != nxt {
 		addChange("hyperliquid_client.reads: %s -> %s (a read in progress keeps its engine)", cur, nxt)
 	}
+	if cur, nxt := hyperliquidClientOrders(cfg), hyperliquidClientOrders(next); cur != nxt {
+		addChange("hyperliquid_client.orders: %s -> %s (an order operation in progress keeps its engine)", cur, nxt)
+	}
 	cfg.HyperliquidClient = next.HyperliquidClient
 
 	sort.Strings(changes)

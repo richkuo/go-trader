@@ -93,6 +93,15 @@ func defaultHyperliquidLiveCloser(auth hlWriteAuth, symbol string, partialSz *fl
 	return result, err
 }
 
+func recordedHyperliquidLiveCloser(store *StateStore, notifier *MultiNotifier) HyperliquidLiveCloser {
+	return func(auth hlWriteAuth, symbol string, partialSz *float64, cancelStopLossOIDs []int64) (*HyperliquidCloseResult, error) {
+		if r := auth.record; r != nil {
+			auth = newHLSendRecord(store, notifier).attach(auth, r.strategyID, r.kind, r.request)
+		}
+		return defaultHyperliquidLiveCloser(auth, symbol, partialSz, cancelStopLossOIDs)
+	}
+}
+
 func defaultHyperliquidForceCloseCloser(auth hlWriteAuth, symbol string, partialSz *float64, cancelStopLossOIDs []int64) (*HyperliquidCloseResult, error) {
 	result, stderr, err := RunHyperliquidCloseCancelAfterFill(auth, hyperliquidLiveCloseScript, symbol, partialSz, cancelStopLossOIDs)
 	if stderr != "" {
@@ -2565,7 +2574,17 @@ func runPendingHyperliquidCircuitCloses(
 			}
 			partial := sz
 			cancelOIDs := j.slOIDs[c.Symbol]
-			result, err := closer(hlAccountRecoveryWriteAuth(c.Symbol, hlWriteClose), c.Symbol, &partial, cancelOIDs)
+			request := hlSendRequest{Entry: entryIntentRequest{Side: "sell"}}
+			if onChainSigned < 0 {
+				request.Entry.Side = "buy"
+			}
+			mu.RLock()
+			if ss := state.Strategies[j.stratID]; ss != nil && ss.Positions[c.Symbol] != nil {
+				request.BookQty = ss.Positions[c.Symbol].Quantity
+			}
+			mu.RUnlock()
+			auth := new(hlSendRecord).attach(hlAccountRecoveryWriteAuth(c.Symbol, hlWriteClose), j.stratID, hlIntentClose, request)
+			result, err := closer(auth, c.Symbol, &partial, cancelOIDs)
 			if err != nil {
 				fmt.Printf("[CRITICAL] hl-circuit-close: strategy %s coin %s sz=%.6f failed: %v\n", j.stratID, c.Symbol, sz, err)
 				allOK = false

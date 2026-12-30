@@ -202,6 +202,7 @@ func manualStateViewFromStateWithStore(cfg *Config, state *AppState, store *Stat
 }
 
 type manualCoreDeps struct {
+	engine                 *hlReadSelection
 	resolveRegime          func(StrategyConfig) (RegimePayload, error)
 	confirmRegimeAdmission func() error
 	regimeWaited           func() bool
@@ -232,6 +233,14 @@ type manualCoreDeps struct {
 	recordRearmedStopLoss       func(strategyID, symbol, side string, qty float64, prevStopOID int64, result *HyperliquidStopLossUpdateResult) error
 	syncProtection              func(sc StrategyConfig, plan hlProtectionPlan) (*HyperliquidProtectionSyncResult, string, error)
 	recordRestoredTakeProfits   func(strategyID, symbol, side, positionID string, outcomes []manualCloseTPTierOutcome) error
+}
+
+func (d manualCoreDeps) strategyAuth(sc StrategyConfig, coin string, ops hlWriteOp) hlWriteAuth {
+	return hlStrategyWriteAuth(sc, coin, ops).withEngine(d.engine)
+}
+
+func (d manualCoreDeps) recorded(auth hlWriteAuth, sc StrategyConfig, kind string, request hlSendRequest) hlWriteAuth {
+	return newHLSendRecord(d.stateDB, d.notifier).attach(auth, sc.ID, kind, request)
 }
 
 func (d manualCoreDeps) acquireManualActionLock(strategyID string) (func(), error) {
@@ -371,7 +380,9 @@ func manualConfirmRegimeAdmission(d manualCoreDeps, action string) error {
 }
 
 func newManualCoreDeps(cfg *Config, stateDB *StateStore, notifier *MultiNotifier) manualCoreDeps {
+	engine := pinHLEngine()
 	return manualCoreDeps{
+		engine:        engine,
 		cfg:           cfg,
 		resolveRegime: func(sc StrategyConfig) (RegimePayload, error) { return resolveManualRegimePayload(sc, cfg) },
 		stateDB:       stateDB,
@@ -393,7 +404,7 @@ func newManualCoreDeps(cfg *Config, stateDB *StateStore, notifier *MultiNotifier
 			return recordRearmedStopLossInDB(cfg, stateDB, strategyID, symbol, side, qty, prevStopOID, result)
 		},
 		syncProtection: func(sc StrategyConfig, plan hlProtectionPlan) (*HyperliquidProtectionSyncResult, string, error) {
-			return RunHyperliquidSyncProtection(hlStrategyWriteAuth(sc, plan.Symbol, hlWriteProtection), sc.Script, plan, nil)
+			return RunHyperliquidSyncProtection(hlStrategyWriteAuth(sc, plan.Symbol, hlWriteProtection).withEngine(engine), sc.Script, plan, nil)
 		},
 		recordRestoredTakeProfits: func(strategyID, symbol, side, positionID string, outcomes []manualCloseTPTierOutcome) error {
 			return recordRestoredTakeProfitsInDB(cfg, stateDB, strategyID, symbol, side, positionID, outcomes)
@@ -575,7 +586,7 @@ func clearRestingLimitRemainderForPositionAction(d manualCoreDeps, res *manualCo
 				return nil, manualFailf("%v — the remaining resting limit orders for %s/%s stay marked for cancellation; the scheduler finalizes them", err, strategyID, o.Symbol)
 			}
 		}
-		cancelRes, cstderr, cerr := runHyperliquidCancelOrderFn(hlStrategyWriteAuth(sc, o.Symbol, hlWriteCancel).forOrder(o.OrderOID), sc.Script, o.Symbol, o.OrderOID)
+		cancelRes, cstderr, cerr := runHyperliquidCancelOrderFn(d.strategyAuth(sc, o.Symbol, hlWriteCancel).forOrder(o.OrderOID), sc.Script, o.Symbol, o.OrderOID)
 		if cstderr != "" {
 			res.errf("[limit-cancel] %s stderr: %s", strategyID, cstderr)
 		}
@@ -861,7 +872,9 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 			return res, err
 		}
 		execResult, execStderr, execErr := d.execute(
-			hlStrategyWriteAuth(sc, sc.Symbol, hlWriteExecute), script, sc.Symbol, openSide,
+			d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteExecute), sc, hlIntentManual, hlSendRequest{Manual: &PendingManualAction{
+				StrategyID: strategyID, Action: "open", Symbol: sc.Symbol, Side: side, EntryATR: entryATR, ATRMethod: resolveATRMethod(sc, cfg),
+				RegimeSnapshots: entryRegimeSnapshots(entryRegime.measured(), cfg.Regime), RegimeOverride: cloneRegimeOverrideApplied(entryRegime.Override)}}), script, sc.Symbol, openSide,
 			resolvedOrderSize,
 			effectiveSLPct, 0, 0, sc.MarginMode, sc.Leverage, hlCloseModeNone,
 			hlExecuteSnapshot{},
@@ -954,7 +967,7 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 			stopLossTriggerPx = resolvedFillPrice + effectiveATRMult*entryATR
 		}
 		if stopLossTriggerPx > 0 {
-			slResult, slStderr, slErr := d.updateSL(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteStop), script, sc.Symbol, side, fillQty, stopLossTriggerPx, 0)
+			slResult, slStderr, slErr := d.updateSL(d.strategyAuth(sc, sc.Symbol, hlWriteStop), script, sc.Symbol, side, fillQty, stopLossTriggerPx, 0)
 			if slStderr != "" {
 				res.errf("SL arm stderr: %s", slStderr)
 			}
@@ -972,7 +985,7 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 
 	var tpOIDs []int64
 	if !in.RecordOnly && strategyUsesTieredTPATRClose(sc) && entryATR > 0 {
-		oids, warn, err := placeManualProtectionInline(sc, side, fillQty, resolvedFillPrice, entryATR, effectiveATRMult, stopLossOID)
+		oids, warn, err := placeManualProtectionInline(d.engine, sc, side, fillQty, resolvedFillPrice, entryATR, effectiveATRMult, stopLossOID)
 		if err != nil || warn != "" {
 			warnNotifier(notifier, fmt.Sprintf(
 				"[manual-open] %s %s: TP placement issue (position open with SL only): err=%v warn=%s",
@@ -1023,9 +1036,10 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 			ViewKnown:   cleanupViewErr == nil,
 			Refetch:     d.fetchOnChainView,
 			Cfg:         cfg,
-			Auth:        hlStrategyWriteAuth(sc, sc.Symbol, hlWriteClose),
+			Auth:        d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteClose), sc, hlIntentClose, hlSendRequest{BookQty: fillQty}),
 		})
 		if cleanedUp {
+			dropFlattenedHLSends(d.stateDB, strategyID, sc.Symbol)
 			warnNotifier(notifier, fmt.Sprintf(
 				"[manual-open] %s %s: queue insert failed (%v); position auto-flattened: %s",
 				strategyID, sc.Symbol, err, cleanupMsg))
@@ -1227,7 +1241,8 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 			return res, err
 		}
 		execResult, execStderr, execErr := d.execute(
-			hlStrategyWriteAuth(sc, sc.Symbol, hlWriteExecute), sc.Script, sc.Symbol, addSide,
+			d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteExecute), sc, hlIntentManual, hlSendRequest{Manual: &PendingManualAction{
+				StrategyID: strategyID, Action: "add", Symbol: sc.Symbol, Side: side}}), sc.Script, sc.Symbol, addSide,
 			resolvedOrderSize,
 			0, 0, 0, "", 0, hlCloseModeNone,
 			hlExecuteSnapshot{},
@@ -1532,7 +1547,7 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 	}
 
 	execResult, stderr, execErr := d.execute(
-		hlStrategyWriteAuth(sc, sc.Symbol, hlWriteExecute), sc.Script, sc.Symbol, closeSide, closeQty,
+		d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteExecute), sc, hlIntentClose, hlSendRequest{BookQty: pos.Quantity}), sc.Script, sc.Symbol, closeSide, closeQty,
 		0, cancelOID, 0, "", 0, closeMode, hlExecuteSnapshot{}, extraCancelOIDs...,
 	)
 	if stderr != "" {
@@ -1767,7 +1782,7 @@ func forceCloseCore(d manualCoreDeps, sc StrategyConfig, sym string, in forceClo
 }
 
 func forceCloseWholePosition(d manualCoreDeps, sc StrategyConfig, res *manualCoreResult, strategyID, sym string, pos *Position, closeSide string, cancelOIDs []int64) (*manualCoreResult, error) {
-	result, execErr := d.closer(hlStrategyWriteAuth(sc, sym, hlWriteClose), sym, nil, cancelOIDs)
+	result, execErr := d.closer(d.strategyAuth(sc, sym, hlWriteClose), sym, nil, cancelOIDs)
 	if execErr != nil {
 		return res, manualFailf("error placing force-close order: %v", execErr)
 	}
@@ -1812,7 +1827,8 @@ func forceCloseSized(d manualCoreDeps, sc StrategyConfig, res *manualCoreResult,
 	if d.sizedCloser == nil {
 		return res, manualFailf("error: hyperliquid sized closer unavailable; no order sent and no protection cancelled")
 	}
-	req := hlSizedCloseRequest{Symbol: sym, Side: closeSide, Mode: plan.Mode, Size: plan.Size, Auth: hlStrategyWriteAuth(sc, sym, hlWriteClose)}
+	req := hlSizedCloseRequest{Symbol: sym, Side: closeSide, Mode: plan.Mode, Size: plan.Size, BookQty: pos.Quantity,
+		Auth: d.recorded(d.strategyAuth(sc, sym, hlWriteClose), sc, hlIntentClose, hlSendRequest{BookQty: pos.Quantity})}
 	if intentFullClose && !plan.Capped && len(protectionOIDs) > 0 {
 		req.CancelOIDs = cloneInt64s(protectionOIDs)
 		req.CancelMinFill = pos.Quantity - hlFullCloseTolerance(pos.Quantity)
@@ -2005,7 +2021,8 @@ func forceCloseCoupledHedgeLeg(d manualCoreDeps, sc StrategyConfig, res *manualC
 	if plan.Capped {
 		res.errf("warning: the coupled hedge leg close on %s is capped from %.6f to %.6f by the on-chain position (%s)", hCoin, closeQty, plan.Size, plan.Reason)
 	}
-	result, execErr := d.sizedCloser(hlSizedCloseRequest{Symbol: hCoin, Side: closeTradeSide(hPos.Side), Mode: plan.Mode, Size: plan.Size, Auth: hlHedgeWriteAuth(sc, hCoin, hlWriteClose)})
+	result, execErr := d.sizedCloser(hlSizedCloseRequest{Symbol: hCoin, Side: closeTradeSide(hPos.Side), Mode: plan.Mode, Size: plan.Size, BookQty: hPos.Quantity,
+		Auth: d.recorded(hlHedgeWriteAuth(sc, hCoin, hlWriteClose).withEngine(d.engine), sc, hlIntentClose, hlSendRequest{BookQty: hPos.Quantity})})
 	outcome := classifyHLSizedClose(result, execErr)
 	switch {
 	case outcome.NotSent:
@@ -2183,7 +2200,7 @@ func manualUpdateSLCore(d manualCoreDeps, sc StrategyConfig, in manualSLInputs) 
 		return res, nil
 	}
 
-	slResult, slStderr, slErr := d.updateSL(hlStrategyWriteAuth(sc, symbol, hlWriteStop), sc.Script, symbol, pos.Side, placeQty, in.Trigger, pos.StopLossOID)
+	slResult, slStderr, slErr := d.updateSL(d.strategyAuth(sc, symbol, hlWriteStop), sc.Script, symbol, pos.Side, placeQty, in.Trigger, pos.StopLossOID)
 	if slStderr != "" {
 		res.errf("SL update stderr: %s", slStderr)
 	}
@@ -2259,7 +2276,7 @@ func manualCancelSLCore(d manualCoreDeps, sc StrategyConfig, in manualSLInputs) 
 		return res, nil
 	}
 
-	cancelResult, cancelStderr, cancelErr := d.cancelOrder(hlStrategyWriteAuth(sc, symbol, hlWriteCancel).forOrder(pos.StopLossOID), sc.Script, symbol, pos.StopLossOID)
+	cancelResult, cancelStderr, cancelErr := d.cancelOrder(d.strategyAuth(sc, symbol, hlWriteCancel).forOrder(pos.StopLossOID), sc.Script, symbol, pos.StopLossOID)
 	if cancelStderr != "" {
 		res.errf("SL cancel stderr: %s", cancelStderr)
 	}

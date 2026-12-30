@@ -474,32 +474,7 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 		logStaleEntryRecovery(logger, in, why)
 		return 0
 	}
-	pos := s.Positions[in.Symbol]
-	conflict := ""
-	absorbedQty, absorbedAvg := 0.0, 0.0
-	switch req.Kind {
-	case entryIncreaseOpen.String():
-		if pos != nil && pos.Quantity > 0 {
-			conflict = fmt.Sprintf("the book already holds %.8f %s %s", pos.Quantity, pos.Side, in.Symbol)
-		}
-	case entryIncreaseAdd.String():
-		switch {
-		case pos == nil || pos.Side != in.TargetSide:
-			conflict = "the position changed since the scale-in was sent"
-		case entryRecoveryQtyMatches(pos.Quantity, req.PrevPosQty):
-		case req.PrevPosQty > 0 && finitePositive(req.PrevAvgCost) && entryRecoveryQtyMatches(pos.Quantity, req.PrevPosQty+ev.FilledQty):
-			absorbedQty, absorbedAvg = pos.Quantity, pos.AvgCost
-			pos.Quantity = req.PrevPosQty
-			pos.AvgCost = req.PrevAvgCost
-			if logger != nil {
-				logger.Info("Live scale-in %s: the account sync already set the book to the on-chain %.8f %s (before the add %.8f, fill %.8f); the add is booked once from the pre-add book (#1769)", in.IntentID, absorbedQty, in.Symbol, req.PrevPosQty, ev.FilledQty)
-			}
-		default:
-			conflict = fmt.Sprintf("the position changed since the scale-in was sent (book %.8f, before the add %.8f, fill %.8f)", pos.Quantity, req.PrevPosQty, ev.FilledQty)
-		}
-	default:
-		conflict = fmt.Sprintf("entry kind %q has no recovery booking", req.Kind)
-	}
+	conflict, restoreAbsorbed := recoveredEntryConflict(s.Positions[in.Symbol], in, req, ev, logger)
 	if conflict != "" {
 		perr := persistUnbookedEntryProofLocked(store, s, in, ev, conflict)
 		job.adoptLocked()
@@ -509,12 +484,6 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 		}
 		job.noteHold(store, mu, "a fill was proven but "+conflict, notifier, logger)
 		return 0
-	}
-	restoreAbsorbed := func() {
-		if absorbedQty > 0 && pos.Quantity == req.PrevPosQty {
-			pos.Quantity = absorbedQty
-			pos.AvgCost = absorbedAvg
-		}
 	}
 	fromIdx := len(s.TradeHistory)
 	endCapture := beginLiveEntrySettlement(s)
@@ -531,31 +500,7 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 	trades := 0
 	switch in.Provider {
 	case entryProviderHyperliquid:
-		fill := &HyperliquidFill{AvgPx: ev.AvgPx, TotalSz: ev.FilledQty, Fee: ev.Fee}
-		if oid, err := parseInt64(ev.VenueOrderID); err == nil {
-			fill.OID = oid
-		}
-		er := &HyperliquidExecuteResult{OrderOutcome: "filled", Execution: &HyperliquidExecution{Action: strings.ToLower(signalStr), Symbol: in.Symbol, Size: req.Size, Fill: fill}}
-		switch ev.StopStatus {
-		case "filled":
-			fill.StopLossTriggerPx = ev.StopTriggerPx
-			er.StopLossFilledImmediately = true
-		case "open", "triggered":
-			if oid, err := parseInt64(ev.StopOrderID); err == nil && oid > 0 {
-				fill.StopLossOID = oid
-				fill.StopLossTriggerPx = ev.StopTriggerPx
-			}
-		}
-		result := &HyperliquidResult{StrategyDecisionFields: fields, Symbol: in.Symbol, Signal: req.Signal, Price: ev.AvgPx, Indicators: indicators}
-		var openTrade *Trade
-		if req.Kind == entryIncreaseAdd.String() {
-			trades, _, openTrade, _ = executeHyperliquidScaleInDeferredOpen(sc, s, result, er, signalStr, ev.AvgPx, ev.FilledQty, logger)
-		} else {
-			trades, _, openTrade, _ = executeHyperliquidResultDeferredOpen(sc, s, result, er, signalStr, ev.AvgPx, cfg.Regime, cfg, HurstGateDecision{}, logger)
-		}
-		if openTrade != nil {
-			recordPositionOpen(s, sc, openTrade, s.Positions[in.Symbol])
-		}
+		trades = applyRecoveredHyperliquidEntry(cfg, sc, s, in, req, ev, fields, logger)
 	case entryProviderOKX:
 		db, err := store.dbForStrategy(sc.ID)
 		if err != nil {
@@ -586,6 +531,82 @@ func bookRecoveredEntry(cfg *Config, store *StateStore, mu *sync.RWMutex, job *e
 	}
 	if committed && in.Provider == entryProviderOKX && okxStopWanted(sc) {
 		armOKXStopAfterEntry(store, sc, s, mu, in, &OKXFill{AvgPx: ev.AvgPx, TotalSz: ev.FilledQty, Fee: ev.Fee, OID: ev.VenueOrderID}, notifier, logger)
+	}
+	return trades
+}
+
+func recoveredEntryConflict(pos *Position, in *entryIntent, req entryIntentRequest, ev entryIntentEvidence, logger *StrategyLogger) (string, func()) {
+	keep := func() {}
+	switch req.Kind {
+	case entryIncreaseOpen.String():
+		if pos != nil && pos.Quantity > 0 {
+			return fmt.Sprintf("the book already holds %.8f %s %s", pos.Quantity, pos.Side, in.Symbol), keep
+		}
+	case hlRecoveredFlipKind:
+		if pos == nil || pos.Side == in.TargetSide || !entryRecoveryQtyMatches(pos.Quantity, req.PrevPosQty) {
+			return "the position changed since the flip was sent", keep
+		}
+	case entryIncreaseAdd.String():
+		switch {
+		case pos == nil || pos.Side != in.TargetSide:
+			return "the position changed since the scale-in was sent", keep
+		case entryRecoveryQtyMatches(pos.Quantity, req.PrevPosQty):
+		case req.PrevPosQty > 0 && finitePositive(req.PrevAvgCost) && entryRecoveryQtyMatches(pos.Quantity, req.PrevPosQty+ev.FilledQty):
+			absorbedQty, absorbedAvg := pos.Quantity, pos.AvgCost
+			pos.Quantity = req.PrevPosQty
+			pos.AvgCost = req.PrevAvgCost
+			if logger != nil {
+				logger.Info("Live scale-in %s: the account sync already set the book to the on-chain %.8f %s (before the add %.8f, fill %.8f); the add is booked once from the pre-add book (#1769)", in.IntentID, absorbedQty, in.Symbol, req.PrevPosQty, ev.FilledQty)
+			}
+			return "", func() {
+				if pos.Quantity == req.PrevPosQty {
+					pos.Quantity = absorbedQty
+					pos.AvgCost = absorbedAvg
+				}
+			}
+		default:
+			return fmt.Sprintf("the position changed since the scale-in was sent (book %.8f, before the add %.8f, fill %.8f)", pos.Quantity, req.PrevPosQty, ev.FilledQty), keep
+		}
+	default:
+		return fmt.Sprintf("entry kind %q has no recovery booking", req.Kind), keep
+	}
+	return "", keep
+}
+
+func applyRecoveredHyperliquidEntry(cfg *Config, sc StrategyConfig, s *StrategyState, in *entryIntent, req entryIntentRequest, ev entryIntentEvidence, fields StrategyDecisionFields, logger *StrategyLogger) int {
+	signalStr := "BUY"
+	if req.Signal == -1 {
+		signalStr = "SELL"
+	}
+	indicators := map[string]interface{}{}
+	if req.EntryATR > 0 {
+		indicators["atr"] = req.EntryATR
+	}
+	fill := &HyperliquidFill{AvgPx: ev.AvgPx, TotalSz: ev.FilledQty, Fee: ev.Fee}
+	if oid, err := parseInt64(ev.VenueOrderID); err == nil {
+		fill.OID = oid
+	}
+	er := &HyperliquidExecuteResult{OrderOutcome: "filled", Execution: &HyperliquidExecution{Action: strings.ToLower(signalStr), Symbol: in.Symbol, Size: req.Size, Fill: fill}}
+	switch ev.StopStatus {
+	case "filled":
+		fill.StopLossTriggerPx = ev.StopTriggerPx
+		er.StopLossFilledImmediately = true
+	case "open", "triggered":
+		if oid, err := parseInt64(ev.StopOrderID); err == nil && oid > 0 {
+			fill.StopLossOID = oid
+			fill.StopLossTriggerPx = ev.StopTriggerPx
+		}
+	}
+	result := &HyperliquidResult{StrategyDecisionFields: fields, Symbol: in.Symbol, Signal: req.Signal, Price: ev.AvgPx, Indicators: indicators}
+	var openTrade *Trade
+	var trades int
+	if req.Kind == entryIncreaseAdd.String() {
+		trades, _, openTrade, _ = executeHyperliquidScaleInDeferredOpen(sc, s, result, er, signalStr, ev.AvgPx, ev.FilledQty, logger)
+	} else {
+		trades, _, openTrade, _ = executeHyperliquidResultDeferredOpen(sc, s, result, er, signalStr, ev.AvgPx, cfg.Regime, cfg, HurstGateDecision{}, logger)
+	}
+	if openTrade != nil {
+		recordPositionOpen(s, sc, openTrade, s.Positions[in.Symbol])
 	}
 	return trades
 }

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trading-scheduler/internal/hlsign"
 )
 
 const hlReadsAccount = "0xabababababababababababababababababababab"
@@ -41,14 +43,16 @@ type hlReadsVenue struct {
 	position any
 	coins    []map[string]any
 	fault    func(r hlReadsRequest, nth int, w http.ResponseWriter) bool
+	mids     map[string]any
+	exchange func(w http.ResponseWriter, r *http.Request, body []byte)
 	requests []hlReadsRequest
 }
 
 func newHLReadsVenue(t *testing.T) *hlReadsVenue {
 	t.Helper()
 	v := &hlReadsVenue{t: t, statuses: map[string]map[string]any{}, pageSize: 500,
-		position: map[string]any{"assetPositions": []any{}, "withdrawable": "0.0"},
-		coins:    []map[string]any{{"name": "BTC", "szDecimals": 5, "maxLeverage": 50}, {"name": "ETH", "szDecimals": 4, "maxLeverage": 50}}}
+		position: map[string]any{"assetPositions": []any{}, "withdrawable": "0.0"}, mids: map[string]any{"BTC": "2000", "ETH": "2000"},
+		coins: []map[string]any{{"name": "BTC", "szDecimals": 5, "maxLeverage": 50}, {"name": "ETH", "szDecimals": 4, "maxLeverage": 50}}}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +102,10 @@ func hlReadsFill(oid, tid int64, coin, size, px, fee string, timeMs int64) map[s
 
 func (v *hlReadsVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
+	if r.URL.Path == "/exchange" && v.exchange != nil {
+		v.exchange(w, r, body)
+		return
+	}
 	var req struct {
 		Type      string `json:"type"`
 		OID       any    `json:"oid"`
@@ -142,7 +150,7 @@ func (v *hlReadsVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "spotMeta":
 		out = map[string]any{"universe": []any{}, "tokens": []any{}}
 	case "allMids":
-		out = map[string]any{"BTC": "2000", "ETH": "2000"}
+		out = v.mids
 	case "clearinghouseState":
 		out = v.position
 	case "openOrders":
@@ -202,7 +210,7 @@ func useHLReads(t *testing.T, mode, mainnet, testnet string) {
 }
 
 func hlReadsPosition(coin, size string) map[string]any {
-	return map[string]any{"withdrawable": "812.5", "assetPositions": []any{map[string]any{"type": "oneWay", "position": map[string]any{
+	return map[string]any{"withdrawable": "812.5", "marginSummary": map[string]any{"accountValue": "10000.0"}, "assetPositions": []any{map[string]any{"type": "oneWay", "position": map[string]any{
 		"coin": coin, "szi": size, "entryPx": "2000", "liquidationPx": "1500.5", "leverage": map[string]any{"type": "cross", "value": 5}}}}}
 }
 
@@ -395,10 +403,39 @@ func TestHLReadsBudgetKeepsRoomForProtectiveReads(t *testing.T) {
 		t.Fatalf("the host record holds charged=%d permits=%d, so the read is outside the shared record", charged, permits)
 	}
 
+	owner := hlOrdersStrategy("perps")
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	hlReadSelectionState.Store(&hlReadSelection{Mode: hlReadsGo, Orders: hlReadsGo, Generation: 1})
+	var signed atomic.Int64
+	v.set(func() {
+		v.open = []map[string]any{{"coin": "ETH", "oid": 41, "side": "A", "sz": "0.5"}}
+		v.exchange = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			signed.Add(1)
+			hlExchangeReply(w, "cancel", "success")
+		}
+	})
+	cancel := func() *HyperliquidStopLossUpdateResult {
+		stop, _, _ := RunHyperliquidUpdateStopLoss(hlStrategyWriteAuth(owner, "ETH", hlWriteStop), owner.Script, "ETH", "long", 0, 0, 41)
+		return stop
+	}
+	o.l.setActionDemand(200)
+	exhausted := false
+	for i := 0; i < 20 && !exhausted; i++ {
+		status, _, _ := RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
+		exhausted = status == nil || status.Error != "" || len(status.Orders) == 0 || !*status.Orders[0].FillsProven
+	}
+	if stop := cancel(); !exhausted || !stop.CancelStopLossSucceeded || signed.Load() != 1 {
+		t.Fatalf("a signed cancel beside refused feed and protective reads (refused=%t): %+v sent=%d", exhausted, stop, signed.Load())
+	}
+
 	feedAuthorityHook = func(point string) error { return fmt.Errorf("controlled shared storage failure at %s", point) }
 	before := v.count("", "")
 	res, _, err = RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
+	stop := cancel()
 	feedAuthorityHook = nil
+	if stop.CancelStopLossSucceeded || stop.Error == "" || signed.Load() != 1 {
+		t.Fatalf("a failed shared record must refuse the signed cancel unsent: %+v sent=%d", stop, signed.Load())
+	}
 	if err != nil || *res.Orders[0].FillsProven || res.Orders[0].FillsReason != "retryable" || v.count("", "") != before {
 		t.Fatalf("a failed shared record must refuse the read unsent: %+v err=%v sent=%d", res, err, v.count("", "")-before)
 	}
@@ -408,7 +445,20 @@ func TestHLReadsRefusalsAndExceptionsPerProcess(t *testing.T) {
 	v := newHLReadsVenue(t)
 	useHLReads(t, hlReadsGo, v.srv.URL, "http://127.0.0.1:1")
 
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	owner := hlOrdersStrategy("perps")
+	cancel := func() string {
+		hlReadSelectionState.Store(&hlReadSelection{Mode: hlReadsGo, Orders: hlReadsGo, Generation: currentHLReadSelection().Generation})
+		res, _, err := RunHyperliquidCancelOrder(hlStrategyWriteAuth(owner, "ETH", hlWriteCancel).forOrder(5), owner.Script, "ETH", 5)
+		if n := v.count("exchange/cancel", ""); err != nil || res == nil || n != 0 {
+			t.Fatalf("a refused cancel sent %d requests: %+v err=%v", n, res, err)
+		}
+		return res.Error
+	}
 	hlReadBudgetState.Store(nil)
+	if msg := cancel(); !strings.Contains(msg, errHLReadBudgetNotReady.Error()) {
+		t.Fatalf("a signed cancel before the budget: %q", msg)
+	}
 	if _, readErr, err := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); err != nil || readErr != errHLReadBudgetNotReady.Error() {
 		t.Fatalf("a read before the budget: readErr=%q err=%v", readErr, err)
 	}
@@ -430,11 +480,20 @@ func TestHLReadsRefusalsAndExceptionsPerProcess(t *testing.T) {
 	if _, readErr, _ := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); readErr == "" || v.count("frontendOpenOrders", "") != 0 {
 		t.Fatalf("a read during the feed's host pause: readErr=%q sent=%d", readErr, v.count("frontendOpenOrders", ""))
 	}
+	if msg := cancel(); !strings.Contains(msg, errFeedHostPaused.Error()) {
+		t.Fatalf("a signed cancel during the feed's host pause: %q", msg)
+	}
 	publishHLReadSelection(&Config{})
-	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo}})
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo, Orders: hlReadsGo}})
 	status := hlReadsStatus([]StrategyConfig{{ID: "x", Platform: "hyperliquid", Script: "custom/check.py"}})
 	if status.Configured != hlReadsGo || status.Effective != hlReadsMixed || status.Generation != 3 || len(status.Budget.HostPause) == 0 {
 		t.Fatalf("status after two reloads %+v budget %+v", status, status.Budget)
+	}
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "")
+	noAccount := hlReadsStatus([]StrategyConfig{owner})
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	if status.OrdersConfigured != hlReadsGo || status.OrdersEffective != hlReadsMixed || noAccount.OrdersEffective != hlReadsPython {
+		t.Fatalf("order engines: custom script %+v, no account %+v", status, noAccount)
 	}
 
 	v.set(func() {
@@ -470,6 +529,18 @@ func TestHLReadsNeverLeaveAFailedRequiredProxy(t *testing.T) {
 	if _, readErr, err := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); err != nil || readErr == "" || len(venue.seen()) != 1 {
 		t.Fatalf("a read through the required proxy: readErr=%q err=%v seen=%v", readErr, err, venue.seen())
 	}
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	signed := func() hlSendReply {
+		op, err := beginHLOrderOp(hlStrategyWriteAuth(hlOrdersStrategy("perps"), "ETH", hlWriteCancel).withEngine(&hlReadSelection{Mode: hlReadsGo, Orders: hlReadsGo}), "ETH", feedRestHLSignedCancel, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer op.end()
+		return op.send(hlsign.Cancel{Asset: 1, OID: 5}, hlSendOptions{Reason: feedRestHLSignedCancel})
+	}
+	if reply := signed(); reply.Class != hlSendUnknown || !strings.Contains(reply.Detail, "http 404") {
+		t.Fatalf("a signed action through the required proxy did not reach the venue: %+v", reply)
+	}
 	down.Close()
 	installTestEgress(t, "http://"+down.Addr().String(), ca.pool, nil)
 	for name, read := range map[string]func() string{
@@ -489,6 +560,9 @@ func TestHLReadsNeverLeaveAFailedRequiredProxy(t *testing.T) {
 		if msg := read(); !strings.Contains(msg, "proxy") {
 			t.Errorf("%s with a failed proxy: %q", name, msg)
 		}
+	}
+	if reply := signed(); reply.Class != hlSendNotSent || !strings.Contains(reply.Detail, "proxy") {
+		t.Errorf("a signed action with a failed proxy: %+v", reply)
 	}
 	if seen := venue.seen(); len(seen) != 1 {
 		t.Fatalf("the venue was reached after the proxy failed: %v", seen)

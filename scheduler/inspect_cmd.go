@@ -550,6 +550,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if line := formatHLReadsInspect(sc, cfg); line != "" {
 		fmt.Fprintf(&b, "  hyperliquid_reads:   %s\n", line)
 	}
+	if line := formatHLOrdersInspect(sc, cfg); line != "" {
+		fmt.Fprintf(&b, "  hyperliquid_orders:  %s\n", line)
+	}
 	if sc.RestingTPTradeThrough {
 		fmt.Fprintf(&b, "  resting_tp_trade_through: true (paper tier take-profits fill only after a completed bar trades %d tick past the rounded limit)\n", restingTPTradeThroughTicks)
 	}

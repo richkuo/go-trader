@@ -526,6 +526,8 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			}
 		}
 		if hyperliquidIsLive(sc.Args) && result.Signal != 0 && !liveExecFailed {
+			result.SendRecord = newHLSendRecord(store, notifier)
+			result.addRequest = hlSendRequest{BookQty: hlPosQty, Entry: entryIntentRequest{Kind: entryIncreaseAdd.String(), Signal: result.Signal, PrevPosQty: hlPosQty, PrevPosSide: hlPosSide, PrevAvgCost: hlAvgCost, Price: price, EntryATR: indicatorsATRValue(result.Indicators)}}
 			walletSnapshot := hlExecuteSnapshotForCoin(hlPositions, result.Symbol)
 			if scaleInAddQty > 0 {
 				if er, ok2 := runHyperliquidScaleInOrder(sc, result, scaleInAddQty, walletSnapshot, notifier, logger); ok2 {
@@ -606,6 +608,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			var execDetail string
 			execAt := hlStep.historyLenLocked()
 			endEntryBooking := beginEntryBookingLocked(stratState, entryAdm, hlEntryIntent)
+			endSendBooking := beginHLSendBookingLocked(store, stratState, execResult, logger)
 			if scaleInAddQty > 0 {
 				execTrades, execDetail, openTrade, ratchetAlert = executeHyperliquidScaleInDeferredOpen(sc, stratState, result, execResult, signalStr, price, scaleInAddQty, logger)
 			} else {
@@ -619,6 +622,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 				recordPositionOpen(stratState, sc, openTrade, pos)
 			}
 			finishEntryBookingLocked(store, stratState, entryAdm, hlEntryIntent, execAt, endEntryBooking(), hyperliquidEntryEvidence(execResult), logger)
+			endSendBooking()
 			hlStep.bindExecuteLocked(execAt, execDetail)
 			mu.Unlock()
 			var postTradeStopEvidence ratchetStopEvidence
@@ -739,7 +743,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			}
 		}
 		if HedgeEnabled(sc) {
-			runHedgeSync(sc, stratState, mu, defaultHedgeExecutor(), hedgeSyncInputs{
+			runHedgeSync(sc, stratState, mu, defaultHedgeExecutor(store, notifier), hedgeSyncInputs{
 				PrimaryPx:         price,
 				HedgePx:           prices[hedgeCoin(sc)],
 				FreshExposureQty:  hedgeFreshExposureQty,

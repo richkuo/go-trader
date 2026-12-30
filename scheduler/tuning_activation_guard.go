@@ -82,6 +82,11 @@ func (sdb *StateDB) tuningActivationExposureRows(procID string) (tuningExposureR
 	if err := count("entry_order_intents", " AND status IN ('reserved','submitting','settling')", &out.OpenIntents); err != nil {
 		return out, fmt.Errorf("count entry intents: %w", err)
 	}
+	var sends int
+	if err := count("hl_send_intents", " AND status IN "+hlUnresolvedIntentSQL, &sends); err != nil {
+		return out, fmt.Errorf("count Hyperliquid send intents: %w", err)
+	}
+	out.OpenIntents += sends
 	if err := count("okx_protection", " AND status IN "+okxProtectionUnresolvedSQL, &out.OKXProtection); err != nil {
 		return out, fmt.Errorf("count OKX protection: %w", err)
 	}

@@ -48,6 +48,7 @@ func computeFallbackATR(fillPrice, leverage float64) (float64, bool) {
 }
 
 func placeManualProtectionInline(
+	engine *hlReadSelection,
 	sc StrategyConfig,
 	side string,
 	fillQty, fillPrice, entryATR, effectiveSLATRMult float64,
@@ -58,7 +59,7 @@ func placeManualProtectionInline(
 		return nil, "", nil
 	}
 
-	result, stderr, err := runHLSyncProtectionFn(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteProtection), sc.Script, hlProtectionPlan{
+	result, stderr, err := runHLSyncProtectionFn(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteProtection).withEngine(engine), sc.Script, hlProtectionPlan{
 		Symbol:          sc.Symbol,
 		Side:            side,
 		Size:            fillQty,

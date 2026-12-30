@@ -160,7 +160,9 @@ func TestHLReadsCompareCommandMatchesPython(t *testing.T) {
 		{nil, 0, "hyperliquid_reads:   python"},
 		{map[string]any{"reads": "rust"}, 1, "hyperliquid_client.reads must be"},
 		{map[string]any{"reads": ""}, 1, "hyperliquid_client.reads must be"},
-		{map[string]any{"reads": "go", "orders": "go"}, 1, "hyperliquid_client.orders is reserved and is not supported by this version"},
+		{map[string]any{"reads": "go", "orders": "go"}, 0, "hyperliquid_orders:  go; effective go"},
+		{map[string]any{"reads": "go"}, 0, "hyperliquid_orders:  python"},
+		{map[string]any{"reads": "python", "orders": "go"}, 1, `hyperliquid_client.orders "go" needs hyperliquid_client.reads "go"`},
 		{map[string]any{"read": "go"}, 1, `unknown field "read"`},
 	} {
 		if out, code := run("inspect", "--config", config(tc.client), "hl-reads-eth"); code != tc.code || !strings.Contains(out, tc.want) {

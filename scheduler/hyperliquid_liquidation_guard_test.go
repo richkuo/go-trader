@@ -784,14 +784,14 @@ func TestRunHyperliquidLiquidationAudit(t *testing.T) {
 			{SC: unhedged, Symbol: "ETH", FillPx: 2335},
 		}
 		states := map[string]*StrategyState{"hl-btc": {Positions: map[string]*Position{}}}
-		n := convergeHedgesAfterAuditClose(details, states, &sync.RWMutex{},
+		n := convergeHedgesAfterAuditClose(details, states, &sync.RWMutex{}, nil,
 			map[string]float64{"BTC": 100, "ETH": 50}, nil,
 			func(string) (*StrategyLogger, error) { return newTestLogger(t), nil })
 		if n != 1 || len(synced) != 1 || synced[0] != "hl-btc" {
 			t.Errorf("converged=%d synced=%v, want exactly the hedged strategy hl-btc", n, synced)
 		}
 
-		n = convergeHedgesAfterAuditClose(details[:1], map[string]*StrategyState{}, &sync.RWMutex{},
+		n = convergeHedgesAfterAuditClose(details[:1], map[string]*StrategyState{}, &sync.RWMutex{}, nil,
 			map[string]float64{"BTC": 100}, nil,
 			func(string) (*StrategyLogger, error) { return newTestLogger(t), nil })
 		if n != 0 {

@@ -75,6 +75,7 @@ func inspectEngineHeldRows(db *StateDB, fi *storageFileInspection, held map[stri
 			{"pending_manual_actions", "pending manual action rows", "SELECT COUNT(*) FROM pending_manual_actions WHERE strategy_id = ?"},
 			{"pending_limit_orders", "pending limit order rows", "SELECT COUNT(*) FROM pending_limit_orders WHERE strategy_id = ?"},
 			{"entry_order_intents", "unresolved entry intents", "SELECT COUNT(*) FROM entry_order_intents WHERE strategy_id = ? AND status IN ('reserved','submitting','settling')"},
+			{"hl_send_intents", "unresolved Hyperliquid send intents", "SELECT COUNT(*) FROM hl_send_intents WHERE strategy_id = ? AND status IN " + hlUnresolvedIntentSQL},
 			{"robinhood_order_attempts", "order attempt rows", "SELECT COUNT(*) FROM robinhood_order_attempts WHERE strategy_id = ?"},
 		}
 		for _, c := range checks {

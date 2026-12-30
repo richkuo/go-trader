@@ -291,14 +291,33 @@ func hedgeSnapshotFromState(sc StrategyConfig, s *StrategyState) hedgeSnapshot {
 }
 
 type hedgeExecutor struct {
+	record        *hlSendRecord
+	engine        *hlReadSelection
 	Open          func(sc StrategyConfig, coin, side string, qty float64, setMargin bool) (*HyperliquidExecuteResult, error)
 	Reduce        func(sc StrategyConfig, req hlSizedCloseRequest) (*HyperliquidCloseResult, error)
 	UnwindPrimary func(sc StrategyConfig, req hlSizedCloseRequest) (*HyperliquidCloseResult, error)
 	Refetch       func() (hlOnChainCoinView, error)
 }
 
-func defaultHedgeExecutor() hedgeExecutor {
+func (x hedgeExecutor) auth(auth hlWriteAuth, sc StrategyConfig, kind string, request hlSendRequest) hlWriteAuth {
+	return x.record.attach(auth.withEngine(x.engine), sc.ID, kind, request)
+}
+
+func (x hedgeExecutor) book(s *StrategyState, logger *StrategyLogger, apply func()) {
+	if x.record == nil || x.engine == nil || !x.engine.ordersInGo() {
+		apply()
+		return
+	}
+	end := beginHLSendBookingLocked(x.record.store, s, &HyperliquidExecuteResult{Recorded: true}, logger)
+	apply()
+	end()
+}
+
+func defaultHedgeExecutor(store *StateStore, notifier *MultiNotifier) hedgeExecutor {
+	x := hedgeExecutor{record: newHLSendRecord(store, notifier), engine: pinHLEngine()}
 	return hedgeExecutor{
+		record: x.record,
+		engine: x.engine,
 		Open: func(sc StrategyConfig, coin, side string, qty float64, setMargin bool) (*HyperliquidExecuteResult, error) {
 			marginMode := ""
 			leverage := 0.0
@@ -306,14 +325,14 @@ func defaultHedgeExecutor() hedgeExecutor {
 				marginMode = hedgeMarginMode(sc)
 				leverage = hedgeLeverage(sc)
 			}
-			res, stderr, err := runHyperliquidExecuteFn(hlHedgeWriteAuth(sc, coin, hlWriteExecute), sc.Script, coin, side, qty, 0, 0, 0, marginMode, leverage, hlCloseModeNone, hlExecuteSnapshot{})
+			res, stderr, err := runHyperliquidExecuteFn(x.auth(hlHedgeWriteAuth(sc, coin, hlWriteExecute), sc, hlIntentHedge, x.record.pendingRequest()), sc.Script, coin, side, qty, 0, 0, 0, marginMode, leverage, hlCloseModeNone, hlExecuteSnapshot{})
 			if stderr != "" {
 				fmt.Printf("[hedge] %s execute stderr: %s\n", coin, stderr)
 			}
 			return res, err
 		},
 		Reduce: func(sc StrategyConfig, req hlSizedCloseRequest) (*HyperliquidCloseResult, error) {
-			req.Auth = hlHedgeWriteAuth(sc, req.Symbol, hlWriteClose)
+			req.Auth = x.auth(hlHedgeWriteAuth(sc, req.Symbol, hlWriteClose), sc, hlIntentClose, hlSendRequest{BookQty: req.BookQty})
 			res, stderr, err := RunHyperliquidSizedClose(hyperliquidLiveCloseScript, req)
 			if stderr != "" {
 				fmt.Printf("[hedge] %s close stderr: %s\n", req.Symbol, stderr)
@@ -321,7 +340,7 @@ func defaultHedgeExecutor() hedgeExecutor {
 			return res, err
 		},
 		UnwindPrimary: func(sc StrategyConfig, req hlSizedCloseRequest) (*HyperliquidCloseResult, error) {
-			req.Auth = hlStrategyWriteAuth(sc, req.Symbol, hlWriteClose)
+			req.Auth = x.auth(hlStrategyWriteAuth(sc, req.Symbol, hlWriteClose), sc, hlIntentClose, hlSendRequest{BookQty: req.BookQty})
 			res, stderr, err := RunHyperliquidSizedClose(hyperliquidLiveCloseScript, req)
 			if stderr != "" {
 				fmt.Printf("[hedge] %s unwind stderr: %s\n", req.Symbol, stderr)
@@ -420,6 +439,7 @@ func runHedgeSync(
 
 	switch action.Kind {
 	case hedgeActionOpen, hedgeActionAdd:
+		exec.record.prepare(hlSendRequest{Hedge: &hlHedgeIntent{Primary: snap.PrimarySymbol, Action: action, PrevQty: spawnSnap.HedgeQty}})
 		res, err := exec.Open(sc, snap.HedgeSymbol, action.Side, action.Qty, action.Kind == hedgeActionOpen)
 		res, err = confirmHyperliquidExecuteFill(res, err)
 		if err != nil {
@@ -436,7 +456,9 @@ func runHedgeSync(
 		clearLiveExecThrottle(sc, directionOpen, snap.HedgeSymbol)
 		fill := res.Execution.Fill
 		mu.Lock()
-		applyHedgeFill(sc, s, snap.PrimarySymbol, action, fill.TotalSz, fill.AvgPx, fill.Fee, true, formatHedgeOID(fill.OID), logger)
+		exec.book(s, logger, func() {
+			applyHedgeFill(sc, s, snap.PrimarySymbol, action, fill.TotalSz, fill.AvgPx, fill.Fee, true, formatHedgeOID(fill.OID), logger)
+		})
 		mu.Unlock()
 		return action.Kind
 
@@ -472,7 +494,7 @@ func runHedgeLegClose(sc StrategyConfig, s *StrategyState, mu *sync.RWMutex, exe
 			fmt.Sprintf("hedge %s not sent: %s. The %s hedge book does not match the on-chain position; the reconciler owns the book.", action.Kind, plan.Reason, coin))
 		return hedgeActionNone
 	}
-	res, err := exec.Reduce(sc, hlSizedCloseRequest{Symbol: coin, Side: closeTradeSide(spawnSnap.HedgeSide), Mode: plan.Mode, Size: plan.Size})
+	res, err := exec.Reduce(sc, hlSizedCloseRequest{Symbol: coin, Side: closeTradeSide(spawnSnap.HedgeSide), Mode: plan.Mode, Size: plan.Size, BookQty: spawnSnap.HedgeQty})
 	outcome := classifyHLSizedClose(res, err)
 	switch {
 	case outcome.NotSent:
@@ -488,7 +510,9 @@ func runHedgeLegClose(sc StrategyConfig, s *StrategyState, mu *sync.RWMutex, exe
 			fmt.Sprintf("hedge %s was capped from %.8f to %.8f by the on-chain position (%s). The hedge book still overstates the chain; the reconciler owns the book.", action.Kind, closeQty, plan.Size, plan.Reason))
 	}
 	mu.Lock()
-	applyHedgeFill(sc, s, snap.PrimarySymbol, action, outcome.Filled, outcome.AvgPx, outcome.Fee, true, formatHedgeOID(outcome.OID), logger)
+	exec.book(s, logger, func() {
+		applyHedgeFill(sc, s, snap.PrimarySymbol, action, outcome.Filled, outcome.AvgPx, outcome.Fee, true, formatHedgeOID(outcome.OID), logger)
+	})
 	mu.Unlock()
 	return action.Kind
 }
@@ -788,7 +812,7 @@ func unwindPrimaryAfterHedgeOpenFailure(
 		unresolved(fmt.Sprintf("no order was sent: %s", plan.Reason), unwindQty)
 		return
 	}
-	req := hlSizedCloseRequest{Symbol: snap.PrimarySymbol, Side: closeTradeSide(snap.PrimarySide), Mode: plan.Mode, Size: plan.Size}
+	req := hlSizedCloseRequest{Symbol: snap.PrimarySymbol, Side: closeTradeSide(snap.PrimarySide), Mode: plan.Mode, Size: plan.Size, BookQty: snap.PrimaryQty}
 	if fullUnwind && !plan.Capped {
 		req.CancelOIDs = positiveInt64s(in.PrimaryCancelOIDs)
 		if len(req.CancelOIDs) > 0 {
@@ -816,7 +840,7 @@ func unwindPrimaryAfterHedgeOpenFailure(
 	unwindQty, requested := filled, unwindQty
 	cancelled := hyperliquidSucceededCancelOIDs(res, req.CancelOIDs)
 	mu.Lock()
-	bookUnwind(outcome.AvgPx, outcome.Fee, true, formatHedgeOID(outcome.OID))
+	exec.book(s, logger, func() { bookUnwind(outcome.AvgPx, outcome.Fee, true, formatHedgeOID(outcome.OID)) })
 	if !fullUnwind && len(cancelled) > 0 {
 		if pos := s.Positions[snap.PrimarySymbol]; pos != nil {
 			sl, tps := forceCloseCanceledProtectionSnapshot(pos, cancelled)
@@ -1126,6 +1150,7 @@ func convergeHedgesAfterAuditClose(
 	closeDetails []hlLiquidationCloseDetail,
 	states map[string]*StrategyState,
 	mu *sync.RWMutex,
+	store *StateStore,
 	prices map[string]float64,
 	notifier *MultiNotifier,
 	getLogger func(string) (*StrategyLogger, error),
@@ -1144,7 +1169,7 @@ func convergeHedgesAfterAuditClose(
 		if err != nil || logger == nil {
 			logger = &StrategyLogger{stratID: sc.ID, writer: os.Stderr}
 		}
-		postAuditHedgeSyncFn(sc, s, mu, defaultHedgeExecutor(), hedgeSyncInputs{
+		postAuditHedgeSyncFn(sc, s, mu, defaultHedgeExecutor(store, notifier), hedgeSyncInputs{
 			PrimaryPx: prices[cd.Symbol],
 			HedgePx:   prices[hedgeCoin(sc)],
 			Live:      hyperliquidIsLive(sc.Args),

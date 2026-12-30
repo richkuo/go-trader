@@ -132,6 +132,7 @@ func newHLAgentFixture(t *testing.T, master string) *hlAgentFixture {
 	}
 	t.Setenv("HL_AGENT_TEST_ROOT", root)
 	t.Setenv("HL_AGENT_TEST_URL", srv.URL)
+	useHLReads(t, hlReadsPython, srv.URL, srv.URL)
 	t.Setenv("HYPERLIQUID_SECRET_KEY", hlAgentTestKey)
 	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", master)
 	t.Setenv("HYPERLIQUID_TESTNET", "")
@@ -147,6 +148,19 @@ func newHLAgentFixture(t *testing.T, master string) *hlAgentFixture {
 	n := NewMultiNotifier(notifierBackend{notifier: mock, ownerID: "owner", channels: map[string]string{"hyperliquid": "hl-ch"}})
 	hlAgentStatus.bind(n)
 	return &hlAgentFixture{t: t, stub: stub, mock: mock, n: n, driver: driver}
+}
+
+func hlAgentBothEngines(t *testing.T, run func(t *testing.T, f *hlAgentFixture)) {
+	for _, engine := range []string{hlReadsPython, hlReadsGo} {
+		t.Run(engine, func(t *testing.T) {
+			f := newHLAgentFixture(t, hlAgentTestMaster)
+			if engine == hlReadsGo {
+				hlReadSelectionState.Store(&hlReadSelection{Mode: hlReadsGo, Orders: hlReadsGo, Generation: 1})
+				hlAgentStatusScript = filepath.Join(t.TempDir(), "never-started.py")
+			}
+			run(t, f)
+		})
+	}
 }
 
 func hlAgentKeyForms() []string {
@@ -167,6 +181,11 @@ func (f *hlAgentFixture) assertNoKey(where, text string) {
 func (f *hlAgentFixture) run(mode string, validUntilMs int64) (hlAgentReport, error) {
 	f.t.Helper()
 	f.stub.set(mode, validUntilMs)
+	if currentHLReadSelection().ordersInGo() {
+		r, err := runHLAgentStatusCheck(hlAgentCheckTimeout)
+		f.assertNoKey("go report", fmt.Sprintf("%+v %v", r, err))
+		return r, err
+	}
 	args := []string{fmt.Sprintf("--timeout=%g", hlAgentHTTPTimeoutSeconds)}
 	stdout, stderr, runErr := runPythonWithTimeout(shutdownReadOnlyCtx, hlAgentStatusScript, args, nil, hlAgentCheckTimeout)
 	f.assertNoKey("script stdout", string(stdout))
@@ -207,61 +226,62 @@ func requireKinds(t *testing.T, step string, alerts []hlAgentAlert, want ...stri
 }
 
 func TestHLAgentStatusScriptReportsTheVenueStates(t *testing.T) {
-	f := newHLAgentFixture(t, hlAgentTestMaster)
-	validUntil := time.Now().Add(100 * 24 * time.Hour).UnixMilli()
+	hlAgentBothEngines(t, func(t *testing.T, f *hlAgentFixture) {
+		validUntil := time.Now().Add(100 * 24 * time.Hour).UnixMilli()
 
-	r, err := f.run("valid", validUntil)
-	if err != nil {
-		t.Fatalf("valid: %v", err)
-	}
-	if r.Error != "" || r.Role != "agent" || !strings.EqualFold(r.MasterAddress, hlAgentTestMaster) || !strings.EqualFold(r.RoleUser, hlAgentTestMaster) || r.ValidUntilMs != validUntil || !r.ListedInExtraAgents {
-		t.Fatalf("valid report = %+v", r)
-	}
-	if !hlAgentAddressRE.MatchString(r.SignerAddress) || strings.EqualFold(r.SignerAddress, hlAgentTestMaster) {
-		t.Fatalf("valid report signer = %q", r.SignerAddress)
-	}
-	if state, _ := classifyHLAgentReport(r, time.Now()); state != hlAgentStateValid {
-		t.Fatalf("valid state = %s", state)
-	}
-
-	cases := []struct {
-		mode  string
-		state hlAgentState
-	}{
-		{"missing", hlAgentStateMissing},
-		{"wrong_master", hlAgentStateWrongMaster},
-		{"user", hlAgentStateWrongMaster},
-		{"not_listed", hlAgentStateUnknownLifetime},
-		{"http500", hlAgentStateCheckError},
-		{"garbage", hlAgentStateCheckError},
-		{"timeout", hlAgentStateCheckError},
-	}
-	for _, tc := range cases {
-		r, err := f.run(tc.mode, validUntil)
+		r, err := f.run("valid", validUntil)
 		if err != nil {
-			t.Fatalf("%s: %v", tc.mode, err)
+			t.Fatalf("valid: %v", err)
 		}
-		state, _ := classifyHLAgentReport(r, time.Now())
-		if state != tc.state {
-			t.Fatalf("%s: state %s, want %s (report %+v)", tc.mode, state, tc.state, r)
+		if r.Error != "" || r.Role != "agent" || !strings.EqualFold(r.MasterAddress, hlAgentTestMaster) || !strings.EqualFold(r.RoleUser, hlAgentTestMaster) || r.ValidUntilMs != validUntil || !r.ListedInExtraAgents {
+			t.Fatalf("valid report = %+v", r)
 		}
-		if tc.state == hlAgentStateCheckError && r.Error == "" {
-			t.Fatalf("%s: the report has no error", tc.mode)
+		if !hlAgentAddressRE.MatchString(r.SignerAddress) || strings.EqualFold(r.SignerAddress, hlAgentTestMaster) {
+			t.Fatalf("valid report signer = %q", r.SignerAddress)
 		}
-	}
+		if state, _ := classifyHLAgentReport(r, time.Now()); state != hlAgentStateValid {
+			t.Fatalf("valid state = %s", state)
+		}
 
-	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "")
-	r, err = f.run("user", validUntil)
-	if err != nil {
-		t.Fatalf("master key: %v", err)
-	}
-	if state, _ := classifyHLAgentReport(r, time.Now()); state != hlAgentStateMasterKey {
-		t.Fatalf("master key state = %s (report %+v)", state, r)
-	}
+		cases := []struct {
+			mode  string
+			state hlAgentState
+		}{
+			{"missing", hlAgentStateMissing},
+			{"wrong_master", hlAgentStateWrongMaster},
+			{"user", hlAgentStateWrongMaster},
+			{"not_listed", hlAgentStateUnknownLifetime},
+			{"http500", hlAgentStateCheckError},
+			{"garbage", hlAgentStateCheckError},
+			{"timeout", hlAgentStateCheckError},
+		}
+		for _, tc := range cases {
+			r, err := f.run(tc.mode, validUntil)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.mode, err)
+			}
+			state, _ := classifyHLAgentReport(r, time.Now())
+			if state != tc.state {
+				t.Fatalf("%s: state %s, want %s (report %+v)", tc.mode, state, tc.state, r)
+			}
+			if tc.state == hlAgentStateCheckError && r.Error == "" {
+				t.Fatalf("%s: the report has no error", tc.mode)
+			}
+		}
 
-	if got := f.criticals(); got != 0 {
-		t.Fatalf("reading reports sent %d CRITICAL alerts", got)
-	}
+		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "")
+		r, err = f.run("user", validUntil)
+		if err != nil {
+			t.Fatalf("master key: %v", err)
+		}
+		if state, _ := classifyHLAgentReport(r, time.Now()); state != hlAgentStateMasterKey {
+			t.Fatalf("master key state = %s (report %+v)", state, r)
+		}
+
+		if got := f.criticals(); got != 0 {
+			t.Fatalf("reading reports sent %d CRITICAL alerts", got)
+		}
+	})
 }
 
 func TestHLAgentStatusCheckAlertsOnceAndNeverOnErrors(t *testing.T) {
@@ -379,30 +399,31 @@ func TestHLAgentStatusExpiryThresholdsAndThrottle(t *testing.T) {
 }
 
 func TestHLAgentStatusRecoveryWaitsForACheckAfterTheRejection(t *testing.T) {
-	f := newHLAgentFixture(t, hlAgentTestMaster)
-	r, err := f.run("valid", time.Now().Add(100*24*time.Hour).UnixMilli())
-	if err != nil || r.Error != "" {
-		t.Fatalf("valid report: %v %+v", err, r)
-	}
-	o := &hlAgentStatusOwner{}
-	t0 := time.Now().UTC()
-	requireKinds(t, "rejection", o.observeRejection(hlAgentRejectionVenueText, t0), hlAgentAlertCritical)
-	requireKinds(t, "check started before the rejection", o.applyReport(r, t0.Add(-time.Second), t0.Add(time.Second)))
-	requireKinds(t, "check started after the rejection", o.applyReport(r, t0.Add(time.Second), t0.Add(2*time.Second)), hlAgentAlertRecovered)
+	hlAgentBothEngines(t, func(t *testing.T, f *hlAgentFixture) {
+		r, err := f.run("valid", time.Now().Add(100*24*time.Hour).UnixMilli())
+		if err != nil || r.Error != "" {
+			t.Fatalf("valid report: %v %+v", err, r)
+		}
+		o := &hlAgentStatusOwner{}
+		t0 := time.Now().UTC()
+		requireKinds(t, "rejection", o.observeRejection(hlAgentRejectionVenueText, t0), hlAgentAlertCritical)
+		requireKinds(t, "check started before the rejection", o.applyReport(r, t0.Add(-time.Second), t0.Add(time.Second)))
+		requireKinds(t, "check started after the rejection", o.applyReport(r, t0.Add(time.Second), t0.Add(2*time.Second)), hlAgentAlertRecovered)
 
-	errReport, err := f.run("http500", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireKinds(t, "first failed check", o.applyReport(errReport, t0, t0))
-	requireKinds(t, "failed for 23h", o.applyReport(errReport, t0.Add(23*time.Hour), t0.Add(23*time.Hour)))
-	stale := o.applyReport(errReport, t0.Add(24*time.Hour), t0.Add(24*time.Hour))
-	requireKinds(t, "failed for 24h", stale, hlAgentAlertStale)
-	if strings.Contains(stale[0].Text, "CRITICAL**") {
-		t.Fatalf("the stale warning is a CRITICAL: %q", stale[0].Text)
-	}
-	requireKinds(t, "success", o.applyReport(r, t0.Add(25*time.Hour), t0.Add(25*time.Hour)))
-	requireKinds(t, "failed again after a success", o.applyReport(errReport, t0.Add(26*time.Hour), t0.Add(26*time.Hour)))
+		errReport, err := f.run("http500", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireKinds(t, "first failed check", o.applyReport(errReport, t0, t0))
+		requireKinds(t, "failed for 23h", o.applyReport(errReport, t0.Add(23*time.Hour), t0.Add(23*time.Hour)))
+		stale := o.applyReport(errReport, t0.Add(24*time.Hour), t0.Add(24*time.Hour))
+		requireKinds(t, "failed for 24h", stale, hlAgentAlertStale)
+		if strings.Contains(stale[0].Text, "CRITICAL**") {
+			t.Fatalf("the stale warning is a CRITICAL: %q", stale[0].Text)
+		}
+		requireKinds(t, "success", o.applyReport(r, t0.Add(25*time.Hour), t0.Add(25*time.Hour)))
+		requireKinds(t, "failed again after a success", o.applyReport(errReport, t0.Add(26*time.Hour), t0.Add(26*time.Hour)))
+	})
 }
 
 func TestHLAgentRejectionThroughEverySignedRunnerSendsOneCritical(t *testing.T) {
@@ -430,14 +451,43 @@ func TestHLAgentRejectionThroughEverySignedRunnerSendsOneCritical(t *testing.T) 
 		t.Fatalf("7 rejected runner calls sent %d CRITICAL alerts, want 1", got)
 	}
 
+	venue := newHLOrdersVenue(t, true)
+	useHLOrders(t, hlReadsGo, venue)
+	t.Setenv("HYPERLIQUID_TESTNET", "")
+	venue.stop(5, "ETH", "A", "1", "1900")
+	venue.set(func() {
+		venue.position = hlReadsPosition("ETH", "1")
+		venue.script = func(_ hlSentAction, _ int, w http.ResponseWriter) bool {
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "err", "response": hlAgentRejectionVenueText})
+			return true
+		}
+	})
+	hlAgentStatus = &hlAgentStatusOwner{}
+	hlAgentStatus.bind(f.n)
+	signed := hlAccountRecoveryWriteAuth("ETH", hlWriteExecute|hlWriteClose|hlWriteStop|hlWriteProtection|hlWriteLimitOpen|hlWriteCancel)
+	size := 1.0
+	_, _, _ = RunHyperliquidExecute(signed, hyperliquidCheckScript, "ETH", "sell", 1, 0, 0, 0, "", 0, hlCloseModeReduceOnly, hlExecuteSnapshot{})
+	_, _, _ = RunHyperliquidUpdateStopLoss(signed, hyperliquidCheckScript, "ETH", "long", 1, 1912, 0)
+	_, _, _ = RunHyperliquidSyncProtection(signed, hyperliquidCheckScript, hlProtectionPlan{Symbol: "ETH", Side: "long", Size: 1, AvgCost: 2000, EntryATR: 40, StopLossATRMult: 1}, nil)
+	_, _, _ = RunHyperliquidSizedClose(hyperliquidLiveCloseScript, hlSizedCloseRequest{Symbol: "ETH", Side: "sell", Mode: hlCloseModeReduceOnly, Size: 1, Auth: signed})
+	_, _, _ = RunHyperliquidClose(signed, hyperliquidLiveCloseScript, "ETH", &size, nil)
+	_, _, _ = RunHyperliquidLimitOpen(newHLSendRecord(openTestStore(t, newLimitTestStateDB(t)), nil).attach(signed, "hl-agent-limit", hlIntentLimit, hlSendRequest{}), hyperliquidCheckScript, "ETH", "buy", 1, 1950, "Alo", "", 0, hlExecuteSnapshot{})
+	_, _, _ = RunHyperliquidCancelOrder(signed.forOrder(5), hyperliquidCheckScript, "ETH", 5)
+	if sent := venue.sentTypes(); len(sent) != 7 {
+		t.Fatalf("the Go engine sent %v, want one signed action from each of 7 runners", sent)
+	}
+	if got := f.criticals(); got != 2 {
+		t.Fatalf("7 rejected Go calls raised the CRITICAL count to %d, want 2", got)
+	}
+
 	venueErr := "exchange rejected order: {'status': 'err', 'response': '" + hlAgentRejectionVenueText + "'}"
 	for i := 0; i < 5; i++ {
 		sc := StrategyConfig{ID: fmt.Sprintf("hl-agent-test-%d", i), Platform: "hyperliquid"}
 		notifyLiveExecFailure(f.n, sc, directionOpen, "ETH", venueErr)
 		t.Cleanup(func() { clearLiveExecThrottle(sc, directionOpen, "ETH") })
 	}
-	if got := f.criticals(); got != 1 {
-		t.Fatalf("5 more failing strategies raised the CRITICAL count to %d, want 1", got)
+	if got := f.criticals(); got != 2 {
+		t.Fatalf("5 more failing strategies raised the CRITICAL count to %d, want 2", got)
 	}
 	f.mock.mu.Lock()
 	generic := 0

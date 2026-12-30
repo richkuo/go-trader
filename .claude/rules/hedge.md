@@ -10,6 +10,7 @@ paths:
   - "scheduler/hyperliquid_fills.go"
   - "scheduler/hyperliquid_liquidation_guard.go"
   - "scheduler/hyperliquid_own_share.go"
+  - "scheduler/hyperliquid_send_intents*.go"
   - "scheduler/hyperliquid_paper_funding_eligibility.go"
   - "scheduler/hyperliquid_share_resize.go"
   - "scheduler/hyperliquid_step_trade_alerts.go"

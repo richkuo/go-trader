@@ -25,11 +25,19 @@ const (
 )
 
 type HyperliquidClientConfig struct {
-	Reads string `json:"reads,omitempty"`
+	Reads  string `json:"reads,omitempty"`
+	Orders string `json:"orders,omitempty"`
 }
 
 func hyperliquidClientReads(cfg *Config) string {
 	if cfg == nil || cfg.HyperliquidClient == nil || cfg.HyperliquidClient.Reads != hlReadsGo {
+		return hlReadsPython
+	}
+	return hlReadsGo
+}
+
+func hyperliquidClientOrders(cfg *Config) string {
+	if hyperliquidClientReads(cfg) != hlReadsGo || cfg.HyperliquidClient.Orders != hlReadsGo {
 		return hlReadsPython
 	}
 	return hlReadsGo
@@ -59,21 +67,25 @@ func validateHyperliquidClientJSON(data []byte) []string {
 		}
 		var block map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &block); err != nil {
-			errs = append(errs, "hyperliquid_client must be an object with the field reads")
+			errs = append(errs, "hyperliquid_client must be an object with the fields reads and orders")
 			continue
 		}
+		modes := map[string]string{}
 		for _, field := range sortedStringKeys(block) {
 			switch field {
-			case "reads":
+			case "reads", "orders":
 				var mode string
 				if err := json.Unmarshal(block[field], &mode); err != nil || (mode != hlReadsPython && mode != hlReadsGo) {
-					errs = append(errs, fmt.Sprintf("hyperliquid_client.reads must be %q or %q, got %s", hlReadsPython, hlReadsGo, string(block[field])))
+					errs = append(errs, fmt.Sprintf("hyperliquid_client.%s must be %q or %q, got %s", field, hlReadsPython, hlReadsGo, string(block[field])))
+					continue
 				}
-			case "orders":
-				errs = append(errs, "hyperliquid_client.orders is reserved and is not supported by this version")
+				modes[field] = mode
 			default:
-				errs = append(errs, fmt.Sprintf("hyperliquid_client: unknown field %q (allowed field: reads)", field))
+				errs = append(errs, fmt.Sprintf("hyperliquid_client: unknown field %q (allowed fields: reads, orders)", field))
 			}
+		}
+		if modes["orders"] == hlReadsGo && modes["reads"] != hlReadsGo {
+			errs = append(errs, `hyperliquid_client.orders "go" needs hyperliquid_client.reads "go"`)
 		}
 	}
 	return errs
@@ -81,6 +93,7 @@ func validateHyperliquidClientJSON(data []byte) []string {
 
 type hlReadSelection struct {
 	Mode       string
+	Orders     string
 	Generation int64
 }
 
@@ -94,18 +107,18 @@ func currentHLReadSelection() hlReadSelection {
 	if sel := hlReadSelectionState.Load(); sel != nil {
 		return *sel
 	}
-	return hlReadSelection{Mode: hlReadsPython}
+	return hlReadSelection{Mode: hlReadsPython, Orders: hlReadsPython}
 }
 
 func publishHLReadSelection(cfg *Config) hlReadSelection {
 	hlReadPublishMu.Lock()
 	defer hlReadPublishMu.Unlock()
-	mode := hyperliquidClientReads(cfg)
+	mode, orders := hyperliquidClientReads(cfg), hyperliquidClientOrders(cfg)
 	cur := hlReadSelectionState.Load()
-	if cur != nil && cur.Mode == mode {
+	if cur != nil && cur.Mode == mode && (cur.Orders == orders || cur.Orders == "" && orders == hlReadsPython) {
 		return *cur
 	}
-	next := hlReadSelection{Mode: mode, Generation: 1}
+	next := hlReadSelection{Mode: mode, Orders: orders, Generation: 1}
 	if cur != nil {
 		next.Generation = cur.Generation + 1
 	}
@@ -264,17 +277,35 @@ func hlReadsEffective(mode string, exceptions []hlReadException) string {
 	return mode
 }
 
+func hlOrdersMode(mode string) string {
+	if mode == "" {
+		return hlReadsPython
+	}
+	return mode
+}
+
+func hlOrdersEffective(mode string, exceptions []hlReadException) string {
+	for _, e := range exceptions {
+		if mode == hlReadsGo && e.Code == hlReadExceptionAccount {
+			return hlReadsPython
+		}
+	}
+	return hlReadsEffective(mode, exceptions)
+}
+
 type hlReadStatusView struct {
-	Configured string            `json:"configured"`
-	Effective  string            `json:"effective"`
-	Generation int64             `json:"generation"`
-	Exceptions []hlReadException `json:"exceptions"`
-	Budget     *hlReadBudgetView `json:"budget,omitempty"`
+	Configured       string            `json:"configured"`
+	Effective        string            `json:"effective"`
+	OrdersConfigured string            `json:"orders_configured"`
+	OrdersEffective  string            `json:"orders_effective"`
+	Generation       int64             `json:"generation"`
+	Exceptions       []hlReadException `json:"exceptions"`
+	Budget           *hlReadBudgetView `json:"budget,omitempty"`
 }
 
 func hlReadsStatus(strategies []StrategyConfig) *hlReadStatusView {
 	sel := currentHLReadSelection()
-	view := &hlReadStatusView{Configured: sel.Mode, Generation: sel.Generation, Exceptions: []hlReadException{}}
+	view := &hlReadStatusView{Configured: sel.Mode, OrdersConfigured: hlOrdersMode(sel.Orders), Generation: sel.Generation, Exceptions: []hlReadException{}}
 	if sel.Mode == hlReadsGo {
 		merged := map[hlReadException]bool{}
 		for _, e := range hlReadStaticExceptions(strategies) {
@@ -293,6 +324,7 @@ func hlReadsStatus(strategies []StrategyConfig) *hlReadStatusView {
 		view.Exceptions = sortedHLReadExceptions(merged)
 	}
 	view.Effective = hlReadsEffective(sel.Mode, view.Exceptions)
+	view.OrdersEffective = hlOrdersEffective(view.OrdersConfigured, view.Exceptions)
 	view.Budget = hlReadBudgetState.Load().view()
 	return view
 }
@@ -332,12 +364,35 @@ func hlReadsInspectJSON(sc StrategyConfig, cfg *Config, out map[string]interface
 	out["hyperliquid_client_reads"] = mode
 	out["hyperliquid_client_effective"] = hlReadsEffective(mode, exceptions)
 	out["hyperliquid_client_exceptions"] = exceptions
+	orders := hyperliquidClientOrders(cfg)
+	out["hyperliquid_client_orders"] = orders
+	out["hyperliquid_client_orders_effective"] = hlOrdersEffective(orders, exceptions)
+}
+
+func formatHLOrdersInspect(sc StrategyConfig, cfg *Config) string {
+	if sc.Platform != "hyperliquid" {
+		return ""
+	}
+	mode := hyperliquidClientOrders(cfg)
+	if mode != hlReadsGo {
+		return mode
+	}
+	exceptions := hlReadStaticExceptions([]StrategyConfig{sc})
+	line := fmt.Sprintf("%s; effective %s", mode, hlOrdersEffective(mode, exceptions))
+	for _, e := range exceptions {
+		if e.Code == hlReadExceptionAccount {
+			line += "; account_address_unset keeps every order in python (checked in the environment of this inspect process)"
+			continue
+		}
+		line += fmt.Sprintf("; custom_script %s keeps its orders in python", e.Script)
+	}
+	return line
 }
 
 func startHLReadsForCommand(cfg *Config) {
 	sel := publishHLReadSelection(cfg)
 	installHLReadBudget(nil)
 	if sel.Mode == hlReadsGo {
-		fmt.Fprintf(os.Stderr, "[hl-reads] mode=go coverage=%q\n", hlReadBudgetState.Load().coverage)
+		fmt.Fprintf(os.Stderr, "[hl-reads] mode=go coverage=%q\n[hl-orders] mode=%s\n", hlReadBudgetState.Load().coverage, hlOrdersMode(sel.Orders))
 	}
 }

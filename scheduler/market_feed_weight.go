@@ -19,6 +19,7 @@ const (
 	hlCandleRowCap           = 5000
 	hlFundingRowCap          = 500
 	hlUserFillsRowCap        = 2000
+	hlExchangeWeightType     = "exchange"
 	hlFundingRecordStepMs    = int64(3_600_000)
 	hlCandleMonthBoundMs     = int64(28 * 86_400_000)
 )
@@ -50,6 +51,12 @@ var hlInfoWeightRules = map[string]hlInfoWeightRule{
 		Basis: "documented: openOrders is not in the weight-2 info list, and all other documented info requests have weight 20"},
 	"orderStatus": {Type: "orderStatus", Base: 2,
 		Basis: "documented: orderStatus is in the weight-2 info list"},
+	"userRole": {Type: "userRole", Base: 60,
+		Basis: "documented: userRole has weight 60"},
+	"extraAgents": {Type: "extraAgents", Base: 60,
+		Basis: "conservative: the checked pages do not list extraAgents, so it is charged 60, the highest fixed info weight on the rate limit page"},
+	hlExchangeWeightType: {Type: hlExchangeWeightType, Base: 1,
+		Basis: "documented: an exchange request has weight 1 + floor(batch_length / 40); every signed action here holds one element"},
 	"userFillsByTime": {Type: "userFillsByTime", Base: 20, RowStep: 20, RowCap: hlUserFillsRowCap,
 		Basis: "documented: all other documented info requests have weight 20; userFillsByTime has an additional rate limit weight per 20 items returned; one response holds at most 2000 fills and only the 10000 most recent fills are available"},
 }
@@ -259,7 +266,7 @@ func (l *feedRequestLedger) closeChargeLocked(p *feedRequestPermit, now time.Tim
 	}
 	l.restoreStartupLocked(startupRefund)
 	if charge > 0 {
-		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host, protective: p.protective})
+		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host, protective: p.protective, action: p.action})
 	}
 	if settled {
 		l.wTotals.Settled += charge

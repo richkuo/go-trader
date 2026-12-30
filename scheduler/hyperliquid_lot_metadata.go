@@ -42,6 +42,8 @@ type hlLotKey struct {
 type hlLotEntry struct {
 	SzDecimals int
 	Problem    string
+	Index      int
+	Indexed    bool
 }
 
 type hlLotSnapshot struct {
@@ -331,6 +333,20 @@ func (s *hlLotSnapshot) lotDecimals(coin string) (int, error) {
 	return entry.SzDecimals, nil
 }
 
+func (s *hlLotSnapshot) assetIndex(coin string) (int, error) {
+	if coin == "" || strings.HasPrefix(coin, "@") || strings.ContainsAny(coin, "/:") {
+		return 0, fmt.Errorf("%q does not name a coin of the main perps universe", coin)
+	}
+	entry, ok := s.Coins[coin]
+	if !ok {
+		return 0, fmt.Errorf("the asset index of %s is unknown", coin)
+	}
+	if !entry.Indexed {
+		return 0, fmt.Errorf("the asset index of %s is unusable: %s", coin, entry.Problem)
+	}
+	return entry.Index, nil
+}
+
 func (c *hlLotMetadataCache) Lookup(coin string) hlLotLookup {
 	endpoint := c.endpoint()
 	c.mu.Lock()
@@ -422,12 +438,12 @@ func parseHLLotMetadata(data []byte) (map[string]hlLotEntry, error) {
 		return nil, errors.New("meta universe is empty")
 	}
 	coins := make(map[string]hlLotEntry, len(universe))
-	for _, asset := range universe {
+	for index, asset := range universe {
 		var name string
 		if raw, ok := asset["name"]; !ok || json.Unmarshal(raw, &name) != nil || name == "" {
 			continue
 		}
-		entry := hlLotEntry{}
+		entry := hlLotEntry{Index: index, Indexed: true}
 		if sz, problem := parseHLSzDecimals(asset["szDecimals"]); problem != "" {
 			entry.Problem = problem
 		} else {
