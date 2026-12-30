@@ -148,6 +148,8 @@ type feedWeightCharge struct {
 	startup int
 	debt    bool
 	host    string
+
+	protective bool
 }
 
 type feedWeightBound struct {
@@ -203,6 +205,9 @@ type feedRequestLedger struct {
 
 	demand  []feedDemandMark
 	wDemand []feedDemandMark
+
+	wProtectiveDemand int
+	wOpenProtective   int
 }
 
 type feedDemandMark struct {
@@ -482,11 +487,13 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 		return 0, 0
 	}
 	weight, requests := math.MaxInt32, math.MaxInt32
+	kept := math.MaxInt32
 	if l.weight != nil {
 		weight = l.weight.PerMinute - l.steadyUsedLocked()
 		if l.authority != nil {
 			weight = min(weight, l.authority.sharedRoom(host))
 		}
+		kept = weight - l.protectiveKeepLocked(now.Add(-feedBudgetWindow))
 	}
 	if l.enforce {
 		requests = l.perMinute - len(l.window)
@@ -503,7 +510,9 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 					alive += c.weight - c.startup
 				}
 			}
-			weight = min(weight, l.weight.PerMinute-alive-(i+1)*nextWeight)
+			room := l.weight.PerMinute - alive - (i+1)*nextWeight
+			weight = min(weight, room)
+			kept = min(kept, room-l.protectiveKeepLocked(keep))
 		}
 		if l.enforce {
 			alive := 0
@@ -515,7 +524,70 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 			requests = min(requests, l.perMinute-alive-(i+1)*nextReads)
 		}
 	}
+	if kept < weight {
+		idle := 0
+		if l.steadyUsedLocked() == 0 {
+			idle, _ = hlInfoWeightAtCap("candleSnapshot")
+		}
+		weight = max(kept, min(weight, idle))
+	}
 	return max(weight, 0), max(requests, 0)
+}
+
+func feedProtectiveReason(reason string) bool {
+	switch feedRestReason(reason) {
+	case feedRestKillSwitch, feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills,
+		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead:
+		return true
+	}
+	return false
+}
+
+func (l *feedRequestLedger) setProtectiveDemand(weight int) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if weight = max(weight, 0); weight != l.wProtectiveDemand {
+		l.wProtectiveDemand = weight
+		l.signalLocked()
+	}
+}
+
+func (l *feedRequestLedger) protectiveDemand() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.wProtectiveDemand
+}
+
+func (l *feedRequestLedger) protectiveKeepLocked(since time.Time) int {
+	if l.wProtectiveDemand <= 0 {
+		return 0
+	}
+	used := l.wOpenProtective
+	for _, c := range l.wCharges {
+		if c.protective && c.at.After(since) {
+			used += c.weight
+		}
+	}
+	return max(l.wProtectiveDemand-used, 0)
+}
+
+func (l *feedRequestLedger) admissionKeepLocked(spec feedAcquireSpec, steady int, now time.Time) int {
+	if l.weight == nil || steady <= 0 || feedProtectiveReason(spec.reason) {
+		return 0
+	}
+	return min(l.protectiveKeepLocked(now.Add(-feedBudgetWindow)), max(l.weight.PerMinute-steady-spec.keepWeight, 0))
+}
+
+func (l *feedRequestLedger) closeProtectiveLocked(p *feedRequestPermit) {
+	if p.protective {
+		l.wOpenProtective -= p.cost
+	}
 }
 
 func (l *feedRequestLedger) acquire(host, reason, reqType, input string, keep int) (*feedRequestPermit, error) {
@@ -547,7 +619,9 @@ func (l *feedRequestLedger) priceLocked(reqType string, rows int) (cost, epoch i
 
 func feedWeightRequiredReason(reason string) bool {
 	switch feedRestReason(reason) {
-	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestDrift:
+	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestDrift,
+		feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills, feedRestHLEntryRecovery,
+		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles:
 		return false
 	}
 	return reason != "other"
@@ -619,7 +693,8 @@ func (l *feedRequestLedger) weightDecisionLocked(spec feedAcquireSpec, cost int,
 	steady := cost - startupPart
 	used := l.steadyUsedLocked()
 	l.wDemand = pushFeedDemand(l.wDemand, now, used+steady+spec.keepWeight)
-	if used+steady+spec.keepWeight <= l.weight.PerMinute {
+	keep := l.admissionKeepLocked(spec, steady, now)
+	if used+steady+spec.keepWeight+keep <= l.weight.PerMinute {
 		return startupPart, nil
 	}
 	cause := feedWeightCauseExhausted
@@ -631,7 +706,7 @@ func (l *feedRequestLedger) weightDecisionLocked(spec feedAcquireSpec, cost int,
 		cause = feedWeightCauseUnfit
 	}
 	return 0, &feedWeightRefusal{Cause: cause, Reason: spec.reason, ReqType: spec.reqType, Input: spec.input, Cost: cost,
-		SteadyUsed: used, PerMinute: l.weight.PerMinute, Keep: spec.keepWeight, StartupLeft: l.wStartupLeft}
+		SteadyUsed: used, PerMinute: l.weight.PerMinute, Keep: spec.keepWeight + keep, StartupLeft: l.wStartupLeft}
 }
 
 func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*feedRequestPermit, error) {
@@ -682,6 +757,11 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 		l.window = append(l.window, now)
 	}
 	durable := l.authority != nil && l.weight != nil
+	protective := feedProtectiveReason(spec.reason)
+	protectiveKeep := l.admissionKeepLocked(spec, cost-startupPart, now)
+	if protective {
+		l.wOpenProtective += cost
+	}
 	l.recordLocked(spec.reason, spec.reqType)
 	l.wStartupLeft -= startupPart
 	l.wPending += cost
@@ -694,7 +774,7 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	}
 	return &feedRequestPermit{l: l, host: spec.host, reason: spec.reason, reqType: spec.reqType, input: spec.input,
 		cost: cost, startupPart: startupPart, epoch: epoch, wState: feedPermitPending, atCap: atCap,
-		durable: durable, usedReqStartup: useStartup, reqAt: now}, nil
+		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, protectiveKeep: protectiveKeep}, nil
 }
 
 func (l *feedRequestLedger) unreserve(p *feedRequestPermit, spec feedAcquireSpec, refusal error) {
@@ -724,6 +804,7 @@ func (l *feedRequestLedger) unreserve(p *feedRequestPermit, spec feedAcquireSpec
 	}
 	l.wPending -= p.cost
 	l.wOpenSteady -= p.cost - p.startupPart
+	l.closeProtectiveLocked(p)
 	l.restoreStartupLocked(p.startupPart)
 	l.wTotals.Reserved -= p.cost
 	l.wTotals.ReservedByReason[p.reason] -= p.cost

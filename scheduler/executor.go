@@ -647,7 +647,15 @@ type hlAllOpenOrders struct {
 }
 
 func RunHyperliquidListOpenOrderOIDs(script, symbol string) (orders []hlListedOpenOrder, readErr string, err error) {
-	stdout, _, err := runPythonSideEffect(script, []string{"--list-open-order-oids", fmt.Sprintf("--symbol=%s", symbol)})
+	args := []string{"--list-open-order-oids", fmt.Sprintf("--symbol=%s", symbol)}
+	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
+		return nil, "", err
+	}
+	if sel, use := selectHLRead(script, true); use {
+		listed := goHyperliquidListOpenOrders(sel, symbol)
+		return listed.Orders, listed.ReadErr, nil
+	}
+	stdout, _, err := runPythonSideEffect(script, args)
 	if err != nil && len(stdout) == 0 {
 		return nil, "", err
 	}
@@ -688,7 +696,14 @@ func parseHLAllOpenOrders(stdout []byte) (hlAllOpenOrders, error) {
 }
 
 func RunHyperliquidListAllOpenOrders(script string) (hlAllOpenOrders, error) {
-	stdout, _, err := runPythonSideEffect(script, []string{"--list-open-order-oids"})
+	args := []string{"--list-open-order-oids"}
+	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
+		return hlAllOpenOrders{}, err
+	}
+	if sel, use := selectHLRead(script, true); use {
+		return goHyperliquidListOpenOrders(sel, ""), nil
+	}
+	stdout, _, err := runPythonSideEffect(script, args)
 	if err != nil && len(stdout) == 0 {
 		return hlAllOpenOrders{}, err
 	}

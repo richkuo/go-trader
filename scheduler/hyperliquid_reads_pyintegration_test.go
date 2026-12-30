@@ -1,0 +1,448 @@
+//go:build pyintegration
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const hlReadsPythonSite = `import importlib.machinery, json, os, sys
+os.environ["GO_TRADER_HL_OHLCV_CACHE"] = "0"
+_target = os.environ["HL_READS_TEST_URL"]
+_log = os.environ.get("HL_READS_TEST_LOG", "")
+if _log:
+    with open(_log, "a") as fh:
+        fh.write(json.dumps(sys.orig_argv[1:]) + "\n")
+import requests
+_send = requests.Session.request
+def _request(self, method, url, *args, **kwargs):
+    for host in ("https://api.hyperliquid.xyz", "https://api.hyperliquid-testnet.xyz"):
+        if url.startswith(host):
+            url = _target + url[len(host):]
+    return _send(self, method, url, *args, **kwargs)
+requests.Session.request = _request
+
+class _NoSharedMetaCache:
+    def find_spec(self, name, path, target=None):
+        if name not in ("adapter", "platforms.hyperliquid.adapter"):
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        run = spec.loader.exec_module
+        def exec_module(module):
+            run(module)
+            module._load_meta_cache = lambda *a, **k: None
+            module._save_meta_cache = lambda *a, **k: None
+        spec.loader.exec_module = exec_module
+        return spec
+
+sys.meta_path.insert(0, _NoSharedMetaCache())
+`
+
+const hlReadsCloid = "0x000000000000000000000000000000aa"
+
+const hlReadsStopCloid = "0x000000000000000000000000000000bb"
+
+func hlReadsPythonDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sitecustomize.py"), []byte(hlReadsPythonSite), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func hlReadsRichVenue(t *testing.T) (*hlReadsVenue, int64) {
+	t.Helper()
+	v := newHLReadsVenue(t)
+	at := time.Now().Add(-3 * time.Hour).UnixMilli()
+	v.order(9001, "", "ETH", "canceled", "0.5", "0.2", at, at+5000)
+	v.order(9002, "", "ETH", "open", "1.5", "1.5", at, at)
+	v.order(901, hlReadsCloid, "ETH", "filled", "0.4", "0.0", at+10, at+20)
+	v.set(func() {
+		v.position = hlReadsPosition("ETH", "0.70")
+		v.open = []map[string]any{{"coin": "ETH", "oid": 9002, "side": "B", "limitPx": "1900", "sz": "1.5", "origSz": "1.5", "timestamp": at}}
+		v.frontend = []map[string]any{
+			{"coin": "ETH", "oid": 9002, "side": "B", "limitPx": "1900", "sz": "1.5", "isTrigger": false, "triggerPx": "0.0", "reduceOnly": false, "orderType": "Limit", "children": []any{}},
+			{"coin": "BTC", "oid": 44, "side": "A", "sz": "0.0123", "isTrigger": true, "triggerPx": "61234.5", "reduceOnly": true, "orderType": "Stop Market", "children": []any{}},
+		}
+		v.fills = nil
+		for i := int64(0); i < 1100; i++ {
+			v.fills = append(v.fills, hlReadsFill(700+i/300, 5000+i, "BTC", "0.013", "61234.5", "0.0123", at+1+i))
+		}
+		v.fills = append(v.fills,
+			hlReadsFill(9001, 1, "ETH", "0.1", "1999.7", "0.071", at+1500), hlReadsFill(9001, 2, "ETH", "0.2", "1996.3", "-0.003", at+1501),
+			hlReadsFill(901, 3, "ETH", "0.15", "2001.1", "0.0301", at+1600), hlReadsFill(901, 4, "ETH", "0.25", "2003.3", "0.0503", at+1600))
+	})
+	return v, at
+}
+
+func TestHLReadsCompareCommandMatchesPython(t *testing.T) {
+	root := entryOperatorRepoRoot(t)
+	v, at := hlReadsRichVenue(t)
+	dir := t.TempDir()
+	config := func(client any) string {
+		doc := map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 60, "db_file": filepath.Join(dir, "state.db"),
+			"log_dir": filepath.Join(dir, "logs"), "auto_update": "off", "strategies": []any{
+				map[string]any{"id": "hl-reads-eth", "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript,
+					"args": []any{"hold", "ETH", "1h", "--mode=paper"}, "capital": 1000, "leverage": 1, "max_drawdown_pct": 90}}}
+		if client != nil {
+			doc["hyperliquid_client"] = client
+		}
+		blob, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(path, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	bin, site := pyintegrationBinary(t), hlReadsPythonDir(t)
+	run := func(args ...string) (string, int) {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+site, "HL_READS_TEST_URL="+v.srv.URL, manualRegimeTestHLInfoEnv+"="+v.srv.URL,
+			"HYPERLIQUID_SECRET_KEY=", "HYPERLIQUID_TESTNET=", "HYPERLIQUID_ACCOUNT_ADDRESS="+hlReadsAccount, "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=")
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+
+	compare := []string{"hl-read-compare", "--config", config(nil), "--symbol", "ETH", "--since-ms", strconv.FormatInt(at, 10),
+		"--oids", "9001,9002", "--cloids", hlReadsCloid + "," + hlReadsStopCloid}
+	out, code := run(compare...)
+	if code != 0 || !strings.Contains(out, "different=0 unstable=0 failed=0") || strings.Contains(strings.ToLower(out), hlReadsAccount) {
+		t.Fatalf("comparison on equal replies: exit %d\n%s", code, out)
+	}
+	if python, goReads := v.count("", "python"), v.count("", "Go-http-client"); python == 0 || goReads == 0 {
+		t.Fatalf("the comparison did not use both engines: python=%d go=%d", python, goReads)
+	}
+	v.set(func() {
+		for _, r := range v.requests {
+			if r.Path != "/info" {
+				t.Errorf("the comparison sent %s", r.Path)
+			}
+		}
+		v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			if r.Type != "clearinghouseState" || !strings.Contains(r.Agent, "Go-http-client") {
+				return false
+			}
+			_ = json.NewEncoder(w).Encode(hlReadsPosition("ETH", "0.71"))
+			return true
+		}
+	})
+	out, code = run(compare...)
+	if code != 1 || !strings.Contains(out, `.size python="0.70" go="0.71"`) || !strings.Contains(out, "different=1 unstable=0 failed=0") {
+		t.Fatalf("comparison with an injected difference: exit %d\n%s", code, out)
+	}
+
+	sent := v.count("", "")
+	for _, tc := range []struct {
+		client any
+		code   int
+		want   string
+	}{
+		{map[string]any{"reads": "go"}, 0, "hyperliquid_reads:   go; effective go"},
+		{map[string]any{"reads": "python"}, 0, "hyperliquid_reads:   python"},
+		{nil, 0, "hyperliquid_reads:   python"},
+		{map[string]any{"reads": "rust"}, 1, "hyperliquid_client.reads must be"},
+		{map[string]any{"reads": ""}, 1, "hyperliquid_client.reads must be"},
+		{map[string]any{"reads": "go", "orders": "go"}, 1, "hyperliquid_client.orders is reserved and is not supported by this version"},
+		{map[string]any{"read": "go"}, 1, `unknown field "read"`},
+	} {
+		if out, code := run("inspect", "--config", config(tc.client), "hl-reads-eth"); code != tc.code || !strings.Contains(out, tc.want) {
+			t.Errorf("inspect with %v: exit %d, want %d and %q\n%s", tc.client, code, tc.code, tc.want, out)
+		}
+	}
+	if n := v.count("", ""); n != sent {
+		t.Fatalf("inspect sent %d venue requests", n-sent)
+	}
+}
+
+func TestHLReadsScenariosMatchPython(t *testing.T) {
+	root := entryOperatorRepoRoot(t)
+	t.Setenv("PYTHONPATH", hlReadsPythonDir(t))
+	t.Setenv("HYPERLIQUID_SECRET_KEY", "")
+	t.Chdir(root)
+	at := time.Now().Add(-2 * time.Hour).UnixMilli()
+	until := at + time.Hour.Milliseconds()
+	many := func(v *hlReadsVenue, n int64, sameTime bool) {
+		for i := int64(0); i < n; i++ {
+			ms := at + 100 + i
+			if sameTime {
+				ms = at + 100
+			}
+			v.fills = append(v.fills, hlReadsFill(700, 10000+i, "BTC", "0.1", "100", "0.01", ms))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		coin  string
+		want  string
+		setup func(v *hlReadsVenue)
+	}{
+		{"stalled full page", "ETH", "a full fill page did not advance in time", func(v *hlReadsVenue) { many(v, 900, true) }},
+		{"retention lost", "ETH", "permanent", func(v *hlReadsVenue) { v.pageSize = 2000; many(v, 10100, false) }},
+		{"conflicting duplicate", "ETH", "1 conflicting duplicate fill row(s)", func(v *hlReadsVenue) {
+			v.fills = append(v.fills, hlReadsFill(9001, 1, "ETH", "0.3", "2000", "0.1", at+50), hlReadsFill(9001, 1, "ETH", "0.3", "2001", "0.1", at+50))
+		}},
+		{"missing fill", "ETH", "the fill history shows 0.1 of the 0.3 the order executed", func(v *hlReadsVenue) {
+			v.fills = append(v.fills, hlReadsFill(9001, 1, "ETH", "0.1", "2000", "0.1", at+50))
+		}},
+		{"unknown precision", "ETH", "lot metadata for ETH is unknown", func(v *hlReadsVenue) { v.coins = v.coins[:1] }},
+		{"more than 40 fill orders", "ETH", "more than 40 fill orders need a client id lookup", func(v *hlReadsVenue) {
+			for i := int64(0); i < 41; i++ {
+				v.fills = append(v.fills, hlReadsFill(2000+i, i+1, "ETH", "0.01", "2000", "0.1", at+100+i))
+				v.statuses[strconv.FormatInt(2000+i, 10)] = map[string]any{"status": "order", "order": map[string]any{"status": "filled", "statusTimestamp": at,
+					"order": map[string]any{"oid": 2000 + i, "coin": "ETH", "sz": "0.0", "origSz": "0.01", "timestamp": at, "cloid": nil}}}
+			}
+		}},
+		{"fill owner no longer retained", "ETH", "is no longer retained", func(v *hlReadsVenue) {
+			v.fills = append(v.fills, hlReadsFill(2000, 1, "ETH", "0.01", "2000", "0.1", at+100))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newHLReadsVenue(t)
+			useHLReads(t, hlReadsPython, v.srv.URL, "http://127.0.0.1:1")
+			t.Setenv("HL_READS_TEST_URL", v.srv.URL)
+			v.order(9001, "", "ETH", "canceled", "0.5", "0.2", at, at+10)
+			v.set(func() { tc.setup(v) })
+			venue := newQuoteLiveVenue(hyperliquidEntryAccountKey(), "")
+			reads := []hlCompareRead{
+				{name: "limit status", skip: map[string]bool{"timestamp": true}, run: func() (any, error) {
+					res, _, err := RunHyperliquidLimitStatus(hyperliquidCheckScript, tc.coin, []int64{9001, 77}, at)
+					return res, err
+				}},
+				{name: "recovery", skip: map[string]bool{"checked_at_ms": true, "timestamp": true, "query_error": true}, run: func() (any, error) {
+					res, _, err := RunHyperliquidRecoverEntry(hyperliquidCheckScript, tc.coin, hlReadsCloid, hlReadsStopCloid, at, until)
+					return res, err
+				}},
+				{name: "quote fills", run: func() (any, error) { return venue.RecoverFills(shutdownReadOnlyCtx, tc.coin, at, until) }},
+			}
+			seen := ""
+			for _, r := range reads {
+				hlReadBudgetState.Store(newHLReadBudget(nil))
+				py, err := hlCompareIn(hlReadsPython, r)
+				if err != nil {
+					t.Fatalf("%s in python: %v", r.name, err)
+				}
+				got, err := hlCompareIn(hlReadsGo, r)
+				if err != nil {
+					t.Fatalf("%s in go: %v", r.name, err)
+				}
+				if tc.name == "conflicting duplicate" && r.name == "recovery" {
+					if got[".order.coverage.complete"] == "true" || got[".order.fills_complete"] == "true" {
+						t.Fatalf("a conflicting duplicate left complete entry evidence: %v", got)
+					}
+					continue
+				}
+				if diff := hlCompareDiff(py, got, r.near); len(diff) > 0 {
+					t.Errorf("%s differs:\n%s", r.name, strings.Join(diff, "\n"))
+				}
+				seen += fmt.Sprint(got)
+			}
+			if !strings.Contains(seen, tc.want) {
+				t.Errorf("the scenario never reached %q: %s", tc.want, seen)
+			}
+		})
+	}
+}
+
+func hlReadsPythonLaunches(t *testing.T, path string) map[string]int {
+	t.Helper()
+	blob, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, line := range strings.Split(string(blob), "\n") {
+		if strings.Contains(line, "--probe-only") {
+			continue
+		}
+		for _, call := range []string{"--limit-status", "--list-open-order-oids", "--recover-entry", "--fetch-atr", "--quote-status", "--quote-recover", "--quote-position", "fetch_hl_user_fills.py", "fetch_candles.py"} {
+			if strings.Contains(line, `"`+call) || strings.Contains(line, call+`"`) {
+				out[call]++
+			}
+		}
+	}
+	return out
+}
+
+func TestHLReadsSchedulerProcessTrace(t *testing.T) {
+	root := entryOperatorRepoRoot(t)
+	v, at := hlReadsRichVenue(t)
+	dir, site := t.TempDir(), hlReadsPythonDir(t)
+	cfgPath := filepath.Join(dir, "config.json")
+	launches := filepath.Join(dir, "python.log")
+	const id = "hl-reads-manual"
+	write := func(reads string) {
+		t.Helper()
+		doc := map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 5, "db_file": filepath.Join(dir, "state.db"),
+			"log_dir": filepath.Join(dir, "logs"), "auto_update": "off", "status_token": "fixture-status-token",
+			"hyperliquid_client": map[string]any{"reads": reads},
+			"strategies": []any{map[string]any{"id": id, "type": "manual", "platform": "hyperliquid", "script": hyperliquidCheckScript, "symbol": "ETH",
+				"timeframe": "1h", "args": []any{"hold", "ETH", "1h", "--mode=live"}, "capital": 1000, "leverage": 1, "max_drawdown_pct": 90, "direction": "both"}}}
+		blob, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(hlReadsGo)
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlAgentTestKey)
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := openEntryTestEnv(t, cfg)
+	db, err := env.store.dbForStrategy(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InsertPendingLimitOrder(PendingLimitOrder{StrategyID: id, Symbol: "ETH", Side: "long", OrderOID: 9002,
+		LimitPrice: 1900, OrderSize: 1.5, TIF: "Gtc", EntryATR: 50, CreatedAt: time.UnixMilli(at).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	env.store.Close()
+
+	environ := append(os.Environ(), "PYTHONPATH="+site, "HL_READS_TEST_URL="+v.srv.URL, "HL_READS_TEST_LOG="+launches,
+		manualRegimeTestHLInfoEnv+"="+v.srv.URL, "HYPERLIQUID_TESTNET=", "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=", "STATUS_AUTH_TOKEN=fixture-status-token",
+		"HTTP_PROXY=http://127.0.0.1:9", "HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost")
+	port := htfITFreePort(t)
+	d := &mrpDaemon{t: t, port: port, exited: make(chan struct{})}
+	d.cmd = exec.Command(pyintegrationBinary(t), "--config", cfgPath, "--status-port", strconv.Itoa(port))
+	d.cmd.Dir, d.cmd.Env, d.cmd.Stdout, d.cmd.Stderr = root, environ, d, d
+	if err := d.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		d.cmd.Wait()
+		close(d.exited)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-d.exited:
+		default:
+			d.cmd.Process.Kill()
+			<-d.exited
+		}
+	})
+	status := func() *hlReadStatusView {
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/status", port), nil)
+		req.Header.Set("Authorization", "Bearer fixture-status-token")
+		resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+		if err != nil {
+			return nil
+		}
+		defer resp.Body.Close()
+		var body struct {
+			Client *hlReadStatusView `json:"hyperliquid_client"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		return body.Client
+	}
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		d.waitLog(what, 180*time.Second, func(string) bool { return cond() })
+	}
+	reload := func(reads string) {
+		t.Helper()
+		write(reads)
+		if err := d.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitFor("two limit passes in go", func() bool { return v.count("openOrders", "Go-http-client") >= 2 })
+	if got := hlReadsPythonLaunches(t, launches); len(got) != 0 {
+		t.Fatalf("go mode launched Python for moved reads: %v", got)
+	}
+	if !strings.Contains(d.output(), "[hl-reads] mode=go generation=1") {
+		t.Fatalf("no startup line for the read mode:\n%s", d.output())
+	}
+	s := status()
+	if s == nil || s.Configured != hlReadsGo || s.Effective != hlReadsGo || s.Generation != 1 || s.Budget == nil || s.Budget.ByReason[string(feedRestHLLimitStatus)] == 0 || s.Budget.ProtectiveDemand == 0 {
+		t.Fatalf("status in go mode %+v", s)
+	}
+	reload("rust")
+	d.waitLog("the refused reload", 60*time.Second, func(out string) bool { return strings.Contains(out, "hyperliquid_client.reads must be") })
+	if s := status(); s == nil || s.Configured != hlReadsGo || s.Generation != 1 {
+		t.Fatalf("a refused reload changed the read mode: %+v", s)
+	}
+	reload(hlReadsPython)
+	waitFor("the python limit pass", func() bool { return hlReadsPythonLaunches(t, launches)["--limit-status"] > 0 })
+	s = status()
+	if s == nil || s.Configured != hlReadsPython || s.Generation != 2 || s.Budget.ByReason[string(feedRestHLLimitStatus)] == 0 || s.Budget.ProtectiveDemand != 0 {
+		t.Fatalf("status after the reload to python %+v", s)
+	}
+	reload(hlReadsGo)
+	waitFor("the third generation", func() bool { s := status(); return s != nil && s.Generation == 3 && s.Configured == hlReadsGo })
+	d.stop()
+	if strings.Contains(strings.ToLower(d.output()), hlReadsAccount) {
+		t.Fatalf("the scheduler log carries the account address")
+	}
+
+	env = openEntryTestEnv(t, cfg)
+	if db, err = env.store.dbForStrategy(id); err != nil {
+		t.Fatal(err)
+	}
+	for i, tr := range []Trade{{Side: "buy", Quantity: 0.4, Price: 2002, Value: 800.8, ExchangeOrderID: "901"},
+		{Side: "sell", Quantity: 0.3, Price: 1997, Value: 599.1, ExchangeOrderID: "9001", IsClose: true, RealizedPnL: 3}} {
+		tr.StrategyID, tr.Symbol, tr.TradeType, tr.PositionID, tr.Timestamp = id, "ETH", "perps", "hl-reads-1", time.UnixMilli(at+1600+int64(i)).UTC()
+		if err := db.InsertTrade(id, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.store.Close()
+	for _, command := range []string{"hl-fees", "trade-ledger"} {
+		run := func(mode string) (string, int, map[string]int) {
+			write(mode)
+			if err := os.WriteFile(launches, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(pyintegrationBinary(t), "backfill", command, "--config", cfgPath, "--strategy", id)
+			cmd.Dir, cmd.Env = root, environ
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = cmd.Run()
+			return stdout.String(), cmd.ProcessState.ExitCode(), hlReadsPythonLaunches(t, launches)
+		}
+		python, code, spawned := run(hlReadsPython)
+		if code != 0 || spawned["fetch_hl_user_fills.py"] != 1 || !strings.Contains(python, "Fetched 1104 fills across") {
+			t.Fatalf("%s in python: exit %d launches %v\n%s", command, code, spawned, python)
+		}
+		got, code, spawned := run(hlReadsGo)
+		if code != 0 || len(spawned) != 0 || got != python {
+			t.Fatalf("%s in go: exit %d launches %v\npython:\n%s\ngo:\n%s", command, code, spawned, python, got)
+		}
+		v.set(func() {
+			v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+				if r.Type != "userFillsByTime" || r.StartTime <= at {
+					return false
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return true
+			}
+		})
+		if out, code, _ := run(hlReadsGo); code != 1 || strings.Contains(out, "Fetched") {
+			t.Fatalf("%s with a failed second page: exit %d\n%s", command, code, out)
+		}
+		v.set(func() { v.fault = nil })
+	}
+}

@@ -46,6 +46,7 @@ func runManualOpen(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 
 	sc, ok := findManualStrategy(cfg, strategyID)
 	if !ok {
@@ -230,6 +231,7 @@ func runManualAdd(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 	sc, ok := findManualStrategy(cfg, strategyID)
 	if !ok {
 		return 1
@@ -299,6 +301,7 @@ func runManualClose(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 
 	sc, ok := findManualStrategy(cfg, strategyID)
 	if !ok {
@@ -354,6 +357,7 @@ func runForceCloseWithClosers(args []string, closer HyperliquidLiveCloser, sized
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 
 	sc, sym, ok := findForceCloseStrategy(cfg, strategyID)
 	if !ok {

@@ -312,6 +312,10 @@ func newHLKillSwitchPositionReader(ledgerCtx context.Context) HLStrictPositionRe
 }
 
 func readHyperliquidPositionsStrict(ctx context.Context, target hlPositionTarget) (hlStrictPositionSnapshot, error) {
+	return readHyperliquidPositionsStrictFor(ctx, target, feedRestKillSwitch)
+}
+
+func readHyperliquidPositionsStrictFor(ctx context.Context, target hlPositionTarget, why feedRestReason) (hlStrictPositionSnapshot, error) {
 	if !hlStrictAccountPattern.MatchString(target.Account) {
 		return hlStrictPositionSnapshot{}, fmt.Errorf("account %q is not a 0x-prefixed 40-hex-digit address", target.Account)
 	}
@@ -325,7 +329,7 @@ func readHyperliquidPositionsStrict(ctx context.Context, target hlPositionTarget
 	if err != nil {
 		return hlStrictPositionSnapshot{}, fmt.Errorf("marshal request: %w", err)
 	}
-	reason := string(feedRestKillSwitch)
+	reason := string(why)
 	ctx = withFeedInput(withFeedReason(ctx, reason), reason)
 	var positions []HLPosition
 	err = hlInfoPost(ctx, hlInfoCall{

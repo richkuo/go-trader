@@ -533,7 +533,7 @@ With the mode off (the default) nothing changes: no new environment variable is 
 
 **Entry paths** (`egress.go`, `egress_gate.go`).
 - The daemon (including `--once`, `--summary`, `--leaderboard`) and the feed service establish the policy right after the config load and before the notifier, ownership, capital sync or any client.
-  Manual venue commands (`manual-open`, `manual-add`, `manual-close`, `force-close`, `manual-cancel`, `manual-update-sl`, `manual-cancel-sl`), `backfill`, `record-observations` (it opens the Hyperliquid websocket) and `robinhood-login` (its Python child runs under the bootstrap) do the same before dispatch.
+  Manual venue commands (`manual-open`, `manual-add`, `manual-close`, `force-close`, `manual-cancel`, `manual-update-sl`, `manual-cancel-sl`), `backfill`, `record-observations` (it opens the Hyperliquid websocket) `hl-read-compare` and `robinhood-login` (its Python child runs under the bootstrap) do the same before dispatch.
 - `probe` validates the policy and requires a ready controller with the same proxy identity (exit 78 otherwise); its Python children run under the bootstrap.
   It does not need the namespace, because it makes no external connection.
 - Local commands (`init`, `export`, `inspect`, `storage-inspect`, `agent-info`, `diagnostics`, `feed-fetch`, `manual-clear-limit-row`) make no external network call (`agent-info` without `--bootstrap-md` makes one loopback `GET /health` read of its own status port); when the variable is set they still pin their transports to the proxy, and they ignore `proxy_required`.
@@ -584,7 +584,7 @@ The application cannot close positions through an unreachable proxy; resting ven
    The controller does not need the status port free: while the pre-egress service or a published container port still holds it, the relay retries every 2 seconds and `status` shows `status_relay_errors`; the proxy relay and attestation do not depend on it.
 3.
    Manual venue commands run through the restricted launcher: `sudo /usr/local/libexec/go-trader-egress/<name>/go-trader-egress-controller launch --manifest /etc/go-trader/egress/<name>.json -- manual-open ...`.
-   It accepts only a manual or backfill subcommand, `record-observations`, `robinhood-login`, `probe`, or the daemon with `--once`, `--summary` or `--leaderboard`, and runs the manifest's binary as the worker in a transient unit with the same sandbox and every environment file of the unit (`host.environment_files`).
+   It accepts only a manual or backfill subcommand, `record-observations`, `robinhood-login`, `hl-read-compare`, `probe`, or the daemon with `--once`, `--summary` or `--leaderboard`, and runs the manifest's binary as the worker in a transient unit with the same sandbox and every environment file of the unit (`host.environment_files`).
    Running `go-trader` from a shell with the variable set refuses.
 4.
    `status --manifest ...` prints the controller state; `sudo bash scripts/egress-install.sh uninstall --deployment <name> --unit <unit>` removes the drop-in, broker, controller and namespaces (remove the variable before starting the unit again, or it refuses).
@@ -786,6 +786,8 @@ Never apply a runtime-default change silently when the operator has not been sho
 
 When in doubt, treat a commit as a runtime default and prompt. Per-release narrative for every archived entry lives in [`docs/POST_UPDATE_HISTORY.md`](docs/POST_UPDATE_HISTORY.md); regenerate a fresh candidate list from `git log --oneline -50`.
 
+- **Hyperliquid order and fill reads can run in Go (#2308, opt-in, `hyperliquid_client.reads`, no SQLite change).** The default `"python"` keeps the old behavior. `"go"` reads orders, fills, positions and candles in the scheduler process (§ Hyperliquid order and fill reads in Go).
+  Operator action: none to keep Python. To opt in, run `go-trader hl-read-compare` first, then set `"hyperliquid_client": {"reads": "go"}` and send SIGHUP. No flat position is needed.
 - **Paper strategies no longer make live checks wait for exchange lot sizes (#2288, runtime default, no config key, no SQLite change).** Before this change a Hyperliquid paper strategy could stop the cycle for up to 10 seconds while it read lot sizes, and later live checks and stop updates waited.
   Now the scheduler refreshes lot sizes in the background, and a start with a Hyperliquid paper strategy and no live strategy waits one time, 10 seconds at most. A start with a live strategy never waits. While the lot size is unknown, paper entries, adds and partial closes hold as before. An idle paper scheduler now sends about one `meta` request each hour.
   Operator action: none.
@@ -2414,6 +2416,7 @@ Global — key, default, notes:
 | `notify_ratchet_triggers` | enabled when nil | Owner DM when a ratchet tier clears and tightens the trail. The per-strategy field overrides it. |
 | `market_feed` | `"rest"` | `"rest"` (default; an omitted field means this) keeps legacy per-check polling. `"websocket"` opens one Hyperliquid socket and hands Hyperliquid perps and `manual` checks a sealed market snapshot on stdin. `"shared"` reads that snapshot from a separate feed service (§ Shared market feed). Any other value fails `loadConfig`. **Restart-required.** § Hyperliquid Batched Signal Checks. |
 | `market_feed_weight_budget` | unset | `{"weight_per_minute": W, "weight_startup": S, "weight_reserve": R}` gives the embedded websocket owner (`market_feed: "websocket"` only; any other mode refuses it) a venue weight allocation: all three fields or none, each 0 to 1200, `W + S <= 1200 - R`, unknown fields refused. Unset keeps today's request behavior with `participation: disabled` (§ Request weight). Set, the embedded owner joins the host's shared weight record (§ Shared market feed, Shared weight record): when the combined declarations of live owners do not fit, startup sends an owner DM, keeps the scheduler running, holds participating reads and retries every 5s, and `probe` forecasts that check read-only and exits 78. **Restart-required**: a SIGHUP that changes it is rejected. |
+| `hyperliquid_client` | `{"reads": "python"}` | Engine of the separate Hyperliquid order, fill, position and candle reads: `"python"` (default; an absent or null block means this) or `"go"` (no Python child). Any other value, an unknown key and `orders` (reserved) fail the load. Hot-reloadable; a read in progress keeps its engine. § Hyperliquid order and fill reads in Go. |
 | `shared_market_feed` | unset | `{"primary_socket": "/run/go-trader-<feed>/feed.sock"}`, required with `market_feed: "shared"` and rejected with any other mode. The path must be absolute, clean and at most 100 bytes. Optional `backup_socket` names the REST backup feed; it follows the same path rules and must differ from the primary. **Restart-required.** § Shared market feed. |
 | `paper_only` | `false` | `true` declares a paper instance: every config load refuses each `--mode=live` strategy by name, the process lowers its paper check priority even with an empty roster, and `update.sh --restart` / `install-service.sh` give its `go-trader@<instance>` unit the managed `CPUWeight` drop-in (Run And Install Service § Paper CPU weight). A `role: "feed"` config rejects it. **Restart-required.** |
 | `role` | `"scheduler"` | `"feed"` turns the file into a market feed service config (§ Shared market feed); scheduler commands refuse a feed config by name. **Restart-required.** |
@@ -3639,6 +3642,37 @@ Refused samples are recorded, and HTTP 429 pauses all new reads for 60s with a p
 Windows are limited to 50 bars and the anchor interval.
 Shared consumers log `correction=n/a`, because wire v1 omits that counter.
 
+### Hyperliquid order and fill reads in Go (issue 2308)
+
+`"hyperliquid_client": {"reads": "go"}` moves the separate Hyperliquid reads from Python children to the scheduler process. The default is `"python"`.
+
+| Read | Python call it replaces | Failure result |
+| --- | --- | --- |
+| Open orders of one coin and of the account | `check_hyperliquid.py --list-open-order-oids` | The unreadable-stop hold, the live ATR stop intent and the share resize wait |
+| Limit order status and fill proof | `--limit-status` | The row stays and no fill is booked (§ Fill proof and the deletion rule) |
+| Live entry and stop recovery | `--recover-entry` | The entry stays held; an operator release refuses |
+| Account fill history (kill switch, both `backfill` commands) | `fetch_hl_user_fills.py` | The kill switch keeps its strict flat check; a backfill exits 1 and writes nothing |
+| ATR of `manual-open` and `manual-add` | `--fetch-atr` | The existing message and fallback |
+| Diagnostics candles of a Hyperliquid strategy | `fetch_candles.py` | `fetch_failed` |
+| Quote status, fills and position | `--quote-status`, `--quote-recover`, `--quote-position` | Unknown outcome or an error |
+
+- **No fallback.** A failed Go read never starts Python in the same operation. The next poll tries again.
+- **Still in Python.** Checks, orders, stops, cancels, closes, wallet checks, and each read inside an order, stop, cancel or close action.
+- **Exceptions that keep Python.** `custom_script`: the call names a script other than `shared_scripts/check_hyperliquid.py`. `account_address_unset`: `HYPERLIQUID_ACCOUNT_ADDRESS` is empty, for account reads only. Each exception prints one `[hl-reads] exception=` line per script and process.
+- **Network.** One operation uses one endpoint and one account from start to end. With `HYPERLIQUID_TESTNET=1` the live exposure check of a limit fill also reads testnet; in `python` mode that check still reads mainnet.
+- **Stricter than Python.** These cases are read errors in Go: a null or missing order list; a malformed order in the open-order list; an order reply for another coin, order id or client id; a fill with no exact order id or no coin; a failed history page, or 10000 or more history rows; a stalled, truncated or invalid candle range.
+  A failed open-order list leaves the fills of a limit order unproven. A conflicting duplicate fill leaves the entry evidence incomplete.
+- **Request weight.** Each request reserves its weight before it is sent. With `market_feed: "websocket"` and a `market_feed_weight_budget`, the reads use that allocation and the shared weight record.
+  Every other scheduler mode and each command uses a local ledger of 880 weight per minute, which other processes on the same IP address cannot see. With `market_feed: "shared"`, size the `weight_reserve` of the feed for these reads.
+- **Protective demand.** The scheduler computes the weight that open orders, limit rows, held entries and the kill switch can need in one minute. Feed refreshes, backfills and diagnostics cannot use that room. A start, a reload and `inspect` warn when `weight_per_minute` is below this demand or below 640, which one proof over nearly 10000 fills needs.
+  With a small allocation, protective reads go first and the feed can hold entries. A 429 pauses all reads of the host for 60 seconds.
+- **Large backfill.** The local ledger allows about 17 pages of 500 fills in one minute. A longer history fails as a whole; run that backfill with `reads: "python"`.
+- **Status.** `/status` `hyperliquid_client` gives `configured`, `effective` (`python`, `go` or `mixed`), `generation`, `exceptions` and `budget`. `inspect` prints `hyperliquid_reads:` and checks the address in its own environment.
+- **Compare before the switch.** `go-trader hl-read-compare --symbol <coin> --since-ms <unix ms> [--oids ...] [--cloids ...]` runs each read in Python, Go and Python again and sends no order. Run it with the environment of the service.
+  Exit 0 means every read is equal. A free margin, a liquidation price or an ATR that moves between the two Python reads is named and left out. `UNSTABLE` means another field changed between them; run the command again. The ATR values may differ by a relative 1e-12.
+  The Python reads of this command are outside the weight ledger, so do not run it while the host is close to its limit.
+- **Rollback.** Set `reads` to `"python"` and send SIGHUP. Remove the block before a return to an older release, which refuses the unknown key.
+
 ### Shared market feed (`role: feed`, `market_feed: shared`)
 
 Separate live and paper schedulers read the same immutable market snapshot from one feed service, so a paper process failure cannot stop the live process and both evaluate identical inputs. Topology: one primary feed service (websocket source), one backup feed service (REST source, running continuously as a warm standby), one live scheduler, one paper scheduler holding the paper deployments as `paper_sources` partitions. Consumers ask the primary first and the backup after a bounded failure. When the primary seals a deadline but a candle key a consumer needs is missing or not ready in that seal, the consumer takes only that key from the backup seal for the same deadline (per-key fill, #2023). Paper-testing stays separate. This boundary does not isolate the services from a host failure or a feed outage.
@@ -3678,8 +3712,8 @@ One `**MARKET FEED REQUEST BUDGET EXHAUSTED**` owner alert fires per episode and
 The budget values must come from a measured baseline of today's consumers (see Measured values); a websocket feed counts and logs requests without refusing them.
 
 **Request weight (#2027).** The ledger also reserves venue weight before each send, kept apart from request counts.
-`market_feed_weight.go` is the one weight table: `candleSnapshot` 20 plus one per started 60 rows (at most 5000 rows, 104), `fundingHistory` 20 plus one per started 20 rows (at most 500 rows, 45), `allMids` 2, `clearinghouseState` 2 (the kill-switch strict position read, reason `kill_switch_positions`), `metaAndAssetCtxs` 20, `meta` 20, against the 1200 ceiling.
-Checked on 2026-11-16 from the venue rate-limit, info-endpoint and perpetuals pages, which state the base weights, the 1200 aggregated limit, "per 60 items" and "per 20 items" extra weight, the 5000 most recent candles, the 500-element time-range responses and an inclusive `fundingHistory.endTime`.
+`market_feed_weight.go` is the one weight table: `candleSnapshot` 20 plus one per started 60 rows (at most 5000 rows, 104), `fundingHistory` 20 plus one per started 20 rows (at most 500 rows, 45), `userFillsByTime` 20 plus one per started 20 rows (at most 2000 rows, 120), `openOrders` and `frontendOpenOrders` 20, `orderStatus` 2, `allMids` 2, `clearinghouseState` 2 (the kill-switch strict position read, reason `kill_switch_positions`), `metaAndAssetCtxs` 20, `meta` 20, against the 1200 ceiling.
+Checked on 2026-12-30 from the venue rate-limit, info-endpoint and perpetuals pages, which state the base weights, the 1200 aggregated limit, "per 60 items" and "per 20 items" extra weight, the 5000 most recent candles, the 500-element time-range responses and an inclusive `fundingHistory.endTime`.
 Declared assumptions A1 to A6 (printed by `probe` and at feed start): one extra unit per started row step, a sent request costs its full reservation whatever its outcome, at most one funding record per coin per hour, at most `floor(span / interval) + 2` candles per response, a candle request is sent only when that bound is at most 5000 rows (the candle cap is enforced by limiting the request window) while the 500-element cap bounds one funding response, and a `1M` bar lasts at least 28 days.
 The per-IP scope of the 1200 ceiling is documented ("The following rate limits apply per IP address"); every base weight, the per-60 and per-20 row steps and the 5000-candle and 500-element caps match the venue pages word for word (checked 2026-11-16).
 The venue does not state the size of one extra row unit, so A1 is an assumption: set `weight_reserve` large enough to cover a larger unit, because live orders and stop-loss traffic on the same IP use that reserve.

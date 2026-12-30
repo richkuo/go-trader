@@ -26,6 +26,12 @@ func RunHyperliquidFetchATR(script, symbol, timeframe string, period int, atrMet
 		fmt.Sprintf("--period=%d", period),
 		"--atr-method=" + atrMethod,
 	}
+	if err := venueReadOnlyLaunchRefusal(script, args); err != nil {
+		return nil, "", fmt.Errorf("fetch-atr error: %w", err)
+	}
+	if sel, use := selectHLRead(script, false); use {
+		return goHyperliquidFetchATR(sel, symbol, timeframe, period, atrMethod), "", nil
+	}
 	stdout, stderr, err := RunPythonScript(script, args)
 	return parseHyperliquidFetchATROutput(stdout, string(stderr), err)
 }

@@ -463,7 +463,10 @@ func (v *quoteLiveVenue) Cancel(ctx context.Context, req quoteOrderRequest, venu
 
 func (v *quoteLiveVenue) Status(ctx context.Context, req quoteOrderRequest, venueOrderID string) (quoteOrderOutcome, error) {
 	args := []string{"--quote-status", "--symbol=" + req.Coin, "--cloid=" + req.ClientOrderID, "--mode=live"}
-	out, err := v.read(ctx, args)
+	out, used, err := v.goRead(ctx, "status read", quoteReadStatus(req.Coin, req.ClientOrderID))
+	if !used {
+		out, err = v.read(ctx, args)
+	}
 	if err != nil {
 		return quoteOrderOutcome{Status: quoteOutcomeUnknown, Detail: err.Error()}, nil
 	}
@@ -475,7 +478,10 @@ func (v *quoteLiveVenue) Status(ctx context.Context, req quoteOrderRequest, venu
 
 func (v *quoteLiveVenue) RecoverFills(ctx context.Context, coin string, sinceMs, untilMs int64) (quoteFillRecovery, error) {
 	args := []string{"--quote-recover", "--symbol=" + coin, fmt.Sprintf("--since-ms=%d", sinceMs), fmt.Sprintf("--until-ms=%d", untilMs), "--mode=live"}
-	out, err := v.read(ctx, args)
+	out, used, err := v.goRead(ctx, "fill recovery", quoteReadFills(coin, sinceMs, untilMs))
+	if !used {
+		out, err = v.read(ctx, args)
+	}
 	if err != nil {
 		return quoteFillRecovery{}, err
 	}
@@ -489,7 +495,10 @@ func (v *quoteLiveVenue) RecoverFills(ctx context.Context, coin string, sinceMs,
 }
 
 func (v *quoteLiveVenue) Position(ctx context.Context, coin string) (quotePositionRead, error) {
-	out, err := v.read(ctx, []string{"--quote-position", "--symbol=" + coin, "--mode=live"})
+	out, used, err := v.goRead(ctx, "position read", quoteReadPosition(coin))
+	if !used {
+		out, err = v.read(ctx, []string{"--quote-position", "--symbol=" + coin, "--mode=live"})
+	}
 	if err != nil {
 		return quotePositionRead{}, err
 	}

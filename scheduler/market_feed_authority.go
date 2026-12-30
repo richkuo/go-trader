@@ -54,6 +54,8 @@ const (
 
 	feedSharedCoverageKillSwitchLocal = "excluded: local kill-switch position ledger"
 
+	feedSharedCoverageHLReadsLocal = "excluded: local Hyperliquid read ledger"
+
 	feedAuthorityRecoveryInitial    = "initial_install"
 	feedAuthorityRecoveryMissing    = "record_missing"
 	feedAuthorityRecoveryCorrupt    = "record_corrupt"
@@ -2185,9 +2187,13 @@ func (a *feedWeightAuthority) reserve(ctx context.Context, p *feedRequestPermit)
 		}
 		used := t.rec.usedOnHost(p.host)
 		capacity := t.rec.capacity()
-		if used+int64(p.cost) > capacity {
-			return feedSharedRefusal(feedWeightCauseSharedExhausted, fmt.Sprintf("cost %d does not fit %d of %d shared weight used on %s by every owner in the last %s (common reserve %d)",
-				p.cost, used, capacity, p.host, feedBudgetWindow, t.rec.commonReserve()))
+		if used+int64(p.cost)+int64(p.protectiveKeep) > capacity {
+			cost := fmt.Sprintf("cost %d", p.cost)
+			if p.protectiveKeep > 0 {
+				cost += fmt.Sprintf(" with %d kept for protective reads", p.protectiveKeep)
+			}
+			return feedSharedRefusal(feedWeightCauseSharedExhausted, fmt.Sprintf("%s does not fit %d of %d shared weight used on %s by every owner in the last %s (common reserve %d)",
+				cost, used, capacity, p.host, feedBudgetWindow, t.rec.commonReserve()))
 		}
 		me := t.owner()
 		p.id = feedRandomID(8)

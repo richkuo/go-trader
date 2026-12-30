@@ -99,6 +99,7 @@ func runManualUpdateSL(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 	sc, ok := findManualStrategy(cfg, strategyID)
 	if !ok {
 		return 1
@@ -145,6 +146,7 @@ func runManualCancelSL(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 	sc, ok := findManualStrategy(cfg, strategyID)
 	if !ok {
 		return 1

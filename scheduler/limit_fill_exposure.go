@@ -159,6 +159,10 @@ var fetchHyperliquidStateFn = fetchHyperliquidState
 func (r *hlLiveExposureReader) fetch() ([]HLPosition, error) {
 	r.held = true
 	r.fetchedAt = time.Now()
+	if sel := currentHLReadSelection(); sel.Mode == hlReadsGo {
+		r.positions, r.err = goHyperliquidExposure(sel)
+		return r.positions, r.err
+	}
 	addr := os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS")
 	if addr == "" {
 		r.positions, r.err = nil, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS is not set")

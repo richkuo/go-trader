@@ -527,6 +527,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		BacktestDrift        map[string]any                  `json:"backtest_drift,omitempty"`
 		StrategyEngine       *strategyEngineSummary          `json:"strategy_engine,omitempty"`
 		StateDiskSpace       *stateDiskView                  `json:"state_disk_space,omitempty"`
+		HyperliquidClient    *hlReadStatusView               `json:"hyperliquid_client,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -580,6 +581,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		MarketFeed:           marketFeedStatusBlock(),
 		Egress:               processEgress.status(),
 		DashboardCandles:     ss.dashboardCandlesStatus(),
+		HyperliquidClient:    hlReadsStatus(cfgStrategies),
 		StateDiskSpace:       ss.stateDisk.status(time.Now()),
 	}
 	if ss.settingsJournal != nil {

@@ -117,6 +117,9 @@ type feedRequestPermit struct {
 	durableState   string
 	usedReqStartup bool
 	reqAt          time.Time
+
+	protective     bool
+	protectiveKeep int
 }
 
 func (p *feedRequestPermit) rowBound(callBound int) int {
@@ -687,6 +690,10 @@ func schedulerFeedRateLimitView() []feedRateLimitLedgerView {
 	if lot := hlLotMetadata.requestLedger(); lot != nil && lot != feedLedger {
 		st := lot.status()
 		out = append(out, feedRateLimitLedgerView{Name: "lot_metadata", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
+	}
+	if reads := hlReadBudgetState.Load(); reads != nil && reads.ledger != feedLedger && reads.active() {
+		st := reads.ledger.status()
+		out = append(out, feedRateLimitLedgerView{Name: "hyperliquid_reads", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	if out == nil {

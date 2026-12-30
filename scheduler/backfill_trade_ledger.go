@@ -493,6 +493,7 @@ func runBackfillTradeLedger(args []string) int {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		return 1
 	}
+	startHLReadsForCommand(cfg)
 	if *apply {
 		release, lockErr := acquireBackfillOwnership(cfg)
 		if lockErr != nil {

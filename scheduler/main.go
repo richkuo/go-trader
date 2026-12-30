@@ -50,6 +50,7 @@ var knownSubcommands = []string{
 	"tuning-validate",
 	"tuning-activation",
 	"strategy-eval",
+	"hl-read-compare",
 }
 
 func validateDaemonInvocation(extra []string) error {
@@ -133,6 +134,8 @@ func main() {
 			os.Exit(runQuoteReplay(os.Args[2:]))
 		case "strategy-eval":
 			os.Exit(runStrategyEval(os.Args[2:]))
+		case "hl-read-compare":
+			os.Exit(runHLReadCompare(os.Args[2:]))
 		case "robinhood-login":
 			os.Exit(runRobinhoodLogin(os.Args[2:]))
 		case "cpu-class":
@@ -198,6 +201,8 @@ func main() {
 	if code := startEgress(cfg, *configPath, false); code != 0 {
 		os.Exit(code)
 	}
+	hlReads := publishHLReadSelection(cfg)
+	fmt.Printf("[hl-reads] mode=%s generation=%d\n", hlReads.Mode, hlReads.Generation)
 	statusBindHost := resolveStatusBindHost(*statusBindFlag)
 	if err := validateStatusBind(statusBindHost, cfg.StatusToken); err != nil {
 		fmt.Fprintf(os.Stderr, "[server] CRITICAL: refusing to start: %v\n", err)
@@ -673,6 +678,43 @@ func main() {
 
 	initShutdownContexts()
 	context.AfterFunc(shutdownReadOnlyCtx, delivery.cancelAdvisory)
+
+	websocketFeed := cfg.marketFeedWebsocketEnabled()
+	sharedFeed := cfg.marketFeedSharedEnabled()
+	deadlineFeed := cfg.marketFeedDeadlineScheduled()
+	var feedLedger *feedRequestLedger
+	var feedAuthority *feedWeightAuthority
+	feedOwnerCtx := shutdownReadOnlyCtx
+	var feedReq feedRequirements
+	if websocketFeed && !readOnlyReport {
+		derived, ferr := deriveFeedRequirements(cfg)
+		if ferr != nil {
+			fmt.Fprintf(os.Stderr, "[feed] CRITICAL: %v\n", ferr)
+			sendStartupRefusalDM(notifier, "Market feed", ferr.Error())
+			cleanupNotifier()
+			os.Exit(1)
+		}
+		feedReq = derived
+		feedLedger = newFeedRequestLedger(cfg.MarketFeedWeightBudget.budget(), false, nil)
+		if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil {
+			feedAuthority = newFeedWeightAuthority(feedAuthorityRoleEmbedded, *configPath, nil)
+			feedAuthority.attach(feedLedger)
+			fmt.Printf("[feed] %s\n", feedAuthorityStartupLine(feedAuthority))
+			if code := startFeedAuthority(feedAuthority, policy, notifier, "[feed]"); code != 0 {
+				cleanupNotifier()
+				os.Exit(code)
+			}
+			go feedAuthority.runHeartbeat(shutdownReadOnlyCtx)
+		} else {
+			fmt.Printf("[feed] shared weight: coverage=%q (no market_feed_weight_budget; embedded reads are outside the shared host record)\n", feedSharedCoverageNoPolicy)
+		}
+		feedOwnerCtx = withFeedLedger(shutdownReadOnlyCtx, feedLedger)
+	}
+	installHLReadBudget(feedLedger)
+	if !readOnlyReport {
+		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
+	}
+
 	if !readOnlyReport {
 		go strategyEngineShadows.run(shutdownReadOnlyCtx)
 		strategyEngineShadows.sync(cfg)
@@ -979,16 +1021,9 @@ func main() {
 	optionSettlementAlerts := newOptionSettlementAlertThrottle()
 	fmt.Println("Option pricers ready (deribit: exact ticker + delivery price, okx: deribit_proxy, ibkr: " + optionMarksScript + " --platform=ibkr, robinhood: " + robinhoodOptionMarksScript + ")")
 
-	websocketFeed := cfg.marketFeedWebsocketEnabled()
-	sharedFeed := cfg.marketFeedSharedEnabled()
-	deadlineFeed := cfg.marketFeedDeadlineScheduled()
 	fmt.Println(marketFeedStartupLine(cfg))
 	var feedOwner *marketFeedOwner
-	var feedLedger *feedRequestLedger
-	var feedAuthority *feedWeightAuthority
 	feedAlerts := feedAlertProducer{delivery: delivery, notifier: notifier, logf: func(format string, a ...any) { fmt.Printf(format+"\n", a...) }}
-	feedOwnerCtx := shutdownReadOnlyCtx
-	var feedReq feedRequirements
 	var sharedClient *sharedFeedClient
 	lastEvaluated := make(map[string]feedEvaluationMark)
 	sharedSkipLogged := make(map[int64]bool)
@@ -1007,31 +1042,9 @@ func main() {
 		checkSharedFeedCoverage(sharedClient, "startup", feedReq, feedConsumerCadences(cfg), notifier)
 	}
 	if websocketFeed {
-		derived, ferr := deriveFeedRequirements(cfg)
-		if ferr != nil {
-			fmt.Fprintf(os.Stderr, "[feed] CRITICAL: %v\n", ferr)
-			sendStartupRefusalDM(notifier, "Market feed", ferr.Error())
-			cleanupNotifier()
-			os.Exit(1)
-		}
-		feedReq = derived
 		feedOwner = newMarketFeedOwner(nil, func(format string, a ...any) { fmt.Printf(format+"\n", a...) })
-		feedLedger = newFeedRequestLedger(cfg.MarketFeedWeightBudget.budget(), false, nil)
-		if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil {
-			feedAuthority = newFeedWeightAuthority(feedAuthorityRoleEmbedded, *configPath, nil)
-			feedAuthority.attach(feedLedger)
-			fmt.Printf("[feed] %s\n", feedAuthorityStartupLine(feedAuthority))
-			if code := startFeedAuthority(feedAuthority, policy, notifier, "[feed]"); code != 0 {
-				cleanupNotifier()
-				os.Exit(code)
-			}
-			go feedAuthority.runHeartbeat(shutdownReadOnlyCtx)
-		} else {
-			fmt.Printf("[feed] shared weight: coverage=%q (no market_feed_weight_budget; embedded reads are outside the shared host record)\n", feedSharedCoverageNoPolicy)
-		}
 		feedOwner.SetRequestLedger(feedLedger)
 		fmt.Printf("[feed] embedded owner request totals are logged without a limit; %s\n", formatFeedWeightPolicy(cfg.MarketFeedWeightBudget.budget().weightPolicy()))
-		feedOwnerCtx = withFeedLedger(shutdownReadOnlyCtx, feedLedger)
 		fmt.Printf("[feed] closed-bar correction: re-read at close%s, counted as request reason correction\n",
 			formatFeedCorrectionOffsets(feedCorrectionOffsets))
 		globalMarketFeedStatus.setOwner(feedOwner)
@@ -1114,7 +1127,9 @@ func main() {
 		tickSeconds = schedulerTickSeconds(cfg)
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
+		publishHLReadSelection(cfg)
 		mu.Unlock()
+		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 		settingsJournalRun.finishAdoption(cfg, true)
 		recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "fixed_capital_reload")
 		globalEntryStyles.begin(nextCfg.openCatalog)
@@ -1274,6 +1289,7 @@ func main() {
 		}
 
 		recoverEntryIntents(cfg, state, store, &mu, notifier, logMgr, tradingNow())
+		refreshHLProtectiveDemand(cfg, state, store, &mu)
 		for _, sc := range cfg.Strategies {
 			ss := state.Strategies[sc.ID]
 			if ss != nil && ss.OKXProtection.unresolved() {

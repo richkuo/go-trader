@@ -90,7 +90,7 @@ func (in KillSwitchCloseInputs) platformCloseBudget(override time.Duration) time
 }
 
 func defaultHLKillSwitchNoFillRecoverer(since time.Time) (*HLUserFillsResult, error) {
-	return runFetchHLUserFillsWithTimeout(since, hlKillSwitchNoFillRecoveryTimeout)
+	return runFetchHLUserFillsWithTimeout(since, hlKillSwitchNoFillRecoveryTimeout, feedRestHLCloseFills)
 }
 
 type KillSwitchClosePlan struct {

@@ -12,12 +12,13 @@ import (
 const (
 	hlRESTWeightCeiling      = 1200
 	hlWeightRowUnit          = 1
-	hlWeightCheckedOn        = "2026-11-16"
+	hlWeightCheckedOn        = "2026-12-30"
 	hlWeightSourceRateLimits = "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits"
 	hlWeightSourceInfo       = "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint"
 	hlWeightSourcePerps      = "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals"
 	hlCandleRowCap           = 5000
 	hlFundingRowCap          = 500
+	hlUserFillsRowCap        = 2000
 	hlFundingRecordStepMs    = int64(3_600_000)
 	hlCandleMonthBoundMs     = int64(28 * 86_400_000)
 )
@@ -45,6 +46,12 @@ var hlInfoWeightRules = map[string]hlInfoWeightRule{
 		Basis: "documented: all other documented info requests have weight 20"},
 	"frontendOpenOrders": {Type: "frontendOpenOrders", Base: 20,
 		Basis: "documented: frontendOpenOrders is not in the weight-2 info list, and all other documented info requests have weight 20"},
+	"openOrders": {Type: "openOrders", Base: 20,
+		Basis: "documented: openOrders is not in the weight-2 info list, and all other documented info requests have weight 20"},
+	"orderStatus": {Type: "orderStatus", Base: 2,
+		Basis: "documented: orderStatus is in the weight-2 info list"},
+	"userFillsByTime": {Type: "userFillsByTime", Base: 20, RowStep: 20, RowCap: hlUserFillsRowCap,
+		Basis: "documented: all other documented info requests have weight 20; userFillsByTime has an additional rate limit weight per 20 items returned; one response holds at most 2000 fills and only the 10000 most recent fills are available"},
 }
 
 var hlWeightAssumptions = []string{
@@ -210,6 +217,7 @@ func (l *feedRequestLedger) releaseLocked(p *feedRequestPermit) {
 	}
 	l.wPending -= p.cost
 	l.wOpenSteady -= p.cost - p.startupPart
+	l.closeProtectiveLocked(p)
 	l.restoreStartupLocked(p.startupPart)
 	l.wTotals.Released += p.cost
 	p.wState = feedPermitClosed
@@ -243,6 +251,7 @@ func (l *feedRequestLedger) closeChargeLocked(p *feedRequestPermit, now time.Tim
 		charge = p.cost
 	}
 	l.wOpenSteady -= p.cost - p.startupPart
+	l.closeProtectiveLocked(p)
 	refund := p.cost - charge
 	startupRefund := refund
 	if startupRefund > p.startupPart {
@@ -250,7 +259,7 @@ func (l *feedRequestLedger) closeChargeLocked(p *feedRequestPermit, now time.Tim
 	}
 	l.restoreStartupLocked(startupRefund)
 	if charge > 0 {
-		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host})
+		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host, protective: p.protective})
 	}
 	if settled {
 		l.wTotals.Settled += charge

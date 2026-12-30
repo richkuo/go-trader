@@ -478,6 +478,11 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		server.SetConfigContext(server.configPath, cfg)
 	}
 
+	if cur, nxt := hyperliquidClientReads(cfg), hyperliquidClientReads(next); cur != nxt {
+		addChange("hyperliquid_client.reads: %s -> %s (a read in progress keeps its engine)", cur, nxt)
+	}
+	cfg.HyperliquidClient = next.HyperliquidClient
+
 	sort.Strings(changes)
 	return changes, nil
 }
