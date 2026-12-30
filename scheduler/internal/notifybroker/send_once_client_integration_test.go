@@ -79,13 +79,12 @@ func TestNotifyBrokerSendOnceNeedsTheCapabilityAndReportsOneOutcome(t *testing.T
 	wire := c.Snapshot().conn
 	wire.wmu.Lock()
 	call = goSendOnce(c, 100*time.Millisecond)
-	time.Sleep(300 * time.Millisecond)
-	wire.wmu.Unlock()
-	if r := waitSendOnce(t, call); r.Outcome != SendOutcomeUnknown {
-		t.Fatalf("an attempt that expired before the write: want unknown, got %+v", r)
+	if r := waitSendOnce(t, call); r.Outcome != SendOutcomeFailed {
+		t.Fatalf("an attempt that expired before the write: want failed, got %+v", r)
 	}
+	wire.wmu.Unlock()
 	conn.expectQuiet(t, 200*time.Millisecond)
-	t.Log("case: an attempt that expires before the write sends no frame")
+	t.Log("case: an attempt that expires before the write sends no frame and is a definite failure")
 
 	call = goSendOnce(c, 5*time.Second)
 	conn.next(t)

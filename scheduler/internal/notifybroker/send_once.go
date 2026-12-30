@@ -191,6 +191,9 @@ func (c *Client) SendOnce(ctx context.Context, op string, req any) SendOnceRespo
 		if errors.As(err, &callErr) {
 			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: "the notification broker refused the request: " + callErr.Message}
 		}
+		if errors.Is(err, errNoFrameSent) {
+			return SendOnceResponse{Outcome: SendOutcomeFailed, Detail: err.Error()}
+		}
 		return SendOnceResponse{Outcome: SendOutcomeUnknown, Detail: err.Error()}
 	}
 	switch out.Outcome {
