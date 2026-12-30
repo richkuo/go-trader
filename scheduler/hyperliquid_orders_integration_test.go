@@ -933,6 +933,95 @@ func TestHLOrdersRestartSettlesEachSendOnce(t *testing.T) {
 		}
 	})
 
+	closeBy := map[string]func(env *entryTestEnv, sc StrategyConfig, mode hlCloseMode) (string, float64){
+		"sized": func(env *entryTestEnv, sc StrategyConfig, mode hlCloseMode) (string, float64) {
+			res, _, _ := RunHyperliquidSizedClose(hyperliquidLiveCloseScript, hlSizedCloseRequest{Symbol: "ETH", Side: "sell", Mode: mode, Size: 0.3, BookQty: 0.7, Auth: hlOrdersRecord(env.store, sc, hlIntentClose, 0.7, hlWriteClose)})
+			if res.Close == nil || res.Close.Fill == nil {
+				return res.OrderOutcome, 0
+			}
+			return res.OrderOutcome, res.Close.Fill.TotalSz
+		},
+		"execute": func(env *entryTestEnv, sc StrategyConfig, mode hlCloseMode) (string, float64) {
+			res, _, _ := RunHyperliquidExecute(hlOrdersRecord(env.store, sc, hlIntentClose, 0.7, hlWriteExecute), sc.Script, "ETH", "sell", 0.3, 0, 0, 0, "", 0, mode, hlExecuteSnapshot{})
+			if res.Execution == nil || res.Execution.Fill == nil {
+				return res.OrderOutcome, 0
+			}
+			return res.OrderOutcome, res.Execution.Fill.TotalSz
+		},
+	}
+	for name, send := range closeBy {
+		start := func(t *testing.T) (StrategyConfig, *entryTestEnv, *hlOrdersVenue, *simulatedClock, func() error) {
+			sc := hlOrdersStrategy("perps")
+			env, v, clock := begin(t, sc, 0.7)
+			v.set(func() { v.position = hlReadsPosition("ETH", "-0.3") })
+			v.script = func(_ hlSentAction, nth int, w http.ResponseWriter) bool { return nth == 1 && hlTestHangUp(w) }
+			if outcome, _ := send(env, sc, hlCloseModeCross); outcome != "unknown" || len(v.sent) != 1 {
+				t.Fatalf("the lost cross close gave %q after %d sends", outcome, len(v.sent))
+			}
+			return sc, env, v, clock, func() error {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				if v.sent[0].Expires <= clock.Now().UnixMilli() {
+					return errors.New("expired")
+				}
+				v.apply(v.sent[0])
+				return nil
+			}
+		}
+		t.Run(name+" cross close that arrives after the reply is lost", func(t *testing.T) {
+			sc, env, v, clock, arrive := start(t)
+			advance(t, clock, 36*time.Second)
+			recoverAll(env, clock)
+			if outcome, _ := send(env, sc, hlCloseModeCross); outcome != hlOrderOutcomeNotSent || len(v.sent) != 1 {
+				t.Fatalf("36 s after the send: outcome %q, %d sends", outcome, len(v.sent))
+			}
+			advance(t, clock, 4*time.Second)
+			if err := arrive(); err != nil {
+				t.Fatal(err)
+			}
+			hlReadBudgetState.Store(newHLReadBudget(nil))
+			if outcome, size := send(env, sc, hlCloseModeCross); outcome != "filled" || size != 0.3 || len(v.sent) != 1 || v.size("ETH") != -0.6 {
+				t.Fatalf("after the late fill: outcome %q size %v, %d sends, venue %v", outcome, size, len(v.sent), v.size("ETH"))
+			}
+		})
+		t.Run(name+" cross close that never arrives", func(t *testing.T) {
+			sc, env, v, clock, arrive := start(t)
+			advance(t, clock, hlEntryOrderExpiry+entryRecoveryGrace)
+			if outcome, _ := send(env, sc, hlCloseModeCross); outcome != hlOrderOutcomeNotSent || len(v.sent) != 1 {
+				t.Fatalf("at the end of the grace: outcome %q, %d sends", outcome, len(v.sent))
+			}
+			advance(t, clock, time.Second)
+			hlReadBudgetState.Store(newHLReadBudget(nil))
+			recoverAll(env, clock)
+			if rows, err := env.store.unresolvedHLSendIntents(); err != nil || len(rows) != 0 {
+				t.Fatalf("the absent close is still open: %v err=%v", rows, err)
+			}
+			if outcome, size := send(env, sc, hlCloseModeCross); outcome != "filled" || size != 0.3 || len(v.sent) != 2 {
+				t.Fatalf("after the proof: outcome %q size %v, %d sends", outcome, size, len(v.sent))
+			}
+			if err := arrive(); err == nil || v.size("ETH") != -0.6 {
+				t.Fatalf("the venue took the expired first close: err=%v, venue %v", err, v.size("ETH"))
+			}
+		})
+		for _, skew := range []time.Duration{2 * time.Minute, -10 * time.Minute} {
+			t.Run(fmt.Sprintf("%s reduce-only close with the clock off by %s", name, skew), func(t *testing.T) {
+				sc := hlOrdersStrategy("perps")
+				env, v, clock := begin(t, sc, 0.7)
+				venueNow := clock.Now().Add(-skew).UnixMilli()
+				v.script = func(a hlSentAction, _ int, w http.ResponseWriter) bool {
+					if a.Expires == 0 || a.Expires > venueNow {
+						return false
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "err", "response": "expired"})
+					return true
+				}
+				if outcome, size := send(env, sc, hlCloseModeReduceOnly); outcome != "filled" || size != 0.3 || len(v.sent) != 1 || v.sent[0].Expires != 0 {
+					t.Fatalf("outcome %q size %v, sent %+v", outcome, size, v.sent)
+				}
+			})
+		}
+	}
+
 	t.Run("a failed save refuses risk only", func(t *testing.T) {
 		sc := hlOrdersStrategy("perps")
 		env, v, _ := begin(t, sc, 0.7)

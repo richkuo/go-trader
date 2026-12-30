@@ -239,10 +239,10 @@ type hlOpenSend struct {
 	intent *hlSendIntent
 }
 
-func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size float64, required bool) (*hlOpenSend, error) {
+func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size float64, addsRisk bool) (*hlOpenSend, error) {
 	r := op.auth.record
 	if r == nil || r.store == nil {
-		if required {
+		if addsRisk {
 			return nil, errors.New("this order needs a durable order record, but no state store is attached; nothing was sent")
 		}
 		return nil, nil
@@ -253,7 +253,7 @@ func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size f
 	req := r.request
 	req.Entry.Version, req.Entry.Script, req.Entry.SubmittedAtMs = entryIntentRequestVersion, op.auth.script, now.UnixMilli()
 	req.Entry.Side, req.Entry.Size, req.Entry.StopLossPct = side, size, stopLossPct
-	if r.kind != hlIntentClose {
+	if r.kind != hlIntentClose || addsRisk {
 		in.ExpiresAfterMs = now.Add(hlEntryOrderExpiry).UnixMilli()
 		if stopCloid != "" {
 			in.StopExpiresAfterMs = now.Add(hlEntryStopExpiry).UnixMilli()
@@ -279,13 +279,20 @@ func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size f
 		return db.reserveHLSendIntent(in)
 	}()
 	if err != nil {
-		if required {
+		if addsRisk {
 			return nil, fmt.Errorf("the durable order record could not be saved, so nothing was sent: %w", err)
 		}
 		r.critical("%s %s: the record of a reducing close could not be saved (%v); the close is sent without it", r.strategyID, op.coin, err)
 		return nil, nil
 	}
 	return &hlOpenSend{record: r, intent: in}, nil
+}
+
+func (s *hlOpenSend) expiresAfterMs() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.intent.ExpiresAfterMs
 }
 
 var hlRepliedSends sync.Map
@@ -378,7 +385,7 @@ func proveHLClose(in *hlSendIntent, req hlSendRequest, script string) (*entryInt
 	case entryRecoveryNoFill:
 		return &verdict.Evidence, true, ""
 	}
-	if res.Order == nil || res.Order.Found || in.ConfirmedQty > 0 {
+	if in.ExpiresAfterMs > 0 || res.Order == nil || res.Order.Found || in.ConfirmedQty > 0 {
 		return nil, false, verdict.Reason
 	}
 	sentAt := time.UnixMilli(in.CreatedAtMs)

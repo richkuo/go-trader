@@ -399,7 +399,7 @@ func TestHLOrdersFlowsMatchPython(t *testing.T) {
 				guarded := strings.HasPrefix(tc.name, "guarded")
 				for i, a := range v.sent {
 					order := a.order()
-					risk := a.Type == "order" && !strings.HasSuffix(tc.name, "cross close") && (order["r"] == false || (i > 0 && v.sent[i-1].order()["r"] == false))
+					risk := a.Type == "order" && (order["r"] == false || (i > 0 && v.sent[i-1].order()["r"] == false))
 					if want := risk && (guarded || mode == hlReadsGo); (a.Expires > 0) != want {
 						t.Errorf("%s action %d (%s) carries expiry %d, want one: %t", mode, i, a.Type, a.Expires, want)
 					}

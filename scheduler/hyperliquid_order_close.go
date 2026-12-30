@@ -80,7 +80,7 @@ func goHLSizedClose(req hlSizedCloseRequest) (*HyperliquidCloseResult, string, e
 	}
 	fillsSince := time.Now().Add(-hlFeeLookupLead).UnixMilli()
 	placed := op.place(hlsign.Order{Asset: asset, IsBuy: isBuy, Px: px, Size: size, ReduceOnly: req.Mode == hlCloseModeReduceOnly, Tif: hlsign.TifIoc, Cloid: cloid},
-		hlSendOptions{Reason: feedRestHLSignedClose})
+		hlSendOptions{Reason: feedRestHLSignedClose, ExpiresAfterMs: send.expiresAfterMs()})
 	send.finish(placed.outcome(), placed.Detail, placed.evidence())
 	if !placed.Filled {
 		res := hlCloseFailure(req.Symbol, placed.outcome(), errors.New(hlOrderFailureText(placed)))
