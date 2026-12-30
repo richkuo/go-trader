@@ -32,6 +32,7 @@ type mrpVenue struct {
 	bars    int
 	unknown []string
 	counts  map[string]int
+	meta    chan struct{}
 }
 
 var mrpCoins = []string{"BTC"}
@@ -89,7 +90,7 @@ func (v *mrpVenue) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &req)
 	v.mu.Lock()
 	v.counts[req.Type]++
-	bars := v.bars
+	bars, meta := v.bars, v.meta
 	v.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	universe := []map[string]any{{"name": "BTC", "szDecimals": 5, "maxLeverage": 50}, {"name": "ETH", "szDecimals": 4, "maxLeverage": 50}}
@@ -109,6 +110,9 @@ func (v *mrpVenue) serve(w http.ResponseWriter, r *http.Request) {
 	case "fundingHistory":
 		w.Write([]byte("[]"))
 	case "meta":
+		if meta != nil {
+			<-meta
+		}
 		json.NewEncoder(w).Encode(map[string]any{"universe": universe})
 	case "metaAndAssetCtxs":
 		mark := strconv.FormatFloat(mrpMark(), 'f', 4, 64)
@@ -121,6 +125,14 @@ func (v *mrpVenue) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte(`{"error":"unsupported by the local venue substitute"}`))
 	}
+}
+
+func (v *mrpVenue) holdMeta() {
+	gate := make(chan struct{})
+	v.mu.Lock()
+	v.meta = gate
+	v.mu.Unlock()
+	v.t.Cleanup(func() { close(gate) })
 }
 
 func (v *mrpVenue) setBars(n int) {

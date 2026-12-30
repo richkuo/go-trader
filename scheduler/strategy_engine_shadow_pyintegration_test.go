@@ -102,7 +102,11 @@ func newEngineLiveEnv(t *testing.T, strategies ...map[string]any) *engineLiveEnv
 
 func (x *engineLiveEnv) positions() []HLPosition {
 	size := 0.0
-	for _, s := range x.state.Strategies {
+	for _, sc := range x.cfg.Strategies {
+		if !strategyEngineLive(sc) {
+			continue
+		}
+		s := x.state.Strategies[sc.ID]
 		if p := s.Positions["BTC"]; p != nil && p.Side == "short" {
 			size -= p.Quantity
 		} else if p != nil {
@@ -736,7 +740,7 @@ func TestLiveEngineLotReadingsNeverDelayACheck(t *testing.T) {
 		if v.InputMismatch != 1 || v.Matched != 0 || v.Differing != 0 || v.Compared != 1 || !v.LastInputMismatch.DecisionChanges || v.LastInputMismatch.Field != "lot_decimals" {
 			t.Fatalf("known against unknown is an input mismatch, got %s", engineValueText(v))
 		}
-		hlLotMetadata.Ensure("BTC")
+		refreshHLLotsForTest(t, hlLotMetadata)
 		x.children.setLots(t, map[string]int{"BTC": 6})
 		check(t, x)
 		if v = x.settle("a", 2); v.InputMismatch != 2 || v.Matched != 0 || v.LastInputMismatch.DecisionChanges != true {

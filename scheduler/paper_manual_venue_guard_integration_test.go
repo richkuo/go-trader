@@ -283,6 +283,7 @@ func TestPaperManualCycleCloseFetchesLotMetadataIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		hlMainnetURL, hlLotMetadata = prevURL, prevCache
+		strategyEngineLotsNeeded.Store(false)
 		runHyperliquidExecuteFn, runHyperliquidUpdateStopLossFunc, runHyperliquidCancelOrderFn = prevExec, prevSL, prevCancel
 	})
 
@@ -329,12 +330,19 @@ func TestPaperManualCycleCloseFetchesLotMetadataIntegration(t *testing.T) {
 		return requests["meta"]
 	}
 
-	hlLotMetadata = newHLLotMetadataCache(nil)
-	if out := run(0.5); out.Queued || !strings.Contains(out.Hold, "lot") {
-		t.Fatalf("a partial paper close must hold while the lot metadata fetch fails: %+v", out)
+	refresh := func() {
+		t.Helper()
+		refreshStrategyEngineLots(cfg)
+		awaitHLLotsForTest(t, hlLotMetadata)
 	}
-	if metaRequests() == 0 {
-		t.Fatal("the partial paper close must ask the venue for lot metadata")
+
+	hlLotMetadata = newHLLotMetadataCache(nil)
+	refresh()
+	if out := run(0.5); out.Queued || !strings.Contains(out.Hold, "http 500") {
+		t.Fatalf("a partial paper close must hold while the lot metadata refresh fails: %+v", out)
+	}
+	if got := metaRequests(); got != 1 {
+		t.Fatalf("the scheduler refresh must own the one lot metadata request, got %d", got)
 	}
 	if rows := queued(); len(rows) != 0 {
 		t.Fatalf("a held partial close must queue nothing: %+v", rows)
@@ -345,12 +353,19 @@ func TestPaperManualCycleCloseFetchesLotMetadataIntegration(t *testing.T) {
 	requests = map[string]int{}
 	mu.Unlock()
 	hlLotMetadata = newHLLotMetadataCache(nil)
+	if out := run(0.5); out.Queued || !strings.Contains(out.Hold, hlPaperHoldLotUnknown) {
+		t.Fatalf("a partial paper close must hold until the scheduler refresh supplies the lot size: %+v", out)
+	}
+	if got := metaRequests(); got != 0 {
+		t.Fatalf("a held partial close must send no request, got %d", got)
+	}
+	refresh()
 	out := run(0.5)
 	if !out.Queued || out.Action.IsFullClose || math.Abs(out.Action.Quantity-0.333) > 1e-12 {
-		t.Fatalf("a fresh process must fetch the lot metadata and queue the floored 0.333 BTC partial close: %+v", out)
+		t.Fatalf("a partial close after the scheduler refresh must queue the floored 0.333 BTC: %+v", out)
 	}
 	if got := metaRequests(); got != 1 {
-		t.Fatalf("the partial close must fetch the lot metadata one time, got %d", got)
+		t.Fatalf("one scheduler refresh must send one request, got %d", got)
 	}
 	if rows := queued(); len(rows) != 1 || rows[0].Action != "close" || math.Abs(rows[0].Quantity-0.333) > 1e-12 {
 		t.Fatalf("one floored close row must be queued: %+v", rows)

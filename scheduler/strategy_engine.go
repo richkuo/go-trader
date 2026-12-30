@@ -523,7 +523,7 @@ func strategyEngineNeedsLiveLots(cfg *Config) bool {
 var strategyEngineLotsNeeded atomic.Bool
 
 func refreshStrategyEngineLots(cfg *Config) {
-	needed := strategyEngineNeedsLiveLots(cfg)
+	needed := hlPaperNeedsLots(cfg) || strategyEngineNeedsLiveLots(cfg)
 	strategyEngineLotsNeeded.Store(needed)
 	if needed {
 		hlLotMetadata.RefreshInBackground()

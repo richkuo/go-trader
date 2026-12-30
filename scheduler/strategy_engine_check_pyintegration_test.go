@@ -706,7 +706,7 @@ func TestStrategyEngineReplaysRecordedCandles(t *testing.T) {
 	previous := hlLotMetadata
 	t.Cleanup(func() { hlLotMetadata = previous })
 	hlLotMetadata = newHLLotMetadataCache(nil)
-	hlLotMetadata.Ensure("ETH")
+	refreshHLLotsForTest(t, hlLotMetadata)
 	children := useEngineChildren(t, nil)
 	file, err := json.Marshal(map[string]any{"ts": 1, "meta": json.RawMessage(meta), "spot_meta": map[string]any{"universe": []any{1}}})
 	if err != nil {

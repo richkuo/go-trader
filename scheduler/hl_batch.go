@@ -844,7 +844,13 @@ func runHyperliquidBatchPrePass(due []StrategyConfig, state *AppState, mu *sync.
 	if len(batchable) == 0 {
 		return nil
 	}
-	inputs := hlBatchPythonInputs(snapshotHyperliquidBatchGroups(batchable, state, mu, cfg, prices), rc, feed)
+	snapshots := snapshotHyperliquidBatchGroups(batchable, state, mu, cfg, prices)
+	for _, in := range snapshots {
+		for _, sc := range in.Members {
+			feed.pinRestingTPLot(sc, in.PosCtx[sc.ID].RestingTP)
+		}
+	}
+	inputs := hlBatchPythonInputs(snapshots, rc, feed)
 	if len(inputs) == 0 {
 		return nil
 	}

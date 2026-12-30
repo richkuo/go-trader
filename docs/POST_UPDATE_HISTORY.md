@@ -2,6 +2,16 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2288: paper strategies no longer make live checks wait for exchange lot sizes
+
+Runtime default; no config key; no SQLite, ledger export or comparison input change.
+Before this change four paper steps read the lot sizes of the exchange inside the cycle: the check of resting take-profit orders before the batch, a paper signal, the stop upkeep of a quiet cycle, and a partial close of a paper `manual` strategy. Each step could send the request or wait for one in progress, up to 10 seconds, and every later strategy waited too.
+Now only the scheduler sends this request, in the background: at startup, after a reload, at the end of a cycle and on a 30-second timer. Cycle steps read memory. A start with a Hyperliquid paper `perps` or `manual` strategy waits one time, 10 seconds at most, also with `--once`, so the first paper decision can use the correct size. A start with live strategies only does not wait. The rules for an unknown lot size do not change: paper entries, adds and partial closes hold, and full closes and stops run.
+The resting take-profit rule keeps one lot reading per coin for a cycle, so a refresh that ends inside a cycle takes effect in the next one.
+Extra requests: a paper scheduler with no orders sent no `meta` request before. Now it sends about one each hour, 24 a day, with a weight of 20 each (480 a day). When every request fails, the retry waits limit it to 10 requests in the first hour and 6 in each later hour. The number of strategies, coins and refresh triggers does not change these numbers. With `--once` there is no timer, so after a failed start the paper orders of that run hold.
+Operator action: none.
+Rollback: restore the previous Go and Python release together. No stored data changes.
+
 ### Issue 2275: the settings journal removes expired records while the run is active
 
 Runtime default; no config key; adds the append-only table `settings_journal_trims` to each journal file and replaces its three delete triggers at the next daemon start; ledger export version 7 for a strategy with a removed range, and version 6 for every other strategy; no change to the comparison input version.

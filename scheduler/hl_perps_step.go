@@ -177,6 +177,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 	var trades int
 	var detail string
 	var hlStep *hlStepTradeAlerts
+	feedCtx.pinRestingTPLot(sc, hlPosCtx.RestingTP)
 	if result, signalStr, price, ok := runHyperliquidCheck(&sc, prices, hlPosCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger, hlBatchResults, feedCtx); ok {
 		x.journal.noteEngineDecision(sc.ID, result)
 		validatedRegime := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
@@ -596,9 +597,6 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 					}
 				}
 			}
-		}
-		if result.Signal != 0 && hlPaperSyntheticFill(sc, execResult != nil) {
-			hlLotMetadata.Ensure(result.Symbol)
 		}
 		if !liveExecFailed {
 			mu.Lock()

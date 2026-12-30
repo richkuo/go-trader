@@ -996,15 +996,15 @@ func TestFeedWeightOwners(t *testing.T) {
 		cache := newHLLotMetadataCache(withFeedLedger(context.Background(), shared))
 		cache.clock = clock.Now
 		cache.endpoint = func() string { return venue.srv.URL }
-		cache.Ensure("BTC")
+		refreshHLLotsForTest(t, cache)
 		if cache.requestLedger() != shared || shared.weightStatus().Totals.ChargedByType["meta"] != metaW {
 			t.Fatalf("an embedded cache charged %+v, want one meta cost on the owner ledger", shared.weightStatus().Totals)
 		}
 
 		sent := len(venue.requests("meta"))
 		frozen := newFrozenHLLotMetadataCache(map[string]int{"BTC": 5}, t.Logf)
-		frozen.Ensure("ETH")
-		frozen.Ensure("BTC")
+		refreshHLLotsForTest(t, frozen)
+		refreshHLLotsForTest(t, frozen)
 		if got := len(venue.requests("meta")); got != sent {
 			t.Fatalf("a frozen cache sent %d request(s)", got-sent)
 		}
