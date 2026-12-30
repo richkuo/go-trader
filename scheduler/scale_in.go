@@ -305,6 +305,7 @@ func runHyperliquidScaleInOrder(sc StrategyConfig, result *HyperliquidResult, ad
 		}
 		walletSnapshot.Entry = tags
 	}
+	execAuth = result.SendRecord.attach(execAuth, sc.ID, hlIntentSignal, result.addRequest)
 	logger.Info("Placing live scale-in %s %s size=%.6f", side, result.Symbol, addSize)
 	result.LiveOrderSubmitted = true
 	execResult, stderr, err := runHyperliquidExecuteFn(execAuth, sc.Script, result.Symbol, side, addSize, 0, 0, 0, "", 0, hlCloseModeNone, walletSnapshot)

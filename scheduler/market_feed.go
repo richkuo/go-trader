@@ -554,6 +554,13 @@ const (
 	feedRestHLQuoteRead          feedRestReason = "hl_quote_read"
 	feedRestHLFillHistory        feedRestReason = "hl_fill_history"
 	feedRestHLDiagnosticsCandles feedRestReason = "hl_diagnostics_candles"
+
+	feedRestHLSignedClose  feedRestReason = "hl_signed_close"
+	feedRestHLSignedStop   feedRestReason = "hl_signed_stop"
+	feedRestHLSignedCancel feedRestReason = "hl_signed_cancel"
+	feedRestHLSignedEntry  feedRestReason = "hl_signed_entry"
+	feedRestHLFeeLookup    feedRestReason = "hl_fee_lookup"
+	feedRestHLWalletCheck  feedRestReason = "hl_wallet_check"
 )
 
 type feedMetrics struct {

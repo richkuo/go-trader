@@ -150,6 +150,7 @@ type feedWeightCharge struct {
 	host    string
 
 	protective bool
+	action     bool
 }
 
 type feedWeightBound struct {
@@ -208,6 +209,8 @@ type feedRequestLedger struct {
 
 	wProtectiveDemand int
 	wOpenProtective   int
+	wActionDemand     int
+	wOpenAction       int
 }
 
 type feedDemandMark struct {
@@ -493,7 +496,8 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 		if l.authority != nil {
 			weight = min(weight, l.authority.sharedRoom(host))
 		}
-		kept = weight - l.protectiveKeepLocked(now.Add(-feedBudgetWindow))
+		since := now.Add(-feedBudgetWindow)
+		kept = weight - l.protectiveKeepLocked(since) - l.actionKeepLocked(since)
 	}
 	if l.enforce {
 		requests = l.perMinute - len(l.window)
@@ -512,7 +516,7 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 			}
 			room := l.weight.PerMinute - alive - (i+1)*nextWeight
 			weight = min(weight, room)
-			kept = min(kept, room-l.protectiveKeepLocked(keep))
+			kept = min(kept, room-l.protectiveKeepLocked(keep)-l.actionKeepLocked(keep))
 		}
 		if l.enforce {
 			alive := 0
@@ -529,7 +533,7 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 		if l.steadyUsedLocked() == 0 {
 			idle, _ = hlInfoWeightAtCap("candleSnapshot")
 		}
-		weight = max(kept, min(weight, idle))
+		weight = max(kept, min(weight-l.actionKeepLocked(now.Add(-feedBudgetWindow)), idle))
 	}
 	return max(weight, 0), max(requests, 0)
 }
@@ -541,6 +545,48 @@ func feedProtectiveReason(reason string) bool {
 		return true
 	}
 	return false
+}
+
+func feedActionReason(reason string) bool {
+	switch feedRestReason(reason) {
+	case feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel:
+		return true
+	}
+	return false
+}
+
+func (l *feedRequestLedger) setActionDemand(weight int) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if weight = max(weight, 0); weight != l.wActionDemand {
+		l.wActionDemand = weight
+		l.signalLocked()
+	}
+}
+
+func (l *feedRequestLedger) actionDemand() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.wActionDemand
+}
+
+func (l *feedRequestLedger) actionKeepLocked(since time.Time) int {
+	if l.wActionDemand <= 0 {
+		return 0
+	}
+	used := l.wOpenAction
+	for _, c := range l.wCharges {
+		if c.action && c.at.After(since) {
+			used += c.weight
+		}
+	}
+	return max(l.wActionDemand-used, 0)
 }
 
 func (l *feedRequestLedger) setProtectiveDemand(weight int) {
@@ -578,15 +624,23 @@ func (l *feedRequestLedger) protectiveKeepLocked(since time.Time) int {
 }
 
 func (l *feedRequestLedger) admissionKeepLocked(spec feedAcquireSpec, steady int, now time.Time) int {
-	if l.weight == nil || steady <= 0 || feedProtectiveReason(spec.reason) {
+	if l.weight == nil || steady <= 0 || feedActionReason(spec.reason) {
 		return 0
 	}
-	return min(l.protectiveKeepLocked(now.Add(-feedBudgetWindow)), max(l.weight.PerMinute-steady-spec.keepWeight, 0))
+	since := now.Add(-feedBudgetWindow)
+	keep := l.actionKeepLocked(since)
+	if feedProtectiveReason(spec.reason) {
+		return keep
+	}
+	return keep + min(l.protectiveKeepLocked(since), max(l.weight.PerMinute-steady-spec.keepWeight-keep, 0))
 }
 
 func (l *feedRequestLedger) closeProtectiveLocked(p *feedRequestPermit) {
 	if p.protective {
 		l.wOpenProtective -= p.cost
+	}
+	if p.action {
+		l.wOpenAction -= p.cost
 	}
 }
 
@@ -621,7 +675,8 @@ func feedWeightRequiredReason(reason string) bool {
 	switch feedRestReason(reason) {
 	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestDrift,
 		feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills, feedRestHLEntryRecovery,
-		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles:
+		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles,
+		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck:
 		return false
 	}
 	return reason != "other"
@@ -757,10 +812,13 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 		l.window = append(l.window, now)
 	}
 	durable := l.authority != nil && l.weight != nil
-	protective := feedProtectiveReason(spec.reason)
+	protective, action := feedProtectiveReason(spec.reason), feedActionReason(spec.reason)
 	protectiveKeep := l.admissionKeepLocked(spec, cost-startupPart, now)
 	if protective {
 		l.wOpenProtective += cost
+	}
+	if action {
+		l.wOpenAction += cost
 	}
 	l.recordLocked(spec.reason, spec.reqType)
 	l.wStartupLeft -= startupPart
@@ -774,7 +832,7 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	}
 	return &feedRequestPermit{l: l, host: spec.host, reason: spec.reason, reqType: spec.reqType, input: spec.input,
 		cost: cost, startupPart: startupPart, epoch: epoch, wState: feedPermitPending, atCap: atCap,
-		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, protectiveKeep: protectiveKeep}, nil
+		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, action: action, protectiveKeep: protectiveKeep}, nil
 }
 
 func (l *feedRequestLedger) unreserve(p *feedRequestPermit, spec feedAcquireSpec, refusal error) {

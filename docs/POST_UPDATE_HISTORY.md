@@ -2,6 +2,17 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2309: Hyperliquid orders, stops, cancels and closes can run in Go
+
+Opt-in; new key `hyperliquid_client.orders`; one new live-only table `hl_send_intents`, created at the first start; no ledger export or comparison input change.
+Before this change each Hyperliquid order, stop change, protection sync, cancel, close and API wallet check started one Python process.
+Now `"hyperliquid_client": {"reads": "go", "orders": "go"}` signs and sends these actions in the scheduler process. The default `"python"` keeps the old behavior. Checks and startup probes stay in Python.
+In `go` mode each action is sent one time. A reply that is lost or unreadable is `unknown`, and a saved record holds new entries of that strategy and coin until the venue proves the result. Closes, stops and cancels continue.
+A failed save of that record refuses a new entry. It never blocks a stop, a cancel or a reducing close.
+Protective actions have reserved request weight. During a 429 pause of up to 60 seconds, a new stop or close waits and resting protection stays.
+Operator action: none to keep Python. Before the first use with real money, complete the testnet runbook (SKILL.md, Hyperliquid orders in Go) and get the approval of the owner. Give each process its own API wallet.
+Rollback: set `orders` to `"python"` and send SIGHUP. An older release refuses the key and ignores the table, so resolve each open row that `storage-inspect` lists, then remove the key.
+
 ### Issue 2308: Hyperliquid order and fill reads can run in Go
 
 Opt-in; new config block `hyperliquid_client`; no SQLite, ledger export or comparison input change.

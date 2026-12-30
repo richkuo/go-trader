@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -141,6 +143,10 @@ func (f *quotePyFixture) read() map[string]any {
 	return out
 }
 
+func (f *quotePyFixture) signed(req quoteOrderRequest, op hlWriteOp) quoteOrderRequest {
+	return req.authorized(hlQuoteWriteAuth(StrategyConfig{ID: "hl-quote", Platform: "hyperliquid"}, livePartition, f.venue.account, req.Coin, req.ClientOrderID, op))
+}
+
 func (f *quotePyFixture) placed() []any {
 	p, _ := f.read()["placed"].([]any)
 	return p
@@ -172,7 +178,7 @@ func TestQuoteVenuePythonSavedIdentitiesRecoveryAndProbes(t *testing.T) {
 		f := newQuotePyFixture(t, map[string]any{})
 		req := quotePyRequest(quoteRoleBid)
 		req.ReduceOnly = true
-		out, err := f.venue.Place(ctx, req)
+		out, err := f.venue.Place(ctx, f.signed(req, hlWriteQuotePlace))
 		if err != nil || out.Status != quoteOutcomeResting || out.VenueOrderID == "" {
 			t.Fatalf("outcome %+v %v", out, err)
 		}
@@ -184,7 +190,7 @@ func TestQuoteVenuePythonSavedIdentitiesRecoveryAndProbes(t *testing.T) {
 	})
 	t.Run("a post-only reject is a conclusive rejection", func(t *testing.T) {
 		f := newQuotePyFixture(t, map[string]any{"behavior": "reject"})
-		out, err := f.venue.Place(ctx, quotePyRequest(quoteRoleAsk))
+		out, err := f.venue.Place(ctx, f.signed(quotePyRequest(quoteRoleAsk), hlWriteQuotePlace))
 		if err != nil || out.Status != quoteOutcomeRejected {
 			t.Fatalf("outcome %+v %v", out, err)
 		}
@@ -192,7 +198,7 @@ func TestQuoteVenuePythonSavedIdentitiesRecoveryAndProbes(t *testing.T) {
 	t.Run("an uncertain acceptance is unknown and client lookup recovers the order id with no resend", func(t *testing.T) {
 		f := newQuotePyFixture(t, map[string]any{"behavior": "accept_then_raise"})
 		req := quotePyRequest(quoteRoleBid)
-		out, err := f.venue.Place(ctx, req)
+		out, err := f.venue.Place(ctx, f.signed(req, hlWriteQuotePlace))
 		if err != nil || out.Status != quoteOutcomeUnknown {
 			t.Fatalf("an exception after send must be unknown: %+v %v", out, err)
 		}
@@ -203,7 +209,7 @@ func TestQuoteVenuePythonSavedIdentitiesRecoveryAndProbes(t *testing.T) {
 		if n := len(f.placed()); n != 1 {
 			t.Fatalf("status recovery resent the order: %d sends", n)
 		}
-		c, err := f.venue.Cancel(ctx, req, st.VenueOrderID)
+		c, err := f.venue.Cancel(ctx, f.signed(req, hlWriteQuoteCancel), st.VenueOrderID)
 		if err != nil || c.Status != quoteOutcomeCancelled {
 			t.Fatalf("cancel by client id: %+v %v", c, err)
 		}
@@ -226,13 +232,46 @@ func TestQuoteVenuePythonSavedIdentitiesRecoveryAndProbes(t *testing.T) {
 	}
 	t.Run("the stop role places a reduce-only trigger with its saved identity", func(t *testing.T) {
 		f := newQuotePyFixture(t, map[string]any{})
-		out, err := f.venue.Place(ctx, quotePyRequest(quoteRoleStop))
+		out, err := f.venue.Place(ctx, f.signed(quotePyRequest(quoteRoleStop), hlWriteQuotePlace))
 		if err != nil || out.Status != quoteOutcomeResting {
 			t.Fatalf("outcome %+v %v", out, err)
 		}
 		placed := f.placed()[0].(map[string]any)
 		if placed["kind"] != "stop" || placed["reduce_only"] != true || placed["px"].(float64) != 94.05 {
 			t.Fatalf("stop request %v", placed)
+		}
+	})
+	t.Run("the Go engine sends the saved identity and refuses an authorization for another order", func(t *testing.T) {
+		v := newHLOrdersVenue(t, false)
+		useHLOrders(t, hlReadsGo, v)
+		f := &quotePyFixture{t: t, venue: newQuoteLiveVenue(hyperliquidEntryAccountKey(), "")}
+		for i, role := range []string{quoteRoleBid, quoteRoleStop} {
+			req := quotePyRequest(role)
+			req.ClientOrderID = "0x0000000000000000000000000000abc" + strconv.Itoa(i)
+			if role == quoteRoleStop {
+				req.TriggerPx = "94.1"
+			}
+			other := f.signed(req, hlWriteQuotePlace)
+			other.ClientOrderID = "0x0000000000000000000000000000ffff"
+			for _, refused := range []quoteOrderRequest{req, other, f.signed(req, hlWriteQuoteCancel)} {
+				if out, err := f.venue.Place(ctx, refused); err != nil || out.Status != quoteOutcomeRejected || len(v.sentTypes()) != 2*i {
+					t.Fatalf("a placement with the wrong authorization: %+v %v sent=%v", out, err, v.sentTypes())
+				}
+			}
+			out, err := f.venue.Place(ctx, f.signed(req, hlWriteQuotePlace))
+			if err != nil || out.Status != quoteOutcomeResting {
+				t.Fatalf("%s outcome %+v %v", role, out, err)
+			}
+			sent := v.sent[len(v.sent)-1]
+			if sent.order()["c"] != req.ClientOrderID || sent.Expires != req.ExpiryMs || sent.order()["r"] != req.ReduceOnly || v.count("exchange/order", "python") != 0 {
+				t.Fatalf("the signed %s order is %+v", role, sent)
+			}
+			if c, err := f.venue.Cancel(ctx, f.signed(req, hlWriteQuoteCancel), out.VenueOrderID); err != nil || c.Status != quoteOutcomeCancelled {
+				t.Fatalf("%s cancel %+v %v", role, c, err)
+			}
+		}
+		if got := strings.Join(v.sentTypes(), " "); got != "order cancelByCloid order cancelByCloid" {
+			t.Fatalf("the Go engine sent %s", got)
 		}
 	})
 	t.Run("raw recovery keeps exact repeats, reports conflicting copies and never turns incomplete history into zero", func(t *testing.T) {

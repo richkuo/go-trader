@@ -46,6 +46,7 @@ type storageFileInspection struct {
 	RobinhoodRows   int                        `json:"robinhood_order_attempt_rows"`
 	RobinhoodHeld   []string                   `json:"unresolved_robinhood_order_attempts"`
 	RobinhoodBooks  []string                   `json:"robinhood_account_bindings"`
+	HLSendHeld      []string                   `json:"unresolved_hl_send_intents"`
 	OKXStopRows     int                        `json:"okx_protection_rows"`
 	LiveATRStopRows int                        `json:"hl_atr_stop_state_rows"`
 	OKXStopHeld     []string                   `json:"unresolved_okx_stops"`
@@ -324,6 +325,17 @@ func inspectOneStorageFile(db *StateDB, fi *storageFileInspection, layout storag
 	}
 	rejections = append(rejections, rhRejections...)
 
+	sends, err := db.loadHLSendIntents(`status IN ` + hlUnresolvedIntentSQL)
+	if err != nil {
+		return nil, err
+	}
+	for _, in := range sends {
+		fi.HLSendHeld = append(fi.HLSendHeld, in.StrategyID+": "+in.summary())
+		if !owned[ScopeLive] {
+			rejections = append(rejections, fmt.Sprintf("%s state file: unresolved Hyperliquid order %s is held here but the file does not own the live partition; resolve the venue order and move it by hand", fi.Role, in.ID))
+		}
+	}
+
 	retiredRejections, err := inspectRetiredReplayState(db, fi)
 	if err != nil {
 		return nil, err
@@ -454,6 +466,9 @@ func formatStorageInspection(si storageInspection) string {
 		fmt.Fprintf(&b, "  robinhood order attempts: %d\n", fi.RobinhoodRows)
 		for _, line := range fi.RobinhoodHeld {
 			fmt.Fprintf(&b, "    UNRESOLVED ROBINHOOD ORDER %s\n", line)
+		}
+		for _, line := range fi.HLSendHeld {
+			fmt.Fprintf(&b, "    UNRESOLVED HYPERLIQUID ORDER %s\n", line)
 		}
 		for _, line := range fi.RobinhoodBooks {
 			fmt.Fprintf(&b, "    ROBINHOOD BOOK %s\n", line)

@@ -44,6 +44,13 @@ type quoteOrderRequest struct {
 	TriggerPx     string `json:"trigger_px,omitempty"`
 	ExpiryMs      int64  `json:"expiry_ms"`
 	ClientOrderID string `json:"client_order_id"`
+
+	auth hlWriteAuth
+}
+
+func (r quoteOrderRequest) authorized(auth hlWriteAuth) quoteOrderRequest {
+	r.auth = auth
+	return r
 }
 
 func (r quoteOrderRequest) canonicalJSON() string {
@@ -426,6 +433,17 @@ func parseQuoteScriptOutput(stdout, stderr []byte, runErr error) (quoteScriptOut
 	return out, nil
 }
 
+func (v *quoteLiveVenue) writeRefusal(op hlWriteOp, req quoteOrderRequest, args []string) *quoteOrderOutcome {
+	err := req.auth.checkQuote(op, v.account, req)
+	if err == nil {
+		err = venueSideEffectLaunchRefusal(v.script, args)
+	}
+	if err == nil {
+		return nil
+	}
+	return &quoteOrderOutcome{Status: quoteOutcomeRejected, Detail: err.Error()}
+}
+
 func (v *quoteLiveVenue) sideEffect(args []string) (quoteOrderOutcome, error) {
 	stdout, stderr, err := runPythonSideEffectWithTimeout(v.script, args, quoteVenueScriptTimeout)
 	if isVenueWriteRefused(err) {
@@ -450,13 +468,27 @@ func (v *quoteLiveVenue) read(ctx context.Context, args []string) (quoteScriptOu
 }
 
 func (v *quoteLiveVenue) Place(ctx context.Context, req quoteOrderRequest) (quoteOrderOutcome, error) {
-	return v.sideEffect(quoteRequestArgs("--quote-place", req))
+	args := quoteRequestArgs("--quote-place", req)
+	if refused := v.writeRefusal(hlWriteQuotePlace, req, args); refused != nil {
+		return *refused, nil
+	}
+	if auth, use := routeHLOrder(req.auth, v.script); use {
+		return v.goPlace(ctx, req.authorized(auth)), nil
+	}
+	return v.sideEffect(args)
 }
 
 func (v *quoteLiveVenue) Cancel(ctx context.Context, req quoteOrderRequest, venueOrderID string) (quoteOrderOutcome, error) {
 	args := []string{"--quote-cancel", "--symbol=" + req.Coin, "--cloid=" + req.ClientOrderID, "--mode=live"}
 	if venueOrderID != "" {
 		args = append(args, "--oid="+venueOrderID)
+	}
+	if refused := v.writeRefusal(hlWriteQuoteCancel, req, args); refused != nil {
+		refused.Status = quoteOutcomeUnknown
+		return *refused, nil
+	}
+	if auth, use := routeHLOrder(req.auth, v.script); use {
+		return v.goCancel(ctx, req.authorized(auth)), nil
 	}
 	return v.sideEffect(args)
 }

@@ -15,6 +15,8 @@ const (
 	hlWriteProtection
 	hlWriteLimitOpen
 	hlWriteCancel
+	hlWriteQuotePlace
+	hlWriteQuoteCancel
 )
 
 func (op hlWriteOp) String() string {
@@ -31,6 +33,10 @@ func (op hlWriteOp) String() string {
 		return "limit open"
 	case hlWriteCancel:
 		return "order cancel"
+	case hlWriteQuotePlace:
+		return "quote place"
+	case hlWriteQuoteCancel:
+		return "quote cancel"
 	}
 	return fmt.Sprintf("op(%d)", uint8(op))
 }
@@ -41,6 +47,11 @@ type hlWriteAuth struct {
 	ops     hlWriteOp
 	orderID int64
 	account bool
+	script  string
+	engine  *hlReadSelection
+	venue   string
+	cloid   string
+	record  *hlSendRecord
 }
 
 type hlWriteRefusedError struct {
@@ -80,7 +91,7 @@ func hlStrategyWriteAuth(sc StrategyConfig, coin string, ops hlWriteOp) hlWriteA
 	if key == "" || key != hlWriteCoinKey(hyperliquidConfiguredCoin(sc)) {
 		return hlWriteAuth{}
 	}
-	return hlWriteAuth{owner: sc.ID, coin: key, ops: ops}
+	return hlWriteAuth{owner: sc.ID, coin: key, ops: ops, script: strings.TrimSpace(sc.Script)}
 }
 
 func hlHedgeWriteAuth(sc StrategyConfig, coin string, ops hlWriteOp) hlWriteAuth {
@@ -92,7 +103,7 @@ func hlHedgeWriteAuth(sc StrategyConfig, coin string, ops hlWriteOp) hlWriteAuth
 	if key == "" || hc == "" || key != hlWriteCoinKey(hc) {
 		return hlWriteAuth{}
 	}
-	return hlWriteAuth{owner: sc.ID, coin: key, ops: ops}
+	return hlWriteAuth{owner: sc.ID, coin: key, ops: ops, script: strings.TrimSpace(sc.Script)}
 }
 
 func hlAccountRecoveryWriteAuth(coin string, ops hlWriteOp) hlWriteAuth {
@@ -103,12 +114,53 @@ func hlAccountRecoveryWriteAuth(coin string, ops hlWriteOp) hlWriteAuth {
 	return hlWriteAuth{owner: "account", coin: key, ops: ops, account: true}
 }
 
+func hlQuoteWriteAuth(sc StrategyConfig, part RiskPartition, account, coin, cloid string, ops hlWriteOp) hlWriteAuth {
+	key := hlWriteCoinKey(coin)
+	if strings.TrimSpace(sc.ID) == "" || sc.Platform != "hyperliquid" || !part.IsLive() || part.Source != "" ||
+		strings.TrimSpace(account) == "" || key == "" || !hlCloidPattern.MatchString(cloid) || ops&^(hlWriteQuotePlace|hlWriteQuoteCancel) != 0 {
+		return hlWriteAuth{}
+	}
+	return hlWriteAuth{owner: sc.ID, coin: key, ops: ops, venue: account, cloid: strings.ToLower(cloid)}
+}
+
+func (a hlWriteAuth) checkQuote(op hlWriteOp, account string, req quoteOrderRequest) error {
+	if err := a.check(op, req.Coin, 0); err != nil {
+		return err
+	}
+	if a.venue == "" || a.venue != account {
+		return &hlWriteRefusedError{op: op, coin: req.Coin, detail: fmt.Sprintf("the authorization for %s covers another account", a.owner)}
+	}
+	if a.cloid == "" || a.cloid != strings.ToLower(req.ClientOrderID) {
+		return &hlWriteRefusedError{op: op, coin: req.Coin, detail: fmt.Sprintf("the authorization for %s covers another saved order", a.owner)}
+	}
+	return nil
+}
+
 func (a hlWriteAuth) forOrder(oid int64) hlWriteAuth {
 	if oid <= 0 {
 		return hlWriteAuth{}
 	}
 	a.orderID = oid
 	return a
+}
+
+func pinHLEngine() *hlReadSelection {
+	sel := currentHLReadSelection()
+	return &sel
+}
+
+func (a hlWriteAuth) withEngine(engine *hlReadSelection) hlWriteAuth {
+	if a.owner != "" && a.engine == nil {
+		a.engine = engine
+	}
+	return a
+}
+
+func (a hlWriteAuth) selection() hlReadSelection {
+	if a.engine != nil {
+		return *a.engine
+	}
+	return currentHLReadSelection()
 }
 
 func (a hlWriteAuth) check(op hlWriteOp, coin string, oid int64) error {

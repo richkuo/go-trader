@@ -223,6 +223,8 @@ Generate via `./go-trader init` or `--json`. Skeleton:
 
 `"hyperliquid_client": {"reads": "go"}` runs the separate Hyperliquid order, fill, position and candle reads in the scheduler process. The default `"python"` starts one Python process for each read. Run `./go-trader hl-read-compare --symbol <coin> --since-ms <unix ms>` before you switch; it sends no order. See [SKILL.md](SKILL.md), "Hyperliquid order and fill reads in Go".
 
+`"hyperliquid_client": {"reads": "go", "orders": "go"}` also signs and sends orders, stops, cancels and closes in the scheduler process. The default of `orders` is `"python"`. Use it on testnet first, and give each process its own API wallet. See [SKILL.md](SKILL.md), "Hyperliquid orders in Go".
+
 ### Split live, paper and paper-source state files
 
 | Field | Description | Default |
@@ -383,6 +385,7 @@ Hand-placed positions (or TradingView alerts) tracked for P&L, stops/TPs, and Di
 ./go-trader manual-open  hl-manual-btc --limit-price 68000 --tif Gtc --expire-after 4h
 ./go-trader manual-cancel <limit-order-id>
 ./go-trader manual-clear-limit-row <order-oid> --flattened     # discard an off-book row you closed by hand
+./go-trader manual-clear-send-intent <intent-id> --flattened   # close an unresolved Go order record after you checked the venue
 ./go-trader manual-update-sl hl-manual-btc --trigger 66000
 ./go-trader manual-cancel-sl hl-manual-btc
 ./go-trader manual-close hl-manual-btc [--qty 0.025]

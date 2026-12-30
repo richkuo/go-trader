@@ -264,6 +264,35 @@ func egressHTTPClient(timeout time.Duration) *http.Client {
 	return c
 }
 
+var egressExchangeTransports = struct {
+	sync.Mutex
+	base, clone *http.Transport
+}{}
+
+func egressExchangeClient(timeout time.Duration) *http.Client {
+	base := processEgress.httpTransport()
+	if base == nil {
+		base, _ = http.DefaultTransport.(*http.Transport)
+		if base == nil {
+			base = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		}
+	}
+	egressExchangeTransports.Lock()
+	defer egressExchangeTransports.Unlock()
+	if egressExchangeTransports.base != base {
+		clone := base.Clone()
+		clone.DisableKeepAlives = true
+		clone.ForceAttemptHTTP2 = false
+		clone.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		if clone.TLSClientConfig != nil {
+			clone.TLSClientConfig.NextProtos = nil
+		}
+		egressExchangeTransports.base, egressExchangeTransports.clone = base, clone
+	}
+	return &http.Client{Timeout: timeout, Transport: egressExchangeTransports.clone,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
 func (r *egressRuntime) httpTransport() *http.Transport {
 	if r == nil {
 		return nil

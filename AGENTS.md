@@ -2,8 +2,8 @@ Generated file. Do not edit it. Edit CLAUDE.md and the .claude/rules files it li
 
 # go-trader
 
-Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`
-Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
+Guardrails;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`:regenerate+verify
+Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
 - Generated: `AGENTS.md`
@@ -18,7 +18,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
 - `.claude/rules/hedge.md`:files naming a hedge
-- `.claude/rules/market-feed.md`:HL info reads,`shared_scripts/`
+- `.claude/rules/market-feed.md`:HL reads+orders,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:inspect,channel routing
 - `.claude/rules/robinhood.md`:session
 - `.claude/rules/ui.md`:server,tuning,partition reads
@@ -28,7 +28,8 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=transition symlink
 
 ## Repo (`scheduler/*.go`=`main`)
-- Side effects via `runPythonSideEffect*`,NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill.Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
+- Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
+- Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
 - `planHLCloseOrder`=SOLE size+mode for SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
 - UI:lock `mu>strategiesMu`,loopback only(container wildcard+token)
 - `config*.go`:`close_strategy` canonical,unknown-key guard
@@ -97,8 +98,8 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`
 
 ## Patterns
-- Git from repo root;`go -C scheduler build .`.New platform:SKILL.md Custom Platform Integration;per-strategy flag:Implementation Patterns
-- Subprocess:stdout JSON,exit 1 on error;Go parses anyway.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
+- Git from repo root;`go -C scheduler build .`.SKILL.md:new platform=Custom Platform Integration;per-strategy flag=Implementation Patterns
+- Subprocess:stdout JSON,exit 1 on error,Go still parses.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
 - Locking:`mu RWMutex`,6 phases(RLock>Lock(CheckRisk)>no-lock subprocess>Lock(execute)>marks>RLock(status));symbol locks>`mu`
   - OUTSIDE `mu`:HL fill resolver,recon-close alerts,`cashflow_journal.go`
   - Skip-reason checks pre spawn;Phase 1 captures `posSide`+`posQty`;`liveExecFailed` guards live exec
@@ -123,8 +124,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings restate invariant,list breaking states(inverse,compound)
 
 ## Deploy
-- Update only with `bash scripts/update.sh --restart`
-- Never rebuild Go alone:Go+Python:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
+- Update ONLY `bash scripts/update.sh --restart`,never Go alone:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
 - Container:image-only;mode via `GO_TRADER_RUNTIME` ONLY;restart=drain+save+exit
 - Exit codes(`RestartPreventExitStatus`):probe 78(never from `hyperliquid_agent_status.go`),singleton 79,storage 80
 - Ownership over ALL files(+`--once`) precedes migration/startup write;unit edits:`daemon-reload`
@@ -163,9 +163,8 @@ Source .claude/rules/backtest.md. Scope: backtest/**, shared_strategies/**, shar
 Source .claude/rules/deploy.md. Scope: scripts/update.sh, scripts/update_*, scripts/install-service.sh, scripts/egress-install.sh, scripts/migrate-service-layout.py, scripts/shared-feed-convert.sh, scripts/test_migrate_service_layout_fixture.sh, scripts/test_update_helpers.sh, systemd/**
 
 
-- `migrate-service-layout.py`/`shared-feed-convert.sh` Layout:enable-intent target authoritative,recovery NEVER restarts source from stale snapshot;feed:failed switch restores byte copy.
+- `migrate-service-layout.py`/`shared-feed-convert.sh`:opt-in,NEVER run by update.Layout:enable-intent target authoritative,recovery NEVER restarts source from stale snapshot;feed:failed switch restores byte copy.
 - Scripts:root git via `update_git`(py:exact-tree `-c`),never `*`/config;foreign-owned tree:confined units,Go only from `git archive`,probe as owner;give-back fd-pinned,no hardlinks;root `uv sync` copy-mode;uv/go via `update_resolve_tool`.
-- `migrate-service-layout.py`/`shared-feed-convert.sh`:opt-in,NEVER run by update.
 
 ## Discord commands
 
@@ -176,7 +175,7 @@ Source .claude/rules/discord.md. Scope: scheduler/discord*.go, scheduler/config*
 
 ## Hedge
 
-Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual*.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_diagnostics.go, scheduler/trade_protection_snapshot.go, scheduler/trade_review.go
+Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_send_intents*.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual*.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_diagnostics.go, scheduler/trade_protection_snapshot.go, scheduler/trade_review.go
 
 
 - `hyperliquidPublicTradeAlertRow`:hedge-leg rows private.
@@ -184,14 +183,15 @@ Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go,
 
 ## Market feed
 
-Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_candles.go, scheduler/hyperliquid_marks.go, scheduler/hyperliquid_read*.go, scheduler/hyperliquid_lot_metadata.go, scheduler/hyperliquid_*funding*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/shared-feed-convert.sh, scripts/feed-*.sh, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/test_shared_feed_convert_budget.sh, scripts/hl_request_ledger/**
+Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/shared-feed-convert.sh, scripts/feed-*.sh, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/test_shared_feed_convert_budget.sh, scripts/hl_request_ledger/**
 
 
 - `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe).
   - Seal bytes immutable;missed/evicted/pre-start key=`unavailable`,NEVER current data;sealer never takes `mu`.
   - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,NEVER private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;ready backup fills ONLY missing|unready candle key,never by lookback.
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback),refund ONLY `settle`;candle window>5000 rows NEVER sent;429=host pause,no retry,`rate_limited` til post-pause fetch,never unhealthy.
-  - `hyperliquid_read*.go`:1 `hlReadOp`/operation,no Python fallback;unreadable=error,never empty.
+  - `hyperliquid_{read,order}*.go`:1 op+engine/operation,no Python fallback;unreadable=error,never empty.
+  - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,failed save NEVER blocks stop/cancel/reduce;preflight+weight pre-cancel.
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,seal v9 `forming_bar_omitted`);WS seal/repair incremental-only.
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish.
   - Funding checkpoint:validated pages ONLY,boundary recheck,never in a seal;complete records survive scalar/transient failure;conflict|missing anchor invalidates.

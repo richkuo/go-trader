@@ -821,6 +821,9 @@ func (sdb *StateDB) migrateSchema() error {
 	if err := sdb.migrateRobinhoodOrderSchema(); err != nil {
 		return err
 	}
+	if err := sdb.migrateHLSendIntentSchema(); err != nil {
+		return err
+	}
 	if err := sdb.migrateOKXProtectionSchema(); err != nil {
 		return err
 	}

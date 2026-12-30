@@ -114,6 +114,15 @@ func (ss *StatusServer) removeStrategyQueuedRowRefusal(id string) string {
 			queued = append(queued, fmt.Sprintf("resting limit %s %s", o.Side, o.Symbol))
 		}
 	}
+	sends, err := ss.stateDB.unresolvedHLSendIntents()
+	if err != nil {
+		return fmt.Sprintf("could not read unresolved Hyperliquid orders (%v); cannot prove the strategy has no queued action", err)
+	}
+	for _, in := range sends {
+		if in.StrategyID == id {
+			queued = append(queued, fmt.Sprintf("unresolved %s order %s %s", in.Kind, in.ID, in.Coin))
+		}
+	}
 	if len(queued) == 0 {
 		return ""
 	}

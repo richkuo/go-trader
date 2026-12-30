@@ -23,6 +23,8 @@ type HyperliquidLimitOpenResult struct {
 	OrderOID   int64   `json:"order_oid,omitempty"`
 	LimitPrice float64 `json:"limit_price,omitempty"`
 	TIF        string  `json:"tif,omitempty"`
+
+	OrderOutcome string `json:"order_outcome,omitempty"`
 }
 
 type HyperliquidLimitOrderStatus struct {
@@ -105,6 +107,16 @@ func RunHyperliquidLimitOpen(auth hlWriteAuth, script, symbol, side string, size
 		return nil, "", err
 	}
 	args := buildHyperliquidLimitOpenArgs(symbol, side, size, limitPx, tif, marginMode, leverage, snapshot)
+	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
+		return nil, "", err
+	}
+	if hold := auth.record.entryHold(symbol); hold != "" {
+		return &HyperliquidLimitOpenResult{Platform: "hyperliquid", Timestamp: hlOrderTimestamp(), Status: "error", OrderOutcome: hlOrderOutcomeNotSent, Error: hold}, "", nil
+	}
+	if auth, use := routeHLOrder(auth, script); use {
+		res, warnings := goHLLimitOpen(auth, symbol, side, size, limitPx, tif, marginMode, leverage, snapshot)
+		return res, warnings, nil
+	}
 	stdout, stderr, err := runPythonSideEffect(script, args)
 	if isVenueWriteRefused(err) {
 		return nil, "", err
@@ -181,6 +193,13 @@ func RunHyperliquidCancelOrder(auth hlWriteAuth, script, symbol string, oid int6
 		fmt.Sprintf("--symbol=%s", symbol),
 		fmt.Sprintf("--oid=%d", oid),
 		"--mode=live",
+	}
+	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
+		return nil, "", err
+	}
+	if auth, use := routeHLOrder(auth, script); use {
+		res, warnings := goHLCancelOrder(auth, symbol, oid)
+		return res, warnings, nil
 	}
 	stdout, stderr, runErr := runPythonSideEffect(script, args)
 	if isVenueWriteRefused(runErr) {
@@ -360,7 +379,26 @@ func runManualLimitOpen(cfg *Config, sc StrategyConfig, stateDB *StateStore, in 
 		return 1
 	}
 
-	res, stderr, err := runHyperliquidLimitOpenFn(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteLimitOpen), sc.Script, sc.Symbol, in.openSide, size, in.limitPrice, in.tif, sc.MarginMode, sc.Leverage, hlExecuteSnapshot{})
+	var expiresAt time.Time
+	if in.expireAfter > 0 {
+		expiresAt = time.Now().UTC().Add(in.expireAfter)
+	}
+	row := PendingLimitOrder{
+		RegimeOverride:  limitOverride,
+		RegimeSnapshots: entrySnapshots,
+		StrategyID:      in.strategyID,
+		Symbol:          sc.Symbol,
+		Side:            in.side,
+		LimitPrice:      in.limitPrice,
+		OrderSize:       size,
+		TIF:             in.tif,
+		EntryATR:        in.atr,
+		ExpiresAt:       expiresAt,
+		CreatedAt:       time.Now().UTC(),
+	}
+	engine := pinHLEngine()
+	auth := newHLSendRecord(stateDB, nil).attach(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteLimitOpen).withEngine(engine), sc.ID, hlIntentLimit, hlSendRequest{Limit: &row})
+	res, stderr, err := runHyperliquidLimitOpenFn(auth, sc.Script, sc.Symbol, in.openSide, size, in.limitPrice, in.tif, sc.MarginMode, sc.Leverage, hlExecuteSnapshot{})
 	if stderr != "" {
 		fmt.Fprintf(os.Stderr, "HL limit-open stderr: %s\n", stderr)
 	}
@@ -381,33 +419,17 @@ func runManualLimitOpen(cfg *Config, sc StrategyConfig, stateDB *StateStore, in 
 		return 1
 	}
 
-	var expiresAt time.Time
-	if in.expireAfter > 0 {
-		expiresAt = time.Now().UTC().Add(in.expireAfter)
-	}
-	row := PendingLimitOrder{
-		RegimeOverride:  limitOverride,
-		RegimeSnapshots: entrySnapshots,
-		StrategyID:      in.strategyID,
-		Symbol:          sc.Symbol,
-		Side:            in.side,
-		OrderOID:        res.OrderOID,
-		LimitPrice:      in.limitPrice,
-		OrderSize:       size,
-		TIF:             in.tif,
-		EntryATR:        in.atr,
-		ExpiresAt:       expiresAt,
-		CreatedAt:       time.Now().UTC(),
-	}
+	row.OrderOID = res.OrderOID
 	if _, err := stateDB.InsertPendingLimitOrder(row); err != nil {
 		fmt.Fprintf(os.Stderr, "CRITICAL: limit order placed (oid=%d) but DB insert failed (%v); attempting cancel...\n", res.OrderOID, err)
-		if _, cstderr, cerr := RunHyperliquidCancelOrder(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteCancel).forOrder(res.OrderOID), sc.Script, sc.Symbol, res.OrderOID); cerr != nil {
+		if _, cstderr, cerr := RunHyperliquidCancelOrder(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteCancel).withEngine(engine).forOrder(res.OrderOID), sc.Script, sc.Symbol, res.OrderOID); cerr != nil {
 			fmt.Fprintf(os.Stderr, "cancel ALSO failed (%v, stderr=%s) — MANUAL INTERVENTION REQUIRED: cancel oid=%d on the HL UI\n", cerr, cstderr, res.OrderOID)
 		} else {
 			fmt.Fprintln(os.Stderr, "resting order cancelled.")
 		}
 		return 1
 	}
+	settleBookedHLSends(stateDB, sc.ID)
 
 	statusNote := ""
 	if res.Status == "filled" {

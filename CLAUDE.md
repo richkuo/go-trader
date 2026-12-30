@@ -1,7 +1,7 @@
 # go-trader
 
-Guardrails only;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`
-Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
+Guardrails;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`:regenerate+verify
+Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
 - Generated: `AGENTS.md`
@@ -16,7 +16,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
 - `.claude/rules/hedge.md`:files naming a hedge
-- `.claude/rules/market-feed.md`:HL info reads,`shared_scripts/`
+- `.claude/rules/market-feed.md`:HL reads+orders,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:inspect,channel routing
 - `.claude/rules/robinhood.md`:session
 - `.claude/rules/ui.md`:server,tuning,partition reads
@@ -26,7 +26,8 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=transition symlink
 
 ## Repo (`scheduler/*.go`=`main`)
-- Side effects via `runPythonSideEffect*`,NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill.Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
+- Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
+- Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
 - `planHLCloseOrder`=SOLE size+mode for SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
 - UI:lock `mu>strategiesMu`,loopback only(container wildcard+token)
 - `config*.go`:`close_strategy` canonical,unknown-key guard
@@ -95,8 +96,8 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`
 
 ## Patterns
-- Git from repo root;`go -C scheduler build .`.New platform:SKILL.md Custom Platform Integration;per-strategy flag:Implementation Patterns
-- Subprocess:stdout JSON,exit 1 on error;Go parses anyway.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
+- Git from repo root;`go -C scheduler build .`.SKILL.md:new platform=Custom Platform Integration;per-strategy flag=Implementation Patterns
+- Subprocess:stdout JSON,exit 1 on error,Go still parses.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
 - Locking:`mu RWMutex`,6 phases(RLock>Lock(CheckRisk)>no-lock subprocess>Lock(execute)>marks>RLock(status));symbol locks>`mu`
   - OUTSIDE `mu`:HL fill resolver,recon-close alerts,`cashflow_journal.go`
   - Skip-reason checks pre spawn;Phase 1 captures `posSide`+`posQty`;`liveExecFailed` guards live exec
@@ -121,8 +122,7 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings restate invariant,list breaking states(inverse,compound)
 
 ## Deploy
-- Update only with `bash scripts/update.sh --restart`
-- Never rebuild Go alone:Go+Python:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
+- Update ONLY `bash scripts/update.sh --restart`,never Go alone:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
 - Container:image-only;mode via `GO_TRADER_RUNTIME` ONLY;restart=drain+save+exit
 - Exit codes(`RestartPreventExitStatus`):probe 78(never from `hyperliquid_agent_status.go`),singleton 79,storage 80
 - Ownership over ALL files(+`--once`) precedes migration/startup write;unit edits:`daemon-reload`

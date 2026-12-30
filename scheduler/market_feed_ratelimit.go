@@ -119,6 +119,7 @@ type feedRequestPermit struct {
 	reqAt          time.Time
 
 	protective     bool
+	action         bool
 	protectiveKeep int
 }
 

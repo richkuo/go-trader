@@ -15,6 +15,9 @@ const (
 	hlReadKillSwitchWeight   = 124
 	hlReadOpenOrdersWeight   = 20
 	hlReadLimitCommonsWeight = 47
+
+	hlActionCloseReadWeight = 6
+	hlActionStopReadWeight  = 44
 )
 
 type hlReadBudget struct {
@@ -51,6 +54,7 @@ type hlReadBudgetView struct {
 	WeightPerMinute  int                       `json:"weight_per_minute"`
 	Used             int                       `json:"used"`
 	ProtectiveDemand int                       `json:"protective_demand"`
+	ActionDemand     int                       `json:"action_demand"`
 	HostPause        []feedRateLimitHostStatus `json:"host_pause"`
 	ByReason         map[string]int            `json:"by_reason"`
 	RefusedByReason  map[string]int            `json:"refused_by_reason"`
@@ -70,6 +74,7 @@ func (b *hlReadBudget) view() *hlReadBudgetView {
 		WeightPerMinute:  st.Weight.PerMinute,
 		Used:             st.Weight.SteadyUsed,
 		ProtectiveDemand: b.ledger.protectiveDemand(),
+		ActionDemand:     b.ledger.actionDemand(),
 		HostPause:        pauses,
 		ByReason:         st.Totals.ByReason,
 		RefusedByReason:  st.Weight.Totals.RefusedByReason,
@@ -81,6 +86,33 @@ type hlProtectiveLoad struct {
 	SingleRows   int
 	DoubleRows   int
 	EntryIntents int
+	Positions    int
+	RestingStops int
+	RestingTiers int
+}
+
+func hlActionDemandOf(cfg *Config, load hlProtectiveLoad) int {
+	if hyperliquidClientOrders(cfg) != hlReadsGo {
+		return 0
+	}
+	return load.Positions*(2+hlActionCloseReadWeight+hlActionStopReadWeight) + load.RestingStops + 2*load.RestingTiers
+}
+
+func hlActionKeepCap(perMinute int) int {
+	return max(perMinute-hlReadFullScanWeight, perMinute/4)
+}
+
+func hlActionLoadEstimate(cfg *Config) hlProtectiveLoad {
+	var load hlProtectiveLoad
+	if cfg != nil {
+		for _, sc := range cfg.Strategies {
+			if isHLLiveReconcilable(sc) {
+				load.Positions++
+				load.RestingStops++
+			}
+		}
+	}
+	return load
 }
 
 func hlProtectiveDemandOf(cfg *Config, load hlProtectiveLoad) int {
@@ -109,12 +141,23 @@ func hlProtectiveLoadOf(cfg *Config, state *AppState, orders []PendingLimitOrder
 		load.StopReads++
 		return true
 	})
+	live := map[string]bool{}
+	for _, sc := range cfg.Strategies {
+		live[sc.ID] = isHLLiveReconcilable(sc)
+	}
 	mu.RLock()
-	for _, s := range state.Strategies {
+	for id, s := range state.Strategies {
 		if s == nil {
 			continue
 		}
 		for _, pos := range s.Positions {
+			if pos != nil && pos.Quantity > 0 && live[id] {
+				load.Positions++
+				load.RestingTiers += len(positiveInt64s(pos.TPOIDs))
+				if pos.StopLossOID > 0 {
+					load.RestingStops++
+				}
+			}
 			if pos != nil && pos.Quantity > 0 && pos.LiveATRStop != nil && pos.LiveATRStop.IntentStatus != "" {
 				load.StopReads++
 			}
@@ -148,6 +191,7 @@ func refreshHLProtectiveDemand(cfg *Config, state *AppState, store *StateStore, 
 	}
 	if currentHLReadSelection().Mode != hlReadsGo {
 		budget.ledger.setProtectiveDemand(0)
+		budget.ledger.setActionDemand(0)
 		return 0
 	}
 	var orders []PendingLimitOrder
@@ -159,8 +203,10 @@ func refreshHLProtectiveDemand(cfg *Config, state *AppState, store *StateStore, 
 		}
 		orders = rows
 	}
-	demand := hlProtectiveDemandOf(cfg, hlProtectiveLoadOf(cfg, state, orders, mu, time.Now().UTC()))
+	load := hlProtectiveLoadOf(cfg, state, orders, mu, time.Now().UTC())
+	demand := hlProtectiveDemandOf(cfg, load)
 	budget.ledger.setProtectiveDemand(demand)
+	budget.ledger.setActionDemand(min(hlActionDemandOf(cfg, load), hlActionKeepCap(hlReadWeightPerMinute(cfg))))
 	return demand
 }
 
@@ -181,6 +227,10 @@ func hlReadBudgetWarnings(cfg *Config, demand int) []string {
 	}
 	if perMinute < hlReadFullScanWeight {
 		out = append(out, fmt.Sprintf("the Hyperliquid read allocation of %d weight per minute is below %d, the weight of one limit order proof that scans nearly 10000 fills", perMinute, hlReadFullScanWeight))
+	}
+	keep := hlActionKeepCap(perMinute)
+	if action := hlActionDemandOf(cfg, hlActionLoadEstimate(cfg)); action > keep {
+		out = append(out, fmt.Sprintf("the Hyperliquid allocation keeps at most %d weight per minute for signed closes, stops and cancels, below the demand %d of one position for each live strategy; a protective order can hold until the next cycle", keep, action))
 	}
 	return out
 }

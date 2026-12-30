@@ -117,6 +117,13 @@ func RecoverOnStart(ctx context.Context, adm *quoteAdmission) (quoteDeadlineResu
 
 func (a *quoteAdmission) coin() string { return quoteCoinOf(a.sc) }
 
+func (a *quoteAdmission) authorize(req quoteOrderRequest, op hlWriteOp) quoteOrderRequest {
+	if !a.venue.LiveShaped() || !strings.EqualFold(req.Coin, a.coin()) {
+		return req
+	}
+	return req.authorized(hlQuoteWriteAuth(a.sc, a.partition, a.venue.AccountKey(a.partition), req.Coin, req.ClientOrderID, op))
+}
+
 func (a *quoteAdmission) ownerKey() (quoteOwnerKey, error) {
 	return a.db.quoteOwnerKey(a.sc.ID, a.partition)
 }
@@ -735,7 +742,7 @@ func (a *quoteAdmission) requestCancel(o *quoteOrderRow) bool {
 
 func (a *quoteAdmission) sendCancel(ctx context.Context, o *quoteOrderRow) {
 	from := o.SubmitState
-	out, err := a.venue.Cancel(ctx, o.Request, o.VenueOrderID)
+	out, err := a.venue.Cancel(ctx, a.authorize(o.Request, hlWriteQuoteCancel), o.VenueOrderID)
 	if err != nil {
 		out = quoteOrderOutcome{Status: quoteOutcomeUnknown, Detail: err.Error()}
 	}
@@ -970,7 +977,7 @@ func (a *quoteAdmission) submitReserved(ctx context.Context, q *quoteOwnerState,
 			failed = true
 			continue
 		}
-		out, err := a.venue.Place(ctx, o.Request)
+		out, err := a.venue.Place(ctx, a.authorize(o.Request, hlWriteQuotePlace))
 		if err != nil {
 			out = quoteOrderOutcome{Status: quoteOutcomeUnknown, Detail: err.Error()}
 		}
@@ -1279,7 +1286,7 @@ func (a *quoteAdmission) placeStop(ctx context.Context, row *quoteOrderRow) {
 		a.queueAlert(fmt.Sprintf("stop %d submitting state could not be saved; nothing was sent: %v", row.RowID, err), true)
 		return
 	}
-	out, err := a.venue.Place(ctx, row.Request)
+	out, err := a.venue.Place(ctx, a.authorize(row.Request, hlWriteQuotePlace))
 	if err != nil {
 		out = quoteOrderOutcome{Status: quoteOutcomeUnknown, Detail: err.Error()}
 	}
@@ -1371,7 +1378,7 @@ func (a *quoteAdmission) electiveExit(ctx context.Context, req quoteDeadlineRequ
 	if err := a.saveOutcome(row, []string{quoteSubmitReserved}); err != nil {
 		return []string{fmt.Sprintf("the exit submitting state could not be saved: %v", err)}
 	}
-	out, err := a.venue.Place(ctx, creq)
+	out, err := a.venue.Place(ctx, a.authorize(creq, hlWriteQuotePlace))
 	if err != nil {
 		out = quoteOrderOutcome{Status: quoteOutcomeUnknown, Detail: err.Error()}
 	}

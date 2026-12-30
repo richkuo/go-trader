@@ -107,10 +107,13 @@ func isHLAgentMissingRejection(text string) bool {
 	return strings.Contains(lower, "user or api wallet") && strings.Contains(lower, "does not exist")
 }
 
-func redactHLKeyLike(text string) string {
+func maskHLKeyLike(text string) string {
 	out := hlAgentKeyLikeHexRE.ReplaceAllString(text, "[redacted]")
-	out = hlAgentKeyLikeDigitsRE.ReplaceAllString(out, "[redacted]")
-	return truncHLAgentText(out, hlAgentDetailLimit)
+	return hlAgentKeyLikeDigitsRE.ReplaceAllString(out, "[redacted]")
+}
+
+func redactHLKeyLike(text string) string {
+	return truncHLAgentText(maskHLKeyLike(text), hlAgentDetailLimit)
 }
 
 func truncHLAgentText(s string, limit int) string {
@@ -444,6 +447,9 @@ func parseHLAgentReport(stdout, stderr []byte, runErr error) (hlAgentReport, err
 }
 
 func runHLAgentStatusCheck(timeout time.Duration) (hlAgentReport, error) {
+	if sel := currentHLReadSelection(); sel.ordersInGo() {
+		return goHLWalletCheck(sel, timeout), nil
+	}
 	args := []string{fmt.Sprintf("--timeout=%g", hlAgentHTTPTimeoutSeconds)}
 	stdout, stderr, err := runPythonWithTimeout(shutdownReadOnlyCtx, hlAgentStatusScript, args, nil, timeout)
 	return parseHLAgentReport(stdout, stderr, err)

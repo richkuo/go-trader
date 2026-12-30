@@ -1150,7 +1150,7 @@ func flushOffCycleLiquidationAuditState(state *AppState, cfg *Config, store *Sta
 	return failed
 }
 
-func runOffCycleLiquidationAudit(strategies []StrategyConfig, state *AppState, mu *sync.RWMutex, notifier *MultiNotifier, logMgr *LogManager, rc *RegimeConfig) int {
+func runOffCycleLiquidationAudit(strategies []StrategyConfig, state *AppState, store *StateStore, mu *sync.RWMutex, notifier *MultiNotifier, logMgr *LogManager, rc *RegimeConfig) int {
 	hlAddr := os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS")
 	if hlAddr == "" {
 		return 0
@@ -1188,7 +1188,7 @@ func runOffCycleLiquidationAudit(strategies []StrategyConfig, state *AppState, m
 	} else {
 		prices = marks
 	}
-	if n := convergeHedgesAfterAuditClose(auditRes.CloseDetails, state.Strategies, mu, prices, notifier, logMgr.GetStrategyLogger); n > 0 {
+	if n := convergeHedgesAfterAuditClose(auditRes.CloseDetails, state.Strategies, mu, store, prices, notifier, logMgr.GetStrategyLogger); n > 0 {
 		fmt.Printf("[WARN] #1450 liquidation audit: converged %d hedge leg(s) post-close\n", n)
 	}
 	return auditRes.StateMutations

@@ -1,5 +1,5 @@
 {
-  "go_test_limit": 904,
+  "go_test_limit": 910,
   "python_test_limit": 1219,
   "wording_only_tests": [
     "scheduler/hedge_test.go::TestHedgeOrderSkipReasonBlocksStaleDecisions",

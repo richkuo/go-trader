@@ -27,6 +27,7 @@ var knownSubcommands = []string{
 	"force-close",
 	"manual-cancel",
 	"manual-clear-limit-row",
+	"manual-clear-send-intent",
 	"manual-update-sl",
 	"manual-cancel-sl",
 	"backfill",
@@ -102,6 +103,8 @@ func main() {
 			os.Exit(runManualCancel(os.Args[2:]))
 		case "manual-clear-limit-row":
 			os.Exit(runManualClearLimitRow(os.Args[2:]))
+		case "manual-clear-send-intent":
+			os.Exit(runManualClearSendIntent(os.Args[2:]))
 		case "manual-update-sl":
 			os.Exit(runManualUpdateSL(os.Args[2:]))
 		case "manual-cancel-sl":
@@ -203,6 +206,7 @@ func main() {
 	}
 	hlReads := publishHLReadSelection(cfg)
 	fmt.Printf("[hl-reads] mode=%s generation=%d\n", hlReads.Mode, hlReads.Generation)
+	fmt.Printf("[hl-orders] mode=%s generation=%d\n", hlOrdersMode(hlReads.Orders), hlReads.Generation)
 	statusBindHost := resolveStatusBindHost(*statusBindFlag)
 	if err := validateStatusBind(statusBindHost, cfg.StatusToken); err != nil {
 		fmt.Fprintf(os.Stderr, "[server] CRITICAL: refusing to start: %v\n", err)
@@ -532,6 +536,14 @@ func main() {
 			os.Exit(1)
 		}
 		for _, line := range entryGuardStartupLines(state) {
+			fmt.Println(line)
+		}
+		sendLines, err := hlSendIntentStartupLines(store)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to load the open Hyperliquid order records: %v\n", err)
+			os.Exit(1)
+		}
+		for _, line := range sendLines {
 			fmt.Println(line)
 		}
 		if err := store.LoadRobinhoodOrderGuards(state, cfg.Strategies); err != nil {
@@ -1289,6 +1301,7 @@ func main() {
 		}
 
 		recoverEntryIntents(cfg, state, store, &mu, notifier, logMgr, tradingNow())
+		recoverHLSendIntents(cfg, state, store, &mu, notifier, logMgr, tradingNow())
 		refreshHLProtectiveDemand(cfg, state, store, &mu)
 		for _, sc := range cfg.Strategies {
 			ss := state.Strategies[sc.ID]
@@ -1355,7 +1368,7 @@ func main() {
 						lastLiquidationAudit = time.Now().UTC()
 						continue
 					}
-					mutations := runOffCycleLiquidationAudit(cfg.Strategies, state, &mu, notifier, logMgr, cfg.Regime)
+					mutations := runOffCycleLiquidationAudit(cfg.Strategies, state, store, &mu, notifier, logMgr, cfg.Regime)
 					lastLiquidationAudit = time.Now().UTC()
 					offCycleAuditSaveDirty = flushOffCycleLiquidationAuditState(state, cfg, store, &mu, mutations, offCycleAuditSaveDirty, false)
 					continue
@@ -2284,7 +2297,7 @@ func main() {
 						hlPositions,
 						hlStateFetched,
 						defaultHLStateFetcher,
-						defaultHyperliquidLiveCloser,
+						recordedHyperliquidLiveCloser(store, notifier),
 						90*time.Second,
 						&mu,
 						notifier.SendOwnerDM,
@@ -2398,7 +2411,7 @@ func main() {
 					}
 					sendAuditCloseAlerts(auditRes.CloseDetails, state.Strategies, &mu, notifier, cfg.Regime)
 					totalTrades += len(auditRes.CloseDetails)
-					if n := convergeHedgesAfterAuditClose(auditRes.CloseDetails, state.Strategies, &mu, prices, notifier, logMgr.GetStrategyLogger); n > 0 {
+					if n := convergeHedgesAfterAuditClose(auditRes.CloseDetails, state.Strategies, &mu, store, prices, notifier, logMgr.GetStrategyLogger); n > 0 {
 						fmt.Printf("[WARN] #1450 liquidation audit: converged %d hedge leg(s) post-close\n", n)
 					}
 				}
@@ -3148,8 +3161,9 @@ func main() {
 								extraCancelOIDs = cloneInt64s(pos.TPOIDs)
 							}
 							rearmCtx := hlCloseRearmContext{Price: prices[sc.Symbol], PrevStopOID: cancelOID, PrevTPOIDs: cloneInt64s(extraCancelOIDs), PrevTriggerPx: pos.StopLossTriggerPx, PrevHighWater: pos.StopLossHighWaterPx, FillHintsJSON: hlReconcileFillHintsJSON, LiqPxByCoin: hlLiquidationPx, NetSideByCoin: hlNetSideByCoin, Backing: backing}
+							closeAuth := newHLSendRecord(store, notifier).attach(hlStrategyWriteAuth(sc, sc.Symbol, hlWriteExecute), sc.ID, hlIntentClose, hlSendRequest{BookQty: pos.Quantity})
 							execResult, execStderr, execErr := runHyperliquidExecuteFn(
-								hlStrategyWriteAuth(sc, sc.Symbol, hlWriteExecute), sc.Script, sc.Symbol, closeSide, closeQty,
+								closeAuth, sc.Script, sc.Symbol, closeSide, closeQty,
 								0, cancelOID, 0, "", 0, closeMode, hlExecuteSnapshot{}, extraCancelOIDs...,
 							)
 							if execStderr != "" {
@@ -4358,6 +4372,14 @@ func runHyperliquidExecuteOrder(sc StrategyConfig, result *HyperliquidResult, pr
 		}
 		walletSnapshot.Entry = tags
 	}
+	kind, entryKind := hlIntentSignal, entryIncreaseOpen.String()
+	switch {
+	case closeMode != hlCloseModeNone:
+		kind = hlIntentClose
+	case flipping:
+		entryKind = hlRecoveredFlipKind
+	}
+	execAuth = result.SendRecord.attach(execAuth, sc.ID, kind, hlSendRequest{BookQty: posQty, Entry: entryIntentRequest{Kind: entryKind, Signal: result.Signal, PrevPosQty: posQty, PrevPosSide: posSide, PrevAvgCost: avgCost, Price: price, EntryATR: indicatorsATRValue(result.Indicators)}})
 	result.LiveOrderSubmitted = true
 	result.LiveOrderCancelRequested = cancelOID > 0 || len(extraCancelOIDs) > 0
 	execResult, stderr, err := runHyperliquidExecuteFn(execAuth, sc.Script, result.Symbol, side, size, slPct, cancelOID, prevPosQty, marginMode, leverageForOpen, closeMode, walletSnapshot, extraCancelOIDs...)
