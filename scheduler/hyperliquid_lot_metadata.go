@@ -88,7 +88,6 @@ type hlLotMetadataCache struct {
 	lastErr   map[string]string
 	outages   map[hlLotKey]string
 	frozen    bool
-	refusals  int
 }
 
 var hlLotMetadata = newHLLotMetadataCache(nil)
@@ -161,28 +160,6 @@ func fetchHLLotMetadataRaw(ctx context.Context, endpoint string) ([]byte, error)
 	return hlPostInfoTo(ctx, endpoint, map[string]string{"type": "meta"}, hlLotMetadataMaxResponseBytes)
 }
 
-func (c *hlLotMetadataCache) Ensure(coin string) {
-	endpoint := c.endpoint()
-	c.mu.Lock()
-	if c.frozen {
-		if snap := c.snaps[endpoint]; snap == nil || !hlFrozenLotHas(snap, coin) {
-			c.refusals++
-		}
-		c.mu.Unlock()
-		return
-	}
-	if wait, ok := c.inflight[endpoint]; ok && !c.freshLocked(endpoint) {
-		c.mu.Unlock()
-		<-wait
-		return
-	}
-	ctx, done := c.claimLocked(endpoint)
-	c.mu.Unlock()
-	if done != nil {
-		c.fetchClaimed(ctx, endpoint, done)
-	}
-}
-
 func (c *hlLotMetadataCache) RefreshInBackground() {
 	endpoint := c.endpoint()
 	c.mu.Lock()
@@ -191,6 +168,26 @@ func (c *hlLotMetadataCache) RefreshInBackground() {
 	if done != nil {
 		go c.fetchClaimed(ctx, endpoint, done)
 	}
+}
+
+func (c *hlLotMetadataCache) awaitRefresh(ctx context.Context) error {
+	endpoint := c.endpoint()
+	c.mu.Lock()
+	wait := c.inflight[endpoint]
+	c.mu.Unlock()
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.lastErr[endpoint]; e != "" {
+		return errors.New(e)
+	}
+	return nil
 }
 
 func (c *hlLotMetadataCache) freshLocked(endpoint string) bool {
@@ -385,9 +382,4 @@ func parseHLSzDecimals(raw json.RawMessage) (int, string) {
 		return 0, fmt.Sprintf("szDecimals %d is outside 0..%d", v, hlLotMetadataMaxSzDecimals)
 	}
 	return int(v), ""
-}
-
-func hlFrozenLotHas(snap *hlLotSnapshot, coin string) bool {
-	_, ok := snap.Coins[coin]
-	return ok
 }

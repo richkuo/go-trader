@@ -25,9 +25,29 @@ type marketFeedContext struct {
 	lots     map[string]hlLotLookup
 }
 
+const (
+	pinnedLotLive    = "live"
+	pinnedLotResting = "resting"
+)
+
 func (c *marketFeedContext) lotReading(coin string) hlLotLookup {
+	return c.pinnedLot(pinnedLotLive, coin)
+}
+
+func (c *marketFeedContext) pinRestingTPLot(sc StrategyConfig, req *restingTPRuleRequest) {
+	if c == nil || req == nil {
+		return
+	}
+	req.SzDecimals = nil
+	if lot := c.pinnedLot(pinnedLotResting, hyperliquidSymbol(sc.Args)); lot.Known {
+		d := lot.SzDecimals
+		req.SzDecimals = &d
+	}
+}
+
+func (c *marketFeedContext) pinnedLot(kind, coin string) hlLotLookup {
 	endpoint := hlLotMetadata.endpoint()
-	key := endpoint + "|" + coin
+	key := kind + "|" + endpoint + "|" + coin
 	c.engineMu.Lock()
 	defer c.engineMu.Unlock()
 	if lot, pinned := c.lots[key]; pinned {

@@ -38,6 +38,21 @@ func useHLLotMetadataForTest(t *testing.T, coins map[string]int) *hlLotMetadataC
 	return c
 }
 
+func refreshHLLotsForTest(t *testing.T, c *hlLotMetadataCache) {
+	t.Helper()
+	c.RefreshInBackground()
+	awaitHLLotsForTest(t, c)
+}
+
+func awaitHLLotsForTest(t *testing.T, c *hlLotMetadataCache) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.awaitRefresh(ctx); errors.Is(err, context.DeadlineExceeded) {
+		t.Error("the lot metadata refresh did not finish in 5 seconds")
+	}
+}
+
 type hlMetaServer struct {
 	srv      *httptest.Server
 	requests atomic.Int64
@@ -137,7 +152,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 		if got := c.Lookup("ETH"); got.Known || !strings.Contains(got.Reason, "no venue metadata fetched yet") {
 			t.Fatalf("cold lookup = %+v, want unknown before any fetch", got)
 		}
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 1 {
 			t.Fatalf("mainnet requests = %d, want 1", n)
 		}
@@ -156,7 +171,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 			}
 		}
 
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 1 {
 			t.Fatalf("fresh snapshot refetched: requests = %d", n)
 		}
@@ -165,7 +180,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 		if got := c.Lookup("ETH"); got.Known {
 			t.Fatalf("testnet lookup used the mainnet snapshot: %+v", got)
 		}
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if got := c.Lookup("ETH"); !got.Known || got.SzDecimals != 3 || got.Endpoint != testSrv.srv.URL {
 			t.Fatalf("testnet lookup = %+v, want szDecimals 3 from the testnet endpoint", got)
 		}
@@ -175,14 +190,14 @@ func TestHLLotMetadataCache(t *testing.T) {
 		}
 
 		clock.Advance(hlLotMetadataRefreshAfter + time.Minute)
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 2 {
 			t.Fatalf("requests after the refresh age = %d, want 2", n)
 		}
 
 		mainSrv.set(http.StatusInternalServerError, "down")
 		clock.Advance(hlLotMetadataExpiry)
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 3 {
 			t.Fatalf("requests after expiry = %d, want 3", n)
 		}
@@ -196,23 +211,23 @@ func TestHLLotMetadataCache(t *testing.T) {
 			t.Fatalf("outage lines = %q, want exactly one", *lines)
 		}
 
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 3 {
 			t.Fatalf("retry before the backoff elapsed: requests = %d", n)
 		}
 		clock.Advance(hlLotMetadataRetryInitial)
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 4 {
 			t.Fatalf("requests after the first backoff = %d, want 4", n)
 		}
 		clock.Advance(hlLotMetadataRetryInitial)
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		if n := mainSrv.requests.Load(); n != 4 {
 			t.Fatalf("second backoff did not double: requests = %d", n)
 		}
 		for i := 0; i < 12; i++ {
 			clock.Advance(hlLotMetadataRetryMax)
-			c.Ensure("ETH")
+			refreshHLLotsForTest(t, c)
 		}
 		if wait := c.retryWait[mainSrv.srv.URL]; wait != hlLotMetadataRetryMax {
 			t.Fatalf("retry wait = %s, want capped at %s", wait, hlLotMetadataRetryMax)
@@ -220,7 +235,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 
 		mainSrv.set(http.StatusOK, hlMetaBody(`{"name":"ETH","szDecimals":4}`))
 		clock.Advance(hlLotMetadataRetryMax)
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		*lines = nil
 		if got := c.Lookup("ETH"); !got.Known || got.SzDecimals != 4 {
 			t.Fatalf("lookup after recovery = %+v", got)
@@ -235,7 +250,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 
 		mainSrv.set(http.StatusOK, hlMetaBody(`{"name":"BTC","szDecimals":5}`))
 		clock.Advance(hlLotMetadataRefreshAfter + time.Minute)
-		c.Ensure("ETH")
+		refreshHLLotsForTest(t, c)
 		*lines = nil
 		c.Lookup("ETH")
 		c.Lookup("ETH")
@@ -259,7 +274,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				c.Ensure("ETH")
+				refreshHLLotsForTest(t, c)
 			}()
 		}
 		select {
@@ -296,7 +311,7 @@ func TestHLLotMetadataCache(t *testing.T) {
 			t.Fatalf("standalone cache ledger = %+v, want an enforced local ledger", ledger)
 		}
 		for i := 0; i < hlLotMetadataLedgerPerMinute+2; i++ {
-			c.Ensure("ETH")
+			refreshHLLotsForTest(t, c)
 			clock.Advance(hlLotMetadataRetryMax)
 		}
 		if n := srv.requests.Load(); n != hlLotMetadataLedgerPerMinute {

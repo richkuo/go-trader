@@ -337,21 +337,6 @@ func restingTPFillLogSuffix(result *HyperliquidResult) string {
 	return fmt.Sprintf(" (resting rule: traded through in the bar opened %s)", time.UnixMilli(result.RestingTPRule.ReachBarOpenMs).UTC().Format(time.RFC3339))
 }
 
-func ensureRestingTPLotMetadata(due []StrategyConfig) {
-	seen := map[string]bool{}
-	for _, sc := range due {
-		if !sc.RestingTPTradeThrough || sc.Platform != "hyperliquid" || sc.Type != "perps" || hyperliquidIsLive(sc.Args) {
-			continue
-		}
-		sym := hyperliquidSymbol(sc.Args)
-		if sym == "" || seen[sym] {
-			continue
-		}
-		seen[sym] = true
-		hlLotMetadata.Ensure(sym)
-	}
-}
-
 func recordRestingTPScan(s *StrategyState, symbol string, sent *restingTPRuleRequest, fields StrategyDecisionFields) bool {
 	echo := fields.RestingTPRule
 	if s == nil || sent == nil || echo == nil || echo.Held {

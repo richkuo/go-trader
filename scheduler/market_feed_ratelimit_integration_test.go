@@ -259,7 +259,7 @@ func TestFeedRateLimitPause(t *testing.T) {
 		owner.SetRequestLedger(ledger)
 		lots := newHLLotMetadataCache(ctx)
 		lots.clock = clock.Now
-		lots.Ensure("BTC")
+		refreshHLLotsForTest(t, lots)
 		if testnet.count("meta") != 1 || lots.requestLedger() != ledger {
 			t.Fatalf("testnet meta requests = %d, shared ledger = %t; want one request through the feed owner ledger", testnet.count("meta"), lots.requestLedger() == ledger)
 		}

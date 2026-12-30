@@ -1050,6 +1050,23 @@ func main() {
 
 	hlLotMetadata.configure(feedOwnerCtx)
 	refreshStrategyEngineLots(cfg)
+	switch {
+	case !hlPaperNeedsLots(cfg):
+	case HasLiveStrategy(cfg.Strategies):
+		fmt.Println("[hl-lot] startup: live strategies are configured, so the first cycle does not wait for lot sizes; paper entries, adds and partial closes hold until they are ready")
+	default:
+		lotCtx, cancelLotWait := context.WithTimeout(shutdownReadOnlyCtx, hlLotMetadataFetchTimeout)
+		lotErr := hlLotMetadata.awaitRefresh(lotCtx)
+		cancelLotWait()
+		switch {
+		case shutdownReadOnlyCtx.Err() != nil:
+			fmt.Println("[hl-lot] startup: the wait for lot sizes stopped for the shutdown")
+		case lotErr != nil:
+			fmt.Printf("[hl-lot] startup: lot sizes are not ready (%v); the first cycle continues and paper entries, adds and partial closes hold until a refresh succeeds\n", lotErr)
+		default:
+			fmt.Printf("[hl-lot] startup: lot sizes are ready at %s\n", hlInfoEndpoint())
+		}
+	}
 	if !*once {
 		go keepStrategyEngineLots(shutdownReadOnlyCtx, hlLotMetadata, hlLotMetadataRetryInitial)
 	}
@@ -2396,7 +2413,6 @@ func main() {
 				return lg
 			})
 			dueUnlatched := dueStrategiesPersistable(store, dueStrategiesNotLatched(dueStrategies, scopeRisk))
-			ensureRestingTPLotMetadata(dueUnlatched)
 			hlBatchResults := runHyperliquidBatchPrePass(dueUnlatched, state, &mu, cfg, prices, notifier, func(format string, a ...any) {
 				fmt.Printf(format+"\n", a...)
 			}, feedCtx)

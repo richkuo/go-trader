@@ -37,6 +37,15 @@ func hlPaperSyntheticFill(sc StrategyConfig, liveFill bool) bool {
 	return !liveFill && sc.Platform == "hyperliquid" && sc.Type == "perps" && !hyperliquidIsLive(sc.Args)
 }
 
+func hlPaperNeedsLots(cfg *Config) bool {
+	for _, sc := range cfg.Strategies {
+		if strategyEngineEligible(sc) && portfolioScopeFor(sc) == ScopePaper && !quoteOwnedStrategy(sc) {
+			return true
+		}
+	}
+	return false
+}
+
 func newHLPaperLotPolicy(sc StrategyConfig, coin string, decisionPrice float64, liveFill bool) *hlPaperLotPolicy {
 	if !hlPaperSyntheticFill(sc, liveFill) {
 		return nil
@@ -233,9 +242,6 @@ func runPaperHLQuietCycleMaintenance(sc StrategyConfig, stratState *StrategyStat
 	flipAt := step.historyLen(mu)
 	if flipTrades, flipDetail := advancePaperDynamicCloseRegime(sc, stratState, db, symbol, price, mu, logger); flipTrades > 0 {
 		step.bindWindow(mu, flipAt, flipDetail)
-	}
-	if hlPaperTierLotApplies(sc) && strategyHasPostTPStopRules(sc) {
-		hlLotMetadata.Ensure(symbol)
 	}
 	runPaperPostTPStopLossAdjustment(sc, stratState, symbol, price, cfg, mu, notifier, logger)
 }
