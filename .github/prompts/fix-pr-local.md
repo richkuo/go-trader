@@ -4,4 +4,4 @@ The no-execution ban covers backtests as well: do NOT run backtests, optimizers,
 
 Run gofmt on every Go file you edit.
 
-Add or update the tests a change needs, as code, without running them.
+Never add a new unit test, except in a case that the Testing section of CLAUDE.md allows. That repository exception replaces the shared unit test ban for those cases only. Any other new test must be an integration test. Write each test change as code, without running it.

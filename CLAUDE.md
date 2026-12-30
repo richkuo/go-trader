@@ -136,6 +136,6 @@ Edits:regenerate+verify.Limits:this file<17500B(target 17000),rule<=8000B,line<=
 - Unit tests only if no run proves|silent regression:rare venue states,money math,paper/live parity,DB migrations,large refactors
   - Deribit/OKX/Luno/TopStep:no venue tests
   - Else run real binaries/scripts(build/`probe`/`--once`);PR lists cmds+log lines/criterion
-  - Kept test edit/removal:Outdated/Wrong/Obsolete+checkable ground,disclosed in commit+PR;no ground=fix code
+  - Kept test edit/removal:Outdated/Wrong/Obsolete+checkable ground;no ground=fix code
 - Kept suites+`bash scripts/check_pre_pr.sh` pass:`go -C scheduler test ./...`(`-tags pyintegration`=SOLE Python-spawning),pytest `shared_{strategies,tools}/ backtest/`,`shared_scripts/test_*.py` by path.CI `-n auto`:never bare-`import` ambiguous name
 - Tabbed Go:Python `replace(old,new,1)`.`tiered_tp_atr`/`trailing_stop_atr_mult` need `Position.EntryATR`;`*_live` recompute via `atr_source`;`avwap_stop`=virtual exit only
