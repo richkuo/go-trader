@@ -729,7 +729,24 @@ func diMomSaturatedLane(t *testing.T) {
 		t.Fatalf("a failed reservation must send nothing: %d sends, %d logs", len(ds), h.logged("not recorded: disk I/O error"))
 	}
 
+	delivery := h.worker.deps.Delivery
+	h.worker.deps.Hook = func(stage string, _ diMomentumProfileKey) {
+		if stage != "before_handoff" {
+			return
+		}
+		alertWait(t, "room at the healthy destination", func() bool {
+			delivery.mu.Lock()
+			defer delivery.mu.Unlock()
+			for key, lane := range delivery.lanes {
+				if key.dest == diMomTelegramOwner && len(lane.pending[alertFeatureMomentum]) > 0 {
+					return false
+				}
+			}
+			return true
+		})
+	}
 	h.cycle(diMomCutoff(bars, 78))
+	h.worker.deps.Hook = nil
 	alerts := feedAlertProducer{delivery: h.worker.deps.Delivery, notifier: h.worker.deps.Notifier, logf: h.logf}
 	alerts.send("feed alert")
 	monitor := newStateDiskMonitor(h.store.Layout(), h.worker.deps.Notifier, h.worker.deps.Delivery)
