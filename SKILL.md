@@ -4673,7 +4673,6 @@ Every send goes through `MultiNotifier`, which fans out to its backends. Channel
 - Post-implementation revision: the revise step edits existing sources only and has no project command, commit, or push permission; the trusted runner then compares the block and both command files with the default branch, runs the regenerate and verify commands, and commits the sources with `AGENTS.md` in one commit.
 - A session that changes either command file or the block, a missing permit, or a failed regenerate or verify command stops the revision with a comment and leaves the implementation commit in place; a new rule file fails verify until it is listed and tracked, so the revise pass never creates one.
 - Docs sync with a ready contract runs the same guarded runner check and run commands, and commits the source edits with the rebuilt `AGENTS.md`.
-- Residual gap: with a missing contract heading or an unreadable trusted default-branch commit, rk-skills `b4fe4ff4` still runs the legacy docs prompt and legacy revision, which can edit `AGENTS.md` by hand or skip regeneration; the `agent-docs` CI check is the backstop until the upstream fail-closed fix lands.
 - Operator lookup for the latest bot review: `gh api repos/richkuo/go-trader/issues/<N>/comments --jq '[.[] | select(.user.login=="claude[bot]" or .user.login=="github-actions[bot]")] | last | .body'`.
 
 ---
