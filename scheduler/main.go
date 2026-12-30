@@ -1052,9 +1052,13 @@ func main() {
 	}
 
 	hlLotMetadata.configure(feedOwnerCtx)
-	if hlPaperNeedsLots(cfg) {
+	refreshStrategyEngineLots(cfg)
+	switch {
+	case !hlPaperNeedsLots(cfg):
+	case HasLiveStrategy(cfg.Strategies):
+		fmt.Println("[hl-lot] startup: live strategies are configured, so the first cycle does not wait for lot sizes; paper entries, adds and partial closes hold until they are ready")
+	default:
 		lotCtx, cancelLotWait := context.WithTimeout(shutdownReadOnlyCtx, hlLotMetadataFetchTimeout)
-		refreshStrategyEngineLots(cfg)
 		lotErr := hlLotMetadata.awaitRefresh(lotCtx)
 		cancelLotWait()
 		switch {
@@ -1065,8 +1069,6 @@ func main() {
 		default:
 			fmt.Printf("[hl-lot] startup: lot sizes are ready at %s\n", hlInfoEndpoint())
 		}
-	} else {
-		refreshStrategyEngineLots(cfg)
 	}
 	if !*once {
 		go keepStrategyEngineLots(shutdownReadOnlyCtx, hlLotMetadata, hlLotMetadataRetryInitial)
