@@ -221,6 +221,8 @@ Generate via `./go-trader init` or `--json`. Skeleton:
 
 `config_version` migrates on startup (current **19**: v19 renames the per-regime stop fields to `stop_loss_atr_mult_regime` / `trailing_stop_atr_mult_regime`, after v18's `trail_stop_atr_regime` rename). Configs older than **13** are rejected at load — start the pre-upgrade binary once to migrate first.
 
+`"hyperliquid_client": {"reads": "go"}` runs the separate Hyperliquid order, fill, position and candle reads in the scheduler process. The default `"python"` starts one Python process for each read. Run `./go-trader hl-read-compare --symbol <coin> --since-ms <unix ms>` before you switch; it sends no order. See [SKILL.md](SKILL.md), "Hyperliquid order and fill reads in Go".
+
 ### Split live, paper and paper-source state files
 
 | Field | Description | Default |

@@ -235,7 +235,7 @@ func runTeardown(m *Manifest) error {
 var launchSubcommands = map[string]bool{
 	"manual-open": true, "manual-add": true, "manual-close": true, "force-close": true,
 	"manual-cancel": true, "manual-clear-limit-row": true, "manual-update-sl": true, "manual-cancel-sl": true,
-	"backfill": true, "probe": true, "record-observations": true, "robinhood-login": true,
+	"backfill": true, "probe": true, "record-observations": true, "robinhood-login": true, "hl-read-compare": true,
 }
 
 var launchDaemonFlags = map[string]bool{

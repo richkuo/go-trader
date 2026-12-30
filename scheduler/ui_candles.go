@@ -25,6 +25,8 @@ type UICandleRequest struct {
 	Limit    int
 }
 
+const uiCandlesScript = "shared_scripts/fetch_candles.py"
+
 func FetchUICandles(req UICandleRequest) ([]UICandle, string, error) {
 	sc := req.Strategy
 	symbol := strategyDisplaySymbol(sc)
@@ -51,7 +53,13 @@ func FetchUICandles(req UICandleRequest) ([]UICandle, string, error) {
 		args = append(args, "--to", req.To.UTC().Format(time.RFC3339))
 	}
 
-	stdout, stderr, err := runPythonReadOnly("shared_scripts/fetch_candles.py", args)
+	if err := venueReadOnlyLaunchRefusal(uiCandlesScript, args); err != nil {
+		return nil, "", fmt.Errorf("fetch_candles: %w", err)
+	}
+	if sel, use := selectHLBuiltinRead(uiCandlesScript, false); use && sc.Platform == "hyperliquid" && !req.From.IsZero() {
+		return goHyperliquidCandleRange(sel, symbol, timeframe, req.From, req.To)
+	}
+	stdout, stderr, err := runPythonReadOnly(uiCandlesScript, args)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch_candles: %w (stderr: %s)", err, strings.TrimSpace(string(stderr)))
 	}

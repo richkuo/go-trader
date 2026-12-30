@@ -372,6 +372,7 @@ func runBackfillHLFees(args []string) int {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		return 1
 	}
+	startHLReadsForCommand(cfg)
 
 	if *apply {
 		release, lockErr := acquireBackfillOwnership(cfg)
@@ -591,11 +592,16 @@ func printBackfillReport(plan BackfillPlan) {
 const hlUserFillsFetchTimeout = 5 * time.Minute
 
 func runFetchHLUserFills(since time.Time) (*HLUserFillsResult, error) {
-	return runFetchHLUserFillsWithTimeout(since, hlUserFillsFetchTimeout)
+	return runFetchHLUserFillsWithTimeout(since, hlUserFillsFetchTimeout, feedRestHLFillHistory)
 }
 
-func runFetchHLUserFillsWithTimeout(since time.Time, timeout time.Duration) (*HLUserFillsResult, error) {
-	script := "shared_scripts/fetch_hl_user_fills.py"
+const hlUserFillsScript = "shared_scripts/fetch_hl_user_fills.py"
+
+func runFetchHLUserFillsWithTimeout(since time.Time, timeout time.Duration, reason feedRestReason) (*HLUserFillsResult, error) {
+	script := hlUserFillsScript
+	if sel, use := selectHLBuiltinRead(script, true); use {
+		return goHyperliquidUserFills(sel, since, timeout, reason)
+	}
 	args := []string{
 		fmt.Sprintf("--since-ms=%d", since.UnixMilli()),
 	}

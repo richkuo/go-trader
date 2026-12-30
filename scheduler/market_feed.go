@@ -544,6 +544,16 @@ const (
 	feedRestCorrectionRetry feedRestReason = "correction_retry"
 
 	feedRestDrift feedRestReason = "backtest_drift"
+
+	feedRestHLOpenOrders         feedRestReason = "hl_open_orders"
+	feedRestHLLimitStatus        feedRestReason = "hl_limit_status"
+	feedRestHLLimitExposure      feedRestReason = "hl_limit_exposure"
+	feedRestHLCloseFills         feedRestReason = "hl_close_fills"
+	feedRestHLEntryRecovery      feedRestReason = "hl_entry_recovery"
+	feedRestHLManualATR          feedRestReason = "hl_manual_atr"
+	feedRestHLQuoteRead          feedRestReason = "hl_quote_read"
+	feedRestHLFillHistory        feedRestReason = "hl_fill_history"
+	feedRestHLDiagnosticsCandles feedRestReason = "hl_diagnostics_candles"
 )
 
 type feedMetrics struct {

@@ -1,0 +1,584 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const hlReadsAccount = "0xabababababababababababababababababababab"
+
+type hlReadsRequest struct {
+	Type      string
+	Path      string
+	Agent     string
+	OID       any
+	StartTime int64
+	EndTime   int64
+	Coin      string
+}
+
+type hlReadsVenue struct {
+	t        *testing.T
+	srv      *httptest.Server
+	mu       sync.Mutex
+	statuses map[string]map[string]any
+	open     []map[string]any
+	frontend []map[string]any
+	fills    []map[string]any
+	pageSize int
+	position any
+	coins    []map[string]any
+	fault    func(r hlReadsRequest, nth int, w http.ResponseWriter) bool
+	requests []hlReadsRequest
+}
+
+func newHLReadsVenue(t *testing.T) *hlReadsVenue {
+	t.Helper()
+	v := &hlReadsVenue{t: t, statuses: map[string]map[string]any{}, pageSize: 500,
+		position: map[string]any{"assetPositions": []any{}, "withdrawable": "0.0"},
+		coins:    []map[string]any{{"name": "BTC", "szDecimals": 5, "maxLeverage": 50}, {"name": "ETH", "szDecimals": 4, "maxLeverage": 50}}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.srv = &httptest.Server{Listener: ln, Config: &http.Server{Handler: v}}
+	v.srv.Start()
+	t.Cleanup(v.srv.Close)
+	return v
+}
+
+func (v *hlReadsVenue) set(fn func()) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	fn()
+}
+
+func (v *hlReadsVenue) count(reqType string, agent string) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	n := 0
+	for _, r := range v.requests {
+		if (reqType == "" || r.Type == reqType) && strings.Contains(r.Agent, agent) {
+			n++
+		}
+	}
+	return n
+}
+
+func (v *hlReadsVenue) order(oid int64, cloid, coin, status, orig, left string, placedMs, statusMs int64) {
+	reply := map[string]any{"status": "order", "order": map[string]any{"status": status, "statusTimestamp": statusMs, "order": map[string]any{
+		"oid": oid, "cloid": nil, "coin": coin, "side": "B", "limitPx": "2000", "sz": left, "origSz": orig, "timestamp": placedMs, "triggerPx": "0.0", "isTrigger": false}}}
+	if cloid != "" {
+		reply["order"].(map[string]any)["order"].(map[string]any)["cloid"] = cloid
+	}
+	v.set(func() {
+		v.statuses[strconv.FormatInt(oid, 10)] = reply
+		if cloid != "" {
+			v.statuses[strings.ToLower(cloid)] = reply
+		}
+	})
+}
+
+func hlReadsFill(oid, tid int64, coin, size, px, fee string, timeMs int64) map[string]any {
+	return map[string]any{"coin": coin, "px": px, "sz": size, "side": "B", "time": timeMs, "startPosition": "0.0", "dir": "Open Long", "closedPnl": "1.25",
+		"hash": fmt.Sprintf("0x%064x", tid), "oid": oid, "crossed": true, "fee": fee, "tid": tid, "feeToken": "USDC", "twapId": nil}
+}
+
+func (v *hlReadsVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	var req struct {
+		Type      string `json:"type"`
+		OID       any    `json:"oid"`
+		StartTime int64  `json:"startTime"`
+		EndTime   int64  `json:"endTime"`
+		Req       struct {
+			Coin      string `json:"coin"`
+			Interval  string `json:"interval"`
+			StartTime int64  `json:"startTime"`
+			EndTime   int64  `json:"endTime"`
+		} `json:"req"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec.UseNumber()
+	_ = dec.Decode(&req)
+	rec := hlReadsRequest{Type: req.Type, Path: r.URL.Path, Agent: r.UserAgent(), OID: req.OID, StartTime: req.StartTime, EndTime: req.EndTime, Coin: req.Req.Coin}
+	v.mu.Lock()
+	v.requests = append(v.requests, rec)
+	nth := 0
+	for _, prior := range v.requests {
+		if prior.Type == rec.Type {
+			nth++
+		}
+	}
+	fault := v.fault
+	v.mu.Unlock()
+	if fault != nil && fault(rec, nth, w) {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var out any
+	switch req.Type {
+	case "meta":
+		out = map[string]any{"universe": v.coins, "marginTables": []any{}}
+	case "metaAndAssetCtxs":
+		ctxs := make([]any, len(v.coins))
+		for i := range ctxs {
+			ctxs[i] = map[string]any{"funding": "0.0000125", "markPx": "2000", "oraclePx": "2000", "midPx": "2000", "openInterest": "1000", "premium": "0", "dayNtlVlm": "1000000", "prevDayPx": "2000"}
+		}
+		out = []any{map[string]any{"universe": v.coins}, ctxs}
+	case "spotMeta":
+		out = map[string]any{"universe": []any{}, "tokens": []any{}}
+	case "allMids":
+		out = map[string]any{"BTC": "2000", "ETH": "2000"}
+	case "clearinghouseState":
+		out = v.position
+	case "openOrders":
+		out = append([]map[string]any{}, v.open...)
+	case "frontendOpenOrders":
+		out = append([]map[string]any{}, v.frontend...)
+	case "orderStatus":
+		if reply, ok := v.statuses[strings.ToLower(fmt.Sprint(req.OID))]; ok {
+			out = reply
+		} else {
+			out = map[string]any{"status": "unknownOid"}
+		}
+	case "userFillsByTime":
+		page := []map[string]any{}
+		for _, f := range v.fills {
+			at, timed := f["time"].(int64)
+			if timed && (at < req.StartTime || (req.EndTime > 0 && at > req.EndTime)) {
+				continue
+			}
+			if page = append(page, f); len(page) == v.pageSize {
+				break
+			}
+		}
+		out = page
+	case "candleSnapshot":
+		step, _ := hlCandleIntervalMs(req.Req.Interval)
+		rows := []map[string]any{}
+		for open := req.Req.StartTime / step * step; open <= req.Req.EndTime && len(rows) < 5000; open += step {
+			if open < req.Req.StartTime {
+				continue
+			}
+			px := 50 + float64((open/step)%97)*0.37
+			rows = append(rows, map[string]any{"t": open, "T": open + step - 1, "s": req.Req.Coin, "i": req.Req.Interval, "o": fmt.Sprint(px), "c": fmt.Sprint(px + 0.1),
+				"h": fmt.Sprint(px + 1.3), "l": fmt.Sprint(px - 0.9), "v": "12.5", "n": 7})
+		}
+		out = rows
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func useHLReads(t *testing.T, mode, mainnet, testnet string) {
+	t.Helper()
+	useHLInfoURLs(t, mainnet, testnet)
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	prevSel, prevBudget, prevLots := hlReadSelectionState.Load(), hlReadBudgetState.Load(), hlLotMetadata
+	t.Cleanup(func() {
+		hlReadSelectionState.Store(prevSel)
+		hlReadBudgetState.Store(prevBudget)
+		hlLotMetadata = prevLots
+	})
+	hlLotMetadata = newHLLotMetadataCache(context.Background())
+	hlReadBudgetState.Store(newHLReadBudget(nil))
+	hlReadSelectionState.Store(&hlReadSelection{Mode: mode, Generation: 1})
+}
+
+func hlReadsPosition(coin, size string) map[string]any {
+	return map[string]any{"withdrawable": "812.5", "assetPositions": []any{map[string]any{"type": "oneWay", "position": map[string]any{
+		"coin": coin, "szi": size, "entryPx": "2000", "liquidationPx": "1500.5", "leverage": map[string]any{"type": "cross", "value": 5}}}}}
+}
+
+func hlReadsLimitFixture(t *testing.T, v *hlReadsVenue) (*Config, *AppState, *StateDB, StrategyConfig, func() []manualAlert) {
+	t.Helper()
+	sc, state := newLimitTestStrategy()
+	cfg := &Config{Strategies: []StrategyConfig{sc}}
+	db := newLimitTestStateDB(t)
+	withStubbedLimitDeps(t, RunHyperliquidLimitStatus, noCancelExpected(t))
+	limitFillExposureAlerts.reset()
+	placed := time.Now().Add(-10 * time.Minute)
+	if _, err := db.InsertPendingLimitOrder(PendingLimitOrder{StrategyID: sc.ID, Symbol: "ETH", Side: "long", OrderOID: 9001,
+		LimitPrice: 2000, OrderSize: 0.5, TIF: "Alo", EntryATR: 50, CreatedAt: placed.UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	v.order(9001, "", "ETH", "open", "0.5", "0.2", placed.UnixMilli(), placed.UnixMilli())
+	v.set(func() {
+		v.open = []map[string]any{{"coin": "ETH", "oid": 9001, "side": "B", "limitPx": "2000", "sz": "0.2", "origSz": "0.5", "timestamp": placed.UnixMilli()}}
+		v.position = hlReadsPosition("ETH", "0.3")
+		v.fills = nil
+		for i := int64(0); i < 500; i++ {
+			v.fills = append(v.fills, hlReadsFill(700, 1000+i, "BTC", "0.1", "100", "0.01", placed.UnixMilli()+1+i))
+		}
+		v.fills = append(v.fills, hlReadsFill(9001, 1, "ETH", "0.1", "1999", "0.1", placed.UnixMilli()+600),
+			hlReadsFill(9001, 2, "ETH", "0.2", "1996", "0.2", placed.UnixMilli()+601))
+	})
+	var mu sync.RWMutex
+	return cfg, state, db, sc, func() []manualAlert {
+		hlReadBudgetState.Store(newHLReadBudget(nil))
+		return reconcilePendingLimitOrders(state, cfg, openTestStore(t, db), &mu, nil, nil)
+	}
+}
+
+func TestHLReadsLimitOrdersBookOnceAfterFailedReads(t *testing.T) {
+	v, mainnet := newHLReadsVenue(t), newHLReadsVenue(t)
+	useHLReads(t, hlReadsGo, mainnet.srv.URL, v.srv.URL)
+	t.Setenv("HYPERLIQUID_TESTNET", "1")
+	_, state, db, sc, poll := hlReadsLimitFixture(t, v)
+
+	replies := map[string]func(w http.ResponseWriter){
+		"closed": func(w http.ResponseWriter) {
+			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				c.Close()
+			}
+		},
+		"429":     func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
+		"500":     func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) },
+		"garbage": func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>")) },
+		"null":    func(w http.ResponseWriter) { _, _ = w.Write([]byte("null")) },
+		"object":  func(w http.ResponseWriter) { _, _ = w.Write([]byte("{}")) },
+	}
+	for _, at := range []struct {
+		reqType string
+		nth     int
+	}{{"meta", 1}, {"orderStatus", 1}, {"openOrders", 1}, {"userFillsByTime", 1}, {"userFillsByTime", 2}, {"clearinghouseState", 1}} {
+		for _, kind := range sortedStringKeys(replies) {
+			t.Run(fmt.Sprintf("%s-%d-%s", at.reqType, at.nth, kind), func(t *testing.T) {
+				hlLotMetadata = newHLLotMetadataCache(context.Background())
+				var hit atomic.Bool
+				v.set(func() {
+					v.requests = nil
+					v.fault = func(r hlReadsRequest, nth int, w http.ResponseWriter) bool {
+						if r.Type != at.reqType || nth != at.nth {
+							return false
+						}
+						hit.Store(true)
+						replies[kind](w)
+						return true
+					}
+				})
+				if alerts := poll(); len(alerts) != 0 {
+					t.Fatalf("a failed read booked a fill: %+v", alerts)
+				}
+				if !hit.Load() {
+					t.Fatalf("the pass never sent %s request %d", at.reqType, at.nth)
+				}
+				rows, err := db.LoadPendingLimitOrders()
+				if err != nil || len(rows) != 1 || rows[0].FilledSize != 0 || state.Strategies[sc.ID].Positions["ETH"] != nil {
+					t.Fatalf("a failed read changed the row or the book: rows=%+v err=%v pos=%+v", rows, err, state.Strategies[sc.ID].Positions["ETH"])
+				}
+			})
+		}
+	}
+
+	v.set(func() { v.fault = nil; v.requests = nil })
+	if alerts := poll(); len(alerts) != 1 {
+		t.Fatalf("the good poll booked %d alerts, want 1", len(alerts))
+	}
+	pos := state.Strategies[sc.ID].Positions["ETH"]
+	if pos == nil || pos.Quantity != 0.3 || pos.AvgCost != 1997 {
+		t.Fatalf("booked position %+v, want 0.3 at 1997", pos)
+	}
+	if alerts := poll(); len(alerts) != 0 || pos.Quantity != 0.3 {
+		t.Fatalf("the same fill was booked twice: alerts=%d qty=%v", len(alerts), pos.Quantity)
+	}
+
+	placed := time.Now().Add(-10 * time.Minute).UnixMilli()
+	v.order(9001, "", "ETH", "canceled", "0.5", "0.2", placed, placed+1000)
+	poll()
+	if rows, _ := db.LoadPendingLimitOrders(); len(rows) != 1 {
+		t.Fatalf("a cancelled order that the open list still carries lost its row: %+v", rows)
+	}
+	v.set(func() { v.open = nil })
+	poll()
+	if rows, _ := db.LoadPendingLimitOrders(); len(rows) != 0 {
+		t.Fatalf("the row of a cancelled, off-book and fully booked order stayed: %+v", rows)
+	}
+	if n := mainnet.count("", ""); n != 0 {
+		t.Fatalf("a testnet pass sent %d requests to mainnet: %+v", n, mainnet.requests)
+	}
+}
+
+func TestHLReadsEntryRecoveryBooksOnceAndHoldsOnConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		broken bool
+	}{{name: "conflicting duplicate fill", broken: true}, {name: "proven fill"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := bindEntryTestClock(t, 0)
+			env, sc := entryTestUnknownAttempt(t, clk)
+			v := newHLReadsVenue(t)
+			useHLReads(t, hlReadsGo, v.srv.URL, "http://127.0.0.1:1")
+			t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", entryTestHLAddress)
+			backdateEntryDeadlines(t, clk, env, sc.ID)
+			var in *entryIntent
+			for _, i := range env.strat(sc.ID).EntryGuard.Intents {
+				in = i
+			}
+			req, err := parseEntryIntentRequest(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := req.SubmittedAtMs + 1000
+			v.order(901, in.ClientOrderID, "BTC", "filled", "0.4", "0.0", at, at)
+			v.order(902, in.InitialStopClientID, "BTC", "open", "0.4", "0.4", at, at)
+			v.set(func() {
+				v.fills = []map[string]any{hlReadsFill(901, 1, "BTC", "0.25", "100", "0.01", at), hlReadsFill(901, 2, "BTC", "0.15", "101", "0.008", at)}
+				if tc.broken {
+					v.fills = append(v.fills, hlReadsFill(901, 2, "BTC", "0.15", "109", "0.008", at))
+				}
+			})
+			recoverEntryIntents(env.cfg, env.state, env.store, &env.mu, nil, nil, clk.now())
+			qty, _ := env.position(sc.ID, "BTC")
+			if tc.broken {
+				if qty != 0 || env.openTradeRows(sc.ID) != 0 || env.intentStatuses(sc.ID)[0] == entryIntentCommitted {
+					t.Fatalf("conflicting fill evidence resolved the attempt: qty=%v statuses=%v", qty, env.intentStatuses(sc.ID))
+				}
+				return
+			}
+			if qty != 0.4 || env.openTradeRows(sc.ID) != 1 || env.intentStatuses(sc.ID)[0] != entryIntentCommitted {
+				t.Fatalf("recovery booked qty=%v trades=%d statuses=%v", qty, env.openTradeRows(sc.ID), env.intentStatuses(sc.ID))
+			}
+			if oid := env.strat(sc.ID).Positions["BTC"].StopLossOID; oid != 902 {
+				t.Fatalf("recovered stop %d, want 902", oid)
+			}
+		})
+	}
+}
+
+func TestHLReadsBudgetKeepsRoomForProtectiveReads(t *testing.T) {
+	v := newHLReadsVenue(t)
+	useHLReads(t, hlReadsGo, v.srv.URL, "http://127.0.0.1:1")
+	e := newFAEnv(t)
+	o := e.owner("embedded", &feedBudgetConfig{PerMinute: 1000, Startup: 1, WeightPerMinute: feedIntPtr(400), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(100)})
+	e.settle(o)
+	hlReadBudgetState.Store(newHLReadBudget(o.l))
+	at := time.Now().Add(-time.Minute).UnixMilli()
+	v.order(9001, "", "ETH", "filled", "0.5", "0.0", at, at)
+	v.set(func() { v.fills = []map[string]any{hlReadsFill(9001, 1, "ETH", "0.5", "2000", "0.1", at)} })
+
+	o.l.setProtectiveDemand(300)
+	refused := 0
+	for i := 0; i < 8 && refused == 0; i++ {
+		if err := faFetch(e, o, string(feedRestCorrection)); err != nil {
+			refused = i
+			if !strings.Contains(err.Error(), feedWeightCauseExhausted) {
+				t.Fatalf("feed refusal %v, want %s", err, feedWeightCauseExhausted)
+			}
+		}
+	}
+	if refused == 0 {
+		t.Fatal("feed reads used the room that belongs to protective reads")
+	}
+	res, _, err := RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
+	if err != nil || res.Error != "" || len(res.Orders) != 1 || !*res.Orders[0].FillsProven || res.Orders[0].FilledSize != 0.5 {
+		t.Fatalf("the protective read beside a refused feed read: %+v err=%v", res, err)
+	}
+	charged, _, permits := faCharged(e.record(), o.a.key)
+	if permits != 0 || charged <= 100 {
+		t.Fatalf("the host record holds charged=%d permits=%d, so the read is outside the shared record", charged, permits)
+	}
+
+	feedAuthorityHook = func(point string) error { return fmt.Errorf("controlled shared storage failure at %s", point) }
+	before := v.count("", "")
+	res, _, err = RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
+	feedAuthorityHook = nil
+	if err != nil || *res.Orders[0].FillsProven || res.Orders[0].FillsReason != "retryable" || v.count("", "") != before {
+		t.Fatalf("a failed shared record must refuse the read unsent: %+v err=%v sent=%d", res, err, v.count("", "")-before)
+	}
+}
+
+func TestHLReadsRefusalsAndExceptionsPerProcess(t *testing.T) {
+	v := newHLReadsVenue(t)
+	useHLReads(t, hlReadsGo, v.srv.URL, "http://127.0.0.1:1")
+
+	hlReadBudgetState.Store(nil)
+	if _, readErr, err := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); err != nil || readErr != errHLReadBudgetNotReady.Error() {
+		t.Fatalf("a read before the budget: readErr=%q err=%v", readErr, err)
+	}
+
+	websocket := newFeedRequestLedger(nil, false, nil)
+	installHLReadBudget(websocket)
+	v.set(func() {
+		v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			if r.Type != "allMids" {
+				return false
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+	})
+	if _, err := hlPostInfoTo(withFeedReason(withFeedLedger(context.Background(), websocket), string(feedRestCorrection)), v.srv.URL, map[string]string{"type": "allMids"}, 1<<20); err == nil {
+		t.Fatal("the feed read must fail on 429")
+	}
+	if _, readErr, _ := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); readErr == "" || v.count("frontendOpenOrders", "") != 0 {
+		t.Fatalf("a read during the feed's host pause: readErr=%q sent=%d", readErr, v.count("frontendOpenOrders", ""))
+	}
+	publishHLReadSelection(&Config{})
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo}})
+	status := hlReadsStatus([]StrategyConfig{{ID: "x", Platform: "hyperliquid", Script: "custom/check.py"}})
+	if status.Configured != hlReadsGo || status.Effective != hlReadsMixed || status.Generation != 3 || len(status.Budget.HostPause) == 0 {
+		t.Fatalf("status after two reloads %+v budget %+v", status, status.Budget)
+	}
+
+	v.set(func() {
+		v.frontend = []map[string]any{{"coin": "ETH", "oid": 5, "side": "A", "sz": "bad"}}
+		v.fault = nil
+	})
+	hlReadBudgetState.Store(newHLReadBudget(nil))
+	if _, readErr, _ := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); !strings.Contains(readErr, "no usable size") {
+		t.Fatalf("a malformed order was not refused: %q", readErr)
+	}
+	child := map[string]any{"oid": 8, "side": "A", "sz": "0.5", "isTrigger": true, "triggerPx": "1900", "reduceOnly": true, "orderType": "Stop Market"}
+	v.set(func() {
+		v.frontend = []map[string]any{{"coin": "ETH", "oid": 7, "side": "B", "sz": "0.5", "isTrigger": false, "triggerPx": "0.0", "orderType": "Limit", "children": []any{child}},
+			{"coin": "BTC", "oid": 9, "side": "B", "sz": "1", "orderType": "Limit"}}
+	})
+	all, err := RunHyperliquidListAllOpenOrders(hyperliquidCheckScript)
+	if err != nil || all.ReadErr != "" || len(all.Orders) != 3 || all.Orders[1].Coin != "ETH" || all.Orders[1].TriggerPx != 1900 ||
+		all.Decimals["ETH"] != 4 || all.Decimals["BTC"] != 5 {
+		t.Fatalf("all open orders %+v err=%v", all, err)
+	}
+}
+
+func TestHLReadsNeverLeaveAFailedRequiredProxy(t *testing.T) {
+	ca := newEgressTestCA(t)
+	venue := startEgressFakeVenue(t, ca)
+	down, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := startEgressTestProxy(t, "http", "", "", venue.addr, nil)
+	useHLReads(t, hlReadsGo, "https://api.hyperliquid.xyz", "http://127.0.0.1:1")
+	installTestEgress(t, proxy.url("127.0.0.1"), ca.pool, nil)
+	if _, readErr, err := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH"); err != nil || readErr == "" || len(venue.seen()) != 1 {
+		t.Fatalf("a read through the required proxy: readErr=%q err=%v seen=%v", readErr, err, venue.seen())
+	}
+	down.Close()
+	installTestEgress(t, "http://"+down.Addr().String(), ca.pool, nil)
+	for name, read := range map[string]func() string{
+		"open orders": func() string {
+			_, readErr, _ := RunHyperliquidListOpenOrderOIDs(hyperliquidCheckScript, "ETH")
+			return readErr
+		},
+		"limit status": func() string {
+			res, _, _ := RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{1}, 1)
+			return res.Orders[0].StatusError
+		},
+		"exposure": func() string {
+			_, err := goHyperliquidExposure(currentHLReadSelection())
+			return fmt.Sprint(err)
+		},
+	} {
+		if msg := read(); !strings.Contains(msg, "proxy") {
+			t.Errorf("%s with a failed proxy: %q", name, msg)
+		}
+	}
+	if seen := venue.seen(); len(seen) != 1 {
+		t.Fatalf("the venue was reached after the proxy failed: %v", seen)
+	}
+}
+
+func TestHLReadsDeadlineBoundsEveryPage(t *testing.T) {
+	v := newHLReadsVenue(t)
+	useHLReads(t, hlReadsGo, v.srv.URL, "http://127.0.0.1:1")
+	at := time.Now().Add(-time.Hour).UnixMilli()
+	v.set(func() {
+		for i := int64(0); i < 1500; i++ {
+			v.fills = append(v.fills, hlReadsFill(700, i+1, "BTC", "0.1", "100", "0.01", at+i))
+		}
+		v.fault = func(r hlReadsRequest, nth int, w http.ResponseWriter) bool {
+			if r.Type == "userFillsByTime" {
+				time.Sleep(700 * time.Millisecond)
+			}
+			return false
+		}
+	})
+	began := time.Now()
+	res, err := runFetchHLUserFillsWithTimeout(time.UnixMilli(at), time.Second, feedRestHLCloseFills)
+	if res != nil || err == nil || time.Since(began) > 1800*time.Millisecond {
+		t.Fatalf("a slow second page: res=%+v err=%v after %s", res, err, time.Since(began))
+	}
+	v.set(func() {
+		v.fault = func(r hlReadsRequest, nth int, w http.ResponseWriter) bool {
+			if r.Type == "userFillsByTime" && r.StartTime > at {
+				w.WriteHeader(http.StatusInternalServerError)
+				return true
+			}
+			return false
+		}
+	})
+	hlReadBudgetState.Store(newHLReadBudget(nil))
+	res, err = defaultHLKillSwitchNoFillRecoverer(time.UnixMilli(at))
+	if err != nil || res.Error == "" || len(res.ByOID) != 0 {
+		t.Fatalf("a failed second page kept partial fills: %+v err=%v", res, err)
+	}
+	if got := hlReadBudgetState.Load().ledger.snapshot().ByReason; !slices.Contains(sortedStringKeys(got), string(feedRestHLCloseFills)) {
+		t.Fatalf("the kill switch history read has no protective reason: %v", got)
+	}
+
+	gate := make(chan struct{})
+	arrived := make(chan struct{}, 8)
+	hold := func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+		if r.Type == "openOrders" {
+			arrived <- struct{}{}
+			<-gate
+		}
+		return false
+	}
+	v.order(9001, "", "ETH", "filled", "0.5", "0.0", at, at)
+	v.set(func() {
+		v.fills = []map[string]any{hlReadsFill(9001, 1, "ETH", "0.5", "2000", "0.1", at)}
+		v.fault = hold
+	})
+	hlReadBudgetState.Store(newHLReadBudget(nil))
+	done := make(chan *HyperliquidLimitStatusResult, 1)
+	read := func() {
+		res, _, _ := RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
+		done <- res
+	}
+	go read()
+	<-arrived
+	publishHLReadSelection(&Config{})
+	close(gate)
+	if res := <-done; !*res.Orders[0].FillsProven || currentHLReadSelection().Mode != hlReadsPython || v.count("userFillsByTime", "python") != 0 {
+		t.Fatalf("a reload changed the engine of a read in progress: %+v", res)
+	}
+
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo}})
+	prev := shutdownSideEffectCtx
+	ctx, cancel := context.WithCancel(context.Background())
+	shutdownSideEffectCtx = ctx
+	t.Cleanup(func() { shutdownSideEffectCtx = prev })
+	gate = make(chan struct{})
+	defer close(gate)
+	go read()
+	<-arrived
+	cancel()
+	drained := make(chan struct{})
+	go func() { sideEffectWG.Wait(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a cancelled read kept the shutdown drain open")
+	}
+	if res := <-done; *res.Orders[0].FillsProven || res.Orders[0].FillsReason != "retryable" {
+		t.Fatalf("a read cancelled at the drain limit gave proof: %+v", res.Orders[0])
+	}
+}

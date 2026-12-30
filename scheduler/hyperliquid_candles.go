@@ -245,6 +245,12 @@ type hlCandleHistory struct {
 }
 
 func hlFetchCandleHistory(ctx context.Context, coin, interval string, limit int, now time.Time) (hlCandleHistory, error) {
+	return hlFetchCandleHistoryWith(coin, interval, limit, now, func(coin, interval string, startMs, endMs int64) ([]hlCandleRaw, error) {
+		return fetchHyperliquidCandleSnapshotFn(ctx, coin, interval, startMs, endMs)
+	})
+}
+
+func hlFetchCandleHistoryWith(coin, interval string, limit int, now time.Time, fetch func(coin, interval string, startMs, endMs int64) ([]hlCandleRaw, error)) (hlCandleHistory, error) {
 	intervalMs, ok := hlCandleIntervalMs(interval)
 	if !ok {
 		return hlCandleHistory{}, fmt.Errorf("unsupported Hyperliquid interval %q", interval)
@@ -265,7 +271,7 @@ func hlFetchCandleHistory(ctx context.Context, coin, interval string, limit int,
 	for pass := 0; pass < hlCandleMaxExtendPasses; pass++ {
 		span := min(requested, maxSpan)
 		startMs := endMs - intervalMs*span
-		raws, err := fetchHyperliquidCandleSnapshotFn(ctx, coin, interval, startMs, endMs)
+		raws, err := fetch(coin, interval, startMs, endMs)
 		if err != nil {
 			return hlCandleHistory{}, err
 		}

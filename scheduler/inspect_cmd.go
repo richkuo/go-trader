@@ -547,6 +547,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if line := formatStrategyEngineInspect(sc, cfg); line != "" {
 		fmt.Fprintf(&b, "  strategy_engine:     %s\n", line)
 	}
+	if line := formatHLReadsInspect(sc, cfg); line != "" {
+		fmt.Fprintf(&b, "  hyperliquid_reads:   %s\n", line)
+	}
 	if sc.RestingTPTradeThrough {
 		fmt.Fprintf(&b, "  resting_tp_trade_through: true (paper tier take-profits fill only after a completed bar trades %d tick past the rounded limit)\n", restingTPTradeThroughTicks)
 	}
@@ -789,6 +792,7 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 		out["resting_tp_trade_through"] = true
 	}
 	strategyEngineInspectJSON(sc, cfg, out)
+	hlReadsInspectJSON(sc, cfg, out)
 	if sc.RiskPerTradePct != nil {
 		out["risk_per_trade_pct"] = *sc.RiskPerTradePct
 	} else {

@@ -533,7 +533,11 @@ func compositeLabel(returnEff, adx, rangeEff, efficiency float64, th CompositeTh
 
 // LatestATR is the ATR indicator of the newest bar, or 0 when the frame has no positive value.
 func LatestATR(f *Frame, method string) float64 {
-	return positiveLast(atrSeries(f, 14, atrOptions{method: method}))
+	return LatestATRPeriod(f, 14, method)
+}
+
+func LatestATRPeriod(f *Frame, period int, method string) float64 {
+	return positiveLast(atrSeries(f, period, atrOptions{method: method}))
 }
 
 // LastATR is the newest value of the ATR column, which is NaN before the first full window.

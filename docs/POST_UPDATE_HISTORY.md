@@ -2,6 +2,17 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2308: Hyperliquid order and fill reads can run in Go
+
+Opt-in; new config block `hyperliquid_client`; no SQLite, ledger export or comparison input change.
+Before this change each open-order list, limit order status, entry recovery, fill history, manual ATR, diagnostics candle range and quote read started one Python process.
+Now `"hyperliquid_client": {"reads": "go"}` runs these reads in the scheduler process with one request weight budget. The default `"python"` keeps the old behavior, also the mainnet-only exposure check of a limit fill. Orders, stops, cancels and closes stay in Python.
+A custom check script and an empty `HYPERLIQUID_ACCOUNT_ADDRESS` keep Python for their reads, and `/status` names them.
+In `go` mode an unreadable or malformed venue reply is an error, and no Python process starts as a fallback.
+With a `market_feed_weight_budget`, the scheduler keeps weight free for these reads. A small allocation can then hold feed refreshes and entries, and the scheduler prints a warning.
+Operator action: none to keep Python. Before a switch, run `go-trader hl-read-compare` with the environment of the service.
+Rollback: set `reads` to `"python"` and send SIGHUP. Remove the block before a return to an older release, which refuses the unknown key.
+
 ### Issue 2288: paper strategies no longer make live checks wait for exchange lot sizes
 
 Runtime default; no config key; no SQLite, ledger export or comparison input change.

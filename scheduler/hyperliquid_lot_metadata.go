@@ -252,6 +252,85 @@ func (c *hlLotMetadataCache) refresh(base context.Context, endpoint string) (*hl
 	return &hlLotSnapshot{Endpoint: endpoint, FetchedAt: c.clock(), Coins: coins}, nil
 }
 
+const hlLotMetadataMissingCoinRefresh = time.Minute
+
+func hlLotCoinInPerps(coin string) bool {
+	return coin != "" && !strings.HasPrefix(coin, "@") && !strings.Contains(coin, "/")
+}
+
+func (c *hlLotMetadataCache) ensureFresh(ctx context.Context, endpoint string, coins ...string) (*hlLotSnapshot, error) {
+	if c.frozen {
+		return nil, errors.New("the offline replay refuses venue metadata fetches")
+	}
+	for {
+		c.mu.Lock()
+		if c.freshLocked(endpoint) {
+			snap := c.snaps[endpoint]
+			missing := false
+			for _, coin := range coins {
+				if _, ok := snap.Coins[coin]; !ok && hlLotCoinInPerps(coin) {
+					missing = true
+				}
+			}
+			if !missing || c.clock().Sub(snap.FetchedAt) < hlLotMetadataMissingCoinRefresh {
+				c.mu.Unlock()
+				return snap, nil
+			}
+		}
+		wait := c.inflight[endpoint]
+		if wait == nil {
+			done := make(chan struct{})
+			c.inflight[endpoint] = done
+			c.mu.Unlock()
+			return c.fetchForRead(ctx, endpoint, done)
+		}
+		c.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (c *hlLotMetadataCache) fetchForRead(ctx context.Context, endpoint string, done chan struct{}) (snap *hlLotSnapshot, err error) {
+	err = errors.New("the refresh did not finish")
+	defer func() {
+		c.mu.Lock()
+		delete(c.inflight, endpoint)
+		if err == nil {
+			c.snaps[endpoint] = snap
+			delete(c.retryWait, endpoint)
+			delete(c.retryAt, endpoint)
+			delete(c.lastErr, endpoint)
+		}
+		c.mu.Unlock()
+		close(done)
+	}()
+	fetchCtx, cancel := context.WithTimeout(ctx, hlLotMetadataFetchTimeout)
+	defer cancel()
+	data, err := c.fetch(fetchCtx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	coins, err := parseHLLotMetadata(data)
+	if err != nil {
+		return nil, err
+	}
+	return &hlLotSnapshot{Endpoint: endpoint, FetchedAt: c.clock(), Coins: coins}, nil
+}
+
+func (s *hlLotSnapshot) lotDecimals(coin string) (int, error) {
+	entry, ok := s.Coins[coin]
+	if !ok {
+		return 0, fmt.Errorf("lot metadata for %s is unknown", coin)
+	}
+	if entry.Problem != "" {
+		return 0, fmt.Errorf("lot metadata for %s is unusable: %s", coin, entry.Problem)
+	}
+	return entry.SzDecimals, nil
+}
+
 func (c *hlLotMetadataCache) Lookup(coin string) hlLotLookup {
 	endpoint := c.endpoint()
 	c.mu.Lock()

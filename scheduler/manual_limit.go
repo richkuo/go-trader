@@ -139,6 +139,13 @@ func RunHyperliquidLimitStatus(script, symbol string, oids []int64, sinceMs int6
 	if sinceMs > 0 {
 		args = append(args, fmt.Sprintf("--since-ms=%d", sinceMs))
 	}
+	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
+		return nil, "", fmt.Errorf("limit-status error: %w", err)
+	}
+	if sel, use := selectHLRead(script, true); use {
+		res, warn := goHyperliquidLimitStatus(sel, symbol, oids, sinceMs)
+		return res, warn, nil
+	}
 	stdout, stderr, runErr := runPythonSideEffect(script, args)
 	return parseHyperliquidLimitStatusOutput(stdout, string(stderr), runErr)
 }
@@ -432,6 +439,7 @@ func runManualCancel(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	startHLReadsForCommand(cfg)
 	sc, ok := findManualStrategy(cfg, strategyID)
 	if !ok {
 		return 1

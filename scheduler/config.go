@@ -338,6 +338,7 @@ type Config struct {
 	MarketFeed               string                       `json:"market_feed,omitempty"`
 	SharedMarketFeed         *SharedMarketFeedConfig      `json:"shared_market_feed,omitempty"`
 	MarketFeedWeightBudget   *feedWeightBudgetConfig      `json:"market_feed_weight_budget,omitempty"`
+	HyperliquidClient        *HyperliquidClientConfig     `json:"hyperliquid_client,omitempty"`
 	Role                     string                       `json:"role,omitempty"`
 	Feed                     *FeedRoleConfig              `json:"feed,omitempty"`
 	Egress                   *EgressConfig                `json:"egress,omitempty"`
@@ -1296,6 +1297,7 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 	unknownErrs = append(unknownErrs, closeProfileErrs...)
 	unknownErrs = append(unknownErrs, validateEgressJSON(data)...)
 	unknownErrs = append(unknownErrs, validateMarketFeedWeightBudgetJSON(data)...)
+	unknownErrs = append(unknownErrs, validateHyperliquidClientJSON(data)...)
 	unknownErrs = append(unknownErrs, validateDiscordJSONKeys(data)...)
 	if len(unknownErrs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(unknownErrs, "\n  "))

@@ -20,7 +20,7 @@ import (
 var egressNetworkSubcommands = map[string]bool{
 	"manual-open": true, "manual-add": true, "manual-close": true, "force-close": true,
 	"manual-cancel": true, "manual-update-sl": true, "manual-cancel-sl": true, "backfill": true,
-	"record-observations": true, "robinhood-login": true,
+	"record-observations": true, "robinhood-login": true, "hl-read-compare": true,
 }
 
 var egressOfflineSubcommands = map[string]bool{
