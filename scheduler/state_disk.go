@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,7 +16,6 @@ import (
 const (
 	stateDiskInterval     = 15 * time.Second
 	stateDiskReadDeadline = 5 * time.Second
-	stateDiskSendBound    = 10 * time.Second
 
 	stateDiskMinCriticalBytes   = 256 << 20
 	stateDiskMinWarningBytes    = 1 << 30
@@ -145,6 +145,8 @@ func (g *stateDiskGroup) roles() []string {
 
 func (g *stateDiskGroup) label() string { return strings.Join(g.roles(), ", ") }
 
+func (g *stateDiskGroup) replaceKey() string { return strconv.FormatUint(g.device, 10) }
+
 type stateDiskFileSystemView struct {
 	Roles          []string `json:"roles"`
 	Level          string   `json:"level"`
@@ -170,29 +172,30 @@ type stateDiskSnapshotEntry struct {
 type stateDiskMonitor struct {
 	interval     time.Duration
 	readDeadline time.Duration
-	sendBound    time.Duration
 	readFile     func(path string) (stateDiskFile, error)
 	readSpace    func(path string) (stateDiskSpace, error)
 	logf         func(format string, a ...any)
 
-	members  []*stateDiskMember
-	groups   []*stateDiskGroup
-	lanes    []*stateDiskLane
-	reads    chan stateDiskReadResult
-	sends    chan stateDiskSendResult
-	round    uint64
-	nextTick time.Time
-	snapshot atomic.Pointer[[]stateDiskSnapshotEntry]
+	members    []*stateDiskMember
+	groups     []*stateDiskGroup
+	delivery   *alertDeliveryService
+	recipients []*stateDiskRecipient
+	reads      chan stateDiskReadResult
+	wake       chan struct{}
+	round      uint64
+	nextTick   time.Time
+	snapshot   atomic.Pointer[[]stateDiskSnapshotEntry]
 }
 
-func newStateDiskMonitor(layout storageLayout, notifier *MultiNotifier) *stateDiskMonitor {
+func newStateDiskMonitor(layout storageLayout, notifier *MultiNotifier, delivery *alertDeliveryService) *stateDiskMonitor {
 	m := &stateDiskMonitor{
 		interval:     stateDiskInterval,
 		readDeadline: stateDiskReadDeadline,
-		sendBound:    stateDiskSendBound,
 		readFile:     readStateDiskFile,
 		readSpace:    readStateDiskSpace,
 		logf:         func(format string, a ...any) { fmt.Printf("[state-disk] "+format+"\n", a...) },
+		delivery:     delivery,
+		wake:         make(chan struct{}, 1),
 	}
 	for i, spec := range layout.Files {
 		if spec.InMemory || spec.Canonical == "" {
@@ -207,10 +210,9 @@ func newStateDiskMonitor(layout storageLayout, notifier *MultiNotifier) *stateDi
 		return nil
 	}
 	for _, d := range notifier.ownerDMDestinations() {
-		m.lanes = append(m.lanes, &stateDiskLane{dest: d, confirmed: map[*stateDiskGroup]uint64{}, deferred: map[*stateDiskGroup]*stateDiskNotice{}})
+		m.recipients = append(m.recipients, newStateDiskRecipient(d.route()))
 	}
 	m.reads = make(chan stateDiskReadResult, 2*len(m.members))
-	m.sends = make(chan stateDiskSendResult, len(m.lanes))
 	m.publish()
 	return m
 }
@@ -224,8 +226,8 @@ func (m *stateDiskMonitor) run(ctx context.Context) {
 			return
 		case r := <-m.reads:
 			m.finishRead(r)
-		case s := <-m.sends:
-			m.finishSend(s)
+		case <-m.wake:
+			m.finishSends()
 		case <-timer.C:
 		}
 		if ctx.Err() != nil {
@@ -235,7 +237,6 @@ func (m *stateDiskMonitor) run(ctx context.Context) {
 		m.expireReads(now)
 		m.startReads(now)
 		m.publish()
-		m.serviceLanes(ctx, now)
 		timer.Reset(max(time.Until(m.nextWake()), 0))
 	}
 }
@@ -250,11 +251,6 @@ func (m *stateDiskMonitor) nextWake() time.Time {
 	for _, job := range m.outstandingReads() {
 		if !job.expired {
 			earlier(job.deadline)
-		}
-	}
-	for _, l := range m.lanes {
-		if l.active != nil && !l.active.overdue {
-			earlier(l.active.overdueAt)
 		}
 	}
 	return wake

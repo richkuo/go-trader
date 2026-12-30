@@ -1,9 +1,9 @@
 package main
 
 import (
-	"context"
 	"fmt"
-	"time"
+	"slices"
+	"sync/atomic"
 
 	"trading-scheduler/internal/notifybroker"
 )
@@ -11,34 +11,49 @@ import (
 const stateDiskKindRecovery = "recovery"
 
 type stateDiskNotice struct {
-	group     *stateDiskGroup
-	label     string
-	kind      string
-	episode   uint64
-	content   string
-	overdueAt time.Time
-	overdue   bool
+	group   *stateDiskGroup
+	label   string
+	kind    string
+	episode uint64
+	content string
 }
 
-type stateDiskSendResult struct {
-	lane     *stateDiskLane
-	notice   *stateDiskNotice
-	response notifybroker.SendOnceResponse
+type stateDiskSend struct {
+	notice *stateDiskNotice
+	result atomic.Pointer[alertResult]
 }
 
-type stateDiskLane struct {
-	dest      ownerDMDestination
-	active    *stateDiskNotice
-	pending   []*stateDiskNotice
-	confirmed map[*stateDiskGroup]uint64
-	deferred  map[*stateDiskGroup]*stateDiskNotice
+type stateDiskRecipient struct {
+	route       alertRoute
+	outstanding []*stateDiskSend
+	confirmed   map[*stateDiskGroup]uint64
+	deferred    map[*stateDiskGroup]*stateDiskNotice
 }
 
-func (l *stateDiskLane) takePending(g *stateDiskGroup) *stateDiskNotice {
-	for i, n := range l.pending {
-		if n.group == g {
-			l.pending = append(l.pending[:i], l.pending[i+1:]...)
-			return n
+func newStateDiskRecipient(route alertRoute) *stateDiskRecipient {
+	return &stateDiskRecipient{route: route, confirmed: map[*stateDiskGroup]uint64{}, deferred: map[*stateDiskGroup]*stateDiskNotice{}}
+}
+
+func (r *stateDiskRecipient) takeNewest(g *stateDiskGroup) *stateDiskNotice {
+	for i, s := range slices.Backward(r.outstanding) {
+		if s.notice.group == g {
+			r.outstanding = slices.Delete(r.outstanding, i, i+1)
+			return s.notice
+		}
+	}
+	return nil
+}
+
+func (r *stateDiskRecipient) awaitsLowSpace(g *stateDiskGroup, episode uint64) bool {
+	return slices.ContainsFunc(r.outstanding, func(s *stateDiskSend) bool {
+		return s.notice.group == g && s.notice.episode == episode && s.notice.kind != stateDiskKindRecovery
+	})
+}
+
+func (r *stateDiskRecipient) laterThan(n *stateDiskNotice) *stateDiskNotice {
+	for _, s := range r.outstanding {
+		if s.notice.group == n.group && s.notice.episode > n.episode {
+			return s.notice
 		}
 	}
 	return nil
@@ -68,77 +83,94 @@ func (m *stateDiskMonitor) announceRecovery(g *stateDiskGroup) {
 }
 
 func (m *stateDiskMonitor) enqueue(n *stateDiskNotice) {
-	if len(m.lanes) == 0 {
+	if len(m.recipients) == 0 {
 		m.logf("%s: the %s notice has no owner destination", n.label, n.kind)
 		return
 	}
-	for _, l := range m.lanes {
-		if old := l.takePending(n.group); old != nil {
-			m.logf("%s: the %s notice to the %s owner was not sent; a newer %s notice replaced it", old.label, old.kind, l.dest.Service, n.kind)
-		}
-		if n.kind == stateDiskKindRecovery && l.confirmed[n.group] != n.episode {
-			if l.active != nil && l.active.group == n.group && l.active.episode == n.episode {
-				l.deferred[n.group] = n
-			}
+	for _, r := range m.recipients {
+		if n.kind == stateDiskKindRecovery {
+			m.recover(r, n)
 			continue
 		}
-		queued := *n
-		l.pending = append(l.pending, &queued)
+		m.submit(r, n)
 	}
 }
 
-func (m *stateDiskMonitor) serviceLanes(ctx context.Context, now time.Time) {
-	for _, l := range m.lanes {
-		if l.active != nil {
-			if !l.active.overdue && !now.Before(l.active.overdueAt) {
-				l.active.overdue = true
-				m.logf("%s: the %s notice to the %s owner is still outstanding after %s", l.active.label, l.active.kind, l.dest.Service, m.sendBound)
-			}
-			continue
-		}
-		if len(l.pending) == 0 {
-			continue
-		}
-		n := l.pending[0]
-		l.pending = l.pending[1:]
-		n.overdueAt = now.Add(m.sendBound + m.sendBound/10)
-		l.active = n
-		lane, content, bound := l, n.content, m.sendBound
-		go func() {
-			sendCtx, cancel := context.WithTimeout(ctx, bound)
-			defer cancel()
-			m.sends <- stateDiskSendResult{lane: lane, notice: n, response: lane.dest.sendOnce(sendCtx, content)}
-		}()
+func (m *stateDiskMonitor) recover(r *stateDiskRecipient, n *stateDiskNotice) {
+	if m.delivery.cancelPending(alertFeatureDisk, r.route, n.group.replaceKey()) {
+		m.logReplaced(r, r.takeNewest(n.group), n.kind)
+	}
+	switch {
+	case r.confirmed[n.group] == n.episode:
+		m.submit(r, n)
+	case r.awaitsLowSpace(n.group, n.episode):
+		r.deferred[n.group] = n
 	}
 }
 
-func (m *stateDiskMonitor) finishSend(r stateDiskSendResult) {
-	l, n := r.lane, r.notice
-	l.active = nil
-	delivered := r.response.Outcome == notifybroker.SendOutcomeDelivered
+func (m *stateDiskMonitor) submit(r *stateDiskRecipient, n *stateDiskNotice) {
+	send := &stateDiskSend{notice: n}
+	admission := m.delivery.submit(alertRequest{Feature: alertFeatureDisk, Route: r.route, Content: n.content, ReplaceKey: n.group.replaceKey(),
+		OnResult: func(res alertResult) {
+			send.result.Store(&res)
+			select {
+			case m.wake <- struct{}{}:
+			default:
+			}
+		}})
+	if admission.State != alertAccepted {
+		m.logf("%s: the %s notice to the %s owner was not sent; the delivery service is stopping", n.label, n.kind, r.route.Service)
+		return
+	}
+	if admission.Replaced {
+		m.logReplaced(r, r.takeNewest(n.group), n.kind)
+	}
+	r.outstanding = append(r.outstanding, send)
+}
+
+func (m *stateDiskMonitor) logReplaced(r *stateDiskRecipient, old *stateDiskNotice, kind string) {
+	if old != nil {
+		m.logf("%s: the %s notice to the %s owner was not sent; a newer %s notice replaced it", old.label, old.kind, r.route.Service, kind)
+	}
+}
+
+func (m *stateDiskMonitor) finishSends() {
+	for _, r := range m.recipients {
+		for i := 0; i < len(r.outstanding); {
+			send := r.outstanding[i]
+			res := send.result.Load()
+			if res == nil {
+				i++
+				continue
+			}
+			r.outstanding = slices.Delete(r.outstanding, i, i+1)
+			m.finishSend(r, send.notice, *res)
+		}
+	}
+}
+
+func (m *stateDiskMonitor) finishSend(r *stateDiskRecipient, n *stateDiskNotice, res alertResult) {
+	delivered := res.Outcome == notifybroker.SendOutcomeDelivered
 	if !delivered {
-		m.logf("%s: the %s notice to the %s owner has outcome %s and is not sent again: %s", n.label, n.kind, l.dest.Service, r.response.Outcome, r.response.Detail)
+		m.logf("%s: the %s notice to the %s owner has outcome %s and is not sent again: %s", n.label, n.kind, r.route.Service, res.Outcome, res.Detail)
 	}
 	if n.kind == stateDiskKindRecovery {
 		return
 	}
 	if delivered {
-		l.confirmed[n.group] = n.episode
+		r.confirmed[n.group] = n.episode
 	}
-	recovery := l.deferred[n.group]
-	if recovery == nil {
+	recovery := r.deferred[n.group]
+	if recovery == nil || recovery.episode != n.episode || (!delivered && r.awaitsLowSpace(n.group, n.episode)) {
 		return
 	}
-	delete(l.deferred, n.group)
+	delete(r.deferred, n.group)
 	if !delivered {
 		return
 	}
-	for _, p := range l.pending {
-		if p.group == n.group {
-			m.logf("%s: the %s notice to the %s owner was not sent; a newer %s notice replaced it", recovery.label, recovery.kind, l.dest.Service, p.kind)
-			return
-		}
+	if later := r.laterThan(recovery); later != nil {
+		m.logReplaced(r, recovery, later.kind)
+		return
 	}
-	queued := *recovery
-	l.pending = append(l.pending, &queued)
+	m.submit(r, recovery)
 }

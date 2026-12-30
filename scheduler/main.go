@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -283,6 +284,8 @@ func main() {
 	// keeps down, so the owner is paged instead of reading stderr.
 	notifier, cleanupNotifier := buildNotifierFromConfig(cfg)
 	defer cleanupNotifier()
+	delivery := newAlertDeliveryService(nil)
+	defer delivery.stop()
 	hlAgentStatus.bind(notifier)
 	go runEgressAlertMonitor(shutdownReadOnlyCtx, func(msg string) {
 		if notifier.HasOwner() {
@@ -669,6 +672,7 @@ func main() {
 	var mu sync.RWMutex
 
 	initShutdownContexts()
+	context.AfterFunc(shutdownReadOnlyCtx, delivery.cancelAdvisory)
 	if !readOnlyReport {
 		go strategyEngineShadows.run(shutdownReadOnlyCtx)
 		strategyEngineShadows.sync(cfg)
@@ -737,7 +741,7 @@ func main() {
 	globalRegimeOverrideOperator.RunBoundary(regimeOverrideBoundaryDeps{Cfg: cfg, Store: store, Server: server, Notify: notifier, ReadOnly: readOnlyReport})
 	armMainLoopDeadline(mainLoopWorkBudget)
 	if !*once && !readOnlyReport {
-		if stateDisk := newStateDiskMonitor(store.Layout(), notifier); stateDisk != nil {
+		if stateDisk := newStateDiskMonitor(store.Layout(), notifier, delivery); stateDisk != nil {
 			server.stateDisk = stateDisk
 			go stateDisk.run(shutdownReadOnlyCtx)
 		}
@@ -814,7 +818,7 @@ func main() {
 	go llmWorker.run(shutdownReadOnlyCtx)
 	var diMomentum *diMomentumRuntime
 	if !*once && !readOnlyReport {
-		diMomentum = startDIMomentumRuntime(shutdownReadOnlyCtx, cfg, state, &mu, store, notifier)
+		diMomentum = startDIMomentumRuntime(shutdownReadOnlyCtx, cfg, state, &mu, store, notifier, delivery)
 	}
 	if anyStrategyUsesLLMEntryAnalysis(cfg) && os.Getenv(llmEntryAnalysisAPIKeyEnv) == "" {
 		fmt.Printf("[WARN] llm_entry_analysis enabled but %s is not set — analyses will fail (advisory only, trading unaffected)\n", llmEntryAnalysisAPIKeyEnv)
@@ -982,7 +986,7 @@ func main() {
 	var feedOwner *marketFeedOwner
 	var feedLedger *feedRequestLedger
 	var feedAuthority *feedWeightAuthority
-	var feedRateLimitSender *feedAlertSender
+	feedAlerts := feedAlertProducer{delivery: delivery, notifier: notifier, logf: func(format string, a ...any) { fmt.Printf(format+"\n", a...) }}
 	feedOwnerCtx := shutdownReadOnlyCtx
 	var feedReq feedRequirements
 	var sharedClient *sharedFeedClient
@@ -1027,12 +1031,6 @@ func main() {
 		}
 		feedOwner.SetRequestLedger(feedLedger)
 		fmt.Printf("[feed] embedded owner request totals are logged without a limit; %s\n", formatFeedWeightPolicy(cfg.MarketFeedWeightBudget.budget().weightPolicy()))
-		feedRateLimitSender = newFeedAlertSender(func(msg string) {
-			if notifier != nil && notifier.HasOwner() {
-				notifier.SendOwnerDM(msg)
-			}
-		}, func(format string, a ...any) { fmt.Printf(format+"\n", a...) })
-		defer feedRateLimitSender.drain(feedAlertSenderDrainBound)
 		feedOwnerCtx = withFeedLedger(shutdownReadOnlyCtx, feedLedger)
 		fmt.Printf("[feed] closed-bar correction: re-read at close%s, counted as request reason correction\n",
 			formatFeedCorrectionOffsets(feedCorrectionOffsets))
@@ -1431,20 +1429,20 @@ func main() {
 			for _, ev := range feedLedger.rateLimitReport(feedRateLimitOutstanding(feedOwner)) {
 				fmt.Printf("[feed-ratelimit] evaluation=%s %s\n", evalID, ev.logLine())
 				fmt.Printf("[feed] %s\n", formatFeedRateLimitAlert(ev, marketFeedWebsocket, "scheduler"))
-				feedRateLimitSender.enqueue(formatFeedRateLimitAlert(ev, marketFeedWebsocket, "scheduler"))
+				feedAlerts.send(formatFeedRateLimitAlert(ev, marketFeedWebsocket, "scheduler"))
 			}
 			for _, ev := range feedLedger.weightReport(feedOwner.weightRefusedInputs(), feedOwner.weightInputRequired) {
 				fmt.Printf("[feed-weight] evaluation=%s %s\n", evalID, ev.logLine())
 				if msg := formatFeedWeightAlert(ev, marketFeedWebsocket, "scheduler"); msg != "" {
 					fmt.Printf("[feed] %s\n", msg)
-					feedRateLimitSender.enqueue(msg)
+					feedAlerts.send(msg)
 				}
 			}
 			for _, ev := range feedAuthority.sharedReport() {
 				msg := formatFeedSharedAlert(ev, marketFeedWebsocket, "scheduler", feedAuthority.key)
 				fmt.Printf("[feed-weight-shared] evaluation=%s %s\n", evalID, ev.logLine())
 				fmt.Printf("[feed] %s\n", msg)
-				feedRateLimitSender.enqueue(msg)
+				feedAlerts.send(msg)
 			}
 			if line := feedSharedCycleLine(feedLedger); line != "" {
 				fmt.Printf("[feed-weight-shared] evaluation=%s %s\n", evalID, line)

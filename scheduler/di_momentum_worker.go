@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -15,10 +16,8 @@ import (
 )
 
 const (
-	diMomentumScript         = "shared_scripts/di_momentum_eval.py"
-	diMomentumChildTimeout   = 20 * time.Second
-	diMomentumSendTimeout    = 10 * time.Second
-	diMomentumSenderQueueLen = 16
+	diMomentumScript       = "shared_scripts/di_momentum_eval.py"
+	diMomentumChildTimeout = 20 * time.Second
 )
 
 type diMomentumCalcResult struct {
@@ -64,6 +63,7 @@ type diMomentumDeps struct {
 	Config    *Config
 	Store     *diMomentumStore
 	Notifier  *MultiNotifier
+	Delivery  *alertDeliveryService
 	Registry  *diMomentumRegistry
 	Views     *diMomentumViewStore
 	Reach     *diMomentumReachHolder
@@ -85,24 +85,10 @@ type diMomentumTrack struct {
 	reachActivation string
 }
 
-type diMomentumSendTask struct {
-	ProcID    string
-	AttemptID string
-	EventID   string
-	Dest      diMomentumDestination
-	Content   string
-	Note      string
-}
-
 type diMomentumWorker struct {
 	deps   diMomentumDeps
 	queue  chan diMomentumJob
 	tracks map[diMomentumProfileKey]*diMomentumTrack
-
-	sendersMu sync.Mutex
-	senders   map[string]chan diMomentumSendTask
-	sendWG    sync.WaitGroup
-	ctx       context.Context
 
 	captures  atomic.Int64
 	overloads atomic.Int64
@@ -124,11 +110,9 @@ func newDIMomentumWorker(deps diMomentumDeps) *diMomentumWorker {
 		deps.RunPython = runDIMomentumChild
 	}
 	return &diMomentumWorker{
-		deps:    deps,
-		queue:   make(chan diMomentumJob, 1),
-		tracks:  make(map[diMomentumProfileKey]*diMomentumTrack),
-		senders: make(map[string]chan diMomentumSendTask),
-		ctx:     context.Background(),
+		deps:   deps,
+		queue:  make(chan diMomentumJob, 1),
+		tracks: make(map[diMomentumProfileKey]*diMomentumTrack),
 	}
 }
 
@@ -147,7 +131,6 @@ func (w *diMomentumWorker) enqueue(job diMomentumJob) bool {
 }
 
 func (w *diMomentumWorker) run(ctx context.Context) {
-	w.ctx = ctx
 	for {
 		select {
 		case <-ctx.Done():
@@ -357,50 +340,28 @@ func diMomentumStateFor(direction, side string) string {
 	}
 }
 
-func (w *diMomentumWorker) senderFor(backend string) chan diMomentumSendTask {
-	w.sendersMu.Lock()
-	defer w.sendersMu.Unlock()
-	if ch := w.senders[backend]; ch != nil {
-		return ch
-	}
-	ch := make(chan diMomentumSendTask, diMomentumSenderQueueLen)
-	w.senders[backend] = ch
-	w.sendWG.Add(1)
-	go func() {
-		defer w.sendWG.Done()
-		for {
-			select {
-			case <-w.ctx.Done():
-				return
-			case task := <-ch:
-				w.deliver(task)
-			}
-		}
-	}()
-	return ch
-}
-
-func (w *diMomentumWorker) deliver(task diMomentumSendTask) {
-	ctx, cancel := context.WithTimeout(w.ctx, diMomentumSendTimeout)
-	res := diMomentumDeliver(ctx, task.Dest, task.Content)
-	cancel()
-	if task.Note != "" {
-		if res.Detail == "" {
-			res.Detail = task.Note
-		} else {
-			res.Detail += "; " + task.Note
-		}
-	}
-	w.deps.Logf("[di-momentum] %s event=%s backend=%s outcome=%s %s", task.ProcID, task.EventID[:12], task.Dest.Backend, res.Outcome, res.Detail)
-	if err := w.deps.Store.recordAttempt(task.ProcID, w.admittedRoles(), task.AttemptID, res.Outcome, res.Detail); err != nil {
-		w.deps.Logf("[di-momentum] %s event=%s backend=%s result not recorded (%v); the attempt stays reserved and reads as unknown after restart", task.ProcID, task.EventID[:12], task.Dest.Backend, err)
+func (w *diMomentumWorker) recordOutcome(procID string, admitted map[storageRole]bool, ev *diMomentumEventRecord, at diMomentumAttemptRecord, outcome, detail string) {
+	err := w.deps.Store.recordAttempt(procID, admitted, at.ID, outcome, detail)
+	switch {
+	case err == nil:
+	case errors.Is(err, errDIMomentumNoReservedAttempt):
+		w.deps.Logf("[di-momentum] %s event=%s backend=%s outcome=%s not recorded: %v", procID, ev.ID[:12], at.Backend, outcome, err)
+	default:
+		w.deps.Logf("[di-momentum] %s event=%s backend=%s outcome=%s not recorded (%v); the attempt stays reserved and reads as unknown after restart", procID, ev.ID[:12], at.Backend, outcome, err)
 	}
 }
 
-func (w *diMomentumWorker) admittedRoles() map[storageRole]bool {
-	w.deps.Mu.RLock()
-	defer w.deps.Mu.RUnlock()
-	return w.admittedRolesLocked()
+func (w *diMomentumWorker) finishAttempt(procID string, admitted map[storageRole]bool, ev *diMomentumEventRecord, at diMomentumAttemptRecord, note string, res alertResult) {
+	detail := res.Detail
+	switch {
+	case note == "":
+	case detail == "":
+		detail = note
+	default:
+		detail += "; " + note
+	}
+	w.deps.Logf("[di-momentum] %s event=%s backend=%s outcome=%s %s", procID, ev.ID[:12], at.Backend, res.Outcome, detail)
+	w.recordOutcome(procID, admitted, ev, at, res.Outcome, detail)
 }
 
 func (w *diMomentumWorker) admittedRolesLocked() map[storageRole]bool {

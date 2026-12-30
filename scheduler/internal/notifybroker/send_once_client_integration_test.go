@@ -62,12 +62,30 @@ func TestNotifyBrokerSendOnceNeedsTheCapabilityAndReportsOneOutcome(t *testing.T
 	}
 
 	call = goSendOnce(c, 300*time.Millisecond)
-	conn.next(t)
+	late := conn.next(t)
 	if r := waitSendOnce(t, call); r.Outcome != SendOutcomeUnknown {
 		t.Fatalf("no reply before the bound: want unknown, got %+v", r)
 	}
 	conn.expectQuiet(t, 200*time.Millisecond)
 	t.Log("case: an unanswered request is unknown and is never sent again")
+
+	conn.reply(t, late, `{"outcome":"delivered"}`, "")
+	call = goSendOnce(c, 5*time.Second)
+	conn.reply(t, conn.next(t), `{"outcome":"failed"}`, "")
+	if r := waitSendOnce(t, call); r.Outcome != SendOutcomeFailed {
+		t.Fatalf("a late reply reached another attempt: %+v", r)
+	}
+
+	wire := c.Snapshot().conn
+	wire.wmu.Lock()
+	call = goSendOnce(c, 100*time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
+	wire.wmu.Unlock()
+	if r := waitSendOnce(t, call); r.Outcome != SendOutcomeUnknown {
+		t.Fatalf("an attempt that expired before the write: want unknown, got %+v", r)
+	}
+	conn.expectQuiet(t, 200*time.Millisecond)
+	t.Log("case: an attempt that expires before the write sends no frame")
 
 	call = goSendOnce(c, 5*time.Second)
 	conn.next(t)

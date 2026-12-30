@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -678,21 +679,24 @@ func TestFeedKeyAlertIntegration(t *testing.T) {
 		both := kaRequirements(100, 60, btc, eth)
 		f.install(both, 60)
 
-		var dmu sync.Mutex
-		var delivered []string
-		first := make(chan struct{}, 1)
-		unblock := make(chan struct{})
-		sender := newFeedAlertSender(func(msg string) {
-			dmu.Lock()
-			delivered = append(delivered, msg)
-			dmu.Unlock()
-			select {
-			case first <- struct{}{}:
-			default:
+		web := newAlertServices(t)
+		web.reply("telegram stalled", alertReply{hang: true})
+		var stalledLog alertLog
+		delivery := newAlertDeliveryService(f.logf)
+		delivery.drainLimit = 2 * time.Second
+		alerts := feedAlertProducer{delivery: delivery, logf: stalledLog.logf, notifier: NewMultiNotifier(
+			notifierBackend{notifier: web.telegram(), ownerID: "stalled", plainText: true},
+			notifierBackend{notifier: web.telegram(), ownerID: "healthy", plainText: true},
+			notifierBackend{notifier: web.discord()},
+		)}
+		f.sealer.keyAlertSend = alerts.send
+		received := func(owner string) []string {
+			out := web.seen("telegram " + owner + " ")
+			for i := range out {
+				out[i] = strings.TrimPrefix(out[i], "telegram "+owner+" ")
 			}
-			<-unblock
-		}, f.logf)
-		f.sealer.keyAlertSend = sender.enqueue
+			return out
+		}
 
 		within := func(label string, fn func()) {
 			t.Helper()
@@ -712,11 +716,7 @@ func TestFeedKeyAlertIntegration(t *testing.T) {
 		f.seal(k)
 		f.seal(k + kaStep)
 		f.seal(k + 2*kaStep)
-		select {
-		case <-first:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the unready alert never reached the delivery hook")
-		}
+		alertWait(t, "the unready alert at both owners", func() bool { return len(received("stalled")) == 1 && len(received("healthy")) == 1 })
 		within("a seal", func() { f.seal(k + 3*kaStep) })
 		within("a requirements reload", func() {
 			f.sealer.setGeneration(both, []int{60}, f.clock.Now().Add(-time.Hour))
@@ -725,42 +725,45 @@ func TestFeedKeyAlertIntegration(t *testing.T) {
 			t.Fatal("the seal during a blocked delivery was not stored")
 		}
 
-		for i := 0; i < feedAlertSenderDepth; i++ {
-			sender.enqueue(fmt.Sprintf("filler %d", i))
+		want := received("healthy")
+		for i := 0; i < alertFeedQueueLimit; i++ {
+			msg := fmt.Sprintf("filler %d", i)
+			alerts.send(msg)
+			want = append(want, msg)
+			if i%16 == 15 {
+				alertWait(t, "the healthy owner to keep up", func() bool { return len(received("healthy")) == len(want) })
+			}
 		}
 		f.venue.setFail("ETH", true)
-		within("ETH failures with a full queue", func() {
+		within("ETH failures with a full lane", func() {
 			f.seal(k + 4*kaStep)
 			f.seal(k + 5*kaStep)
 			f.seal(k + 6*kaStep)
 		})
-		dropped := f.logsContaining("alert queue full")
-		if len(dropped) != 1 || !strings.Contains(dropped[0], kaUnready) || !strings.Contains(dropped[0], eth.String()) {
-			t.Fatalf("queue overflow logs = %q, want one dropped ETH unready alert", dropped)
+		dropped := stalledLog.containing("alert queue full")
+		if len(dropped) != 1 || !strings.Contains(dropped[0], "direct message stalled") || !strings.Contains(dropped[0], kaUnready) || !strings.Contains(dropped[0], eth.String()) {
+			t.Fatalf("queue overflow logs = %q, want one dropped ETH unready alert of the stalled owner", dropped)
 		}
 		within("a later ETH failure", func() { f.seal(k + 7*kaStep) })
 		if n := len(f.logsContaining("[feed-key-alert] " + kaUnready)); n != 2 {
-			t.Fatalf("unready transition log records = %d, want 2 (BTC delivered, ETH dropped and not retried)", n)
+			t.Fatalf("unready transition log records = %d, want 2 (BTC, then ETH with no retry)", n)
+		}
+		alertWait(t, "every alert at the healthy owner", func() bool { return len(received("healthy")) == len(want)+1 })
+		got := received("healthy")
+		if !reflect.DeepEqual(got[:len(want)], want) || !strings.HasPrefix(got[len(want)], kaUnready) || !strings.Contains(got[len(want)], eth.String()) {
+			t.Fatalf("the healthy owner received %q, want every message in order and then the ETH alert", got)
 		}
 
-		close(unblock)
-		if !sender.drain(10 * time.Second) {
-			t.Fatal("the bounded sender did not drain after delivery resumed")
+		started := time.Now()
+		delivery.stop()
+		if d := time.Since(started); d < delivery.drainLimit || d > 2*delivery.drainLimit {
+			t.Fatalf("the drain with a stalled owner took %s, want one deadline of %s", d, delivery.drainLimit)
 		}
-		dmu.Lock()
-		got := append([]string(nil), delivered...)
-		dmu.Unlock()
-		unready := 0
-		for _, m := range got {
-			if strings.HasPrefix(m, kaUnready) {
-				unready++
-				if !strings.Contains(m, btc.String()) || strings.Contains(m, eth.String()) {
-					t.Fatalf("delivered unready alert %q, want only BTC", m)
-				}
-			}
+		if lines := f.logsContaining("feed alerts unfinished"); len(lines) != 1 || !strings.Contains(lines[0], "direct message stalled") || !strings.Contains(lines[0], "64 pending, 1 active") {
+			t.Fatalf("drain report = %q, want the 65 unfinished alerts of the stalled owner", lines)
 		}
-		if unready != 1 || len(got) != 1+feedAlertSenderDepth {
-			t.Fatalf("delivered %d message(s) with %d unready alert(s), want the BTC alert plus %d fillers", len(got), unready, feedAlertSenderDepth)
+		if n := len(received("stalled")); n != 1 {
+			t.Fatalf("the stalled owner got %d requests, want 1", n)
 		}
 
 		f.sealer.keyAlertSend = nil
@@ -770,10 +773,17 @@ func TestFeedKeyAlertIntegration(t *testing.T) {
 		if len(f.logsContaining("[feed-key-alert] "+kaReady)) != 1 {
 			t.Fatal("a recovery with no key-alert hook has no local log record")
 		}
-		nilSender := newFeedAlertSender(nil, f.logf)
-		nilSender.enqueue("no hook")
-		if !nilSender.drain(10 * time.Second) {
-			t.Fatal("a sender with no delivery hook did not drain")
+		unowned := newAlertDeliveryService(f.logf)
+		alerts = feedAlertProducer{delivery: unowned, notifier: NewMultiNotifier(notifierBackend{notifier: web.telegram(), plainText: true}), logf: stalledLog.logf}
+		f.sealer.keyAlertSend = alerts.send
+		requests := len(web.seen(""))
+		f.venue.setFail("BTC", true)
+		f.seal(k + 9*kaStep)
+		f.seal(k + 10*kaStep)
+		f.seal(k + 11*kaStep)
+		unowned.stop()
+		if n := len(f.logsContaining("[feed-key-alert] " + kaUnready)); n != 3 || len(web.seen("")) != requests {
+			t.Fatalf("with no owner: %d unready log records and %d requests, want 3 records and %d requests", n, len(web.seen("")), requests)
 		}
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -96,15 +97,19 @@ type sdmHarness struct {
 	cancel  context.CancelFunc
 	stopped chan struct{}
 
+	delivery *alertDeliveryService
+	log      alertLog
+
 	mu      sync.Mutex
 	notices []string
 	replies map[string]string
 	release chan struct{}
+	held    chan struct{}
 }
 
 func newSDMHarness(t *testing.T, telegramOwners ...string) *sdmHarness {
 	t.Helper()
-	h := &sdmHarness{t: t, dir: t.TempDir(), replies: map[string]string{}, release: make(chan struct{}), stopped: make(chan struct{})}
+	h := &sdmHarness{t: t, dir: t.TempDir(), replies: map[string]string{}, release: make(chan struct{}), held: make(chan struct{}), stopped: make(chan struct{})}
 	cfg := &Config{
 		DBFile:       filepath.Join(h.dir, "live", "state.db"),
 		PaperDBFile:  filepath.Join(h.dir, "paper", "state.db"),
@@ -137,7 +142,7 @@ func newSDMHarness(t *testing.T, telegramOwners ...string) *sdmHarness {
 
 	services := httptest.NewServer(http.HandlerFunc(h.serveNotice))
 	target, _ := url.Parse(services.URL)
-	client := &http.Client{Transport: diMomRewrite{target: target}}
+	client := &http.Client{Transport: alertHostRewrite{target: target}}
 	session, err := discordgo.New("Bot state-disk-token")
 	if err != nil {
 		t.Fatal(err)
@@ -148,8 +153,10 @@ func newSDMHarness(t *testing.T, telegramOwners ...string) *sdmHarness {
 		backends = append(backends, notifierBackend{notifier: &TelegramNotifier{botToken: "tg-token", client: client, baseURL: services.URL + "/bot"}, ownerID: owner, plainText: true})
 	}
 
-	h.monitor = newStateDiskMonitor(h.store.Layout(), NewMultiNotifier(backends...))
-	h.monitor.interval, h.monitor.readDeadline, h.monitor.sendBound = 200*time.Millisecond, 150*time.Millisecond, 2*time.Second
+	h.delivery = newAlertDeliveryService(h.log.logf)
+	h.delivery.attemptLimit = 2 * time.Second
+	h.monitor = newStateDiskMonitor(h.store.Layout(), NewMultiNotifier(backends...), h.delivery)
+	h.monitor.interval, h.monitor.readDeadline, h.monitor.logf = 200*time.Millisecond, 150*time.Millisecond, h.log.logf
 	h.monitor.readFile, h.monitor.readSpace = h.system.file, h.system.space
 	var mu sync.RWMutex
 	ss := NewStatusServer(h.state, &mu, sdmToken, nil, h.store)
@@ -162,6 +169,7 @@ func newSDMHarness(t *testing.T, telegramOwners ...string) *sdmHarness {
 	started := false
 	t.Cleanup(func() {
 		cancel()
+		h.delivery.stop()
 		if started {
 			<-h.stopped
 		}
@@ -220,7 +228,7 @@ func (h *sdmHarness) serveNotice(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	h.notices = append(h.notices, dest+" "+files+" "+kind)
-	reply := h.replies[dest]
+	reply, held := h.replies[dest], h.held
 	h.mu.Unlock()
 	switch reply {
 	case "fail":
@@ -229,8 +237,27 @@ func (h *sdmHarness) serveNotice(w http.ResponseWriter, r *http.Request) {
 	case "hang":
 		<-h.release
 	default:
+		if reply == "hold" {
+			select {
+			case <-held:
+			case <-h.release:
+			}
+		}
 		io.WriteString(w, `{"id":"1","ok":true,"result":{"message_id":1}}`)
 	}
+}
+
+func (h *sdmHarness) answer(dest, reply string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.replies[dest] = reply
+}
+
+func (h *sdmHarness) deliverHeld() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	close(h.held)
+	h.held = make(chan struct{})
 }
 
 func (h *sdmHarness) sent(dest string) []string {
@@ -464,9 +491,8 @@ func TestStateDiskMonitorStalledRead(t *testing.T) {
 
 func TestStateDiskMonitorDelivery(t *testing.T) {
 	h := newSDMHarness(t, "refused", "hung")
-	h.mu.Lock()
-	h.replies["refused"], h.replies["hung"] = "fail", "hang"
-	h.mu.Unlock()
+	h.answer("refused", "fail")
+	h.answer("hung", "hang")
 	h.sampled("alt", 100*sdmGiB, stateDiskLevelOK, "")
 	h.drop(sdmOther, 512*sdmMiB)
 	h.want("discord", "alt WARNING")
@@ -494,6 +520,77 @@ func TestStateDiskMonitorDelivery(t *testing.T) {
 		v := h.views()["alt"]
 		return v.Level == stateDiskLevelUnknown && v.Reason == stateDiskReasonOverdue && v.AnnouncedLevel == stateDiskLevelCritical
 	})
+
+	t.Run("replacement and deferred recovery", stateDiskDeferredRecovery)
+}
+
+func stateDiskDeferredRecovery(t *testing.T) {
+	h := newSDMHarness(t, "555")
+	h.delivery.attemptLimit = 60 * time.Second
+	h.sampled("alt", 100*sdmGiB, stateDiskLevelOK, "")
+	h.sampled(sdmSharedRow, 100*sdmGiB, stateDiskLevelOK, "")
+	logged := func(line string) {
+		t.Helper()
+		h.until(line, func() bool { return len(h.log.containing(line)) == 1 })
+	}
+
+	h.answer("555", "hold")
+	h.drop(sdmOther, 512*sdmMiB)
+	want := []string{"alt WARNING"}
+	h.want("555", want...)
+	h.drop(sdmShared, 3*sdmGiB)
+	h.want("discord", "alt WARNING", "shared WARNING")
+	h.drop(sdmShared, sdmGiB)
+	logged("primary, paper: the warning notice to the telegram owner was not sent; a newer critical notice replaced it")
+	h.drop(sdmOther, 90*sdmGiB)
+	h.want("discord", "alt WARNING", "shared WARNING", "shared CRITICAL", "alt RECOVERED")
+	h.saves()
+	h.want("555", want...)
+	h.answer("555", "")
+	h.deliverHeld()
+	h.until("the held notices", func() bool { return len(h.sent("555")) == 3 })
+	if got := h.sent("555"); !slices.Contains(got, "shared CRITICAL") || !slices.Contains(got, "alt RECOVERED") {
+		t.Fatalf("after a late confirmation: %q", got)
+	}
+	want = h.sent("555")
+	h.drop(sdmShared, 90*sdmGiB)
+	want = append(want, "shared RECOVERED")
+	h.want("555", want...)
+
+	h.answer("555", "hold")
+	h.drop(sdmOther, 512*sdmMiB)
+	want = append(want, "alt WARNING")
+	h.want("555", want...)
+	h.drop(sdmOther, 90*sdmGiB)
+	h.sampled("alt", 90*sdmGiB, stateDiskLevelOK, "")
+	h.drop(sdmOther, 512*sdmMiB)
+	h.sampled("alt", 512*sdmMiB, stateDiskLevelWarning, stateDiskLevelWarning)
+	h.answer("555", "")
+	h.deliverHeld()
+	logged("paper:alt: the recovery notice to the telegram owner was not sent; a newer warning notice replaced it")
+	want = append(want, "alt WARNING")
+	h.want("555", want...)
+	h.drop(sdmOther, 90*sdmGiB)
+	want = append(want, "alt RECOVERED")
+	h.want("555", want...)
+
+	h.answer("555", "fail")
+	h.drop(sdmOther, 512*sdmMiB)
+	want = append(want, "alt WARNING")
+	h.want("555", want...)
+	logged("paper:alt: the warning notice to the telegram owner has outcome failed and is not sent again")
+	h.answer("555", "hold")
+	h.drop(sdmOther, 100*sdmMiB)
+	want = append(want, "alt CRITICAL")
+	h.want("555", want...)
+	h.drop(sdmOther, 90*sdmGiB)
+	h.sampled("alt", 90*sdmGiB, stateDiskLevelOK, "")
+	h.answer("555", "")
+	h.deliverHeld()
+	want = append(want, "alt RECOVERED")
+	h.want("555", want...)
+	h.rounds(sdmOther, 3)
+	h.want("555", want...)
 }
 
 func TestStateDiskMonitorWatchesTheSettingsJournalFiles(t *testing.T) {

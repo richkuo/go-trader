@@ -671,9 +671,8 @@ func TestDIMomentumReachLifecycleRaces(t *testing.T) {
 			r.h.views.bindRegistry(reg)
 			r.h.views.clearKeys([]diMomentumProfileKey{{StrategyID: "hl-long", Profile: "5m_5"}})
 			w := newDIMomentumWorker(diMomentumDeps{Mu: &r.h.mu, State: r.h.state, Config: r.h.cfg, Store: newDIMomentumStore(r.h.store),
-				Notifier: r.h.worker.deps.Notifier, Registry: reg, Views: r.h.views, Reach: holder, Now: func() time.Time { return r.h.now },
+				Notifier: r.h.worker.deps.Notifier, Delivery: r.h.worker.deps.Delivery, Registry: reg, Views: r.h.views, Reach: holder, Now: func() time.Time { return r.h.now },
 				RunPython: runDIMomentumChild, Logf: r.h.worker.deps.Logf})
-			w.ctx = r.h.worker.ctx
 			r.h.worker = w
 			return w
 		}

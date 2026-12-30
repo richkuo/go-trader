@@ -406,6 +406,13 @@ func (c *Client) roundTrip(ctx context.Context, cc *clientConn, requireReady, ca
 		return nil, err
 	}
 	cc.wmu.Lock()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		cc.wmu.Unlock()
+		c.mu.Lock()
+		delete(cc.pending, id)
+		c.mu.Unlock()
+		return nil, ctxErr
+	}
 	_ = cc.conn.SetWriteDeadline(time.Now().Add(requestTimeout))
 	_, err = cc.conn.Write(data)
 	cc.wmu.Unlock()

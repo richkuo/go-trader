@@ -9,10 +9,29 @@ import (
 )
 
 type diMomentumDestination struct {
-	Backend  string
-	Dest     string
-	DM       bool
-	notifier Notifier
+	BackendID string
+	Backend   string
+	Dest      string
+	DM        bool
+	notifier  Notifier
+}
+
+func (d diMomentumDestination) route() alertRoute {
+	return alertRoute{BackendID: d.BackendID, Service: d.Backend, Dest: d.Dest, DM: d.DM, notifier: d.notifier}
+}
+
+func diMomentumContentLimitFor(dests []diMomentumDestination) int {
+	limit := 0
+	for _, d := range dests {
+		n := defaultMessageLimit
+		if l, ok := d.notifier.(messageLimiter); ok {
+			n = l.messageLimit()
+		}
+		if limit == 0 || n < limit {
+			limit = n
+		}
+	}
+	return limit
 }
 
 type diMomentumRoutes struct {
@@ -22,7 +41,7 @@ type diMomentumRoutes struct {
 
 func (r diMomentumRoutes) has(d diMomentumDestination) bool {
 	for _, x := range r.Destinations {
-		if x.Backend == d.Backend && x.Dest == d.Dest && x.DM == d.DM {
+		if x.BackendID == d.BackendID && x.Backend == d.Backend && x.Dest == d.Dest && x.DM == d.DM {
 			return true
 		}
 	}
@@ -106,7 +125,7 @@ func resolveDIMomentumRoutes(n *MultiNotifier, strategies []StrategyConfig, sc S
 				out.Reasons = append(out.Reasons, fmt.Sprintf("%s: no dm_channels[%q] owner direct message", name, sc.Platform))
 				continue
 			}
-			out.Destinations = append(out.Destinations, diMomentumDestination{Backend: name, Dest: dest, DM: true, notifier: b.notifier})
+			out.Destinations = append(out.Destinations, diMomentumDestination{BackendID: b.identity, Backend: name, Dest: dest, DM: true, notifier: b.notifier})
 			continue
 		}
 		key := paperChannelKeys(sc.Platform, sc.PaperSource)[0]
@@ -126,7 +145,7 @@ func resolveDIMomentumRoutes(n *MultiNotifier, strategies []StrategyConfig, sc S
 			out.Reasons = append(out.Reasons, fmt.Sprintf("%s: %s destination is shared with another paper partition", name, key))
 			continue
 		}
-		out.Destinations = append(out.Destinations, diMomentumDestination{Backend: name, Dest: dest, notifier: b.notifier})
+		out.Destinations = append(out.Destinations, diMomentumDestination{BackendID: b.identity, Backend: name, Dest: dest, notifier: b.notifier})
 	}
 	sort.Strings(out.Reasons)
 	return out
