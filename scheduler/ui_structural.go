@@ -174,7 +174,11 @@ func (ss *StatusServer) confirmStructuralAction(action, strategyID string, param
 		if reason := ss.paperToLiveBlockedReason(strategyID, false); reason != "" {
 			return "", "", "", fmt.Errorf("%s", reason)
 		}
-		desc := fmt.Sprintf("paper-to-live: ⚠️ switch %s from PAPER to LIVE — after restart it places REAL ORDERS WITH REAL FUNDS. %s %s", sc.ID, promotionEngineNote, structuralApplyMessage(p.Restart))
+		note, err := ss.previewPaperToLive(strategyID)
+		if err != nil {
+			return "", "", "", err
+		}
+		desc := fmt.Sprintf("paper-to-live: ⚠️ switch %s from PAPER to LIVE — after restart it places REAL ORDERS WITH REAL FUNDS. %s %s", sc.ID, note, structuralApplyMessage(p.Restart))
 		return sc.ID, desc, "", nil
 	case "apply-regime-gate":
 		preset, target, alsoActivated, gerr := ss.regimeGateConfirmContext(strategyID, p.Gate)
@@ -389,23 +393,33 @@ func (ss *StatusServer) paperToLiveBlockedReason(id string, afterConfirm bool) s
 	return fmt.Sprintf("strategy %q holds an OPEN position — paper→live can only run while flat: a simulated paper position has no on-chain backing, so carried into a real-funds live strategy it becomes a phantom the account reconcile flags as a gap and the strategy would mismanage; flatten it first", id)
 }
 
+func (ss *StatusServer) previewPaperToLive(id string) (string, error) {
+	raw, err := os.ReadFile(ss.configPath)
+	if err != nil {
+		return "", err
+	}
+	root, err := parseConfigRootStrict(raw)
+	if err != nil {
+		return "", err
+	}
+	_, note, err := promoteStrategyInRoot(root, id)
+	return note, err
+}
+
 func (ss *StatusServer) executePaperToLive(id string) (string, error) {
 	if reason := ss.paperToLiveBlockedReason(id, true); reason != "" {
 		return "", fmt.Errorf("%s", reason)
 	}
 	var after []string
-	err := ss.mutateConfigRoot(func(root map[string]json.RawMessage) error {
-		if err := diskStrategyPromotionRefusal(root, id); err != nil {
-			return err
-		}
-		_, a, e := flipStrategyToLive(root, id)
-		after = a
-		return e
+	var note string
+	err := ss.mutateConfigRoot(func(root map[string]json.RawMessage) (err error) {
+		after, note, err = promoteStrategyInRoot(root, id)
+		return err
 	})
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Strategy %s switched to LIVE (args: %s). %s", id, strings.Join(after, " "), promotionEngineNote), nil
+	return fmt.Sprintf("Strategy %s switched to LIVE (args: %s). %s", id, strings.Join(after, " "), note), nil
 }
 
 func (ss *StatusServer) executeApplyRegimeGate(id string, p structuralParams, payload string) (string, error) {

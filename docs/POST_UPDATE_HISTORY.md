@@ -44,7 +44,7 @@ Rollback: set `strategy_engine` to `"python"` on these strategies and send SIGHU
 
 Opt-in; new config block `binanceus_client`. The wait after a skipped cycle and the end of `--once` are runtime defaults. No SQLite, ledger export or comparison input change.
 Before this change each read of Binance US prices started one `check_price.py` process: in a cycle, a summary, a status request, a paper close and a Robinhood account release.
-Now `"binanceus_client": {"reads": "go"}` reads the whole price batch in the scheduler process. The default of this release, `"python"`, keeps the old behavior. Checks, candles, regime labels and option jobs stay in Python.
+Now `"binanceus_client": {"reads": "go"}` reads the whole price batch in the scheduler process. The default of this release, `"python"`, keeps the old behavior. In this release, checks, candles, regime labels and option jobs stay in Python.
 In `go` mode a symbol with no usable price is left out and logged, and no Python process starts as a fallback. After a 429 or 418 no request leaves before `Retry-After` ends, and cycles that need these prices are skipped for that time, with their live risk checks.
 Two price rules differ from Python: Go never computes a price from the open price and the price change, and it leaves out a negative price.
 For both readers, a cycle that is skipped because no price is available now waits 30 seconds before the next try; before, it started again at once and could use a full CPU core. A reload, a stop and the other wake-ups end the wait early. `--once` now ends after one skipped cycle with exit status 1; before, it did not end.
@@ -55,7 +55,7 @@ Rollback: set `reads` to `"python"` and send SIGHUP. An older release ignores th
 
 Opt-in; new key `hyperliquid_client.orders`; one new live-only table `hl_send_intents`, created at the first start; no ledger export or comparison input change.
 Before this change each Hyperliquid order, stop change, protection sync, cancel, close and API wallet check started one Python process.
-Now `"hyperliquid_client": {"reads": "go", "orders": "go"}` signs and sends these actions in the scheduler process. The default of this release, `"python"`, keeps the old behavior. Checks and startup probes stay in Python.
+Now `"hyperliquid_client": {"reads": "go", "orders": "go"}` signs and sends these actions in the scheduler process. The default of this release, `"python"`, keeps the old behavior. In this release, checks and startup probes stay in Python.
 In `go` mode each action is sent one time. A reply that is lost or unreadable is `unknown`, and a saved record holds new entries of that strategy and coin until the venue proves the result. Closes, stops and cancels continue.
 A failed save of that record refuses a new entry. It never blocks a stop, a cancel or a reducing close.
 Protective actions have reserved request weight. During a 429 pause of up to 60 seconds, a new stop or close waits and resting protection stays.
@@ -66,7 +66,7 @@ Rollback: set `orders` to `"python"` and send SIGHUP. An older release refuses t
 
 Opt-in; new config block `hyperliquid_client`; no SQLite, ledger export or comparison input change.
 Before this change each open-order list, limit order status, entry recovery, fill history, manual ATR, diagnostics candle range and quote read started one Python process.
-Now `"hyperliquid_client": {"reads": "go"}` runs these reads in the scheduler process with one request weight budget. The default of this release, `"python"`, keeps the old behavior, also the mainnet-only exposure check of a limit fill. Orders, stops, cancels and closes stay in Python.
+Now `"hyperliquid_client": {"reads": "go"}` runs these reads in the scheduler process with one request weight budget. The default of this release, `"python"`, keeps the old behavior, also the mainnet-only exposure check of a limit fill. In this release, orders, stops, cancels and closes stay in Python.
 A custom check script and an empty `HYPERLIQUID_ACCOUNT_ADDRESS` keep Python for their reads, and `/status` names them.
 In `go` mode an unreadable or malformed venue reply is an error, and no Python process starts as a fallback.
 With a `market_feed_weight_budget`, the scheduler keeps weight free for these reads. A small allocation can then hold feed refreshes and entries, and the scheduler prints a warning.
@@ -113,7 +113,7 @@ Opt-in; hot-reloadable per-strategy key `strategy_engine` on a live Hyperliquid 
 Before this change a live check always ran Python, and the Go engine did not have the live rule that suppresses a partial close below the venue minimum.
 Now a live strategy accepts its own value `python`, `shadow` or `go`. A missing value is Python, also when the root value is `go`, and a paper strategy that is promoted to live loses its value. With `shadow` Python decides and sends every order, and the scheduler evaluates the same frozen inputs in Go in the background. With `go` the Go engine decides and the Python sender still sends the order. The live minimum rule uses the lot size that the scheduler keeps in memory; it is unknown until the first successful refresh after a start, and an unknown lot size skips the rule, as in Python.
 Python checks report one more output field, `close_gate_input`. The Go and Python parts must come from one release, as before.
-Operator action: none to stay on Python. To test Go on a live strategy, follow the live procedure in `SKILL.md` § Go Strategy Engine. Rollback at any time: set `python` on the strategy and send SIGHUP; positions, stops and history do not change. Before a return to an older release, remove `strategy_engine` from each live strategy, because the older release refuses `go` and `shadow` there.
+Operator action: none to stay on Python in this release. To test Go on a live strategy, follow the live procedure in `SKILL.md` § Go Strategy Engine. Rollback at any time: set `python` on the strategy and send SIGHUP; positions, stops and history do not change. Before a return to an older release, remove `strategy_engine` from each live strategy, because the older release refuses `go` and `shadow` there.
 
 ### Issue 2276: the settings journal has its own file beside each state file
 

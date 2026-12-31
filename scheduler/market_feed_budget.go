@@ -543,7 +543,7 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 func feedProtectiveReason(reason string) bool {
 	switch feedRestReason(reason) {
 	case feedRestKillSwitch, feedRestTuningFlat, feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills,
-		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead:
+		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR:
 		return true
 	}
 	return false
@@ -559,7 +559,8 @@ func feedActionReason(reason string) bool {
 
 func feedMustSendReason(reason string) bool {
 	switch feedRestReason(reason) {
-	case feedRestKillSwitch, feedRestHLOpenOrders, feedRestHLEntryRecovery:
+	case feedRestKillSwitch, feedRestHLOpenOrders, feedRestHLEntryRecovery, feedRestHLCloseFills, feedRestHLLimitExposure,
+		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR:
 		return true
 	}
 	return feedActionReason(reason)
@@ -690,6 +691,7 @@ func feedWeightRequiredReason(reason string) bool {
 	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestTuningFlat, feedRestDrift,
 		feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills, feedRestHLEntryRecovery,
 		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles,
+		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
 		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck:
 		return false
 	}

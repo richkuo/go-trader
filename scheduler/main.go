@@ -1995,9 +1995,7 @@ func main() {
 						Cancel: func(script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
 							return runHyperliquidCancelOrderFn(hlAccountRecoveryWriteAuth(symbol, hlWriteCancel).forOrder(oid), script, symbol, oid)
 						},
-						Status: func(script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
-							return runHyperliquidLimitStatusFn(script, symbol, oids, sinceMs)
-						},
+						Status: killSwitchLimitStatus,
 						Delete: func(o PendingLimitOrder) error {
 							if store == nil {
 								return fmt.Errorf("state db unavailable")

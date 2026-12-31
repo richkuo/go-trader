@@ -36,6 +36,10 @@ func (d killSwitchLimitOrderDeps) now() time.Time {
 	return time.Now()
 }
 
+func killSwitchLimitStatus(script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
+	return runHyperliquidLimitStatusFn(feedRestHLKillSwitchStatus, script, symbol, oids, sinceMs)
+}
+
 const killSwitchLimitOrderCallReserve = scriptTimeout
 
 func killSwitchLimitOrderBudget(d time.Duration) time.Duration {

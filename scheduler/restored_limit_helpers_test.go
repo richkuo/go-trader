@@ -61,7 +61,9 @@ func withStubbedLimitDeps(t *testing.T, status func(script, symbol string, oids 
 	origCancel := runHyperliquidCancelOrderFn
 	origSync := syncHyperliquidProtection
 	origRecorder := tradeRecorder
-	runHyperliquidLimitStatusFn = status
+	runHyperliquidLimitStatusFn = func(_ feedRestReason, script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
+		return status(script, symbol, oids, sinceMs)
+	}
 	runHyperliquidCancelOrderFn = func(_ hlWriteAuth, script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
 		return cancel(script, symbol, oid)
 	}

@@ -576,13 +576,11 @@ func (a *feedWeightAuthority) sendUnrecorded(p *feedRequestPermit, why error) {
 	}
 	a.reportMu.Lock()
 	defer a.reportMu.Unlock()
-	if a.unrecordedOpen {
+	now := time.Now()
+	if a.unrecordedOpen || !a.unrecordedAt.IsZero() && now.Sub(a.unrecordedAt) < feedUnrecordedAlertGap {
 		return
 	}
-	a.unrecordedOpen = true
-	if now := time.Now(); a.unrecordedAt.IsZero() || now.Sub(a.unrecordedAt) >= feedUnrecordedAlertGap {
-		a.unrecordedAt, a.unrecordedDetail = now, why.Error()
-	}
+	a.unrecordedOpen, a.unrecordedAt, a.unrecordedDetail = true, now, why.Error()
 }
 
 func (a *feedWeightAuthority) owe(p *feedRequestPermit, weight int) {

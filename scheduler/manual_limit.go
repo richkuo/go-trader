@@ -138,6 +138,10 @@ func parseHyperliquidLimitStatusOutput(stdout []byte, stderrStr string, runErr e
 }
 
 func RunHyperliquidLimitStatus(script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
+	return runHyperliquidLimitStatusFor(feedRestHLLimitStatus, script, symbol, oids, sinceMs)
+}
+
+func runHyperliquidLimitStatusFor(reason feedRestReason, script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
 	oidsJSON, err := json.Marshal(oids)
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal oids: %w", err)
@@ -155,7 +159,7 @@ func RunHyperliquidLimitStatus(script, symbol string, oids []int64, sinceMs int6
 		return nil, "", fmt.Errorf("limit-status error: %w", err)
 	}
 	if sel, use := selectHLRead(script, true); use {
-		res, warn := goHyperliquidLimitStatus(sel, symbol, oids, sinceMs)
+		res, warn := goHyperliquidLimitStatus(sel, reason, symbol, oids, sinceMs)
 		return res, warn, nil
 	}
 	stdout, stderr, runErr := runPythonSideEffect(script, args)
@@ -211,7 +215,7 @@ func RunHyperliquidCancelOrder(auth hlWriteAuth, script, symbol string, oid int6
 
 var (
 	runHyperliquidLimitOpenFn   = RunHyperliquidLimitOpen
-	runHyperliquidLimitStatusFn = RunHyperliquidLimitStatus
+	runHyperliquidLimitStatusFn = runHyperliquidLimitStatusFor
 	runHyperliquidCancelOrderFn = RunHyperliquidCancelOrder
 )
 
@@ -860,7 +864,7 @@ type orphanLimitCancelOutcome struct {
 }
 
 func limitRowStatusProof(script string, o PendingLimitOrder, label string) limitRowProof {
-	res, stderr, err := runHyperliquidLimitStatusFn(script, o.Symbol, []int64{o.OrderOID}, limitStatusSinceMs(o.CreatedAt))
+	res, stderr, err := runHyperliquidLimitStatusFn(feedRestHLLimitStatus, script, o.Symbol, []int64{o.OrderOID}, limitStatusSinceMs(o.CreatedAt))
 	if stderr != "" {
 		fmt.Fprintf(os.Stderr, "[limit] %s %s stderr: %s\n", o.StrategyID, label, stderr)
 	}

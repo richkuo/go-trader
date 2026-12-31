@@ -13,6 +13,10 @@ type HyperliquidFetchATRResult struct {
 }
 
 func RunHyperliquidFetchATR(script, symbol, timeframe string, period int, atrMethod string) (*HyperliquidFetchATRResult, string, error) {
+	return runHyperliquidFetchATRFor(feedRestHLManualATR, script, symbol, timeframe, period, atrMethod)
+}
+
+func runHyperliquidFetchATRFor(reason feedRestReason, script, symbol, timeframe string, period int, atrMethod string) (*HyperliquidFetchATRResult, string, error) {
 	if period <= 0 {
 		period = 14
 	}
@@ -30,7 +34,7 @@ func RunHyperliquidFetchATR(script, symbol, timeframe string, period int, atrMet
 		return nil, "", fmt.Errorf("fetch-atr error: %w", err)
 	}
 	if sel, use := selectHLRead(script, false); use {
-		return goHyperliquidFetchATR(sel, symbol, timeframe, period, atrMethod), "", nil
+		return goHyperliquidFetchATR(sel, reason, symbol, timeframe, period, atrMethod), "", nil
 	}
 	stdout, stderr, err := RunPythonScript(script, args)
 	return parseHyperliquidFetchATROutput(stdout, string(stderr), err)
@@ -47,7 +51,7 @@ func parseHyperliquidFetchATROutput(stdout []byte, stderrStr string, runErr erro
 	return &result, stderrStr, nil
 }
 
-var runHyperliquidFetchATRFn = RunHyperliquidFetchATR
+var runHyperliquidFetchATRFn = runHyperliquidFetchATRFor
 
 func resolveManualATRTimeframe(sc StrategyConfig) string {
 	if sc.Timeframe == "" {
@@ -64,7 +68,7 @@ func fetchManualEntryATR(sc StrategyConfig, cfg *Config) (float64, string, bool)
 	if sc.Timeframe == "" {
 		fmt.Fprintf(os.Stderr, "[manual-open] defaulting to 1h ATR (strategy timeframe unset)\n")
 	}
-	result, stderr, err := runHyperliquidFetchATRFn(sc.Script, sc.Symbol, timeframe, 14, resolveATRMethod(sc, cfg))
+	result, stderr, err := runHyperliquidFetchATRFn(feedRestHLStopATR, sc.Script, sc.Symbol, timeframe, 14, resolveATRMethod(sc, cfg))
 	if err != nil {
 		msg := err.Error()
 		if stderr != "" {

@@ -502,6 +502,28 @@ func TestHLReadsBudgetKeepsRoomForProtectiveReads(t *testing.T) {
 	if got := alerts(); len(got) != 0 {
 		t.Fatalf("a repeated outage sent %q again", got)
 	}
+	e.settle(o)
+	feedAuthorityHook = func(point string) error { return fmt.Errorf("controlled long outage at %s", point) }
+	if stop := cancel(); !stop.CancelStopLossSucceeded {
+		t.Fatalf("a signed cancel at the start of a long outage: %+v", stop)
+	}
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("an outage inside the alert gap sent %q", got)
+	}
+	o.a.reportMu.Lock()
+	o.a.unrecordedAt = time.Now().Add(-feedUnrecordedAlertGap)
+	o.a.reportMu.Unlock()
+	cancel()
+	cancel()
+	if got := alerts(); len(got) != 1 || !strings.Contains(got[0], "OUTSIDE THE SHARED WEIGHT RECORD") {
+		t.Fatalf("an outage that continues past the alert gap must give one owner message: %q", got)
+	}
+	cancel()
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("one long outage sent %q again", got)
+	}
+	feedAuthorityHook = nil
+	o.a.heartbeatOnce(context.Background())
 	want := signed.Load()
 	for saves := 1; saves <= 5; saves++ {
 		e.settle(o)
