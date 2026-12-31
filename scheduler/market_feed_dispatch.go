@@ -22,6 +22,7 @@ type marketFeedContext struct {
 
 	engineMu sync.Mutex
 	engine   *engineCycle
+	spot     *engineCycle
 	lots     map[string]hlLotLookup
 }
 

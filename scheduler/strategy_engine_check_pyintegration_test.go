@@ -433,6 +433,7 @@ func engineLiveCases(cases []engineTestCase, seed int, last float64) []engineTes
 func TestStrategyEngineCheckMatchesPythonCheck(t *testing.T) {
 	root := pyRepoRoot(t)
 	t.Chdir(root)
+	t.Run("binance_us_spot", bnCaseChecksMatchPython)
 	_ = os.TempDir() // Go keys its test cache on this read, so each CI lane runs the test.
 	composite := RegimeWindowSpec{Classifier: "composite", Period: 30}
 	regimes := []*RegimeConfig{nil,

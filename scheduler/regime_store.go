@@ -620,6 +620,8 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 				continue
 			}
 			inputs[i] = blob
+		} else if req.Key.Platform == regimePlatformBinanceUS {
+			engines[i] = regimeBundleEngine(req, due, rc, feed)
 		}
 		runnable[req.Key] = true
 	}

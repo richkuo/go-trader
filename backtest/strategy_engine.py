@@ -228,17 +228,17 @@ def configured_engines(config_path, cfg, strategy_ids) -> dict:
     """The engine that evaluates each strategy in a scheduler with this config. Go is the default, and only the scheduler knows when a strategy
     falls back to Python, so its binary answers for each config that can run Go."""
     cfg = cfg if isinstance(cfg, dict) else {}
-    named = {str(sc.get("strategy_engine") or cfg.get("strategy_engine") or "go").strip().lower()
+    named = {sc["id"]: str(sc.get("strategy_engine") or cfg.get("strategy_engine") or "go").strip().lower()
              for sc in cfg.get("strategies") or [] if isinstance(sc, dict) and sc.get("id") in strategy_ids
              and str(sc.get("platform") or "hyperliquid").strip() == "hyperliquid" and sc.get("type") in ("perps", "manual")}
-    if "go" not in named or str(cfg.get("market_feed") or "").strip() not in ("websocket", "shared"):
+    if "go" not in named.values() or str(cfg.get("market_feed") or "").strip() not in ("websocket", "shared"):
         return {sid: "python" for sid in strategy_ids}
     path = scheduler_binary()
     done = subprocess.run([path, "strategy-eval", "--engines", str(config_path)], capture_output=True, text=True)
     if done.returncode:
         raise EngineUnavailable(f"{path} gives no strategy engine for {config_path}: {done.stderr.strip()[-2000:]}")
     engines = json.loads(done.stdout)
-    return {sid: "go" if engines.get(sid) == "go" else "python" for sid in strategy_ids}
+    return {sid: "go" if sid in named and engines.get(sid) == "go" else "python" for sid in strategy_ids}
 
 
 def add_engine_arguments(parser) -> None:

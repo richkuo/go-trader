@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -45,7 +46,15 @@ func runRegimeBundle(ctx context.Context, req regimeBundleRequest, marketStdin [
 	if engine != strategyEngineGo {
 		return runRegimeBundleCheckFn(ctx, req, marketStdin)
 	}
-	bundle, err := runRegimeBundleEngine(req, feed.engineCycle(), time.Now().UTC())
+	var cycle *engineCycle
+	if req.Key.Platform != regimePlatformBinanceUS {
+		cycle = feed.engineCycle()
+	} else if feed == nil || feed.spot == nil {
+		return nil, fmt.Errorf("regime bundle %s: strategy engine: no candle was read for this bundle", req.Key)
+	} else {
+		cycle = feed.spot
+	}
+	bundle, err := runRegimeBundleEngine(req, cycle, time.Now().UTC())
 	strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
 	return bundle, err
 }
@@ -88,7 +97,7 @@ func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[stri
 	if len(specs) == 0 {
 		return nil, fmt.Errorf("empty regime window specification")
 	}
-	sealed, err := cycle.frame(regimeBundleFrameSpec(req))
+	sealed, err := cycle.bundleFrame(req)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +134,17 @@ func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[stri
 		doc["closed_history"] = engineClosedHistory(req, sealed, specs, cycle)
 	}
 	return doc, nil
+}
+
+func (c *engineCycle) bundleFrame(req regimeBundleRequest) (*engineFrame, error) {
+	if c.candles == nil {
+		return c.frame(regimeBundleFrameSpec(req))
+	}
+	f, err := c.candleFrame(spotBundleNeed(req))
+	if err == nil && len(f.rows) == 0 {
+		err = errors.New("Insufficient data: 0 candles (need 1)")
+	}
+	return f, err
 }
 
 func measureRegimeWindows(f *strategyengine.Frame, specs map[string]strategyengine.RegimeSpec) (map[string]strategyengine.RegimeSnapshot, error) {

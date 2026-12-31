@@ -2,7 +2,7 @@ Generated file. Do not edit it. Edit CLAUDE.md and the .claude/rules files it li
 
 # go-trader
 
-Guardrails;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`:regenerate+verify
+Guardrails;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`
 Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
@@ -13,7 +13,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - Command files: `scripts/agent_guide.py`, `scripts/check_pre_pr.sh`
 
 ## Area rules
-- Rule files load per `paths:`;in subagent/worktree/post-compaction/pre new area file,Read first
+- Rule files load per `paths:`;subagent/worktree/post-compaction/new area file:Read first
 - `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
@@ -59,7 +59,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
-- `strategy_engine*.go`/`strategyengine/`:HL perps+`manual` ONLY;live `go`|`shadow`=own key ONLY,shadow never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
+- `strategy_engine*.go`/`strategyengine/`:HL perps+`manual`,BinanceUS paper spot ONLY;live|spot `go`,live `shadow`=own key ONLY,shadow never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
@@ -98,7 +98,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`
 
 ## Patterns
-- Git from repo root;`go -C scheduler build .`.SKILL.md:new platform=Custom Platform Integration;per-strategy flag=Implementation Patterns
+- Git from repo root;`go -C scheduler build .`.SKILL.md:Custom Platform Integration;new flag=Implementation Patterns
 - Subprocess:stdout JSON,exit 1 on error,Go still parses.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
 - Locking:`mu RWMutex`,6 phases(RLock>Lock(CheckRisk)>no-lock subprocess>Lock(execute)>marks>RLock(status));symbol locks>`mu`
   - OUTSIDE `mu`:HL fill resolver,recon-close alerts,`cashflow_journal.go`
@@ -113,7 +113,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - Invert:composer ONLY(`invert_open_signal`+echo);same-side close zeroed
 - Output:`sort.Strings(keys)`
 - Regime:`adx` default,`composite` opt-in;bare `ranging_directional` covers `_up`/`_down` for gating,certs exact-match
-- Registries:every SKILL.md Add Or Change Strategies step;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable suppresses new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
+- Registries:SKILL.md Add Or Change Strategies;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable suppresses new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
 - HL stops(`EffectiveStopLossPct`):7 exclusive owners(none=`DefaultStopLossATRMult=1.0`);scalar-regime swap blocked while open.`risk_per_trade_pct`:unresolvable stop=fail-closed,exclusive vs sizing_leverage/margin/scale_in.Trailing SL replace only past `TrailingStopMinMovePct`;`stop/TP Q=hlOwnStopShare`;snapshot=full protection surface.Peers share `margin_mode`+`leverage`;`update_leverage` if flat
 - SIGHUP `validateHotReloadCompatible` blocks add/remove,script/args/type/platform/HTFFilter,kill-switch identity,`(paper_)db_file`/`paper_source(s)`,effective `storage_strategy_id`,`max_notional_usd`/partition,`market_feed`,`egress`,live `allow_no_edge`
 - `SendToPartitionChannels`:live=`SendToAllChannels`;paper=own roster(`resolveTradeChannel`,rebuilt on `ReloadConfig`),never suffix scan,`SendToAllChannels` only if empty
@@ -121,11 +121,11 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 ## PRs/issues
 - Best solution:cost/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
 - No bare `#N` in lists;verification after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
-- Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings restate invariant,list breaking states(inverse,compound)
+- Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
 
 ## Deploy
 - Update ONLY `bash scripts/update.sh --restart`,never Go alone:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
-- Container:image-only;mode via `GO_TRADER_RUNTIME` ONLY;restart=drain+save+exit
+- Container:image-only;mode=`GO_TRADER_RUNTIME` ONLY;restart=drain+save+exit
 - Exit codes(`RestartPreventExitStatus`):probe 78(never from `hyperliquid_agent_status.go`),singleton 79,storage 80
 - Ownership over ALL files(+`--once`) precedes migration/startup write;unit edits:`daemon-reload`
 - Post-update:SKILL.md Post-Update Agent Protocol;Python-launcher change:smoke `--once`(daemon off).Failed update restores `update_take_snapshot` copy,never `git reset --hard`
@@ -137,7 +137,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 ## Testing
 - Unit tests only if no run proves|silent regression:rare venue states,money math,paper/live parity,DB migrations,large refactors
   - Deribit/OKX/Luno/TopStep:no venue tests
-  - Else run real binaries/scripts(build/`probe`/`--once`);PR lists cmds+log lines/criterion
+  - Else run real binaries/scripts(build/`probe`/`--once`);PR:cmds+log lines/criterion
   - Kept test edit/removal:Outdated/Wrong/Obsolete+checkable ground;no ground=fix code
 - Kept suites+`bash scripts/check_pre_pr.sh` pass:`go -C scheduler test ./...`(`-tags pyintegration`=SOLE Python-spawning),pytest `shared_{strategies,tools}/ backtest/`,`shared_scripts/test_*.py` by path.CI `-n auto`:never bare-`import` ambiguous name
 - Tabbed Go:Python `replace(old,new,1)`.`tiered_tp_atr`/`trailing_stop_atr_mult` need `Position.EntryATR`;`*_live` recompute via `atr_source`;`avwap_stop`=virtual exit only
@@ -191,7 +191,7 @@ Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyper
   - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,NEVER private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;ready backup fills ONLY missing|unready candle key,never by lookback.
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback),refund ONLY `settle`;candle window>5000 rows NEVER sent;429=host pause,no retry,`rate_limited` til post-pause fetch,never unhealthy.
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation,no Python fallback;unreadable=error,never empty.
-  - `binanceus_*.go`:1 reader/price batch,NEVER split,pinned per cycle|command,no Python fallback;unpriced symbol=left out+logged;429|418=no send until `Retry-After` ends;own process budget,status+summary reads stop at half;no-price cycle waits 30s.
+  - `binanceus_*.go`:1 reader/price batch,NEVER split,pinned per cycle|command,no Python fallback;unpriced=left out+logged;429|418=no send until `Retry-After` ends;budget/process:status+summary stop at half,candles leave 2 batches;no-price cycle waits 30s;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,failed save NEVER blocks stop/cancel/reduce;preflight+weight pre-cancel.
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,seal v9 `forming_bar_omitted`);WS seal/repair incremental-only.
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish.

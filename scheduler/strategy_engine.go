@@ -32,6 +32,9 @@ func strategyEngineLive(sc StrategyConfig) bool {
 // strategyEngineMode is the configured engine. The root value and the Go default reach Hyperliquid paper checks only. A live strategy reads
 // its own value and otherwise runs Python.
 func strategyEngineMode(sc StrategyConfig) string {
+	if strategyEngineSpot(sc) && normalizeStrategyEngine(sc.StrategyEngine) == strategyEngineGo {
+		return strategyEngineGo
+	}
 	if !strategyEngineEligible(sc) {
 		return strategyEnginePython
 	}
@@ -65,10 +68,14 @@ func strategyEngineConfigErrors(cfg *Config) []string {
 		mode := normalizeStrategyEngine(sc.StrategyEngine)
 		switch {
 		case mode == "" || mode == strategyEnginePython:
+		case strategyEngineSpot(sc):
+			if why := strategyEngineSpotConfigError(sc, cfg); why != "" {
+				errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine: %s", sc.ID, why))
+			}
 		case mode != strategyEngineGo && mode != strategyEngineShadow:
 			errs = append(errs, fmt.Sprintf(`strategy[%s].strategy_engine must be "python", "shadow" or "go", got %q`, sc.ID, sc.StrategyEngine))
 		case !strategyEngineEligible(sc):
-			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine %q is for Hyperliquid perps and manual strategies only (got platform=%s type=%s)", sc.ID, mode, sc.Platform, sc.Type))
+			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine %q is for Hyperliquid perps and manual strategies and Binance US spot paper strategies only (got platform=%s type=%s)", sc.ID, mode, sc.Platform, sc.Type))
 		case mode == strategyEngineShadow && !strategyEngineLive(sc):
 			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine: %s, and this strategy is paper", sc.ID, shadowScope))
 		}
@@ -96,17 +103,17 @@ func strategyEngineUnsupported(sc StrategyConfig, rc *RegimeConfig, feed *market
 var engineParamChecks sync.Map
 
 // acceptedByEngine keeps the answer for each strategy and parameter set, because every check asks. The count of candles is part of the key.
-func acceptedByEngine(name string, params map[string]interface{}, candles int) error {
+func acceptedByEngine(name, platform string, params map[string]interface{}, candles int) error {
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return err
 	}
-	key := fmt.Sprintf("%s %d %s", name, candles, raw)
+	key := fmt.Sprintf("%s %s %d %s", name, platform, candles, raw)
 	if cached, ok := engineParamChecks.Load(key); ok {
 		err, _ := cached.(error)
 		return err
 	}
-	err = strategyengine.AcceptsParams(name, "futures", params, candles)
+	err = strategyengine.AcceptsParams(name, platform, params, candles)
 	if err == nil {
 		engineParamChecks.Store(key, true)
 		return nil
@@ -123,7 +130,10 @@ func strategyEngineNamesUnsupported(sc StrategyConfig, rc *RegimeConfig) string 
 	}
 	_, timeframe := strategyArgSymbolTimeframe(sc.Args)
 	open := effectiveOpenStrategy(sc)
-	explicitPaper := strategyEngineExplicitPaper(sc.Args)
+	platform, explicitPaper := hyperliquidEngineMarket.platform, strategyEngineExplicitPaper(sc.Args)
+	if strategyEngineSpot(sc) {
+		platform, explicitPaper = spotEngineMarket.platform, edgeGateModeForStrategy(sc).Kind == edgeGateModePaper
+	}
 	check := func(role, name string, params map[string]interface{}) string {
 		entry, err := catalog.Entry(strategyengine.KindOpen, name)
 		switch {
@@ -134,11 +144,11 @@ func strategyEngineNamesUnsupported(sc StrategyConfig, rc *RegimeConfig) string 
 		case entry.ProductionRefused && (!explicitPaper || name != open):
 			return fmt.Sprintf("%s strategy %s is research-only and this use of it is refused", role, name)
 		}
-		resolved, err := strategyengine.ResolveParams(name, "futures", params)
+		resolved, err := strategyengine.ResolveParams(name, platform, params)
 		if err != nil {
 			return fmt.Sprintf("%s strategy %v", role, err)
 		}
-		if err := acceptedByEngine(name, params, candles); err != nil {
+		if err := acceptedByEngine(name, platform, params, candles); err != nil {
 			return fmt.Sprintf("%s strategy %v", role, err)
 		}
 		if want, ok := resolved[fixedIntervalParam]; ok {
@@ -197,6 +207,10 @@ func (c strategyEngineChoice) shadow() bool { return c.Configured == strategyEng
 func strategyEngineSelect(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) strategyEngineChoice {
 	choice := strategyEngineChoice{Configured: strategyEngineMode(sc), Engine: strategyEnginePython}
 	if choice.Configured == strategyEnginePython {
+		return choice
+	}
+	if strategyEngineSpot(sc) {
+		choice.Engine = strategyEngineGo
 		return choice
 	}
 	choice.Reason = strategyEngineUnsupported(sc, rc, feed)
@@ -590,6 +604,8 @@ func strategyEngineSource(sc StrategyConfig) string {
 	switch {
 	case normalizeStrategyEngine(sc.StrategyEngine) != "":
 		return "per-strategy"
+	case strategyEngineSpot(sc):
+		return "default"
 	case strategyEngineLive(sc):
 		return "live default"
 	case sc.strategyEngineRoot != "":
@@ -599,7 +615,7 @@ func strategyEngineSource(sc StrategyConfig) string {
 }
 
 func formatStrategyEngineInspect(sc StrategyConfig, cfg *Config) string {
-	if !strategyEngineEligible(sc) {
+	if !strategyEngineEligible(sc) && !strategyEngineSpot(sc) {
 		return ""
 	}
 	plan := strategyEngineByConfig(sc, cfg)
@@ -623,7 +639,7 @@ func (c strategyEngineChoice) inspect() string {
 }
 
 func strategyEngineInspectJSON(sc StrategyConfig, cfg *Config, out map[string]interface{}) {
-	if !strategyEngineEligible(sc) {
+	if !strategyEngineEligible(sc) && !strategyEngineSpot(sc) {
 		return
 	}
 	plan := strategyEngineByConfig(sc, cfg)

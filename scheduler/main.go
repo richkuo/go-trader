@@ -1640,6 +1640,7 @@ func main() {
 			totalPV, _ = computeTotalPortfolioValue(cfg.Strategies, state, prices, nil, sharedWallets)
 			mu.RUnlock()
 		} else {
+			feedCtx.startSpotCandles(dueStrategies, cfg)
 			regimeStoreReady := startRegimeStorePopulationWithExports(globalRegimeStore, dueStrategies, cfg.Regime, notifier, feedCtx, manualRegimeExportsFor(cfg, store, dueStrategies))
 			cyclePartitions := activePartitions(cfg.Strategies)
 			scopeRisk := make(map[RiskPartition]*scopeCycleRisk, len(cyclePartitions))
@@ -2424,6 +2425,7 @@ func main() {
 			}
 
 			regimeStoreReady()
+			feedCtx.finishSpotCandles()
 			mu.Lock()
 			for _, sc := range dueStrategies {
 				payload := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
@@ -2774,7 +2776,7 @@ func main() {
 								}
 							}
 						}
-					} else if result, signalStr, price, ok := runSpotCheck(sc, prices, spotPosCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger); ok {
+					} else if result, signalStr, price, ok := runSpotDecision(sc, prices, spotPosCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger, feedCtx); ok {
 						storeRegime := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 						result.Regime = &storeRegime
 						decisionGate := closedBarGateViewFor(sc, result.StrategyDecisionFields, storeRegime, cfg.Regime)
@@ -3542,7 +3544,7 @@ func spotSymbol(args []string) string {
 	return ""
 }
 
-func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger) (*SpotResult, string, float64, bool) {
+func spotCheckScriptArgs(sc StrategyConfig, posCtx PositionCtx, regime *RegimeConfig, atrMethod string) ([]string, error) {
 	args := append([]string{}, sc.Args...)
 	args = appendOpenCloseArgs(args, sc, posCtx)
 	if sc.HTFFilter {
@@ -3553,13 +3555,19 @@ func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionC
 	args = appendRegimePayloadArg(args, sc, regime)
 	args = appendATRMethodArg(args, atrMethod)
 	args = appendClosedBarDecisionArgs(args, sc, regime)
-	if refsArgs, err := buildStrategyRefsArg(sc, "", false); err != nil {
-		logger.Warn("Failed to marshal strategy refs: %v", err)
-	} else if len(refsArgs) > 0 {
+	refsArgs, err := buildStrategyRefsArg(sc, "", false)
+	if err == nil && len(refsArgs) > 0 {
 		args = append(args, refsArgs...)
 	}
 	args = spotPaperDispatchArgs(sc, args)
-	args = appendAllowNoEdgeArg(args, sc)
+	return appendAllowNoEdgeArg(args, sc), err
+}
+
+func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger) (*SpotResult, string, float64, bool) {
+	args, err := spotCheckScriptArgs(sc, posCtx, regime, atrMethod)
+	if err != nil {
+		logger.Warn("Failed to marshal strategy refs: %v", err)
+	}
 	logger.Running(sc.Script, args)
 
 	result, stderr, err := RunSpotCheck(checkChildPriority(sc), sc.Script, args)
@@ -3572,28 +3580,36 @@ func runSpotCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionC
 		notifyScriptFailure(notifier, sc, scriptFailureCrash, err.Error())
 		return nil, "", 0, false
 	}
+	return finishSpotCheck(sc, prices, regime, notifier, logger, result, stderr, func() { logger.RunningOnFailure(sc.Script, args) })
+}
+
+func runSpotDecision(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger, feed *marketFeedContext) (*SpotResult, string, float64, bool) {
+	if observeStrategyEngine(sc, regime, feed, logger).Engine != strategyEngineGo {
+		return runSpotCheck(sc, prices, posCtx, regime, atrMethod, notifier, logger)
+	}
+	result, notes, err := runSpotEngineCheck(sc, posCtx, regime, atrMethod, feed)
+	strategyEngineStatus.checked(sc.ID, err != nil)
+	if err != nil {
+		result = &SpotResult{Error: engineErrorPrefix + err.Error()}
+	}
+	return finishSpotCheck(sc, prices, regime, notifier, logger, result, notes, func() {})
+}
+
+func finishSpotCheck(sc StrategyConfig, prices map[string]float64, regime *RegimeConfig, notifier *MultiNotifier, logger *StrategyLogger, result *SpotResult, stderr string, onFailure func()) (*SpotResult, string, float64, bool) {
 	logger.ScriptStderr(stderr)
 
-	if result.Error != "" {
-		logger.RunningOnFailure(sc.Script, args)
-		logger.Error("Script returned error: %s", result.Error)
-		notifyScriptFailure(notifier, sc, scriptFailureError, result.Error)
-		return nil, "", 0, false
+	msg := result.Error
+	if msg == "" {
+		msg = closedBarDecisionContractError(sc, result.StrategyDecisionFields)
 	}
-	if msg := closedBarDecisionContractError(sc, result.StrategyDecisionFields); msg != "" {
-		logger.RunningOnFailure(sc.Script, args)
-		logger.Error("Script returned error: %s", msg)
-		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
-		return nil, "", 0, false
+	if msg == "" {
+		msg = regimeOverrideContractError(sc, regime, result.StrategyDecisionFields)
 	}
-	if msg := regimeOverrideContractError(sc, regime, result.StrategyDecisionFields); msg != "" {
-		logger.RunningOnFailure(sc.Script, args)
-		logger.Error("Script returned error: %s", msg)
-		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
-		return nil, "", 0, false
+	if msg == "" {
+		msg = htfFilterContractError(sc, result.StrategyDecisionFields, htfFilterContext{})
 	}
-	if msg := htfFilterContractError(sc, result.StrategyDecisionFields, htfFilterContext{}); msg != "" {
-		logger.RunningOnFailure(sc.Script, args)
+	if msg != "" {
+		onFailure()
 		logger.Error("Script returned error: %s", msg)
 		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
 		return nil, "", 0, false
@@ -3998,7 +4014,7 @@ func runHyperliquidCheck(sc *StrategyConfig, prices map[string]float64, posCtx P
 		strategyEngineStatus.checked(sc.ID, err != nil)
 		errMsg := ""
 		if err != nil {
-			errMsg, result = "strategy engine: "+err.Error(), nil
+			errMsg, result = engineErrorPrefix+err.Error(), nil
 		} else if result != nil {
 			result.StrategyEngine = engine
 		}

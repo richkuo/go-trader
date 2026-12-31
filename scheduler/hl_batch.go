@@ -229,25 +229,30 @@ func buildHyperliquidBatchSlotWithSide(sc StrategyConfig, posCtx PositionCtx, re
 		return hlBatchSlot{}, fmt.Errorf("marshal live_atr_stop request: %w", err)
 	}
 	slot.StopATR = stopATR
-	if usesOpenCloseConfig(sc) {
-		ctx := map[string]any{}
-		if side := strings.TrimSpace(posCtx.Side); side != "" {
-			slot.PositionSide = side
-			ctx["side"] = strings.ToLower(side)
-		}
-		hlBatchPutFloat(ctx, "avg_cost", posCtx.AvgCost)
-		hlBatchPutFloat(ctx, "current_quantity", posCtx.Quantity)
-		hlBatchPutFloat(ctx, "initial_quantity", posCtx.InitialQuantity)
-		hlBatchPutFloat(ctx, "entry_atr", posCtx.EntryATR)
-		hlBatchPutFloat(ctx, "risk_anchor_price", posCtx.RiskAnchorPrice)
-		if r := strings.TrimSpace(posCtx.Regime); r != "" {
-			ctx["regime"] = r
-		}
-		if len(ctx) > 0 {
-			slot.PositionCtx = ctx
-		}
-	}
+	slot.setPosition(sc, posCtx)
 	return slot, nil
+}
+
+func (slot *hlBatchSlot) setPosition(sc StrategyConfig, posCtx PositionCtx) {
+	if !usesOpenCloseConfig(sc) {
+		return
+	}
+	ctx := map[string]any{}
+	if side := strings.TrimSpace(posCtx.Side); side != "" {
+		slot.PositionSide = side
+		ctx["side"] = strings.ToLower(side)
+	}
+	hlBatchPutFloat(ctx, "avg_cost", posCtx.AvgCost)
+	hlBatchPutFloat(ctx, "current_quantity", posCtx.Quantity)
+	hlBatchPutFloat(ctx, "initial_quantity", posCtx.InitialQuantity)
+	hlBatchPutFloat(ctx, "entry_atr", posCtx.EntryATR)
+	hlBatchPutFloat(ctx, "risk_anchor_price", posCtx.RiskAnchorPrice)
+	if r := strings.TrimSpace(posCtx.Regime); r != "" {
+		ctx["regime"] = r
+	}
+	if len(ctx) > 0 {
+		slot.PositionCtx = ctx
+	}
 }
 
 func hlBatchPutFloat(ctx map[string]any, key string, value float64) {
