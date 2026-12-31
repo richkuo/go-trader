@@ -225,8 +225,9 @@ def require_same_engine(what: str, found: str, allow_mixed: bool = False) -> Non
 
 
 def configured_engines(config_path, cfg, strategy_ids) -> dict:
-    """The engine that evaluates each strategy in a scheduler with this config. Go is the default, and only the scheduler knows when a strategy
-    falls back to Python, so its binary answers for each config that can run Go."""
+    """The engine that a backtest of this config uses for each strategy. A Hyperliquid perps or manual strategy takes the engine that evaluates it
+    in the scheduler: Go is the default, and only the scheduler knows when a strategy falls back to Python, so its binary answers for each config
+    that can run Go. Each other strategy uses Python, also a Binance US spot strategy that the scheduler runs on Go."""
     cfg = cfg if isinstance(cfg, dict) else {}
     named = {sc["id"]: str(sc.get("strategy_engine") or cfg.get("strategy_engine") or "go").strip().lower()
              for sc in cfg.get("strategies") or [] if isinstance(sc, dict) and sc.get("id") in strategy_ids
@@ -244,7 +245,8 @@ def configured_engines(config_path, cfg, strategy_ids) -> dict:
 def add_engine_arguments(parser) -> None:
     parser.add_argument("--engine", choices=ENGINES, default=None,
                         help="Strategy engine: 'python' (default) or 'go' (the engine of the scheduler; needs a built binary). "
-                             f"With --config the default is the engine that the config gives the strategy. {ENGINE_ENV} sets it for each tool.")
+                             "With --config the default is the scheduler engine of a Hyperliquid perps or manual strategy, and python for each other "
+                             f"strategy, Binance US spot included. {ENGINE_ENV} sets it for each tool.")
     parser.add_argument("--allow-mixed-engines", action="store_true", default=False,
                         help="Allow a run, or a comparison with saved evidence, that uses another strategy engine.")
 
@@ -257,8 +259,9 @@ def engines_for(args, config_path=None, cfg=None, strategy_ids=()) -> dict:
     engines = configured_engines(config_path, cfg, strategy_ids)
     for sid, engine in engines.items():
         if chosen and engine != chosen:
-            raise MixedEngines(f"the config runs {sid} on the {engine} strategy engine, and this run uses {chosen}; use --engine {engine}, or "
-                               "--allow-mixed-engines to use the other engine on purpose")
+            raise MixedEngines(f"a backtest of this config uses the {engine} strategy engine for {sid}, and this run uses {chosen}; use --engine "
+                               f"{engine}, or --allow-mixed-engines to use the other engine on purpose. Only a Hyperliquid perps or manual strategy "
+                               "takes the scheduler engine; each other strategy, Binance US spot included, uses python")
     return engines
 
 
