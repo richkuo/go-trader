@@ -66,7 +66,7 @@ func (r *rhReader) object(ctx context.Context, address, what string) (map[string
 		return nil, fmt.Errorf("%s: request failed (%v)", what, err)
 	}
 	if reply.status != 200 {
-		return nil, fmt.Errorf("%s: HTTP status %d", what, reply.status)
+		return nil, &upstreamStatusError{reply.status, fmt.Sprintf("%s: HTTP status %d", what, reply.status)}
 	}
 	v, ok := reply.document()
 	if !ok {

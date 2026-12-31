@@ -198,4 +198,4 @@ func ibkrFixtureMarksRunner(settlement float64) optionMarksRunner {
 	}
 }
 
-var _ OptionPricer = (*RobinhoodOptionPricer)(nil)
+var _ OptionPricer = robinhoodEnginePricer{}

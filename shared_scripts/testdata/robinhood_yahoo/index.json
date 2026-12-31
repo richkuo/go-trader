@@ -209,6 +209,80 @@
    "status": 404,
    "captured_at": "2026-12-31T10:38:41.133Z",
    "sha256": "f0b5f9feeac9f1fc93c31b1edc03fbc1fda4acb3ec5e233ebb39d6f8b66e1769"
+  },
+  {
+   "file": "SPY_1d_90d.json.gz",
+   "ticker": "SPY",
+   "interval": "1d",
+   "range": "90d",
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:41.269Z",
+   "sha256": "7a1293ed942cf7fbbe9e4e8f748de45d5bf9a598823eee6379166f3b197c752a"
+  },
+  {
+   "file": "SPY_1d_1d.json.gz",
+   "ticker": "SPY",
+   "interval": "1d",
+   "range": "1d",
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:42.371Z",
+   "sha256": "ed2ec24ae4d03516db3ae95ca0a802b4fa27d07a35e52b3dd4e727a88f8396e7"
+  },
+  {
+   "file": "SPY_4h_1y.json.gz",
+   "ticker": "SPY",
+   "interval": "4h",
+   "range": "1y",
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:43.498Z",
+   "sha256": "ade9256d126860dd94cc15cabe59cbdb72b5db4f05858dd996d21bef7a78d231"
+  },
+  {
+   "file": "SPY_1d_2026-12-14_2026-12-29.json.gz",
+   "ticker": "SPY",
+   "interval": "1d",
+   "period1": 1797224400,
+   "period2": 1798520400,
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:44.630Z",
+   "sha256": "1b460bbbdec9d295db58346eac7ffb31972726ba04a60b73f14062f349463eb9"
+  },
+  {
+   "file": "NFLX_1d_2025-11-07_2025-11-22.json.gz",
+   "ticker": "NFLX",
+   "interval": "1d",
+   "period1": 1762491600,
+   "period2": 1763787600,
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:45.714Z",
+   "sha256": "6c845e3082294ef9bb00770fe9ece19d98e80e582fa556a9a1674d3a179dbad3"
+  },
+  {
+   "file": "LTC_1d_90d.json.gz",
+   "ticker": "LTC",
+   "interval": "1d",
+   "range": "90d",
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:46.836Z",
+   "sha256": "7bc25dda33abd6075fe9ff36f6acf32266003ee38acf27186bac58ccc1694de8"
+  },
+  {
+   "file": "LTC_4h_1y.json.gz",
+   "ticker": "LTC",
+   "interval": "4h",
+   "range": "1y",
+   "status": 200,
+   "captured_at": "2026-12-31T16:21:47.980Z",
+   "sha256": "c2cbb995301f629f71a3211604c5be7c0ae3aa2bf37e74ad77a78a1ae5506da5"
+  },
+  {
+   "file": "ZZZZZX_1d_90d.json.gz",
+   "ticker": "ZZZZZX",
+   "interval": "1d",
+   "range": "90d",
+   "status": 404,
+   "captured_at": "2026-12-31T16:21:49.062Z",
+   "sha256": "f0b5f9feeac9f1fc93c31b1edc03fbc1fda4acb3ec5e233ebb39d6f8b66e1769"
   }
  ],
  "edits": {

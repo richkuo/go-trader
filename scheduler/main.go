@@ -1048,7 +1048,11 @@ func main() {
 
 	sharedOptionPricers := newOptionPricers()
 	optionSettlementAlerts := newOptionSettlementAlertThrottle()
-	fmt.Println("Option pricers ready (deribit: exact ticker + delivery price, okx: deribit_proxy, ibkr: " + optionMarksScript + " --platform=ibkr, robinhood: " + robinhoodOptionMarksScript + ")")
+	fmt.Println("Option pricers ready (deribit: exact ticker + delivery price, okx: deribit_proxy, ibkr: " + optionMarksScript + " --platform=ibkr, robinhood: go)")
+	if warning := robinhoodOptionCalendarWarning(cfg, tradingNow()); warning != "" {
+		fmt.Fprintln(os.Stderr, "[robinhood-options] WARN: "+warning)
+		notifier.SendOwnerDM("Robinhood options: " + warning)
+	}
 
 	fmt.Println(marketFeedStartupLine(cfg))
 	var feedOwner *marketFeedOwner
@@ -1652,6 +1656,7 @@ func main() {
 			feedCtx.planOptionReads(dueStrategies, state, &mu, spotQuotes, spotQuoteFailures)
 			feedCtx.startSpotCandles(dueStrategies, cfg)
 			feedCtx.startYahooCandles(dueStrategies, cfg)
+			feedCtx.startStockOptionReads(dueStrategies, cfg, state, &mu)
 			regimeStoreReady := startRegimeStorePopulationWithExports(globalRegimeStore, dueStrategies, cfg.Regime, notifier, feedCtx, manualRegimeExportsFor(cfg, store, dueStrategies))
 			cyclePartitions := activePartitions(cfg.Strategies)
 			scopeRisk := make(map[RiskPartition]*scopeCycleRisk, len(cyclePartitions))

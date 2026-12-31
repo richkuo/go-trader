@@ -28,6 +28,8 @@ type marketFeedContext struct {
 	yahoo       *engineCycle
 	robinhood   *rhQuotes
 	yahooReport chan struct{}
+	stocks      *stockOptionPlan
+	stockReport chan struct{}
 	tail        *marketTail
 	lots        map[string]hlLotLookup
 }

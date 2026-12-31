@@ -167,7 +167,7 @@ Strategies are auto-discovered from `shared_strategies/` at `go-trader init` tim
 | Hyperliquid | Perps | any HL-listed | `HYPERLIQUID_SECRET_KEY` | SDK public |
 | TopStep | Futures | ES, NQ, MES, MNQ, CL, GC | `TOPSTEP_API_KEY` / `_SECRET` / `_ACCOUNT_ID` | yfinance |
 | Robinhood | Crypto | BTC, ETH, SOL, DOGE, … | `ROBINHOOD_USERNAME` / `_PASSWORD` / `_TOTP_SECRET` (live strategies log in, and so does the balance read of any strategy with `capital_pct`) | Yahoo, read in Go; live checks, and paper checks in a process that is logged in, price from the Robinhood mark; timeframes `1m`, `2m`, `5m`, `15m`, `30m`, `1h`/`60m`, `90m`, `2h`, `4h`, `6h`, `8h`, `12h` (from Yahoo `1h`), `1d`, `1w`, `1M`/`1mo` |
-| Robinhood | Stock options | SPY, QQQ, AAPL, … | — (paper only) | Black-Scholes from measured realized volatility on public data; the check does not log in |
+| Robinhood | Stock options | SPY, QQQ, AAPL, … | — (paper only) | Yahoo, read in Go; Black-Scholes from measured realized volatility, or Robinhood quotes in a process that is already logged in; options never log in |
 | OKX (unmaintained) | Spot + Perps + Options | BTC, ETH, SOL | `OKX_API_KEY` / `_SECRET` / `_PASSPHRASE` (`OKX_SANDBOX=1` for demo); options paper only | CCXT public; options price only from a listed option ticker |
 | Luno (unmaintained) | Spot | BTC, ETH, … | None for orders: the generated `luno-` spot strategy uses the shared spot checker and has no Luno order route. Optional `LUNO_API_KEY` / `LUNO_API_SECRET` give the Luno adapter data access | Binance US candles through the shared spot checker |
 
@@ -227,6 +227,7 @@ Go is the default for each part that has a Go version, so these parts start no P
 - Binance US prices and paper spot checks
 - IBKR paper options checks, marks and settlement reads
 - Robinhood crypto, live and paper: login, checks, regime labels, account reads, orders and closes, with no setting to go back to Python
+- Robinhood paper stock options: checks, marks, settlement and regime labels, with no setting to go back to Python
 
 Go had not sent a real Hyperliquid order when it became the default. Watch the first live order, and give each process its own API wallet.
 
@@ -372,7 +373,7 @@ Per-strategy `params` merges under built-in defaults (config wins; runtime data 
 
 `profit_target_pct` (% premium captured), `stop_loss_pct` (% premium lost), `min_dte_close` (force-close inside N days).
 
-Harvest acts only on a leg with a successful mark in the running process that is at most 1.5 strategy intervals old and before the expiry cutoff, so the first options cycle after a restart closes nothing. Marks come from the strategy's platform: Robinhood from `shared_scripts/fetch_option_marks.py` (Black-Scholes on measured inputs), Deribit from the exact instrument, OKX from the Deribit source labelled `deribit_proxy`, IBKR from `shared_scripts/fetch_option_marks.py --platform=ibkr` (Black-Scholes on BinanceUS spot and the entry's 14-day measured volatility, source `binanceus_black_scholes_hv14`; no spot strategy is needed). An IBKR leg stops marking at 16:00 Europe/London on its expiry date and settles from 16:05 London at the dated BinanceUS 15:30–16:00 London one-minute VWAP (`binanceus_spot_vwap_1530_1600_london`). An expired leg with no valid settlement price stays open as `settlement pending` and books nothing until the price arrives (SKILL.md § Option marks and settlement).
+Harvest acts only on a leg with a successful mark in the running process that is at most 1.5 strategy intervals old and before the expiry cutoff, so the first options cycle after a restart closes nothing. Marks come from the strategy's platform: Robinhood in Go (Robinhood quotes when the process has a session, else Black-Scholes on measured inputs), Deribit from the exact instrument, OKX from the Deribit source labelled `deribit_proxy`, IBKR from `shared_scripts/fetch_option_marks.py --platform=ibkr` (Black-Scholes on BinanceUS spot and the entry's 14-day measured volatility, source `binanceus_black_scholes_hv14`; no spot strategy is needed). An IBKR leg stops marking at 16:00 Europe/London on its expiry date and settles from 16:05 London at the dated BinanceUS 15:30–16:00 London one-minute VWAP (`binanceus_spot_vwap_1530_1600_london`). An expired leg with no valid settlement price stays open as `settlement pending` and books nothing until the price arrives (SKILL.md § Option marks and settlement).
 
 ```json
 { "theta_harvest": { "enabled": true, "profit_target_pct": 60, "stop_loss_pct": 200, "min_dte_close": 3 } }

@@ -59,7 +59,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
-- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,RH spot,paper BinanceUS|IBKR options ONLY;own>root>`go`(RH:no setting);unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
+- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,RH,paper BinanceUS|IBKR options ONLY;own>root>`go`(RH:no setting);unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
@@ -193,7 +193,7 @@ Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyper
   - `*_client` unset=`go`,hold=Python+reason,no Python fallback;publish pre-read
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation;unreadable=error,not empty
   - `binanceus_*.go`:1 reader/price batch,no split,pinned per cycle|command;unpriced=omitted+logged;429|418=no send til `Retry-After`;status+summary stop at half budget,candles leave 2 batches;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
-  - IBKR options+RH spot `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
+  - IBKR options+RH `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
@@ -214,12 +214,13 @@ Source .claude/rules/merge-paper.md. Scope: scripts/*paper*, scheduler/*inspect*
 
 ## Robinhood
 
-Source .claude/rules/robinhood.md. Scope: scheduler/*robinhood*.go, platforms/robinhood/**, shared_scripts/*robinhood*, shared_scripts/testdata/robinhood_*/**, scheduler/agent_info.go, scripts/*robinhood*, scripts/update_helpers.sh, scripts/*migrate*, systemd/**
+Source .claude/rules/robinhood.md. Scope: scheduler/*robinhood*, platforms/robinhood/**, shared_scripts/*robinhood*, shared_scripts/testdata/robinhood_*/**, scheduler/agent_info.go, scripts/*robinhood*, scripts/update_helpers.sh, scripts/*migrate*, systemd/**
 
 
-- Session:Go ONLY,owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
+- Session:Go ONLY,owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`.verification` latch)
 - Python child:no password/TOTP
-- `robinhood_yahoo*.go`:1 read/raw series/cycle;rows=pinned `yfinance`;429=pause
+- `robinhood_yahoo*.go`:1 read/series/cycle;rows=pinned `yfinance`;429=pause
+- Options:session quote|model,no login;`*_option_calendar.json` generated,outside=refuse
 
 ## UI
 
@@ -229,9 +230,9 @@ Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, sched
 - `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion
 - Exit/gate apply(`tuning_activation*.go`):typed v4 payload ONLY;daemon boundary commits ONLY paused+flat(roster+disk+owning store,live=strict venue read);record pre marked rename,ack pre marker clear;start/reload never activate unacked candidate;marker alone restores incumbent;held=paused,writes+unpause refused
 - `uiPartitionParam`=sole `?partition=` resolver:unparseable=400,unowned=404;diagnostics filter `SourceRole` pre paging+total;cash flow `live_owned`;selected correlation/portfolio-risk NEVER untagged legacy
-- Candles(`ui_candle_*`):published feed copies|ro archive|display-only trades;read/miss NEVER venue/Python/`mu`/requires feed;review:archive ONLY,recheck gen under `configWriteMu`(SKILL.md Dashboard Candle Sources)
+- Candles(`ui_candle_*`):published feed copies|ro archive|display-only trades;read/miss NEVER venue/Python/`mu`/requires feed;review:archive ONLY,recheck gen under `configWriteMu`
 - Attribution(`/api/attribution`,`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/owning file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file err=fail whole;nulls have reasons,`unsplit` balances;net=`diagnosticsNetFor`(ledger|labelled fallback)
-- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads pre compute,fail whole;funding binds ONLY by producer evidence;test unresolved individually;verdict order+BY family/partition(SKILL.md)
+- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads pre compute,fail whole;funding binds ONLY by producer evidence;test unresolved individually;verdict order+BY family/partition
 - Improvement(`ui_improvement_*`):suggest-only,1 paid call/req,append-only events:`StateStore`;apply ONLY `POST /api/tuning/apply`
 - Drift(`/api/drift/runs`,`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/`;shared weight+429 lockout
 

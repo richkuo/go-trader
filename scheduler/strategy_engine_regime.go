@@ -46,12 +46,22 @@ func (c *marketFeedContext) regimeCycle(platform string) *engineCycle {
 	return nil
 }
 
+func (c *marketFeedContext) bundleCycle(key regimeBundleKey) *engineCycle {
+	if key.Platform == regimePlatformRobinhood && key.AssetClass == robinhoodAssetClassStock {
+		if c == nil || c.stocks == nil {
+			return nil
+		}
+		return c.stocks.cycle
+	}
+	return c.regimeCycle(key.Platform)
+}
+
 func venueRegimePlatform(key regimeBundleKey) bool {
 	switch key.Platform {
 	case regimePlatformBinanceUS, regimePlatformIBKR:
 		return true
 	case regimePlatformRobinhood:
-		return key.AssetClass == robinhoodAssetClassCrypto
+		return key.AssetClass == robinhoodAssetClassCrypto || key.AssetClass == robinhoodAssetClassStock
 	}
 	return false
 }
@@ -70,7 +80,7 @@ func runRegimeBundle(ctx context.Context, req regimeBundleRequest, marketStdin [
 	if engine != strategyEngineGo {
 		return runRegimeBundleCheckFn(ctx, req, marketStdin)
 	}
-	cycle := feed.regimeCycle(req.Key.Platform)
+	cycle := feed.bundleCycle(req.Key)
 	if cycle == nil {
 		return nil, fmt.Errorf("regime bundle %s: strategy engine: no candle was read for this bundle", req.Key)
 	}
@@ -199,6 +209,9 @@ func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map
 	gap := func(err error) map[string]any {
 		doc["gap"] = err.Error()
 		return doc
+	}
+	if why := cycle.market.closedGap; why != "" {
+		return gap(errors.New(why))
 	}
 	if why, refused := cycle.market.closedRefused[req.Key.Timeframe]; refused {
 		return gap(fmt.Errorf("Robinhood %s bars have no closed-bar rule: %s", req.Key.Timeframe, why))

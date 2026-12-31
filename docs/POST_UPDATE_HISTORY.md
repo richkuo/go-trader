@@ -2,6 +2,20 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2321: Robinhood paper stock options run in Go
+
+Runtime default with no opt-out. No config key, SQLite, ledger export or comparison input change. A leg that the previous release opened keeps its row, its size and its saved cutoff.
+Before this change Python did each Robinhood options check, mark refresh, settlement read and stock regime label, and it ran logged out.
+Now the scheduler does them itself. Affected strategies: each `options` strategy with platform `robinhood`. They are paper only.
+Engine: the built-in script with the known arguments runs in Go. A custom script or another argument keeps its Python check and label, and the start, `inspect` and `/status` give the reason. Marks and settlement run in Go for all of them.
+Price basis: a process has a session when a live Robinhood strategy, or the balance read of a strategy with `capital_pct` (paper included), opened one. The options of that process then use Robinhood quotes, so a mark can jump one time after the update. Without a session they keep the model price. A failed quote never becomes a model price, and an options read never logs in.
+Yahoo: one `1d` read with range `90d` replaces the separate price read, so the price and the volatility now fail together. Go refuses rows of another time zone and rows that are older than the last complete session.
+Sessions: a table in the binary (2020-01-02 to 2029-12-31, from the pinned `exchange_calendars`) replaces the library at run time. An entry with a later expiry is refused, and in the last 180 days each start gives a warning and an owner DM.
+Settlement: a leg settles only at the regular close of its exact session, 60 minutes after that close. A split after the session holds the leg until the owner acts.
+Startup: the marks probe (`fetch_option_marks.py --platform=robinhood --probe-only`) is gone. The stock regime probe runs only when an options strategy keeps Python.
+Not proven: the Go client was never used with the real Robinhood service. The option replies were simulated.
+Operator action: run `./go-trader inspect` for each Robinhood options strategy, watch one cycle for `[robinhood-options]`, and in egress proxy mode allow `query1.finance.yahoo.com`. To go back, install the older release; it reads the same rows.
+
 ### Issue 2321: Robinhood logins, live checks and orders run in Go
 
 Runtime default with no opt-out. No config key, SQLite, ledger export or comparison input change. The format of `robinhood_order_attempts` does not change, and Go resolves a row that the previous release saved.

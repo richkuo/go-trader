@@ -198,7 +198,7 @@ func (c *marketFeedContext) finishSpotCandles() {
 	if c == nil {
 		return
 	}
-	for _, report := range []chan struct{}{c.spotReport, c.yahooReport} {
+	for _, report := range []chan struct{}{c.spotReport, c.yahooReport, c.stockReport} {
 		if report != nil {
 			<-report
 		}

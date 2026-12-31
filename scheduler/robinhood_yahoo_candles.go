@@ -20,6 +20,7 @@ const (
 	yahooRangeMargin   = 1.25
 	yahooIntervalHour  = "1h"
 	yahooIntervalHalf  = "30m"
+	yahooIntervalFour  = "4h"
 	yahooIntervalDay   = "1d"
 	yahooIntervalWeek  = "1wk"
 	yahooIntervalMonth = "1mo"
@@ -30,7 +31,7 @@ const (
 var errYahooWaitEnded = errors.New("no Yahoo reply before the wait of this cycle ended")
 
 var yahooIntervalMs = map[string]int64{"1m": 60_000, "2m": 120_000, "5m": 300_000, "15m": 900_000, yahooIntervalHalf: 1_800_000, "90m": 5_400_000,
-	yahooIntervalHour: yahooHourMs, yahooIntervalDay: yahooDayMs, yahooIntervalWeek: 7 * yahooDayMs, yahooIntervalMonth: 31 * yahooDayMs}
+	yahooIntervalHour: yahooHourMs, yahooIntervalFour: 4 * yahooHourMs, yahooIntervalDay: yahooDayMs, yahooIntervalWeek: 7 * yahooDayMs, yahooIntervalMonth: 31 * yahooDayMs}
 
 var yahooResampledHours = map[string]int64{"2h": 2, "4h": 4, "6h": 6, "8h": 8, "12h": 12}
 
@@ -39,7 +40,7 @@ var yahooRanges = []struct {
 	days float64
 }{{"1d", 1}, {"5d", 5}, {"1mo", 28}, {"3mo", 89}, {"6mo", 181}, {"1y", 365}, {"2y", 730}, {"5y", 1826}, {"10y", 3652}, {yahooRangeMax, math.Inf(1)}}
 
-var yahooRangeCaps = map[string]string{"1m": "5d", "2m": "1mo", "5m": "1mo", "15m": "1mo", yahooIntervalHalf: "1mo", "90m": "1mo", yahooIntervalHour: "1y"}
+var yahooRangeCaps = map[string]string{"1m": "5d", "2m": "1mo", "5m": "1mo", "15m": "1mo", yahooIntervalHalf: "1mo", "90m": "1mo", yahooIntervalHour: "1y", yahooIntervalFour: "1y"}
 
 func yahooRangeRank(name string) int {
 	for i, r := range yahooRanges {
@@ -84,14 +85,45 @@ type yahooRead struct {
 	err   error
 }
 
-type yahooCandles struct {
+type yahooLane struct {
 	client *yahooClient
-	reads  map[yahooSeries]*yahooRead
 	slots  chan struct{}
 }
 
+func newYahooLane(client *yahooClient) yahooLane {
+	return yahooLane{client, make(chan struct{}, yahooParallelReads)}
+}
+
+func (l yahooLane) hold(ctx context.Context) (func(), error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := sync.OnceFunc(func() { <-l.slots })
+	timer := time.AfterFunc(yahooSlotTime, release)
+	return func() {
+		timer.Stop()
+		release()
+	}, nil
+}
+
+func (l yahooLane) chart(ctx context.Context, ask yahooAsk) (*yahooChart, error) {
+	release, err := l.hold(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return l.client.chart(ctx, ask)
+}
+
+type yahooCandles struct {
+	yahooLane
+	reads map[yahooSeries]*yahooRead
+}
+
 func newYahooCandles(client *yahooClient, needs []candleNeed) *yahooCandles {
-	s := &yahooCandles{client: client, reads: map[yahooSeries]*yahooRead{}, slots: make(chan struct{}, yahooParallelReads)}
+	s := &yahooCandles{yahooLane: newYahooLane(client), reads: map[yahooSeries]*yahooRead{}}
 	for _, need := range needs {
 		if _, err := s.Key(need.Symbol, need.Timeframe); err != nil {
 			continue
@@ -150,15 +182,12 @@ func (s *yahooCandles) read(ctx context.Context, series yahooSeries) (*yahooRead
 	r.start.Do(func() {
 		go func() {
 			defer close(r.done)
-			select {
-			case s.slots <- struct{}{}:
-			case <-ctx.Done():
-				r.err = ctx.Err()
+			release, err := s.hold(ctx)
+			if err != nil {
+				r.err = err
 				return
 			}
-			release := sync.OnceFunc(func() { <-s.slots })
 			defer release()
-			defer time.AfterFunc(yahooSlotTime, release).Stop()
 			if r.ask.Range == yahooRangeMax {
 				r.ask.To = s.client.budget.now().Unix()
 				r.ask.From = r.ask.To - yahooMaxSpanSeconds
@@ -220,6 +249,20 @@ func (s *yahooCandles) price(symbol, timeframe string) float64 {
 }
 
 func yahooCryptoRows(chart *yahooChart, ask yahooAsk, interval string) ([]candleRow, error) {
+	rows, err := yahooSeriesRows(chart, ask, interval, "UTC")
+	if err != nil {
+		return nil, err
+	}
+	out := yahooCandleRows(rows)
+	if yahooGridInterval(interval) {
+		if err := alignYahooRows(out, yahooIntervalMs[interval], ask.Ticker, interval, chart.ReceivedAt.UnixMilli()); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func yahooSeriesRows(chart *yahooChart, ask yahooAsk, interval, dayZone string) ([]yahooRow, error) {
 	rows := slices.Clone(chart.Rows)
 	end := ask.To
 	if end == 0 && !slices.Contains(chart.ValidRanges, ask.Range) {
@@ -236,11 +279,15 @@ func yahooCryptoRows(chart *yahooChart, ask yahooAsk, interval string) ([]candle
 	}
 	switch interval {
 	case yahooIntervalDay, yahooIntervalWeek, yahooIntervalMonth:
-		if chart.Zone != "UTC" {
-			return nil, fmt.Errorf("Yahoo %s %s rows follow the time zone %q, and only UTC is supported", ask.Ticker, interval, chart.Zone)
+		if chart.Zone != dayZone {
+			return nil, fmt.Errorf("Yahoo %s %s rows follow the time zone %q, and only %s is supported", ask.Ticker, interval, chart.Zone, dayZone)
+		}
+		zone, err := time.LoadLocation(dayZone)
+		if err != nil {
+			return nil, err
 		}
 		for i := range rows {
-			rows[i].At -= rows[i].At % (yahooDayMs / 1000)
+			rows[i].At = midnightIn(civilDate(time.Unix(rows[i].At, 0).In(zone)), zone).Unix()
 		}
 	default:
 		var err error
@@ -253,18 +300,21 @@ func yahooCryptoRows(chart *yahooChart, ask yahooAsk, interval string) ([]candle
 	for len(rows) > 0 && rows[0].Close == 0 {
 		rows = rows[1:]
 	}
+	return rows, nil
+}
+
+func midnightIn(day time.Time, zone *time.Location) time.Time {
+	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, zone)
+}
+
+func yahooCandleRows(rows []yahooRow) []candleRow {
 	out := make([]candleRow, 0, len(rows))
 	for _, row := range rows {
 		if candle, empty := row.candle(); !empty {
 			out = append(out, candle)
 		}
 	}
-	if yahooGridInterval(interval) {
-		if err := alignYahooRows(out, yahooIntervalMs[interval], ask.Ticker, interval, chart.ReceivedAt.UnixMilli()); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return out
 }
 
 func yahooGridInterval(interval string) bool {

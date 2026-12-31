@@ -116,7 +116,7 @@ Write one value per line as `NAME=value`, with no quotes and no spaces around `=
 | `STATUS_AUTH_TOKEN` | Required. The dashboard and every status request need it. |
 | `DISCORD_BOT_TOKEN`, `DISCORD_OWNER_ID` | Discord notifications and owner commands. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID` | Telegram notifications. |
-| `HYPERLIQUID_SECRET_KEY`, `HYPERLIQUID_ACCOUNT_ADDRESS`, `OKX_*`, `TOPSTEP_*`, `ROBINHOOD_*` | Exchange keys for live trading only. Paper trading needs none. The `ROBINHOOD_*` credentials log in for live crypto strategies and for the balance read of any Robinhood strategy with `capital_pct`, paper included; without that setting paper checks send no login, and options run logged out. Options run as paper only on every platform. |
+| `HYPERLIQUID_SECRET_KEY`, `HYPERLIQUID_ACCOUNT_ADDRESS`, `OKX_*`, `TOPSTEP_*`, `ROBINHOOD_*` | Exchange keys for live trading only. Paper trading needs none. The `ROBINHOOD_*` credentials log in for live crypto strategies and for the balance read of any Robinhood strategy with `capital_pct`, paper included; without that setting paper checks send no login. Options never log in; they use Robinhood quotes only when the process already has a session. Options run as paper only on every platform. |
 | `LUNO_API_KEY`, `LUNO_API_SECRET` | Optional. The Luno adapter reads them for data access only. Luno is unmaintained, and the generated Luno spot strategy has no Luno order route. |
 | `ANTHROPIC_API_KEY` | The optional LLM entry analysis. |
 
