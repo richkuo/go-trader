@@ -99,17 +99,14 @@ func (p *RobinhoodOptionPricer) Refresh(reqs []optionLegRequest, refreshAt time.
 	return runOptionMarksBatch("robinhood", p.script, p.run, reqs, refreshAt, false, robinhoodOptionMarkReply)
 }
 
-func runOptionMarksBatch(platform, script string, run optionMarksRunner, reqs []optionLegRequest, refreshAt time.Time, withSchedule bool, decodeLeg optionMarksLegDecoder) []optionLegReply {
-	if len(reqs) == 0 {
-		return nil
-	}
+func optionMarksRequest(platform string, reqs []optionLegRequest, refreshAt time.Time, withSchedule bool) ([]byte, error) {
 	body := rhOptionMarksRequest{Contract: optionMarksContract, Platform: platform, RefreshAt: refreshAt.UTC().Format(time.RFC3339Nano)}
 	for _, req := range reqs {
 		leg := rhOptionMarksRequestLeg{ID: req.Key, Underlying: req.Underlying, OptionType: req.OptionType,
 			Strike: req.Strike, Expiry: req.Expiry, Action: req.Action, DTE: req.DTE, Operation: req.Op}
 		if withSchedule {
 			if req.KnownCutoff.IsZero() || req.KnownReady.IsZero() {
-				return failAllOptionLegs(reqs, fmt.Sprintf("%s option marks request for leg %s has no expiry schedule", platform, req.Key))
+				return nil, fmt.Errorf("%s option marks request for leg %s has no expiry schedule", platform, req.Key)
 			}
 			leg.CutoffUTC = req.KnownCutoff.UTC().Format(time.RFC3339Nano)
 			leg.SettlementReadyUTC = req.KnownReady.UTC().Format(time.RFC3339Nano)
@@ -118,7 +115,18 @@ func runOptionMarksBatch(platform, script string, run optionMarksRunner, reqs []
 	}
 	stdin, err := json.Marshal(body)
 	if err != nil {
-		return failAllOptionLegs(reqs, platform+" option marks request encoding failed: "+err.Error())
+		return nil, fmt.Errorf("%s option marks request encoding failed: %w", platform, err)
+	}
+	return stdin, nil
+}
+
+func runOptionMarksBatch(platform, script string, run optionMarksRunner, reqs []optionLegRequest, refreshAt time.Time, withSchedule bool, decodeLeg optionMarksLegDecoder) []optionLegReply {
+	if len(reqs) == 0 {
+		return nil
+	}
+	stdin, err := optionMarksRequest(platform, reqs, refreshAt, withSchedule)
+	if err != nil {
+		return failAllOptionLegs(reqs, err.Error())
 	}
 	stdout, stderr, runErr := run(script, []string{"--platform=" + platform}, stdin)
 	var timeout *pythonScriptTimeoutError

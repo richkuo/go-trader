@@ -251,6 +251,7 @@ func TestIBKROptionMarksPyIntegration(t *testing.T) {
 		if res.Marked != 0 || len(res.Failures) != 1 || leg.CurrentValueUSD != marked || !strings.Contains(leg.MarkError, "volatility unavailable: model pricing needs measured volatility") || !ocNear(leg.DTE, cutoff.Sub(later).Hours()/24) {
 			t.Fatalf("missing history: res=%+v leg=%+v", res, leg)
 		}
+		t.Run("go_engine_agrees", ibCaseMarksMatchPython)
 	})
 
 	t.Run("real_script_settles_the_dated_window_once", func(t *testing.T) {
@@ -290,6 +291,7 @@ func TestIBKROptionMarksPyIntegration(t *testing.T) {
 		if len(trades) != 2 || !strings.Contains(trades[0].details+trades[1].details, "binanceus_spot_vwap_1530_1600_london spot_candle_close_vwap 2026-11-20") {
 			t.Fatalf("trades = %+v", trades)
 		}
+		t.Run("go_engine_agrees", ibCaseSettlementMatchesPython)
 	})
 
 	t.Run("reply_contract_failures", func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,7 +91,14 @@ func (v *bnVenue) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, `{"symbol":%q,"bidQty":"1.0"%s}`, req.Symbol, last)
 	case req.Path == "/api/v3/klines" && recorded:
-		if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n < len(series) {
+		n, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		if err != nil || n > len(series) {
+			n = len(series)
+		}
+		if start, err := strconv.ParseInt(r.URL.Query().Get("startTime"), 10, 64); err == nil {
+			series = slices.DeleteFunc(slices.Clone(series), func(row []any) bool { at, ok := row[0].(int64); return ok && at < start })
+			series = series[:min(n, len(series))]
+		} else {
 			series = series[len(series)-n:]
 		}
 		_ = json.NewEncoder(w).Encode(series)

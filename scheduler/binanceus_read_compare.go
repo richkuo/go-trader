@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const binanceUSReadCompareUsage = "Usage: go-trader binanceus-read-compare [--config <path>] [--symbols <A/USDT,B/USD>] | [--config <path>] --checks [--catalog]"
+const binanceUSReadCompareUsage = "Usage: go-trader binanceus-read-compare [--config <path>] [--symbols <A/USDT,B/USD>] | [--config <path>] --checks [--catalog] [--capture <file> | --replay <file>]"
 
 type binanceUSCompareRead struct {
 	name    string
@@ -56,7 +56,9 @@ func runBinanceUSReadCompare(args []string) int {
 	fs := flag.NewFlagSet("binanceus-read-compare", flag.ContinueOnError)
 	configPath := fs.String("config", "scheduler/config.json", "Path to config file")
 	symbolList := fs.String("symbols", "", "Comma-separated symbols; the default is each symbol that the config prices on Binance US")
-	checks := fs.Bool("checks", false, "Compare the Go checks and regime bundles of each Binance US spot strategy with Python on the same candles")
+	checks := fs.Bool("checks", false, "Compare the Go checks, marks, settlements and regime bundles of each Binance US spot and IBKR options strategy with Python on the same replies")
+	capture := fs.String("capture", "", "With --checks, write the venue replies and the clock to this file")
+	replay := fs.String("replay", "", "With --checks, compare on a file from --capture and send no venue request")
 	catalog := fs.Bool("catalog", false, "With --checks, also compare each spot strategy of the catalog on each configured symbol and timeframe")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -64,7 +66,7 @@ func runBinanceUSReadCompare(args []string) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || *catalog && !*checks || *checks && *symbolList != "" {
+	if fs.NArg() != 0 || !*checks && (*catalog || *capture != "" || *replay != "") || *checks && *symbolList != "" || *capture != "" && *replay != "" {
 		fmt.Fprintln(os.Stderr, binanceUSReadCompareUsage)
 		return 2
 	}
@@ -75,7 +77,7 @@ func runBinanceUSReadCompare(args []string) int {
 	}
 	applyProcessVenueWritePolicy(cfg)
 	if *checks {
-		return compareBinanceUSChecks(os.Stdout, cfg, *catalog)
+		return compareBinanceUSChecks(os.Stdout, cfg, spotCompareOptions{catalog: *catalog, capture: *capture, replay: *replay})
 	}
 	symbols := splitHLCompareList(*symbolList)
 	if len(symbols) == 0 {

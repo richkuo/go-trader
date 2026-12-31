@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -620,7 +621,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 				continue
 			}
 			inputs[i] = blob
-		} else if req.Key.Platform == regimePlatformBinanceUS {
+		} else if venueRegimePlatform(req.Key.Platform) {
 			engines[i] = regimeBundleEngine(req, due, rc, feed)
 		}
 		runnable[req.Key] = true
@@ -630,21 +631,38 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 		return func() {}
 	}
 	popCtx, popCancel := context.WithCancel(shutdownReadOnlyCtx)
-	done := make(chan struct{})
-	go func() {
+	deferred := feed.deferredRegimes()
+	var first, later []int
+	for i, req := range reqs {
+		if deferred != nil && req.Key.Platform == regimePlatformIBKR && engines[i] == strategyEngineGo {
+			deferred[req.Key] = make(chan struct{})
+			later = append(later, i)
+		} else {
+			first = append(first, i)
+		}
+	}
+	var running atomic.Int32
+	populate := func(ctx context.Context, members []int, done chan struct{}) {
 		defer close(done)
-		defer store.finish(gen)
+		defer func() {
+			if running.Add(-1) == 0 {
+				store.finish(gen)
+			}
+		}()
 		var wg sync.WaitGroup
-		for i, req := range reqs {
+		for _, i := range members {
+			req := reqs[i]
 			if errs[i] != nil {
 				continue
 			}
-			i, req := i, req
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				if ready := deferred[req.Key]; ready != nil {
+					defer close(ready)
+				}
 				defer store.retire(req.Key, gen)
-				bundle, err := runRegimeBundle(popCtx, req, inputs[i], engines[i], feed)
+				bundle, err := runRegimeBundle(ctx, req, inputs[i], engines[i], feed)
 				if err != nil {
 					errs[i] = err
 					store.set(&RegimeBundle{Key: req.Key, Err: err.Error(), At: time.Now().UTC()}, gen)
@@ -657,7 +675,8 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 			}()
 		}
 		wg.Wait()
-		for i, req := range reqs {
+		for _, i := range members {
+			req := reqs[i]
 			if errs[i] != nil {
 				msg := errs[i].Error()
 				if errors.Is(errs[i], context.Canceled) {
@@ -670,7 +689,16 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 				clearScriptFailure(notifier, regimeBundleAlertConfig(req.Key))
 			}
 		}
-	}()
+	}
+	done := make(chan struct{})
+	running.Store(1)
+	if len(later) > 0 {
+		running.Store(2)
+		ready := make(chan struct{})
+		feed.options.regimesReady = ready
+		go populate(shutdownReadOnlyCtx, later, ready)
+	}
+	go populate(popCtx, first, done)
 	return func() {
 		select {
 		case <-done:
@@ -681,9 +709,13 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 			fmt.Printf("[WARN] regime store: phase budget %s exceeded; sealed with %d/%d bundles — missing signatures resolve per regime_gate_on_failure this cycle (default fail-open)\n",
 				regimeStorePhaseBudget, kept, len(reqs))
 		}
-		if line := regimeStoreLogLine(store); line != "" {
-			fmt.Println(line)
-		}
+		printRegimeStoreLine(store, deferred, false)
+	}
+}
+
+func printRegimeStoreLine(store *RegimeStore, deferred map[regimeBundleKey]chan struct{}, late bool) {
+	if line := regimeStoreLogLine(store, deferred, late); line != "" {
+		fmt.Println(line)
 	}
 }
 
@@ -691,8 +723,8 @@ func populateRegimeStore(store *RegimeStore, due []StrategyConfig, rc *RegimeCon
 	startRegimeStorePopulation(store, due, rc, notifier, feed)()
 }
 
-func regimeStoreLogLine(store *RegimeStore) string {
-	all, changed := regimeStoreSummaryParts(store)
+func regimeStoreLogLine(store *RegimeStore, deferred map[regimeBundleKey]chan struct{}, late bool) string {
+	all, changed := regimeStoreSummaryParts(store, deferred, late)
 	if debugLogging() {
 		changed = all
 	}
@@ -702,11 +734,14 @@ func regimeStoreLogLine(store *RegimeStore) string {
 	return "Regime: " + strings.Join(changed, "; ")
 }
 
-func regimeStoreSummaryParts(store *RegimeStore) ([]string, []string) {
+func regimeStoreSummaryParts(store *RegimeStore, deferred map[regimeBundleKey]chan struct{}, late bool) ([]string, []string) {
 	bundles, _ := store.Snapshot()
 	all := make([]string, 0, len(bundles))
 	var changed []string
 	for _, b := range bundles {
+		if (deferred[b.Key] != nil) != late {
+			continue
+		}
 		parts := []string{}
 		for _, key := range sortedRegimeWindowNames(b.Payload.Snapshots()) {
 			parts = append(parts, key+"="+b.Payload.Snapshots()[key].Display())

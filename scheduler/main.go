@@ -1315,6 +1315,7 @@ func main() {
 		default:
 		}
 		cycleInputsFrom := tradingNow().UTC()
+		var othersNextPass time.Time
 		totalTrades := 0
 		channelTrades := make(map[string]int)
 		channelTradeDetails := make(map[string][]string)
@@ -1503,8 +1504,11 @@ func main() {
 		}
 
 		prices := make(map[string]float64)
+		var spotQuotes map[string]float64
+		var spotQuoteFailures map[string]*binanceUSReadError
 		if len(symbols) > 0 {
-			p, err := priceReads.FetchPrices(symbols, venueRequestTrading)
+			p, missing, err := priceReads.FetchPricesWithReasons(symbols, venueRequestTrading)
+			spotQuotes, spotQuoteFailures = p, missing
 			if err != nil {
 				fmt.Printf("[CRITICAL] Price fetch failed: %v — skipping cycle\n", err)
 				if !afterSkippedCycle() {
@@ -1640,6 +1644,7 @@ func main() {
 			totalPV, _ = computeTotalPortfolioValue(cfg.Strategies, state, prices, nil, sharedWallets)
 			mu.RUnlock()
 		} else {
+			feedCtx.planOptionReads(dueStrategies, state, &mu, spotQuotes, spotQuoteFailures)
 			feedCtx.startSpotCandles(dueStrategies, cfg)
 			regimeStoreReady := startRegimeStorePopulationWithExports(globalRegimeStore, dueStrategies, cfg.Regime, notifier, feedCtx, manualRegimeExportsFor(cfg, store, dueStrategies))
 			cyclePartitions := activePartitions(cfg.Strategies)
@@ -2425,8 +2430,7 @@ func main() {
 			}
 
 			regimeStoreReady()
-			mu.Lock()
-			for _, sc := range dueStrategies {
+			syncRegimeLocked := func(sc StrategyConfig) {
 				payload := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 				syncStrategyRegimeState(state.Strategies[sc.ID], payload, cfg.Regime)
 				if globalRegimeOverrideOperator.influences(sc, state.Strategies[sc.ID]) {
@@ -2436,8 +2440,14 @@ func main() {
 					fmt.Printf("[INFO] %s %s: recorded the ready regime stop window for a position with no usable entry evidence\n", sc.ID, sc.Symbol)
 				}
 			}
+			mu.Lock()
+			for _, sc := range dueStrategies {
+				if !feedCtx.readsOptions(sc.ID) {
+					syncRegimeLocked(sc)
+				}
+			}
 			mu.Unlock()
-			processRegimeTransitionAlerts(store, globalRegimeStore, cfg.Regime, notifier, time.Now().UTC())
+			processRegimeTransitions(store, globalRegimeStore, cfg.Regime, notifier, time.Now().UTC(), feedCtx.deferredRegimes(), false)
 			reportLegacyUnifiedSLAfterGaps(cfg, state, &mu, notifier, func(id string) *StrategyLogger {
 				if logMgr == nil {
 					return nil
@@ -2452,7 +2462,33 @@ func main() {
 			hlBatchResults := runHyperliquidBatchPrePass(dueUnlatched, state, &mu, cfg, prices, notifier, func(format string, a ...any) {
 				fmt.Printf(format+"\n", a...)
 			}, feedCtx)
-			for _, sc := range dueUnlatched {
+			optionReadsEnd := func() time.Time {
+				if *once {
+					return time.Time{}
+				}
+				mu.RLock()
+				current := effectiveStrategyIntervals(cfg.Strategies, state.Strategies, cfg.IntervalSeconds, drawdownWarnThresholdPct)
+				mu.RUnlock()
+				next, until := otherStrategiesNextPass(cfg, feedCtx, func(others *Config) time.Duration {
+					left := cycleSchedulerDelay(others, current, lastRun, lastEvaluated, time.Now(), tickSeconds, deadlineFeed, sharedFeedScheduleFor(cfg, sharedClient))
+					if audSec := liquidationAuditIntervalSeconds(others.Strategies, current); audSec > 0 && !lastLiquidationAudit.IsZero() && os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS") != "" {
+						left = min(left, max(0, time.Until(lastLiquidationAudit.Add(time.Duration(audSec)*time.Second))))
+					}
+					return left
+				})
+				othersNextPass = next
+				return until
+			}
+			syncOptionRegime := func(id string) {
+				for _, sc := range dueStrategies {
+					if sc.ID == id {
+						mu.Lock()
+						syncRegimeLocked(sc)
+						mu.Unlock()
+					}
+				}
+			}
+			for sc := range feedCtx.strategiesInReadOrder(dueUnlatched, optionReadsEnd, syncOptionRegime) {
 				stratState := state.Strategies[sc.ID]
 				if stratState == nil {
 					continue
@@ -2837,7 +2873,7 @@ func main() {
 					trades, detailLines = runOptionsDispatch(optionsDispatch{
 						SC: sc, GlobalIntervalSeconds: cfg.IntervalSeconds, State: stratState, PositionsJSON: posJSON, PositionsErr: posJSONErr,
 						Risk: sr, PersistenceHold: persistenceHold, Scope: stratScope, Regime: cfg.Regime,
-						Mu: &mu, Notifier: notifier, Logger: logger,
+						Mu: &mu, Notifier: notifier, Logger: logger, Feed: feedCtx,
 					})
 				case "perps":
 					var hlProfileNext RegimeProfileState
@@ -3202,8 +3238,8 @@ func main() {
 				totalTrades += trades
 
 				runOptionMarkRefresh(optionMarkRefresh{
-					SC: sc, State: stratState, Pricer: optionPricerFor(sc.Platform, sharedOptionPricers),
-					Mu: &mu, Notifier: notifier, Throttle: optionSettlementAlerts, Logger: logger, RefreshAt: time.Now().UTC(),
+					SC: sc, State: stratState, Pricer: optionPricerFor(sc, sharedOptionPricers, feedCtx),
+					Mu: &mu, Notifier: notifier, Throttle: optionSettlementAlerts, Logger: logger, RefreshAt: feedCtx.optionRefreshAt(sc.ID),
 				})
 
 				mu.RLock()
@@ -3233,6 +3269,10 @@ func main() {
 				logger.Close()
 				diMomentumEvaluated[sc.ID] = true
 				markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
+			}
+			if deferred := feedCtx.deferredRegimes(); len(deferred) > 0 {
+				printRegimeStoreLine(globalRegimeStore, deferred, true)
+				processRegimeTransitions(store, globalRegimeStore, cfg.Regime, notifier, time.Now().UTC(), deferred, true)
 			}
 			recordHeldStrategies(dueStrategies, cfg.Strategies, scopeRisk, store, time.Now())
 			if hlCycle != nil {
@@ -3455,6 +3495,9 @@ func main() {
 		endIntervals := effectiveStrategyIntervals(cfg.Strategies, state.Strategies, cfg.IntervalSeconds, drawdownWarnThresholdPct)
 		mu.RUnlock()
 		delay := cycleSchedulerDelay(cfg, endIntervals, lastRun, lastEvaluated, time.Now(), tickSeconds, deadlineFeed, sharedFeedScheduleFor(cfg, sharedClient))
+		if !othersNextPass.IsZero() {
+			delay = min(delay, max(0, time.Until(othersNextPass)))
+		}
 		if !waitForNextPass(delay) {
 			return
 		}
@@ -3725,17 +3768,24 @@ func indicatorFloat(indicators map[string]interface{}, key string) (float64, boo
 	}
 }
 
-func runOptionsCheck(sc StrategyConfig, posJSON string, notifier *MultiNotifier, logger *StrategyLogger) (*OptionsResult, string, bool) {
+func optionsCheckScriptArgs(sc StrategyConfig, now time.Time) ([]string, error) {
 	args := append([]string{}, sc.Args...)
 	if raw, ok := globalRegimeStore.InjectionJSONForStrategy(sc, nil); ok {
 		args = append(args, "--regime-payload-json="+raw)
 	}
-	if arg, ok, err := optionCalendarArg(optionsCheckArgsPlatform(sc.Args), optionsConfigUnderlying(sc.Args), tradingNow()); err != nil {
+	arg, ok, err := optionCalendarArg(optionsCheckArgsPlatform(sc.Args), optionsConfigUnderlying(sc.Args), now)
+	if ok {
+		args = append(args, arg)
+	}
+	return args, err
+}
+
+func runOptionsCheck(sc StrategyConfig, posJSON string, notifier *MultiNotifier, logger *StrategyLogger) (*OptionsResult, string, bool) {
+	args, err := optionsCheckScriptArgs(sc, tradingNow())
+	if err != nil {
 		logger.Error("Option calendar context failed: %v", err)
 		notifyScriptFailure(notifier, sc, scriptFailureError, err.Error())
 		return nil, "", false
-	} else if ok {
-		args = append(args, arg)
 	}
 	logger.Running(sc.Script, args)
 
@@ -3749,23 +3799,27 @@ func runOptionsCheck(sc StrategyConfig, posJSON string, notifier *MultiNotifier,
 		notifyScriptFailure(notifier, sc, scriptFailureCrash, err.Error())
 		return nil, "", false
 	}
+	return finishOptionsCheck(sc, result, stderr, notifier, logger, func() { logger.RunningOnFailure(sc.Script, args) })
+}
+
+func finishOptionsCheck(sc StrategyConfig, result *OptionsResult, stderr string, notifier *MultiNotifier, logger *StrategyLogger, onFailure func()) (*OptionsResult, string, bool) {
 	logger.ScriptStderr(stderr)
 
 	if result.Error != "" {
-		logger.RunningOnFailure(sc.Script, args)
+		onFailure()
 		logger.Error("Script returned error: %s", result.Error)
 		notifyScriptFailure(notifier, sc, scriptFailureError, result.Error)
 		return nil, "", false
 	}
 	if err := optionsResultContractError(sc.Platform, result); err != nil {
-		logger.RunningOnFailure(sc.Script, args)
+		onFailure()
 		logger.Error("Script contract failure: %v", err)
 		notifyScriptFailure(notifier, sc, scriptFailureError, err.Error())
 		return nil, "", false
 	}
 	if check := checkOptionsStructures(result); len(check.Refusals) > 0 {
 		msg := "options structure contract: " + strings.Join(check.Refusals, "; ")
-		logger.RunningOnFailure(sc.Script, args)
+		onFailure()
 		logger.Error("Script structure failure: %s", msg)
 		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
 		result.Actions = check.Actions

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,13 +38,94 @@ type spotReplayCase struct {
 type spotReplayCandles struct {
 	Symbol   string `json:"symbol"`
 	Interval string `json:"interval"`
+	Start    string `json:"start,omitempty"`
 	Limit    int    `json:"limit"`
 	Body     string `json:"body"`
 }
 
+type spotReplayTicker struct {
+	Symbol string `json:"symbol"`
+	Body   string `json:"body"`
+}
+
+type spotReplayFailure struct {
+	Path     string `json:"path"`
+	Symbol   string `json:"symbol"`
+	Interval string `json:"interval"`
+	Start    string `json:"start"`
+	Status   int    `json:"status"`
+	Body     string `json:"body"`
+}
+
 type spotReplayReplies struct {
-	Markets string              `json:"markets"`
-	Candles []spotReplayCandles `json:"candles"`
+	Markets  string              `json:"markets"`
+	Candles  []spotReplayCandles `json:"candles"`
+	Tickers  []spotReplayTicker  `json:"tickers,omitempty"`
+	Failures []spotReplayFailure `json:"failures,omitempty"`
+}
+
+type spotReplayCapture struct {
+	Version  int               `json:"version"`
+	At       time.Time         `json:"at"`
+	CutoffMs int64             `json:"cutoff_ms"`
+	Replies  spotReplayReplies `json:"replies"`
+}
+
+const spotReplayCaptureVersion = 1
+
+func readSpotReplayCapture(path string) (*spotReplayCapture, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c spotReplayCapture
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return nil, fmt.Errorf("capture %s: %w", path, err)
+	}
+	if c.Version != spotReplayCaptureVersion || c.At.IsZero() || c.CutoffMs <= 0 || c.Replies.Markets == "" {
+		return nil, fmt.Errorf("capture %s is not a complete version %d capture", path, spotReplayCaptureVersion)
+	}
+	return &c, nil
+}
+
+func (c spotReplayCapture) write(path string) error {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o600)
+}
+
+func (r *spotReplayReplies) serve(path string, query url.Values) (int, []byte) {
+	symbol, interval, start := query.Get("symbol"), query.Get("interval"), query.Get("startTime")
+	for _, f := range r.Failures {
+		if f.Path == path && f.Symbol == symbol && f.Interval == interval && f.Start == start {
+			return f.Status, []byte(f.Body)
+		}
+	}
+	switch {
+	case path == binanceUSMarketsPath:
+		return http.StatusOK, []byte(r.Markets)
+	case interval == "":
+		for _, t := range r.Tickers {
+			if t.Symbol == symbol {
+				return http.StatusOK, []byte(t.Body)
+			}
+		}
+	default:
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		for _, c := range r.Candles {
+			if c.Symbol == symbol && c.Interval == interval && c.Start == start && limit <= c.Limit {
+				var rows []json.RawMessage
+				if json.Unmarshal([]byte(c.Body), &rows) == nil && start == "" && len(rows) > limit {
+					body, _ := json.Marshal(rows[len(rows)-limit:])
+					return http.StatusOK, body
+				}
+				return http.StatusOK, []byte(c.Body)
+			}
+		}
+	}
+	return 0, nil
 }
 
 type spotReplayResult struct {
@@ -63,6 +146,10 @@ func (r spotReplayResult) failure() string {
 }
 
 func runSpotReplay(cutoffMs int64, replies *spotReplayReplies, cases []spotReplayCase) (map[string]spotReplayResult, error) {
+	return runVenueReplay(cutoffMs, replies, cases, nil)
+}
+
+func runVenueReplay(cutoffMs int64, replies *spotReplayReplies, cases []spotReplayCase, stdin map[string]string) (map[string]spotReplayResult, error) {
 	var (
 		mu     sync.Mutex
 		errs   []error
@@ -74,7 +161,7 @@ func runSpotReplay(cutoffMs int64, replies *spotReplayReplies, cases []spotRepla
 			var got struct {
 				Results []spotReplayResult `json:"results"`
 			}
-			request, err := json.Marshal(map[string]any{"cutoff_ms": cutoffMs, "replies": replies, "cases": chunk})
+			request, err := json.Marshal(map[string]any{"cutoff_ms": cutoffMs, "replies": replies, "cases": chunk, "stdin": stdin})
 			if err == nil {
 				var stdout, stderr []byte
 				if stdout, stderr, err = runPythonWithTimeout(shutdownReadOnlyCtx, spotReplayScript, nil, request, spotReplayTimeout); err != nil {
@@ -103,15 +190,27 @@ type spotReplayRecorder struct {
 	replies spotReplayReplies
 }
 
-func (r *spotReplayRecorder) record(path string, query url.Values, body []byte) {
+func (r *spotReplayRecorder) received() spotReplayReplies {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !query.Has("interval") {
+	return r.replies
+}
+
+func (r *spotReplayRecorder) record(path string, query url.Values, status int, body []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	symbol, interval, start := query.Get("symbol"), query.Get("interval"), query.Get("startTime")
+	switch {
+	case status != http.StatusOK:
+		r.replies.Failures = append(r.replies.Failures, spotReplayFailure{path, symbol, interval, start, status, string(body)})
+	case path == binanceUSMarketsPath:
 		r.replies.Markets = string(body)
-		return
+	case interval == "":
+		r.replies.Tickers = append(r.replies.Tickers, spotReplayTicker{symbol, string(body)})
+	default:
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		r.replies.Candles = append(r.replies.Candles, spotReplayCandles{symbol, interval, start, limit, string(body)})
 	}
-	limit, _ := strconv.Atoi(query.Get("limit"))
-	r.replies.Candles = append(r.replies.Candles, spotReplayCandles{query.Get("symbol"), query.Get("interval"), limit, string(body)})
 }
 
 type spotCheckCase struct {
@@ -123,7 +222,7 @@ type spotCheckCase struct {
 
 func (c spotCheckCase) replay(rc *RegimeConfig) (spotReplayCase, error) {
 	args, err := spotCheckScriptArgs(c.sc, c.pos, rc, c.atr)
-	return spotReplayCase{c.id, spotReplayStrategy, args}, err
+	return spotReplayCase{ID: c.id, Script: spotReplayStrategy, Args: args}, err
 }
 
 type spotCaseVerdict struct {
@@ -231,14 +330,21 @@ func syntheticSpotPosition(sc StrategyConfig, rc *RegimeConfig, feed *marketFeed
 	return pos, true
 }
 
-func compareBinanceUSChecks(w io.Writer, cfg *Config, catalog bool) int {
-	strategies, err := spotCompareStrategies(cfg, catalog)
+type spotCompareOptions struct {
+	catalog bool
+	capture string
+	replay  string
+}
+
+func compareBinanceUSChecks(w io.Writer, cfg *Config, opts spotCompareOptions) int {
+	strategies, err := spotCompareStrategies(cfg, opts.catalog)
 	if err != nil {
 		fmt.Fprintf(w, "error: %v\n", err)
 		return 1
 	}
-	if len(strategies) == 0 {
-		fmt.Fprintln(w, "error: the config has no Binance US spot strategy to compare")
+	options := optionCompareStrategies(cfg)
+	if len(strategies)+len(options) == 0 {
+		fmt.Fprintln(w, "error: the config has no Binance US spot strategy and no IBKR options strategy to compare")
 		return 2
 	}
 	rc := cfg.Regime
@@ -260,7 +366,28 @@ func compareBinanceUSChecks(w io.Writer, cfg *Config, catalog bool) int {
 		checked = append(checked, sc)
 		needs = append(needs, spotCandleNeeds(sc, rc).needs()...)
 	}
-	bundles := collectRegimeBundleRequests(checked, rc)
+	client, recorder, at := binanceUSVenue, &spotReplayRecorder{}, time.Now().UTC()
+	if opts.replay != "" {
+		capture, err := readSpotReplayCapture(opts.replay)
+		if err != nil {
+			fmt.Fprintf(w, "error: %v\n", err)
+			return 2
+		}
+		at, recorder.replies = capture.At, capture.Replies
+		client.budget.now = func() time.Time { return time.UnixMilli(capture.CutoffMs) }
+		client.replay = recorder.replies.serve
+		defer func() { client.budget.now, client.replay = time.Now, nil }()
+	} else {
+		client.record = recorder.record
+		defer func() { client.record = nil }()
+	}
+	plan := newOptionReadPlan(at)
+	for _, sc := range options {
+		args, _ := parseIBKROptionsArgs(sc.Args)
+		plan.add(sc, optionCompareLegs(args.underlying, 1, at))
+	}
+	needs = append(needs, plan.needs()...)
+	bundles := collectRegimeBundleRequests(append(slices.Clone(checked), options...), rc)
 	runnable := map[regimeBundleKey]bool{}
 	for i := range bundles {
 		bundles[i].ClosedHistory = true
@@ -268,9 +395,6 @@ func compareBinanceUSChecks(w io.Writer, cfg *Config, catalog bool) int {
 		needs = append(needs, spotBundleNeed(bundles[i]))
 	}
 
-	client, recorder := binanceUSVenue, &spotReplayRecorder{}
-	client.record = recorder.record
-	defer func() { client.record = nil }()
 	ctx, cancel := context.WithTimeout(shutdownReadOnlyCtx, client.batchTimeout)
 	defer cancel()
 	if _, err := client.currentMarkets(ctx, venueRequestTrading); err != nil {
@@ -280,19 +404,30 @@ func compareBinanceUSChecks(w io.Writer, cfg *Config, catalog bool) int {
 	feed := &marketFeedContext{}
 	feed.readSpotCandles(needs, len(collectPriceSymbols(cfg.Strategies)))
 	candles := feed.spot.candles
+	plan.start(shutdownReadOnlyCtx, client, candles)
+	feed.options = plan
 	candles.finish()
+	<-plan.finished
+	replies := recorder.received()
+	if opts.capture != "" {
+		capture := spotReplayCapture{Version: spotReplayCaptureVersion, At: at, CutoffMs: candles.cutoff.UnixMilli(), Replies: replies}
+		if err := capture.write(opts.capture); err != nil {
+			fmt.Fprintf(w, "error: the capture file was not written: %v\n", err)
+			return 1
+		}
+	}
 
-	now := time.Now().UTC()
+	now := client.budget.now().UTC()
 	cases := make([]spotReplayCase, 0, len(bundles)+2*len(checked))
 	engineBundles, engineErrs := make([]*RegimeBundle, len(bundles)), make([]error, len(bundles))
 	gen := globalRegimeStore.beginPopulation(now, nil, bundles, runnable)
 	for i, req := range bundles {
-		if engineBundles[i], engineErrs[i] = runRegimeBundleEngine(req, feed.spot, now); engineErrs[i] == nil {
+		if engineBundles[i], engineErrs[i] = runRegimeBundleEngine(req, feed.regimeCycle(req.Key.Platform), now); engineErrs[i] == nil {
 			globalRegimeStore.set(engineBundles[i], gen)
 		} else {
 			globalRegimeStore.set(&RegimeBundle{Key: req.Key, Err: engineErrs[i].Error(), At: now}, gen)
 		}
-		cases = append(cases, spotReplayCase{"regime:" + req.Key.String(), spotReplayRegime, regimeBundleCheckArgs(req)})
+		cases = append(cases, spotReplayCase{ID: "regime:" + req.Key.String(), Script: spotReplayRegime, Args: regimeBundleCheckArgs(req)})
 	}
 	globalRegimeStore.finish(gen)
 
@@ -312,8 +447,18 @@ func compareBinanceUSChecks(w io.Writer, cfg *Config, catalog bool) int {
 		}
 		cases = append(cases, replay)
 	}
-	python, err := runSpotReplay(candles.cutoff.UnixMilli(), &recorder.replies, cases)
+	optionCases, err := optionCompareCases(options, plan)
 	if err != nil {
+		fmt.Fprintf(w, "error: %v\n", err)
+		return 1
+	}
+	optionReplays, stdin := make([]spotReplayCase, 0, len(optionCases)), map[string]string{}
+	for _, c := range optionCases {
+		optionReplays, stdin[c.replay.ID] = append(optionReplays, c.replay), c.stdin
+	}
+	python, err := runSpotReplay(candles.cutoff.UnixMilli(), &replies, cases)
+	pythonOptions, optionErr := runVenueReplay(candles.cutoff.UnixMilli(), &replies, optionReplays, stdin)
+	if err = errors.Join(err, optionErr); err != nil {
 		fmt.Fprintf(w, "error: the Python replay failed: %s\n", processEgress.redact(err.Error()))
 		return 1
 	}
@@ -324,11 +469,26 @@ func compareBinanceUSChecks(w io.Writer, cfg *Config, catalog bool) int {
 		verdict, _ := c.compare(rc, feed, python[c.id])
 		report(c.id, verdict)
 	}
+	largest := 0.0
+	for _, c := range optionCases {
+		verdict, spread := c.compare(plan, pythonOptions[c.replay.ID])
+		largest = max(largest, spread)
+		report(c.replay.ID, verdict)
+	}
 	for _, e := range candles.entries {
 		if n := len(e.reply); e.err == nil && n > 0 {
 			fmt.Fprintf(w, "candles %s %s rows=%d newest_age_seconds=%d\n", e.symbol, e.key.Timeframe, n, (candles.cutoff.UnixMilli()-e.reply[n-1].OpenMs)/1000)
 		} else {
 			fmt.Fprintf(w, "candles %s %s rows=%d error=%v\n", e.symbol, e.key.Timeframe, n, e.err)
+		}
+	}
+	if len(options) > 0 {
+		plan.describe(w)
+		fmt.Fprintf(w, "largest_relative_difference=%.1e\n", largest)
+	}
+	for _, f := range replies.Failures {
+		if f.Status == 0 {
+			report(strings.TrimSpace(fmt.Sprintf("read %s %s %s %s", f.Path, f.Symbol, f.Interval, f.Start)), spotCaseVerdict{verdict: compareVerdictFail, detail: "the read ended with no reply, so it cannot be replayed"})
 		}
 	}
 	budget := client.budget.view()

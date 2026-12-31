@@ -22,6 +22,7 @@ import (
 
 const (
 	binanceUSAPIURL            = "https://api.binance.us"
+	binanceUSMarketsPath       = "/api/v3/exchangeInfo"
 	binanceUSDefaultLimit      = 1200
 	binanceUSMarketsWeight     = 20
 	binanceUSTickerWeight      = 1
@@ -38,6 +39,7 @@ const (
 	binanceUSTickerMaxBody     = 1 << 20
 	binanceUSKlinesMaxBody     = 4 << 20
 	binanceUSMarketsMaxBody    = 64 << 20
+	binanceUSErrorMaxBody      = 64 << 10
 )
 
 type binanceUSMarkets struct {
@@ -65,7 +67,8 @@ type binanceUSClient struct {
 	budget         *venueRequestBudget
 	requestTimeout time.Duration
 	batchTimeout   time.Duration
-	record         func(path string, query url.Values, body []byte)
+	record         func(path string, query url.Values, status int, body []byte)
+	replay         func(path string, query url.Values) (status int, body []byte)
 
 	mu        sync.Mutex
 	markets   *binanceUSMarkets
@@ -95,6 +98,10 @@ func (c *binanceUSClient) get(ctx context.Context, path string, query url.Values
 	if err := ctx.Err(); err != nil {
 		return binanceUSTransportFailure(path, err)
 	}
+	if c.replay != nil {
+		status, body := c.replay(path, query)
+		return binanceUSReply(path, status, body, out)
+	}
 	seq, err := c.budget.admit(weight, class)
 	if err != nil {
 		var paused *venuePausedError
@@ -113,6 +120,7 @@ func (c *binanceUSClient) get(ctx context.Context, path string, query url.Values
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
+		c.recordReply(path, query, 0, nil)
 		return binanceUSTransportFailure(path, err)
 	}
 	defer resp.Body.Close()
@@ -127,20 +135,39 @@ func (c *binanceUSClient) get(ctx context.Context, path string, query url.Values
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return binanceUSFailure(fmt.Sprintf("status %d", resp.StatusCode), "%s: status %d", path, resp.StatusCode)
+		if c.record != nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, binanceUSErrorMaxBody))
+			c.recordReply(path, query, resp.StatusCode, body)
+		}
+		return binanceUSReply(path, resp.StatusCode, nil, out)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
+		c.recordReply(path, query, 0, nil)
 		return binanceUSTransportFailure(path, err)
 	}
 	if int64(len(body)) > maxBody {
 		return binanceUSFailure("body", "%s: the reply is larger than %d bytes", path, maxBody)
 	}
+	c.recordReply(path, query, http.StatusOK, body)
+	return binanceUSReply(path, http.StatusOK, body, out)
+}
+
+func (c *binanceUSClient) recordReply(path string, query url.Values, status int, body []byte) {
+	if c.record != nil {
+		c.record(path, query, status, body)
+	}
+}
+
+func binanceUSReply(path string, status int, body []byte, out any) *binanceUSReadError {
+	switch {
+	case status == 0:
+		return binanceUSFailure("transport", "%s: the capture holds no reply", path)
+	case status != http.StatusOK:
+		return binanceUSFailure(fmt.Sprintf("status %d", status), "%s: status %d", path, status)
+	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return binanceUSFailure("body", "%s: malformed reply: %s", path, processEgress.redact(err.Error()))
-	}
-	if c.record != nil {
-		c.record(path, query, body)
 	}
 	return nil
 }
@@ -178,7 +205,7 @@ func (c *binanceUSClient) loadMarkets(ctx context.Context, class venueRequestCla
 			Quote string `json:"quoteAsset"`
 		} `json:"symbols"`
 	}
-	if err := c.get(ctx, "/api/v3/exchangeInfo", url.Values{"showPermissionSets": {"false"}}, binanceUSMarketsWeight, class, binanceUSMarketsMaxBody, &info); err != nil {
+	if err := c.get(ctx, binanceUSMarketsPath, url.Values{"showPermissionSets": {"false"}}, binanceUSMarketsWeight, class, binanceUSMarketsMaxBody, &info); err != nil {
 		return nil, err
 	}
 	m := &binanceUSMarkets{bySymbol: map[string]string{}, byID: map[string]string{}, at: c.budget.now()}
@@ -240,7 +267,7 @@ func (c *binanceUSClient) currentMarkets(ctx context.Context, class venueRequest
 		select {
 		case <-load.done:
 		case <-ctx.Done():
-			return nil, binanceUSTransportFailure("/api/v3/exchangeInfo", ctx.Err())
+			return nil, binanceUSTransportFailure(binanceUSMarketsPath, ctx.Err())
 		}
 		if load.err == nil {
 			return load.markets, nil
@@ -304,8 +331,15 @@ func (c *binanceUSClient) lastPrice(ctx context.Context, id string, class venueR
 }
 
 func (c *binanceUSClient) klines(ctx context.Context, id, timeframe string, rows int) ([]candleRow, *binanceUSReadError) {
+	return c.readKlines(ctx, url.Values{"symbol": {id}, "interval": {timeframe}, "limit": {strconv.Itoa(min(rows, binanceUSKlinesMaxRows))}})
+}
+
+func (c *binanceUSClient) klinesFrom(ctx context.Context, id, timeframe string, startMs int64, rows int) ([]candleRow, *binanceUSReadError) {
+	return c.readKlines(ctx, url.Values{"symbol": {id}, "interval": {timeframe}, "startTime": {strconv.FormatInt(startMs, 10)}, "limit": {strconv.Itoa(rows)}})
+}
+
+func (c *binanceUSClient) readKlines(ctx context.Context, query url.Values) ([]candleRow, *binanceUSReadError) {
 	const path = "/api/v3/klines"
-	query := url.Values{"symbol": {id}, "interval": {timeframe}, "limit": {strconv.Itoa(min(rows, binanceUSKlinesMaxRows))}}
 	var raw []json.RawMessage
 	if err := c.get(ctx, path, query, binanceUSKlinesWeight, venueRequestCandle, binanceUSKlinesMaxBody, &raw); err != nil {
 		return nil, err
@@ -332,33 +366,43 @@ func parseBinanceUSKlines(raw []json.RawMessage, receivedAt time.Time) []candleR
 		}
 		var cells []json.RawMessage
 		if err := json.Unmarshal(text, &cells); err != nil || len(cells) < candleFields {
-			row.Defect = "has another shape than a candle"
+			row.Broken = "has another shape than a candle"
+			row.Defect = row.Broken
 			continue
 		}
 		open, err := strconv.ParseInt(string(bytes.Trim(cells[0], `"`)), 10, 64)
 		if err != nil || open <= 0 || open > 1<<53 {
-			row.Defect = "has no usable opening time"
+			row.Broken = "has no usable opening time"
+			row.Defect = row.Broken
 			continue
 		}
 		row.OpenMs, row.Cells[0] = open, float64(open)
-		for k := 1; k < candleFields && row.Defect == ""; k++ {
+		for k := 1; k < candleFields; k++ {
 			value, ok := binanceUSNumber(cells[k])
 			if !ok {
-				row.Defect = fmt.Sprintf("has a %s value that is not a finite number", candleFieldNames[k])
+				value = math.NaN()
+				if row.Defect == "" {
+					row.Defect = fmt.Sprintf("has a %s value that is not a finite number", candleFieldNames[k])
+				}
 			}
 			row.Cells[k] = value
 		}
-		if row.Defect == "" && open > receivedAt.Add(candleMaxClockSkew).UnixMilli() {
-			row.Defect = "opens after the reply arrived"
+		if open > receivedAt.Add(candleMaxClockSkew).UnixMilli() {
+			row.breakRow("opens after the reply arrived")
 		}
 	}
 	slices.SortStableFunc(out, func(a, b candleRow) int { return cmp.Compare(a.OpenMs, b.OpenMs) })
 	for i := 1; i < len(out); i++ {
-		if timed := out[i].Cells[0] != 0 && out[i-1].Cells[0] != 0; timed && out[i].OpenMs == out[i-1].OpenMs && out[i].Defect == "" {
-			out[i].Defect = "repeats an opening time"
+		if timed := out[i].Cells[0] != 0 && out[i-1].Cells[0] != 0; timed && out[i].OpenMs == out[i-1].OpenMs {
+			out[i].breakRow("repeats an opening time")
 		}
 	}
 	return out
+}
+
+func (r *candleRow) breakRow(why string) {
+	r.Broken = cmp.Or(r.Broken, why)
+	r.Defect = cmp.Or(r.Defect, why)
 }
 
 var binanceUSDecimalNumber = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?$`)

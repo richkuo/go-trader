@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -506,7 +507,7 @@ func egressStartupTargets(cfg *Config, feedRole bool) []string {
 		if cfg.marketFeedWebsocketEnabled() {
 			set[hlHost] = true
 		}
-		if binanceUSClientReads(cfg) == binanceUSReadsGo && len(collectPriceSymbols(cfg.Strategies)) > 0 {
+		if binanceUSClientReads(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
 			set[urlHost(binanceUSAPIURL)] = true
 		}
 	}

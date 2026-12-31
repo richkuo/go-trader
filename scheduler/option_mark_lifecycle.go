@@ -767,8 +767,11 @@ func newOptionPricers() optionPricers {
 	return optionPricers{Deribit: NewDeribitPricer(), Robinhood: NewRobinhoodOptionPricer(), IBKR: NewIBKROptionPricer()}
 }
 
-func optionPricerFor(platform string, shared optionPricers) OptionPricer {
-	switch platform {
+func optionPricerFor(sc StrategyConfig, shared optionPricers, feed *marketFeedContext) OptionPricer {
+	if strategyEngineIBKROptions(sc) && strategyEngineMode(sc) == strategyEngineGo {
+		return ibkrEnginePricer{feed.optionPlan()}
+	}
+	switch sc.Platform {
 	case "robinhood":
 		if shared.Robinhood != nil {
 			return shared.Robinhood
