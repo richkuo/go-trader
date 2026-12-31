@@ -537,6 +537,7 @@ const (
 	feedRestLotMeta   feedRestReason = "lot_metadata"
 
 	feedRestKillSwitch feedRestReason = "kill_switch_positions"
+	feedRestTuningFlat feedRestReason = "tuning_flat_check"
 
 	feedRestAccountingFunding feedRestReason = "accounting_funding"
 

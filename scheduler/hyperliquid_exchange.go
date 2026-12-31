@@ -371,7 +371,7 @@ func (op *hlOrderOp) updateLeverage(leverage int, cross bool) (hlSendClass, stri
 	if err != nil {
 		return hlSendNotSent, err.Error()
 	}
-	reply := op.send(hlsign.UpdateLeverage{Asset: asset, IsCross: cross, Leverage: leverage}, hlSendOptions{Reason: feedRestHLSignedEntry})
+	reply := op.send(hlsign.UpdateLeverage{Asset: asset, IsCross: cross, Leverage: leverage}, hlSendOptions{Reason: feedRestReason(op.Reason)})
 	if reply.Class != hlSendAcked {
 		return reply.Class, reply.Detail
 	}

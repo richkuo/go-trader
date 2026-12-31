@@ -308,7 +308,7 @@ func hlKillSwitchReadLedgerContext(ctx context.Context) context.Context {
 	weight, _ := hlInfoWeight("clearinghouseState", 0)
 	local := newFeedRequestLedger(&feedBudgetConfig{PerMinute: hlStrictPositionLedgerPerMin, Startup: 1,
 		WeightPerMinute: feedIntPtr(hlStrictPositionLedgerPerMin * weight), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0)}, true, nil)
-	local.closeOnSuccess = true
+	local.closeOnSuccess, local.burstCap = true, true
 	local.coverage = feedSharedCoverageKillSwitchLocal
 	return withFeedLedger(ctx, local)
 }

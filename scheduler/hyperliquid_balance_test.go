@@ -4586,7 +4586,7 @@ func TestReadHyperliquidPositionsStrict(t *testing.T) {
 			t.Fatal("a read with no request ledger must not be sent")
 		}
 		_, denied := metered(wtPolicy(0, 0, 0))
-		if _, err := readHyperliquidPositionsStrict(denied, hlPositionTarget{Account: account, Endpoint: v.srv.URL}); err == nil {
+		if _, err := readHyperliquidPositionsStrictFor(denied, hlPositionTarget{Account: account, Endpoint: v.srv.URL}, feedRestTuningFlat); err == nil {
 			t.Fatal("a read the weight ledger refuses must fail")
 		}
 		if len(v.reqs) != 0 {
@@ -4746,29 +4746,8 @@ func TestKillSwitchHyperliquidCloseAgainstLocalVenue(t *testing.T) {
 	cycleStart := func(endpoint string) *hlStrictPositionSnapshot {
 		return &hlStrictPositionSnapshot{Target: hlPositionTarget{Account: account, Endpoint: endpoint}, Positions: []HLPosition{{Coin: "ETH", Size: 0.5}}}
 	}
-	exhaustedFeedReader := func(t *testing.T) HLStrictPositionReader {
+	pausedReader := func(t *testing.T, v *venue) HLStrictPositionReader {
 		t.Helper()
-		ledger := newFeedRequestLedger(wtPolicy(2, 0, 0), false, nil)
-		reader := newHLKillSwitchPositionReader(withFeedLedger(context.Background(), ledger))
-		if _, err := reader(context.Background(), hlPositionTarget{Account: account, Endpoint: hlInfoEndpoint()}); err != nil {
-			t.Fatalf("the read that fills the weight window failed: %v", err)
-		}
-		return reader
-	}
-
-	t.Run("WeightExhaustedFeedLedgerStillClosesFromTheCycleStartSnapshot", func(t *testing.T) {
-		v := newVenue(t, map[string]float64{"ETH": 0.5})
-		closer, calls := venueCloser(v, 0.5, nil)
-		in := inputs([]StrategyConfig{eth}, closer, exhaustedFeedReader(t))
-		in.HLCycleStart = cycleStart(hlMainnetURL)
-		before := requests(v)
-		plan := planKillSwitchClose(in)
-		heldWithOneClose(t, v, plan, *calls, before, errFeedWeightRefused)
-	})
-
-	t.Run("PausedHostStillClosesFromTheCycleStartSnapshot", func(t *testing.T) {
-		v := newVenue(t, map[string]float64{"ETH": 0.5})
-		closer, calls := venueCloser(v, 0.5, nil)
 		ledger := newFeedRequestLedger(wtPolicy(100, 0, 0), false, nil)
 		reader := newHLKillSwitchPositionReader(withFeedLedger(context.Background(), ledger))
 		setStatus := func(status int) {
@@ -4781,7 +4760,31 @@ func TestKillSwitchHyperliquidCloseAgainstLocalVenue(t *testing.T) {
 			t.Fatalf("the read that meets the rate limit: err = %v, want %v", err, errHLInfoRateLimited)
 		}
 		setStatus(0)
-		in := inputs([]StrategyConfig{eth}, closer, reader)
+		return reader
+	}
+
+	t.Run("WeightExhaustedFeedLedgerStillReadsClosesAndProvesFlat", func(t *testing.T) {
+		v := newVenue(t, map[string]float64{"ETH": 0.5})
+		closer, calls := venueCloser(v, 0.5, nil)
+		ledger := newFeedRequestLedger(wtPolicy(2, 0, 0), false, nil)
+		reader := newHLKillSwitchPositionReader(withFeedLedger(context.Background(), ledger))
+		if _, err := reader(context.Background(), hlPositionTarget{Account: account, Endpoint: hlInfoEndpoint()}); err != nil {
+			t.Fatalf("the read that fills the weight window failed: %v", err)
+		}
+		before := requests(v)
+		plan := planKillSwitchClose(inputs([]StrategyConfig{eth}, closer, reader))
+		if len(*calls) != 1 || requests(v) != before+2 || !plan.OnChainConfirmedFlat || !plan.HLProof.Verified {
+			t.Fatalf("closer calls = %v, reads = %d, flat = %v, holds = %v; want one close between two reads with no cycle-start snapshot", *calls, requests(v)-before, plan.OnChainConfirmedFlat, plan.HLProof.Holds)
+		}
+		if st := ledger.weightStatus(); st.SteadyUsed != 6 || st.Totals.Debt != 4 {
+			t.Fatalf("the ledger holds used = %d debt = %d, want 6 and 4", st.SteadyUsed, st.Totals.Debt)
+		}
+	})
+
+	t.Run("PausedHostStillClosesFromTheCycleStartSnapshot", func(t *testing.T) {
+		v := newVenue(t, map[string]float64{"ETH": 0.5})
+		closer, calls := venueCloser(v, 0.5, nil)
+		in := inputs([]StrategyConfig{eth}, closer, pausedReader(t, v))
 		in.HLCycleStart = cycleStart(hlMainnetURL)
 		before := requests(v)
 		plan := planKillSwitchClose(in)
@@ -4794,7 +4797,7 @@ func TestKillSwitchHyperliquidCloseAgainstLocalVenue(t *testing.T) {
 		useHLInfoURLs(t, mainnet.srv.URL, testnet.srv.URL)
 		t.Setenv("HYPERLIQUID_TESTNET", "1")
 		closer, calls := venueCloser(testnet, 0.5, nil)
-		in := inputs([]StrategyConfig{eth}, closer, exhaustedFeedReader(t))
+		in := inputs([]StrategyConfig{eth}, closer, pausedReader(t, testnet))
 		in.HLCycleStart = cycleStart(hlMainnetURL)
 		if in.HLEndpoint != testnet.srv.URL {
 			t.Fatalf("close target endpoint = %s, want the testnet venue %s", in.HLEndpoint, testnet.srv.URL)

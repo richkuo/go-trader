@@ -202,7 +202,7 @@ func hlWeightTableLine() string {
 }
 
 func (l *feedRequestLedger) revalidateLocked(p *feedRequestPermit, now time.Time) *feedWeightRefusal {
-	if l.weight == nil || p.wState != feedPermitPending {
+	if l.weight == nil || p.wState != feedPermitPending || p.mustSend {
 		return nil
 	}
 	if b := l.wBounds[p.reqType]; b != nil && b.epoch != p.epoch {
@@ -267,6 +267,9 @@ func (l *feedRequestLedger) closeChargeLocked(p *feedRequestPermit, now time.Tim
 	l.restoreStartupLocked(startupRefund)
 	if charge > 0 {
 		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host, protective: p.protective, action: p.action})
+		if p.mustSend && l.weight != nil {
+			l.wTotals.Debt += min(charge, max(l.steadyUsedLocked()-l.weight.PerMinute, 0))
+		}
 	}
 	if settled {
 		l.wTotals.Settled += charge
