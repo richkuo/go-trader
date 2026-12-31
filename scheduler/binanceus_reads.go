@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	binanceUSReadsPython = "python"
+	binanceUSReadsGo     = "go"
+)
+
+type BinanceUSClientConfig struct {
+	Reads string `json:"reads,omitempty"`
+}
+
+func binanceUSClientReads(cfg *Config) string {
+	if cfg == nil || cfg.BinanceUSClient == nil || cfg.BinanceUSClient.Reads != binanceUSReadsGo {
+		return binanceUSReadsPython
+	}
+	return binanceUSReadsGo
+}
+
+func validateBinanceUSClientJSON(data []byte) []string {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(root))
+	for key := range root {
+		if strings.EqualFold(key, "binanceus_client") {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var errs []string
+	for _, key := range keys {
+		if key != "binanceus_client" {
+			errs = append(errs, fmt.Sprintf("unknown root key %q (did you mean binanceus_client?)", key))
+			continue
+		}
+		raw := root[key]
+		if string(bytes.TrimSpace(raw)) == "null" {
+			continue
+		}
+		var block map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &block); err != nil {
+			errs = append(errs, "binanceus_client must be an object with the field reads")
+			continue
+		}
+		for _, field := range sortedStringKeys(block) {
+			if field != "reads" {
+				errs = append(errs, fmt.Sprintf("binanceus_client: unknown field %q (allowed field: reads)", field))
+				continue
+			}
+			var mode string
+			if err := json.Unmarshal(block[field], &mode); err != nil || (mode != binanceUSReadsPython && mode != binanceUSReadsGo) {
+				errs = append(errs, fmt.Sprintf("binanceus_client.reads must be %q or %q, got %s", binanceUSReadsPython, binanceUSReadsGo, string(block[field])))
+			}
+		}
+	}
+	return errs
+}
+
+type binanceUSReadSelection struct {
+	Mode       string
+	Generation int64
+}
+
+var (
+	binanceUSReadSelectionState atomic.Pointer[binanceUSReadSelection]
+	binanceUSReadPublishMu      sync.Mutex
+)
+
+func currentBinanceUSReadSelection() binanceUSReadSelection {
+	if sel := binanceUSReadSelectionState.Load(); sel != nil {
+		return *sel
+	}
+	return binanceUSReadSelection{Mode: binanceUSReadsPython}
+}
+
+func binanceUSReadSelectionFor(pinned string) binanceUSReadSelection {
+	sel := currentBinanceUSReadSelection()
+	if pinned != "" {
+		sel.Mode = pinned
+	}
+	return sel
+}
+
+func publishBinanceUSReadSelection(cfg *Config) binanceUSReadSelection {
+	binanceUSReadPublishMu.Lock()
+	defer binanceUSReadPublishMu.Unlock()
+	mode := binanceUSClientReads(cfg)
+	cur := binanceUSReadSelectionState.Load()
+	if cur != nil && cur.Mode == mode {
+		return *cur
+	}
+	next := binanceUSReadSelection{Mode: mode, Generation: 1}
+	if cur != nil {
+		next.Generation = cur.Generation + 1
+	}
+	binanceUSReadSelectionState.Store(&next)
+	return next
+}
+
+func (sel binanceUSReadSelection) FetchPrices(symbols []string, class venueRequestClass) (map[string]float64, error) {
+	if sel.Mode != binanceUSReadsGo {
+		prices, _, err := fetchPricesPython(symbols)
+		return prices, err
+	}
+	prices, missing, err := binanceUSVenue.fetchPrices(shutdownReadOnlyCtx, symbols, class)
+	if shutdownReadOnlyCtx.Err() == nil {
+		logBinanceUSReads(prices, missing, class)
+	}
+	return prices, err
+}
+
+func logBinanceUSReads(prices map[string]float64, missing map[string]*binanceUSReadError, class venueRequestClass) {
+	key := func(sym string) string { return "binanceus-price|" + string(class) + "|" + sym }
+	for sym := range prices {
+		logChanges.changed(key(sym), "")
+	}
+	for _, sym := range sortedStringKeys(missing) {
+		logOnChangef(key(sym), missing[sym].kind, "[binanceus-reads] WARN: no price for %s in a %s read: %v\n", sym, class, missing[sym])
+	}
+}
+
+type binanceUSReadStatusView struct {
+	Configured     string                 `json:"configured"`
+	Effective      string                 `json:"effective"`
+	Generation     int64                  `json:"generation"`
+	Budget         venueRequestBudgetView `json:"budget"`
+	Markets        int                    `json:"markets"`
+	MarketsAgeSecs *int64                 `json:"markets_age_seconds,omitempty"`
+}
+
+func binanceUSReadsStatus() *binanceUSReadStatusView {
+	sel := currentBinanceUSReadSelection()
+	view := &binanceUSReadStatusView{Configured: sel.Mode, Effective: sel.Mode, Generation: sel.Generation}
+	view.Budget = binanceUSVenue.budget.view()
+	binanceUSVenue.mu.Lock()
+	defer binanceUSVenue.mu.Unlock()
+	if m := binanceUSVenue.markets; m != nil {
+		age := int64(binanceUSVenue.budget.now().Sub(m.at) / time.Second)
+		view.Markets, view.MarketsAgeSecs = len(m.byID), &age
+	}
+	return view
+}
+
+func binanceUSPricedStrategy(sc StrategyConfig) bool {
+	return len(collectPriceSymbols([]StrategyConfig{sc})) > 0
+}

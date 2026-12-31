@@ -16,7 +16,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
 - `.claude/rules/hedge.md`:files naming a hedge
-- `.claude/rules/market-feed.md`:HL reads+orders,`shared_scripts/`
+- `.claude/rules/market-feed.md`:HL+Binance US reads,HL orders,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:inspect,channel routing
 - `.claude/rules/robinhood.md`:session
 - `.claude/rules/ui.md`:server,tuning,partition reads

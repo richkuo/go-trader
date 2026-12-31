@@ -37,6 +37,7 @@ type paperClosePlan struct {
 	Partition  string           `json:"partition"`
 	Legs       []paperCloseLeg  `json:"legs"`
 	Kept       []paperCloseKept `json:"kept,omitempty"`
+	Reader     string           `json:"reader,omitempty"`
 }
 
 type paperCloseMark struct {
@@ -219,6 +220,7 @@ func resolvePaperCloseMarks(sc StrategyConfig, plan *paperClosePlan) (map[string
 		sort.Strings(unsupported)
 		return nil, paperCloseRefusef("no daemon mark source for platform=%s type=%s (%s)", sc.Platform, sc.Type, strings.Join(unsupported, ", "))
 	}
+	reads := binanceUSReadSelectionFor(plan.Reader)
 	marks := make(map[string]paperCloseMark)
 	var problems []string
 	failed := make(map[string]bool)
@@ -258,7 +260,7 @@ func resolvePaperCloseMarks(sc StrategyConfig, plan *paperClosePlan) (map[string
 	}
 	for _, coin := range robinhood {
 		source := "binanceus " + coin + "/USD ticker"
-		px, err := defaultRobinhoodReleaseMark(coin)
+		px, err := defaultRobinhoodReleaseMark(reads, coin)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %s fetch failed: %v", coin, source, err))
 			failed[coin] = true
@@ -267,7 +269,7 @@ func resolvePaperCloseMarks(sc StrategyConfig, plan *paperClosePlan) (map[string
 		marks[coin] = paperCloseMark{Price: px, Source: source}
 	}
 	if len(spot) > 0 {
-		m, err := FetchPrices(spot)
+		m, err := reads.FetchPrices(spot, venueRequestTrading)
 		put(spot, m, err, "spot ticker")
 	}
 	if len(futures) > 0 {
@@ -341,6 +343,7 @@ func (ss *StatusServer) preparePaperClose(id, symbol string) (*paperClosePlan, m
 	if err != nil {
 		return nil, nil, err
 	}
+	plan.Reader = currentBinanceUSReadSelection().Mode
 	marks, err := ss.fetchPaperCloseMarks(sc, plan)
 	if err != nil {
 		return nil, nil, err

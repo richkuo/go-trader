@@ -52,6 +52,7 @@ var knownSubcommands = []string{
 	"tuning-activation",
 	"strategy-eval",
 	"hl-read-compare",
+	"binanceus-read-compare",
 }
 
 func validateDaemonInvocation(extra []string) error {
@@ -139,6 +140,8 @@ func main() {
 			os.Exit(runStrategyEval(os.Args[2:]))
 		case "hl-read-compare":
 			os.Exit(runHLReadCompare(os.Args[2:]))
+		case "binanceus-read-compare":
+			os.Exit(runBinanceUSReadCompare(os.Args[2:]))
 		case "robinhood-login":
 			os.Exit(runRobinhoodLogin(os.Args[2:]))
 		case "cpu-class":
@@ -207,6 +210,8 @@ func main() {
 	hlReads := publishHLReadSelection(cfg)
 	fmt.Printf("[hl-reads] mode=%s generation=%d\n", hlReads.Mode, hlReads.Generation)
 	fmt.Printf("[hl-orders] mode=%s generation=%d\n", hlOrdersMode(hlReads.Orders), hlReads.Generation)
+	binanceUSReads := publishBinanceUSReadSelection(cfg)
+	fmt.Printf("[binanceus-reads] mode=%s generation=%d\n", binanceUSReads.Mode, binanceUSReads.Generation)
 	statusBindHost := resolveStatusBindHost(*statusBindFlag)
 	if err := validateStatusBind(statusBindHost, cfg.StatusToken); err != nil {
 		fmt.Fprintf(os.Stderr, "[server] CRITICAL: refusing to start: %v\n", err)
@@ -288,6 +293,13 @@ func main() {
 	// One-shot reporting modes read only: no migration, no startup write, no
 	// ownership lock, so they can run beside a live daemon.
 	readOnlyReport := *summary != "" || *leaderboard
+
+	exitStatus := 0
+	defer func() {
+		if exitStatus != 0 {
+			os.Exit(exitStatus)
+		}
+	}()
 
 	// The notifier exists before any refusal that RestartPreventExitStatus
 	// keeps down, so the owner is paged instead of reading stderr.
@@ -1140,6 +1152,7 @@ func main() {
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		publishHLReadSelection(cfg)
+		publishBinanceUSReadSelection(cfg)
 		mu.Unlock()
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 		settingsJournalRun.finishAdoption(cfg, true)
@@ -1225,6 +1238,32 @@ func main() {
 	var resetGoroutineRunning atomic.Bool
 	resetReplies := make(chan killSwitchResetRequest, 1)
 	resetReplyWake := make(chan struct{}, 1)
+	waitForNextPass := func(delay time.Duration) bool {
+		armMainLoopDeadline(delay + mainLoopWakeGrace)
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-resetReplyWake:
+		case <-tuningActivation.Wake():
+		case <-globalRegimeOverrideOperator.Wake():
+		case <-reloadCh:
+			reloadConfig()
+			processConfigReloads()
+		case <-stopCh:
+			fmt.Println("[shutdown] exiting trading loop.")
+			return false
+		}
+		return true
+	}
+	afterSkippedCycle := func() bool {
+		if *once {
+			fmt.Println("--once flag set, exiting with status 1: the cycle was skipped because no price was available.")
+			exitStatus = 1
+			return false
+		}
+		return waitForNextPass(skippedCycleRetryDelay)
+	}
 	sharedWalletRiskBalances := make(map[SharedWalletKey]sharedWalletRiskBalanceSnapshot)
 	sharedWalletRiskGeneration := 0
 	backfillMovedStopMarkers(cfg, state, &mu)
@@ -1380,56 +1419,16 @@ func main() {
 				if minTick := time.Duration(tickSeconds) * time.Second; delay < minTick {
 					delay = minTick
 				}
-				armMainLoopDeadline(delay + mainLoopWakeGrace)
-				timer := time.NewTimer(delay)
-				select {
-				case <-timer.C:
-					continue
-				case <-resetReplyWake:
-					timer.Stop()
-					continue
-				case <-tuningActivation.Wake():
-					timer.Stop()
-					continue
-				case <-globalRegimeOverrideOperator.Wake():
-					timer.Stop()
-					continue
-				case <-reloadCh:
-					timer.Stop()
-					reloadConfig()
-					processConfigReloads()
-					continue
-				case <-stopCh:
-					timer.Stop()
-					fmt.Println("[shutdown] exiting trading loop.")
+				if !waitForNextPass(delay) {
 					return
 				}
+				continue
 			}
 			delay := cycleSchedulerDelay(cfg, intervals, lastRun, lastEvaluated, time.Now(), tickSeconds, deadlineFeed, sharedFeedScheduleFor(cfg, sharedClient))
-			armMainLoopDeadline(delay + mainLoopWakeGrace)
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-				continue
-			case <-resetReplyWake:
-				timer.Stop()
-				continue
-			case <-tuningActivation.Wake():
-				timer.Stop()
-				continue
-			case <-globalRegimeOverrideOperator.Wake():
-				timer.Stop()
-				continue
-			case <-reloadCh:
-				timer.Stop()
-				reloadConfig()
-				processConfigReloads()
-				continue
-			case <-stopCh:
-				timer.Stop()
-				fmt.Println("[shutdown] exiting trading loop.")
+			if !waitForNextPass(delay) {
 				return
 			}
+			continue
 		}
 
 		logDebugf("\n=== Cycle %d starting at %s (%d/%d strategies due) ===\n",
@@ -1437,6 +1436,7 @@ func main() {
 			len(dueStrategies), len(cfg.Strategies))
 
 		symbols := collectPriceSymbols(cfg.Strategies)
+		priceReads := currentBinanceUSReadSelection()
 		futuresSymbols := collectFuturesMarkSymbols(cfg.Strategies)
 		hlPerpsCoins, okxPerpsCoins := collectPerpsMarkSymbols(cfg.Strategies)
 
@@ -1504,9 +1504,12 @@ func main() {
 
 		prices := make(map[string]float64)
 		if len(symbols) > 0 {
-			p, err := FetchPrices(symbols)
+			p, err := priceReads.FetchPrices(symbols, venueRequestTrading)
 			if err != nil {
 				fmt.Printf("[CRITICAL] Price fetch failed: %v — skipping cycle\n", err)
+				if !afterSkippedCycle() {
+					return
+				}
 				continue
 			}
 			for sym, price := range p {
@@ -1518,6 +1521,9 @@ func main() {
 			}
 			if len(prices) == 0 {
 				fmt.Printf("[CRITICAL] All prices are zero/missing — skipping cycle\n")
+				if !afterSkippedCycle() {
+					return
+				}
 				continue
 			}
 		}
@@ -3447,23 +3453,7 @@ func main() {
 		endIntervals := effectiveStrategyIntervals(cfg.Strategies, state.Strategies, cfg.IntervalSeconds, drawdownWarnThresholdPct)
 		mu.RUnlock()
 		delay := cycleSchedulerDelay(cfg, endIntervals, lastRun, lastEvaluated, time.Now(), tickSeconds, deadlineFeed, sharedFeedScheduleFor(cfg, sharedClient))
-		armMainLoopDeadline(delay + mainLoopWakeGrace)
-		timer := time.NewTimer(delay)
-		select {
-		case <-timer.C:
-		case <-resetReplyWake:
-			timer.Stop()
-		case <-tuningActivation.Wake():
-			timer.Stop()
-		case <-globalRegimeOverrideOperator.Wake():
-			timer.Stop()
-		case <-reloadCh:
-			timer.Stop()
-			reloadConfig()
-			processConfigReloads()
-		case <-stopCh:
-			timer.Stop()
-			fmt.Println("[shutdown] exiting trading loop.")
+		if !waitForNextPass(delay) {
 			return
 		}
 	}
@@ -3500,7 +3490,7 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 
 	prices := make(map[string]float64)
 	if len(symbols) > 0 {
-		p, err := FetchPrices(symbols)
+		p, err := currentBinanceUSReadSelection().FetchPrices(symbols, venueRequestView)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Price fetch failed: %v\n", err)
 			os.Exit(1)
@@ -5641,7 +5631,7 @@ func fetchPricesForSummary(cfg *Config) map[string]float64 {
 	symbols := collectPriceSymbols(cfg.Strategies)
 
 	if len(symbols) > 0 {
-		if p, err := FetchPrices(symbols); err == nil {
+		if p, err := currentBinanceUSReadSelection().FetchPrices(symbols, venueRequestView); err == nil {
 			for sym, price := range p {
 				if price > 0 {
 					prices[sym] = price

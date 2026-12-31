@@ -553,6 +553,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if line := formatHLOrdersInspect(sc, cfg); line != "" {
 		fmt.Fprintf(&b, "  hyperliquid_orders:  %s\n", line)
 	}
+	if binanceUSPricedStrategy(sc) {
+		fmt.Fprintf(&b, "  binanceus_reads:     %s\n", binanceUSClientReads(cfg))
+	}
 	if sc.RestingTPTradeThrough {
 		fmt.Fprintf(&b, "  resting_tp_trade_through: true (paper tier take-profits fill only after a completed bar trades %d tick past the rounded limit)\n", restingTPTradeThroughTicks)
 	}
@@ -796,6 +799,9 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	}
 	strategyEngineInspectJSON(sc, cfg, out)
 	hlReadsInspectJSON(sc, cfg, out)
+	if binanceUSPricedStrategy(sc) {
+		out["binanceus_client_reads"] = binanceUSClientReads(cfg)
+	}
 	if sc.RiskPerTradePct != nil {
 		out["risk_per_trade_pct"] = *sc.RiskPerTradePct
 	} else {

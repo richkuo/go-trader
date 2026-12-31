@@ -506,6 +506,9 @@ func egressStartupTargets(cfg *Config, feedRole bool) []string {
 		if cfg.marketFeedWebsocketEnabled() {
 			set[hlHost] = true
 		}
+		if binanceUSClientReads(cfg) == binanceUSReadsGo && len(collectPriceSymbols(cfg.Strategies)) > 0 {
+			set[urlHost(binanceUSAPIURL)] = true
+		}
 	}
 	if cfg != nil && !processEgress.directNotifications() {
 		if cfg.Discord.Enabled {

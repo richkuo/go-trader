@@ -1206,13 +1206,12 @@ func (d *DiscordNotifier) handleResolveRobinhoodAccount(s discordTransport, i *d
 
 var robinhoodAccountFetcher RobinhoodPositionsFetcher = defaultRobinhoodPositionsFetcher
 
-var robinhoodAccountMark = defaultRobinhoodReleaseMark
-
 func (d *DiscordNotifier) robinhoodAccountResolveDeps() (robinhoodAccountResolveDeps, bool) {
 	if d.ss == nil || d.ss.state == nil || d.ss.mu == nil || d.ss.stateDB == nil {
 		return robinhoodAccountResolveDeps{}, false
 	}
 	ss := d.ss
+	reads := currentBinanceUSReadSelection()
 	return robinhoodAccountResolveDeps{
 		store:  ss.stateDB,
 		state:  ss.state,
@@ -1224,7 +1223,7 @@ func (d *DiscordNotifier) robinhoodAccountResolveDeps() (robinhoodAccountResolve
 			return append([]StrategyConfig(nil), ss.strategies...)
 		},
 		fetcher: robinhoodAccountFetcher,
-		mark:    robinhoodAccountMark,
+		mark:    func(coin string) (float64, error) { return defaultRobinhoodReleaseMark(reads, coin) },
 	}, true
 }
 

@@ -1,7 +1,6 @@
 ---
 paths:
-  - "scripts/update.sh"
-  - "scripts/update_*"
+  - "scripts/update*"
   - "scripts/install-service.sh"
   - "scripts/egress-install.sh"
   - "scripts/migrate-service-layout.py"

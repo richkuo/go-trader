@@ -1,12 +1,7 @@
 ---
 paths:
-  - "scripts/merge-paper-instance.sh"
-  - "scripts/paper_alias.py"
-  - "scripts/test_merge_paper_instance.sh"
-  - "scripts/test_paper_alias.py"
-  - "scripts/check-live-paper-config-drift.sh"
-  - "scheduler/inspect*.go"
-  - "scheduler/storage_inspect*.go"
+  - "scripts/*paper*"
+  - "scheduler/*inspect*.go"
   - "scheduler/merge_paper_instance_test.go"
   - "scheduler/config.go"
   - "scheduler/notifier.go"

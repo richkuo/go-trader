@@ -2,6 +2,17 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2318: Binance US prices can be read in Go
+
+Opt-in; new config block `binanceus_client`. The wait after a skipped cycle and the end of `--once` are runtime defaults. No SQLite, ledger export or comparison input change.
+Before this change each read of Binance US prices started one `check_price.py` process: in a cycle, a summary, a status request, a paper close and a Robinhood account release.
+Now `"binanceus_client": {"reads": "go"}` reads the whole price batch in the scheduler process. The default `"python"` keeps the old behavior. Checks, candles, regime labels and option jobs stay in Python.
+In `go` mode a symbol with no usable price is left out and logged, and no Python process starts as a fallback. After a 429 or 418 no request leaves before `Retry-After` ends, and cycles that need these prices are skipped for that time, with their live risk checks.
+Two price rules differ from Python: Go never computes a price from the open price and the price change, and it leaves out a negative price.
+For both readers, a cycle that is skipped because no price is available now waits 30 seconds before the next try; before, it started again at once and could use a full CPU core. A reload, a stop and the other wake-ups end the wait early. `--once` now ends after one skipped cycle with exit status 1; before, it did not end.
+Operator action: none to keep Python. Before a switch, run `go-trader binanceus-read-compare` with the config and environment of the service, and get the approval of the owner. A script that calls `--once` must accept exit status 1 as "no price was available".
+Rollback: set `reads` to `"python"` and send SIGHUP. An older release ignores the block and uses Python.
+
 ### Issue 2309: Hyperliquid orders, stops, cancels and closes can run in Go
 
 Opt-in; new key `hyperliquid_client.orders`; one new live-only table `hl_send_intents`, created at the first start; no ledger export or comparison input change.

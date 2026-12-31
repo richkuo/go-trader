@@ -100,6 +100,8 @@ const statusPortMaxAttempts = 5
 const (
 	mainLoopWorkBudget = 30 * time.Minute
 	mainLoopWakeGrace  = 5 * time.Minute
+
+	skippedCycleRetryDelay = 30 * time.Second
 )
 
 var mainLoopDeadline atomic.Pointer[time.Time]
@@ -528,6 +530,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		StrategyEngine       *strategyEngineSummary          `json:"strategy_engine,omitempty"`
 		StateDiskSpace       *stateDiskView                  `json:"state_disk_space,omitempty"`
 		HyperliquidClient    *hlReadStatusView               `json:"hyperliquid_client,omitempty"`
+		BinanceUSClient      *binanceUSReadStatusView        `json:"binanceus_client,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -582,6 +585,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Egress:               processEgress.status(),
 		DashboardCandles:     ss.dashboardCandlesStatus(),
 		HyperliquidClient:    hlReadsStatus(cfgStrategies),
+		BinanceUSClient:      binanceUSReadsStatus(),
 		StateDiskSpace:       ss.stateDisk.status(time.Now()),
 	}
 	if ss.settingsJournal != nil {
@@ -687,6 +691,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (ss *StatusServer) fetchLiveMarkPrices() map[string]float64 {
+	reads := currentBinanceUSReadSelection()
 	symbolSet := make(map[string]bool)
 	for _, sym := range ss.priceSymbols {
 		symbolSet[sym] = true
@@ -708,7 +713,7 @@ func (ss *StatusServer) fetchLiveMarkPrices() map[string]float64 {
 
 	prices := make(map[string]float64)
 	if len(symbols) > 0 {
-		if p, err := FetchPrices(symbols); err == nil {
+		if p, err := reads.FetchPrices(symbols, venueRequestView); err == nil {
 			prices = p
 		}
 	}

@@ -56,7 +56,7 @@ VER=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 cd scheduler && go build -ldflags "-X main.Version=$VER" -o ../go-trader . && cd ..
 
 ./go-trader init                                    # or --json '{...}', or copy config.example.json
-./go-trader --config scheduler/config.json --once   # smoke-test one cycle
+./go-trader --config scheduler/config.json --once   # smoke-test one cycle (exit 1 when no price was available)
 
 export DISCORD_BOT_TOKEN="your-token"
 sudo bash scripts/install-service.sh                # systemd install + enable + start
@@ -224,6 +224,8 @@ Generate via `./go-trader init` or `--json`. Skeleton:
 `"hyperliquid_client": {"reads": "go"}` runs the separate Hyperliquid order, fill, position and candle reads in the scheduler process. The default `"python"` starts one Python process for each read. Run `./go-trader hl-read-compare --symbol <coin> --since-ms <unix ms>` before you switch; it sends no order. See [SKILL.md](SKILL.md), "Hyperliquid order and fill reads in Go".
 
 `"hyperliquid_client": {"reads": "go", "orders": "go"}` also signs and sends orders, stops, cancels and closes in the scheduler process. The default of `orders` is `"python"`. Use it on testnet first, and give each process its own API wallet. See [SKILL.md](SKILL.md), "Hyperliquid orders in Go".
+
+`"binanceus_client": {"reads": "go"}` reads Binance US prices in the scheduler process. The default `"python"` starts one Python process for each price batch. Run `./go-trader binanceus-read-compare` before you switch; it sends no order. See [SKILL.md](SKILL.md), "Binance US price reads in Go".
 
 ### Split live, paper and paper-source state files
 

@@ -298,7 +298,7 @@ docker compose run --rm cli --config /data/config.json --once
 docker compose start go-trader
 ```
 
-While the bot runs, `--once` refuses with exit code 79.
+While the bot runs, `--once` refuses with exit code 79. When no price is available, the cycle is skipped and `--once` exits with code 1.
 
 ## Restarts, health and fatal exits
 

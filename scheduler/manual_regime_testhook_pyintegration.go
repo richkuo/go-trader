@@ -26,6 +26,7 @@ const (
 	manualEntryTestCancelEnv    = "GO_TRADER_TEST_MANUAL_CANCEL_FILLED"
 	manualEntryTestWaitEnv      = "GO_TRADER_TEST_MANUAL_ENTRY_WAIT_MS"
 	limitQueueTestFaultEnv      = "GO_TRADER_TEST_LIMIT_QUEUE_FAULT_DIR"
+	binanceUSTestURLEnv         = "GO_TRADER_TEST_BINANCEUS_URL"
 
 	manualEntryTestLimitOrigSize    = 0.01
 	manualEntryTestLimitLotDecimals = 5
@@ -142,6 +143,9 @@ func manualRegimeTestVenueRecord(path string, entry map[string]any) {
 }
 
 func init() {
+	if u := os.Getenv(binanceUSTestURLEnv); u != "" {
+		binanceUSVenue = newBinanceUSClient(u)
+	}
 	if u := os.Getenv(manualRegimeTestHLInfoEnv); u != "" {
 		hlMainnetURL = u
 	}
