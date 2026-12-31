@@ -251,7 +251,7 @@ func (p *stockOptionPlan) discover(r *stockOptionReader) {
 	}
 	for _, leg := range r.legs {
 		if leg.PreError == "" {
-			run("mark", func() { view.markLeg(leg, p.at) })
+			run("mark", func() { r.legView(view, leg).markLeg(leg, p.at) })
 		}
 	}
 	work.Wait()
@@ -332,6 +332,12 @@ func (p *stockOptionPlan) report() string {
 type stockOptionView struct {
 	plan  *stockOptionPlan
 	fetch bool
+	model bool
+}
+
+func (r *stockOptionReader) legView(v stockOptionView, req optionLegRequest) stockOptionView {
+	v.model = req.MarkSource == robinhoodMarkSourceModel || req.MarkSource == "" && !r.inGo
+	return v
 }
 
 func stockOptionValue[T any](v stockOptionView, key string, read func() (T, error)) (T, error) {
@@ -361,7 +367,7 @@ func stockOptionValue[T any](v stockOptionView, key string, read func() (T, erro
 	return r.value.(T), nil
 }
 
-func (v stockOptionView) quoted() bool { return v.plan.venue != nil }
+func (v stockOptionView) quoted() bool { return v.plan.venue != nil && !v.model }
 
 func askStockOption[T any](v stockOptionView, key, what string, read func(ctx context.Context, r *rhReader) (T, error)) (T, error) {
 	return stockOptionValue(v, key, func() (T, error) {

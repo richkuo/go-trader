@@ -36,6 +36,8 @@ type rsCycle struct {
 	report  string
 	refresh optionLegApplyResult
 	paged   int
+	harvest bool
+	closed  int
 }
 
 func (v *rsVenue) book(t *testing.T, sc StrategyConfig, quoted bool, legs ...*OptionPosition) *rsBook {
@@ -96,6 +98,12 @@ func (b *rsBook) run(c *rsCycle) *rsCycle {
 	notifier, sent := lcNotifier(b.env.cfg)
 	c.refresh = lcRefresh(b.env, b.sc, optionPricerFor(b.sc, optionPricers{}, feed), notifier, b.alerts, feed.optionRefreshAt(b.sc.ID))
 	_, c.paged = lcSettlementAlerts(sent)
+	if c.harvest {
+		logger, buf := ocLogger(b.sc.ID)
+		clock := optionHarvestClock{Now: c.at, MaxMarkAge: time.Hour}
+		c.closed, _ = CheckThetaHarvest(s, b.sc.ThetaHarvest, clock, logger)
+		c.log += buf.String()
+	}
 	b.env.saveAll()
 	b.env = b.env.restart()
 	return c
@@ -258,6 +266,7 @@ func rsOptionsReadFaults(t *testing.T) {
 	t.Run("pause_session_and_wait", func(t *testing.T) { rsPauseSessionAndWait(t, v, good, at) })
 	t.Run("split_since_the_entry", func(t *testing.T) { rsSplitSinceTheEntry(t, v, good) })
 	t.Run("a_configured_session_that_is_lost", func(t *testing.T) { rsConfiguredSession(t, v, good, at) })
+	t.Run("a_leg_keeps_its_price_source", func(t *testing.T) { rsLegPriceSource(t, v, good, at) })
 	t.Run("settlement", func(t *testing.T) { rsSettlementFaults(t, v, good) })
 }
 
@@ -350,7 +359,7 @@ func rsPauseSessionAndWait(t *testing.T, v *rsVenue, good func(time.Time) *rsSce
 	b = v.book(t, rsStrategy("outside", "wheel", "SPY"), true, old, fresh)
 	b.run(&rsCycle{at: at, scene: good(at), marks: true})
 	s := b.state()
-	if o, f := s.OptionPositions[old.ID], s.OptionPositions[fresh.ID]; o.MarkSource != robinhoodMarkSourceQuote || o.MarkError != "" || !strings.Contains(f.MarkError, "session unresolved: expiry 2030-01-18 is outside the XNYS calendar bounds") || f.CurrentValueUSD != 500 {
+	if o, f := s.OptionPositions[old.ID], s.OptionPositions[fresh.ID]; o.MarkSource != robinhoodMarkSourceModel || o.MarkError != "" || !strings.Contains(f.MarkError, "session unresolved: expiry 2030-01-18 is outside the XNYS calendar bounds") || f.CurrentValueUSD != 500 {
 		t.Errorf("legs after the table: %+v\n%+v", o, f)
 	}
 	c = b.run(&rsCycle{at: stored.Add(48 * time.Hour), scene: good(at), marks: true})
@@ -581,4 +590,62 @@ func rsConfiguredSession(t *testing.T, v *rsVenue, good func(time.Time) *rsScene
 	if c := b.run(&rsCycle{at: at, scene: good(at)}); !c.ok || !strings.Contains(b.legText(id), "source="+robinhoodMarkSourceModel) {
 		t.Errorf("no credentials: ok=%v %s\n%s", c.ok, b.legText(id), c.report)
 	}
+}
+
+func rsLegPriceSource(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, at time.Time) {
+	custom := func(id string) StrategyConfig {
+		sc := rsStrategy(id, "wheel", "SPY")
+		sc.Script = "shared_scripts/check_price.py"
+		return sc
+	}
+	harvest := func(sc StrategyConfig) StrategyConfig {
+		sc.ThetaHarvest = &ThetaHarvestConfig{Enabled: true, MinDTEClose: 90}
+		return sc
+	}
+	for _, tc := range []struct {
+		name, expiry, stored string
+		sc                   StrategyConfig
+	}{
+		{"model_leg_of_a_go_strategy", "2027-01-16", robinhoodMarkSourceModel, harvest(rsStrategy("source-saturday", "wheel", "SPY"))},
+		{"new_leg_of_a_custom_script", at.AddDate(0, 0, 37).Format(time.DateOnly), "", harvest(custom("source-custom"))},
+	} {
+		leg := rsLeg("SPY", "put", "sell", tc.expiry, 425)
+		leg.MarkSource = tc.stored
+		if tc.stored == "" {
+			leg.OpenedAt = at
+		}
+		b := v.book(t, tc.sc, true, leg)
+		first := b.run(&rsCycle{at: at, scene: good(at), marks: true})
+		if held := b.state().OptionPositions[leg.ID]; held.MarkError != "" || held.MarkSource != robinhoodMarkSourceModel || !held.MarkUpdatedAt.Equal(at) || !strings.Contains(first.report, "basis=quote") {
+			t.Errorf("%s: %+v\n%s", tc.name, held, first.report)
+		}
+		second := at.Add(time.Hour)
+		c := b.run(&rsCycle{at: second, scene: good(second), marks: true, harvest: true})
+		if c.refresh.Marked != 1 || c.closed != 1 || b.state().OptionPositions[leg.ID] != nil {
+			t.Errorf("%s: want a mark and a DTE exit: %+v, %d closed\n%s\n%s", tc.name, c.refresh, c.closed, c.log, c.report)
+		}
+	}
+
+	b := v.book(t, rsStrategy("source-quote", "wheel", "SPY"), true)
+	if c := b.run(&rsCycle{at: at, scene: good(at)}); !c.ok || len(b.state().OptionPositions) != 1 {
+		t.Fatalf("a quote entry: %s", c.log)
+	}
+	id := sortedOptionLegKeys(b.state().OptionPositions)[0]
+	before, cash := b.legText(id), b.state().Cash
+	later := at.Add(time.Hour)
+	down := good(later)
+	down.fault = rsReply("marketdata/options", "", 502, "")
+	kept := func(what string, want string) {
+		t.Helper()
+		leg := b.state().OptionPositions[id]
+		if now := b.legText(id); now != before || b.state().Cash != cash || !strings.Contains(before, "source="+robinhoodMarkSourceQuote) || !strings.Contains(leg.MarkError, want) {
+			t.Errorf("%s: before %s, now %s, %q", what, before, now, leg.MarkError)
+		}
+	}
+	b.run(&rsCycle{at: later, scene: down, marks: true})
+	kept("a failed quote", "option quote unavailable")
+	b.sc.CapitalPct = 0
+	b.env.cfg.Strategies[0].CapitalPct = 0
+	b.run(&rsCycle{at: later.Add(time.Hour), scene: good(later.Add(time.Hour)), marks: true})
+	kept("a config with no quote basis", errOptionQuoteBasisGone.Error())
 }

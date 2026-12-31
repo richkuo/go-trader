@@ -215,7 +215,7 @@ func (p robinhoodEnginePricer) Refresh(reqs []optionLegRequest, refreshAt time.T
 	<-reader.done
 	doc := rhMarksDocument{Contract: optionMarksContract, Platform: regimePlatformRobinhood, PremiumUnit: optionPremiumUnitUnderlying, Legs: []rhMarkLeg{}}
 	for _, req := range reqs {
-		doc.Legs = append(doc.Legs, stockOptionView{plan: p.plan}.markLeg(req, refreshAt))
+		doc.Legs = append(doc.Legs, reader.legView(stockOptionView{plan: p.plan}, req).markLeg(req, refreshAt))
 	}
 	raw, err := json.Marshal(doc)
 	if err == nil {
@@ -298,6 +298,9 @@ func (v stockOptionView) markLeg(req optionLegRequest, refreshAt time.Time) rhMa
 }
 
 func (v stockOptionView) mark(req optionLegRequest, underlying string, cutoff, refreshAt time.Time) (*ibkrMark, error) {
+	if req.MarkSource == robinhoodMarkSourceQuote && !v.quoted() {
+		return nil, errOptionQuoteBasisGone
+	}
 	market := stockOptionMarket{v, underlying}
 	spot, err := market.spot(fmt.Sprintf("spot unavailable: %s spot price is not positive", underlying))
 	if err != nil {

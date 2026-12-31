@@ -111,10 +111,10 @@ func rsOptionsProcessTrace(t *testing.T) {
 			"ROBINHOOD_TOTP_SECRET=JBSWY3DPEHPK3PXP", robinhoodSessionDirEnv+"="+filepath.Join(folder, robinhoodSessionDirName))
 		return f, v
 	}
-	legs := func() []*OptionPosition {
+	legs := func(source string) []*OptionPosition {
 		live, expired := rsLeg("SPY", "put", "sell", held, 425), rsLeg("SPY", "put", "sell", past.Format(time.DateOnly), 300)
 		live.ID, expired.ID = "live", "expired"
-		live.MarkSource, live.MarkUpdatedAt = robinhoodMarkSourceModel, now.Add(-24*time.Hour).Truncate(time.Second)
+		live.MarkSource, live.MarkUpdatedAt = source, now.Add(-24*time.Hour).Truncate(time.Second)
 		return []*OptionPosition{live, expired}
 	}
 	booked := func(t *testing.T, f *bnDaemonFixture, cfg *Config, id, source string) {
@@ -136,7 +136,7 @@ func rsOptionsProcessTrace(t *testing.T) {
 		f, v := start(t)
 		scene(v)
 		f.writeChecks("go", nil, entry("rh-open", "wheel", nil), entry("rh-held", "covered_calls", nil))
-		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-held": legs()})
+		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-held": legs(robinhoodMarkSourceModel)})
 		out, code := f.once()
 		startup, others := rhYahooChildren(t, f)
 		if code != 0 || len(startup) == 0 || len(others) != 0 || probed(startup, "fetch_option_marks.py") || probed(startup, "check_regime.py") {
@@ -177,7 +177,7 @@ func rsOptionsProcessTrace(t *testing.T) {
 		f, v := start(t)
 		scene(v)
 		f.writeChecks("go", nil, entry("rh-custom", "wheel", map[string]any{"script": "shared_scripts/check_price.py"}))
-		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-custom": legs()})
+		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-custom": legs(robinhoodMarkSourceModel)})
 		out, code := f.once()
 		startup, others := rhYahooChildren(t, f)
 		checks := slices.DeleteFunc(slices.Clone(others), func(line string) bool { return !strings.Contains(line, "check_price.py") })
@@ -197,7 +197,7 @@ func rsOptionsProcessTrace(t *testing.T) {
 		f, v := start(t)
 		scene(v).logins = true
 		f.writeChecks("go", nil, entry("rh-pct", "covered_calls", map[string]any{"capital_pct": 0.5}))
-		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-pct": legs()})
+		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-pct": legs(robinhoodMarkSourceQuote)})
 		out, code := f.once()
 		_, others := rhYahooChildren(t, f)
 		logins := v.seen(func(h rsHit) bool { return h.Login })

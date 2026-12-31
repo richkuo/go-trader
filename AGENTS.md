@@ -217,10 +217,10 @@ Source .claude/rules/merge-paper.md. Scope: scripts/*paper*, scheduler/*inspect*
 Source .claude/rules/robinhood.md. Scope: scheduler/*robinhood*, platforms/robinhood/**, shared_scripts/*robinhood*, shared_scripts/testdata/robinhood_*/**, scheduler/agent_info.go, scripts/*robinhood*, scripts/update_helpers.sh, scripts/*migrate*, systemd/**
 
 
-- Session:Go ONLY,0700 dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers verify(`.verification` latch)
+- Session:Go ONLY,0700 dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;auto login never answers verify(`.verification` latch)
 - Python:no password/TOTP
-- `robinhood_yahoo*.go`:1 read/series/cycle;rows=pinned `yfinance`;429=pause
-- Options:basis=config,quote|model,no session=hold,no login;`*_option_calendar.json` generated,outside=refuse
+- `robinhood_yahoo*.go`:1 read/series/cycle;rows=`yfinance`;429=pause
+- Options:new leg basis=config,quote|model,leg keeps it,lost=hold,no login;`*_option_calendar.json` generated,outside=refuse
 
 ## UI
 

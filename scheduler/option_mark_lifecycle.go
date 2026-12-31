@@ -37,6 +37,7 @@ type optionLegRequest struct {
 	DTE             float64
 	Op              string
 	OpenedAt        time.Time
+	MarkSource      string
 	KnownCutoff     time.Time
 	KnownReady      time.Time
 	GoSchedule      bool
@@ -162,6 +163,7 @@ func collectOptionLegRequests(s *StrategyState, platform string, refreshAt time.
 			Quantity:        pos.Quantity,
 			DTE:             pos.DTE,
 			OpenedAt:        pos.OpenedAt,
+			MarkSource:      pos.MarkSource,
 		}
 		var errs []string
 		if err := optionPricingPolicyError(platform, pos.Underlying); err != nil {

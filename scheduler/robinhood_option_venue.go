@@ -14,11 +14,12 @@ import (
 )
 
 var (
-	errOptionMarkBlank     = errors.New("robinhood mark field missing")
-	errOptionMalformed     = errors.New("robinhood option market data malformed")
-	errOptionNoMarketData  = errors.New("robinhood option market data missing")
-	errOptionNoContract    = errors.New("no tradable robinhood option matches")
-	errOptionWrongContract = errors.New("robinhood option market data names another contract")
+	errOptionMarkBlank      = errors.New("robinhood mark field missing")
+	errOptionMalformed      = errors.New("robinhood option market data malformed")
+	errOptionNoMarketData   = errors.New("robinhood option market data missing")
+	errOptionNoContract     = errors.New("no tradable robinhood option matches")
+	errOptionQuoteBasisGone = errors.New("the leg has Robinhood quotes, and the config no longer sets that price basis; no model price is used")
+	errOptionWrongContract  = errors.New("robinhood option market data names another contract")
 )
 
 type rhOptionContract struct {
