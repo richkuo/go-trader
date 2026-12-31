@@ -2436,16 +2436,20 @@ func parseRobinhoodPositionsOutput(stdout []byte, stderrStr string, runErr error
 }
 
 func FetchPrices(symbols []string) (map[string]float64, error) {
+	return currentBinanceUSReadSelection().FetchPrices(symbols, venueRequestTrading)
+}
+
+func fetchPricesPython(symbols []string) (map[string]float64, string, error) {
 	stdout, stderr, err := RunPythonScript("shared_scripts/check_price.py", symbols)
 	if err != nil {
-		return nil, fmt.Errorf("price fetch error: %w (stderr: %s)", err, string(stderr))
+		return nil, string(stderr), fmt.Errorf("price fetch error: %w (stderr: %s)", err, string(stderr))
 	}
 
 	var prices map[string]float64
 	if err := json.Unmarshal(stdout, &prices); err != nil {
-		return nil, fmt.Errorf("parse prices: %w (stdout: %s)", err, string(stdout))
+		return nil, string(stderr), fmt.Errorf("parse prices: %w (stdout: %s)", err, string(stdout))
 	}
-	return prices, nil
+	return prices, string(stderr), nil
 }
 
 const FuturesMarkModePaperFallback = "paper_fallback"

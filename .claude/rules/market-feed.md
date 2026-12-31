@@ -2,6 +2,8 @@
 paths:
   - "scheduler/*feed*.go"
   - "scheduler/hyperliquid_*.go"
+  - "scheduler/binanceus_*.go"
+  - "scheduler/venue_*.go"
   - "scheduler/tuning_activation_guard.go"
   - "scheduler/main.go"
   - "scheduler/agent_info.go"
@@ -11,12 +13,10 @@ paths:
   - "scheduler/server.go"
   - "shared_scripts/**"
   - "platforms/hyperliquid/**"
-  - "scripts/shared-feed-convert.sh"
-  - "scripts/feed-*.sh"
+  - "scripts/*feed*"
   - "scripts/fixtures/shared_feed_*"
   - "scripts/update_helpers.sh"
   - "scripts/migrate-service-layout.py"
-  - "scripts/test_shared_feed_convert_budget.sh"
   - "scripts/hl_request_ledger/**"
 ---
 
@@ -27,6 +27,7 @@ paths:
   - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,NEVER private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;ready backup fills ONLY missing|unready candle key,never by lookback.
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback),refund ONLY `settle`;candle window>5000 rows NEVER sent;429=host pause,no retry,`rate_limited` til post-pause fetch,never unhealthy.
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation,no Python fallback;unreadable=error,never empty.
+  - `binanceus_*.go`:1 reader/price batch,NEVER split,pinned per cycle|command,no Python fallback;unpriced symbol=left out+logged;429|418=no send until `Retry-After` ends;own process budget,status+summary reads stop at half;no-price cycle waits 30s.
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,failed save NEVER blocks stop/cancel/reduce;preflight+weight pre-cancel.
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,seal v9 `forming_bar_omitted`);WS seal/repair incremental-only.
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish.

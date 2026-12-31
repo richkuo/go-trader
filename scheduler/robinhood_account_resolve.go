@@ -28,9 +28,9 @@ type robinhoodAccountResolution struct {
 	AttemptID  string
 }
 
-func defaultRobinhoodReleaseMark(coin string) (float64, error) {
+func defaultRobinhoodReleaseMark(reads binanceUSReadSelection, coin string) (float64, error) {
 	pair := coin + "/USD"
-	prices, err := FetchPrices([]string{pair})
+	prices, err := reads.FetchPrices([]string{pair}, venueRequestTrading)
 	if err != nil {
 		return 0, err
 	}

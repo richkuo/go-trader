@@ -344,8 +344,21 @@ func startEgressFakeVenue(t *testing.T, ca *egressTestCA) *egressFakeVenue {
 		v.mu.Unlock()
 		_, _ = io.WriteString(w, `{"id":"42","username":"fixture"}`)
 	})
+	mux.HandleFunc("/api/v3/", func(w http.ResponseWriter, r *http.Request) {
+		v.mu.Lock()
+		v.hits = append(v.hits, r.Host+r.URL.Path)
+		v.mu.Unlock()
+		switch r.URL.Query().Get("symbol") {
+		case "":
+			_, _ = io.WriteString(w, `{"rateLimits":[],"symbols":[{"symbol":"BTCUSDT","baseAsset":"BTC","quoteAsset":"USDT"},{"symbol":"MOVEDUSDT","baseAsset":"MOVED","quoteAsset":"USDT"}]}`)
+		case "MOVEDUSDT":
+			http.Redirect(w, r, "https://api.binance.us/api/v3/moved?symbol=BTCUSDT", http.StatusFound)
+		default:
+			_, _ = io.WriteString(w, `{"symbol":"BTCUSDT","lastPrice":"65000.5"}`)
+		}
+	})
 	srv := httptest.NewUnstartedServer(mux)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz", "discord.com")}}
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz", "discord.com", "api.binance.us")}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	v.addr = srv.Listener.Addr().String()
@@ -377,6 +390,17 @@ func TestEgressRouting(t *testing.T) {
 					t.Fatalf("mids through the proxy: %v %v", mids, err)
 				}
 
+				useBinanceUSReads(t, binanceUSReadsGo, binanceUSAPIURL)
+				spot, err := currentBinanceUSReadSelection().FetchPrices([]string{"BTC/USDT", "MOVED/USDT"}, venueRequestTrading)
+				if err != nil || len(spot) != 1 || spot["BTC/USDT"] != 65000.5 {
+					t.Fatalf("spot prices through the proxy: %v %v", spot, err)
+				}
+				for _, hit := range venue.seen() {
+					if strings.HasSuffix(hit, "/moved") {
+						t.Fatal("the price read followed a redirect")
+					}
+				}
+
 				d := egressWebsocketDialer(5 * time.Second)
 				d.TLSClientConfig = &tls.Config{RootCAs: ca.pool}
 				ws, _, err := d.Dial("wss://api.hyperliquid.xyz/ws", nil)
@@ -404,7 +428,7 @@ func TestEgressRouting(t *testing.T) {
 				}
 
 				recs := proxy.records()
-				wantTargets := map[string]bool{"api.hyperliquid.xyz:443": false, "discord.com:443": false}
+				wantTargets := map[string]bool{"api.hyperliquid.xyz:443": false, "discord.com:443": false, "api.binance.us:443": false}
 				for _, r := range recs {
 					if !r.AuthOK {
 						t.Fatalf("proxy saw failed auth: %+v", r)
@@ -485,6 +509,14 @@ func TestEgressRouting(t *testing.T) {
 				}
 				if strings.Contains(err.Error(), sentinel) {
 					t.Fatalf("error holds the credential: %v", err)
+				}
+				c := useBinanceUSReads(t, binanceUSReadsGo, binanceUSAPIURL)
+				spot, missing, err := c.fetchPrices(context.Background(), []string{"BTC/USDT"}, venueRequestTrading)
+				if err != nil || len(spot) != 0 || missing["BTC/USDT"] == nil || !strings.Contains(missing["BTC/USDT"].Error(), tc.expect) {
+					t.Fatalf("spot prices through a failing proxy: %v %v %v", spot, missing, err)
+				}
+				if strings.Contains(missing["BTC/USDT"].Error(), sentinel) {
+					t.Fatalf("the price read error holds the credential: %v", missing["BTC/USDT"])
 				}
 				if got := len(venue.seen()) - before; got != 0 {
 					t.Fatalf("the venue was reached %d times despite the proxy failure", got)

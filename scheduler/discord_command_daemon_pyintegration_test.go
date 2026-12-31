@@ -293,6 +293,31 @@ func TestSlashCommandDaemonDoesNotWaitForCommandMaintenance(t *testing.T) {
 		if got := len(s.bodiesFor(slashTestChannel)) - posted; got != 1 {
 			t.Fatalf("--summary hyperliquid posted %d channel message(s); want 1", got)
 		}
+		venue := newBNVenue(t)
+		venue.market("A", "USDT", "TRADING", `"100"`)
+		f.env = append(f.env, binanceUSTestURLEnv+"="+venue.srv.URL)
+		summaryCfg["binanceus_client"] = map[string]any{"reads": "go"}
+		summaryCfg["strategies"] = []any{map[string]any{
+			"id": "bn-summary", "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py",
+			"args": []any{"hold", "A/USDT", "1h", "--mode=paper"}, "capital": 1000, "max_drawdown_pct": 90,
+		}}
+		if blob, err = json.MarshalIndent(summaryCfg, "", "  "); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(summaryPath, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, "shared_scripts")); !os.IsNotExist(err) {
+			t.Fatalf("the fixture folder must hold no check_price.py: %v", err)
+		}
+		posted = len(s.bodiesFor(slashTestChannel))
+		spotOut, spotErr := f.runOneShot(t, "--config", summaryPath, "--summary", "spot")
+		if spotErr != nil || !strings.Contains(spotOut, "-summary=spot: posted, exiting.") || len(s.bodiesFor(slashTestChannel)) != posted+1 {
+			t.Fatalf("--summary spot in go mode did not post once: err %v\n%s", spotErr, spotOut)
+		}
+		if n := len(venue.goRequests()); n != 2 {
+			t.Fatalf("--summary spot sent %d Go price requests, want the market list and one ticker", n)
+		}
 		if n := s.commandRequests(); n != 0 {
 			t.Fatalf("--once and --summary sent %d command request(s); want none: %v", n, s.requestKeys())
 		}

@@ -485,6 +485,10 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		addChange("hyperliquid_client.orders: %s -> %s (an order operation in progress keeps its engine)", cur, nxt)
 	}
 	cfg.HyperliquidClient = next.HyperliquidClient
+	if cur, nxt := binanceUSClientReads(cfg), binanceUSClientReads(next); cur != nxt {
+		addChange("binanceus_client.reads: %s -> %s (a price batch in progress keeps its reader)", cur, nxt)
+	}
+	cfg.BinanceUSClient = next.BinanceUSClient
 
 	sort.Strings(changes)
 	return changes, nil

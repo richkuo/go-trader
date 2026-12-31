@@ -715,6 +715,52 @@ func TestRobinhoodAccountBindingOwnerActions(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct{ name, last, want string }{
+		{"valid", `"51.25"`, "Released"},
+		{"missing", ``, "no finite positive current mark"},
+		{"zero", `"0"`, "no finite positive current mark"},
+		{"nan", `"NaN"`, "no finite positive current mark"},
+	} {
+		t.Run("release_reads_the_mark_in_go_"+tc.name, func(t *testing.T) {
+			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
+			e.setBoundPosition("rh-btc", "BTC", 0.5, "", "")
+			v := newBNVenue(t)
+			v.market("BTC", "USD", "TRADING", tc.last)
+			useBinanceUSReads(t, binanceUSReadsGo, v.srv.URL)
+			origFetcher := robinhoodAccountFetcher
+			robinhoodAccountFetcher = e.holdingsFetcher()
+			defer func() { robinhoodAccountFetcher = origFetcher }()
+			n := &DiscordNotifier{ownerID: "owner-1", ss: &StatusServer{state: e.state, mu: &e.mu, stateDB: e.store, strategies: e.cfg.Strategies}}
+			d, ok := n.robinhoodAccountResolveDeps()
+			if !ok {
+				t.Fatal("no release dependencies")
+			}
+			res, prompt := prepareRobinhoodAccountResolution(d, "rh-btc", robinhoodAccountActionRelease)
+			if res == nil {
+				t.Fatalf("prepare refused: %q", prompt)
+			}
+			publishBinanceUSReadSelection(&Config{})
+			before, cash := *e.position("rh-btc", "BTC"), e.state.Strategies["rh-btc"].Cash
+			if msg := applyRobinhoodAccountResolution(d, "owner-1", *res, time.Now()); !strings.Contains(msg, tc.want) {
+				t.Fatalf("apply = %q, want %q", msg, tc.want)
+			}
+			if sent := len(v.goRequests()); sent != 2 {
+				t.Fatalf("the release sent %d Go price requests, want the market list and one ticker", sent)
+			}
+			e.reopen()
+			if tc.want == "Released" {
+				if dbt := e.dbTrades("rh-btc"); e.dbPositionCount("rh-btc") != 0 || len(dbt) != 1 || dbt[0].Price != 51.25 {
+					t.Fatalf("release trades = %+v", dbt)
+				}
+				return
+			}
+			after := e.position("rh-btc", "BTC")
+			if after == nil || after.Quantity != before.Quantity || after.AccountKey != before.AccountKey || e.state.Strategies["rh-btc"].Cash != cash || len(e.dbTrades("rh-btc")) != 0 {
+				t.Fatalf("a refused release changed the book: %+v", after)
+			}
+		})
+	}
+
 	for _, action := range []string{robinhoodAccountActionBind, robinhoodAccountActionRelease} {
 		t.Run("save_failure_leaves_everything_unchanged_"+action, func(t *testing.T) {
 			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))

@@ -1058,6 +1058,73 @@ func TestPaperCloseRealMarkFetchersAndRestingLimitRefusal(t *testing.T) {
 	f.requireUnchanged("resting limit row", "man-p", func() string {
 		return f.run(paperCloseCommandName, pcOwner, "", pcOpts("strategy", "man-p"), "confirm", nil)
 	}, "resting limit order", "SOL")
+
+	t.Run("binance_us_marks_in_go", func(t *testing.T) {
+		v := newBNVenue(t)
+		v.market("BTC", "USDT", "TRADING", `"0"`)
+		v.market("BTC", "USD", "TRADING", `"0"`)
+		useBinanceUSReads(t, binanceUSReadsGo, v.srv.URL)
+		f := newPCFixture(t, &Config{DBFile: filepath.Join(t.TempDir(), "state.db"), IntervalSeconds: 600, Strategies: []StrategyConfig{
+			{ID: "bn-p", Type: "spot", Platform: "binanceus", Args: []string{"sma", "BTC/USDT", "1h"}, Capital: 10000},
+			{ID: "rh-p", Type: "spot", Platform: "robinhood", Args: []string{"sma", "BTC", "1h", "--mode=paper"}, Capital: 10000},
+		}})
+		f.ss.paperCloseMarks = nil
+		open := func() {
+			f.env.mu.Lock()
+			f.env.strat("bn-p").Positions["BTC/USDT"] = &Position{Symbol: "BTC/USDT", TradePositionID: "bn-btc", Quantity: 0.1, AvgCost: 50000, Side: "long", OpenedAt: now}
+			f.env.strat("rh-p").Positions["BTC"] = &Position{Symbol: "BTC", TradePositionID: "rh-btc", Quantity: 0.1, AvgCost: 50000, Side: "long", OpenedAt: now}
+			f.env.mu.Unlock()
+			f.env.saveAll()
+		}
+		open()
+		dashboard := func(id string, between func()) string {
+			w := mutationPost(f.ss, f.ss.handleAPIConfirm, "/api/confirm", fmt.Sprintf(`{"action":"paper-close","strategy_id":%q,"params":{}}`, id), nil)
+			var c uiConfirmResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || w.Code != http.StatusOK {
+				return w.Body.String()
+			}
+			between()
+			h := func(w http.ResponseWriter, r *http.Request) { f.ss.handleAPIStrategyPaperClose(w, r, id) }
+			w = mutationPost(f.ss, h, "/api/strategies/"+id+"/paper-close", fmt.Sprintf(`{"nonce":%q,"params":{}}`, c.Nonce), nil)
+			return w.Body.String()
+		}
+		discord := func(id string, between func()) string {
+			return f.run(paperCloseCommandName, pcOwner, "", pcOpts("strategy", id), "confirm", between)
+		}
+		both := func(last string) {
+			v.market("BTC", "USDT", "TRADING", last)
+			v.market("BTC", "USD", "TRADING", last)
+		}
+		for _, bad := range []string{`"0"`, `"NaN"`, ``} {
+			for id, key := range map[string]string{"bn-p": "BTC/USDT", "rh-p": "BTC"} {
+				both(bad)
+				f.requireUnchanged("Discord mark "+bad, id, func() string {
+					return f.run(paperCloseCommandName, pcOwner, "", pcOpts("strategy", id), "", nil)
+				}, "no usable mark", key)
+				f.requireUnchanged("dashboard mark "+bad, id, func() string { return dashboard(id, func() {}) }, "no usable mark", key)
+				for name, run := range map[string]func(string, func()) string{"Discord": discord, "dashboard": dashboard} {
+					both(`"55000"`)
+					f.requireUnchanged(name+" mark lost after the confirmation", id, func() string { return run(id, func() { both(bad) }) }, "no usable mark", key)
+				}
+			}
+		}
+		both(`"55000"`)
+		python := func() { publishBinanceUSReadSelection(&Config{}) }
+		for name, run := range map[string]func(string, func()) string{"Discord": discord, "dashboard": dashboard} {
+			for _, id := range []string{"bn-p", "rh-p"} {
+				open()
+				publishBinanceUSReadSelection(&Config{BinanceUSClient: &BinanceUSClientConfig{Reads: binanceUSReadsGo}})
+				sent := len(v.goRequests())
+				msg := run(id, python)
+				if !strings.Contains(msg, "@ 55000 (") || !strings.Contains(msg, "realized PnL $500.00") {
+					t.Fatalf("%s close of %s = %q", name, id, msg)
+				}
+				if n := len(v.goRequests()) - sent; n != 2 {
+					t.Fatalf("%s close of %s sent %d Go price requests, want one before and one after the confirmation", name, id, n)
+				}
+			}
+		}
+	})
 }
 
 func (m storageIdentityMap) mustRole(t *testing.T, id string) storageRole {
