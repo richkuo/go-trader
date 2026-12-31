@@ -2831,9 +2831,8 @@ func main() {
 								logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 								result.Signal = 0
 							}
-							if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, rhPosQty, rhPosSide, true, false) {
-								logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-								result.Signal = 0
+							if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, rhPosQty, rhPosSide, true, false); held {
+								logNotionalHold(logger, signalStr, closes)
 							}
 							if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, rhPosQty, rhPosSide, true, false); why != "" {
 								logPriceHold(logger, signalStr, why, closes)
@@ -2906,9 +2905,8 @@ func main() {
 							logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 							result.Signal = 0
 						}
-						if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false) {
-							logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-							result.Signal = 0
+						if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false); held {
+							logNotionalHold(logger, signalStr, closes)
 						}
 						if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false); why != "" {
 							logPriceHold(logger, signalStr, why, closes)
@@ -3058,9 +3056,8 @@ func main() {
 							logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 							result.Signal = 0
 						}
-						if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, tsContracts, tsPosSide, true, true) {
-							logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-							result.Signal = 0
+						if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, tsContracts, tsPosSide, true, true); held {
+							logNotionalHold(logger, signalStr, closes)
 						}
 						if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, tsContracts, tsPosSide, true, true); why != "" {
 							logPriceHold(logger, signalStr, why, closes)

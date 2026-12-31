@@ -246,10 +246,8 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			x.journal.noteControlHold(sc.ID, controlDailyLoss, "daily loss limit: "+signalStr+" signal suppressed")
 			result.Signal = 0
 		}
-		if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)) {
-			logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-			x.journal.noteControlHold(sc.ID, controlNotional, "notional cap: "+signalStr+" signal suppressed")
-			result.Signal = 0
+		if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); held {
+			x.journal.noteControlHold(sc.ID, controlNotional, logNotionalHold(logger, signalStr, closes))
 		}
 		if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); why != "" {
 			logPriceHold(logger, signalStr, why, closes)

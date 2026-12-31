@@ -2437,7 +2437,7 @@ Global — key, default, notes:
 | `risk_free_rate` | 0.04 | Sharpe basis |
 | `max_drawdown_pct` | 25 | Portfolio kill switch, per scope (live and paper latch independently) |
 | `portfolio_risk.warn_threshold_pct` | 60 | Percent of the kill-switch limit |
-| `portfolio_risk.max_notional_usd` | `0` = off | Gross notional cap. Over it, opens/adds/flips are held and manual open/add/limit-open refuse; closes, reductions and protection keep running. **Restart-required.** |
+| `portfolio_risk.max_notional_usd` | `0` = off | Gross notional cap. Over it, opens and adds are held, a flip only closes the open position, and manual open/add/limit-open refuse; closes, reductions and protection keep running. **Restart-required.** |
 | `portfolio_risk.daily_max_loss_usd` | `0` = off | Cap on the day's aggregate PRE-FEE realized loss. Hold-only until UTC rollover; nothing is force-closed. Hot-reloadable even while tripped. Ignored inside `platforms.<name>.risk`. |
 | `portfolio_risk.daily_max_loss_pct` | `0` = off | Same limit as a percent of Σ per-strategy `initial_capital`. With both arms set the lower resolved USD threshold wins; a zero-capital basis cannot evaluate and `/status` says so. |
 | `portfolio_risk.max_same_direction_notional_usd` | `0` = off | Blocks a new same-direction open over the cap. Blocking only, direction-aware. Hot-reloadable. |

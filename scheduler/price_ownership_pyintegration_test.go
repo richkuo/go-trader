@@ -297,6 +297,25 @@ func pvCaseVenueOwnedPrices(t *testing.T) {
 		}
 	})
 
+	t.Run("a_notional_cap_keeps_the_close_of_a_reversal", func(t *testing.T) {
+		t.Parallel()
+		f, _, hl := poFixture(t)
+		f.sellHyperliquid(hl)
+		f.writeChecks("go", nil, poReversal("hl-flip", "BTC"))
+		f.editConfig(func(doc map[string]any) {
+			doc["portfolio_risk"] = map[string]any{"max_drawdown_pct": 25, "max_notional_usd": 100}
+		})
+		cfg := f.seedLongs(map[string]string{"hl-flip": "BTC"})
+		out, code := f.once()
+		if code != 0 || !strings.Contains(out, "Notional cap: the SELL reversal only closes") {
+			t.Errorf("exit %d, or no notional cap line for the reversal", code)
+		}
+		f.wantOneClose(cfg, "hl-flip", "")
+		if t.Failed() {
+			t.Logf("%s", out)
+		}
+	})
+
 	t.Run("a_reversal_that_waits_for_a_slow_venue_closes_one_time", func(t *testing.T) {
 		t.Parallel()
 		f, yahoo, hl := poFixture(t)

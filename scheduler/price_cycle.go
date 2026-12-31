@@ -8,36 +8,62 @@ import (
 
 var errPriceWaitEnded = errors.New("no Binance US reply before the wait of this cycle ended")
 
+func holdIncrease(signal *int, closeFraction *float64, posQty float64, posSide string, allowsLong, allowsShort bool) (held, closes bool) {
+	if !pausedBlocksSignal(*signal, *closeFraction, posQty, posSide, allowsLong, allowsShort) {
+		return false, false
+	}
+	if reversesPosition(*signal, posQty, posSide) {
+		*closeFraction = 1
+		return true, true
+	}
+	*signal = 0
+	return true, false
+}
+
+func reversesPosition(signal int, posQty float64, posSide string) bool {
+	return posQty > 0 && signal > 0 == (posSide == "short")
+}
+
+func (sr *scopeCycleRisk) holdNotional(signal *int, closeFraction *float64, posQty float64, posSide string, allowsLong, allowsShort bool) (held, closes bool) {
+	if !sr.NotionalBlocked {
+		return false, false
+	}
+	return holdIncrease(signal, closeFraction, posQty, posSide, allowsLong, allowsShort)
+}
+
 func (sr *scopeCycleRisk) holdEntry(sc StrategyConfig, signal *int, closeFraction *float64, posQty float64, posSide string, allowsLong, allowsShort bool) (why string, closes bool) {
 	if sr == nil || !pausedBlocksSignal(*signal, *closeFraction, posQty, posSide, allowsLong, allowsShort) {
 		return "", false
 	}
 	why = sr.entryHoldFor(sc.ID)
-	if posQty > 0 && *signal > 0 == (posSide == "short") {
-		if why == "" && sc.Type != "futures" && len(sr.ExposureCapStatus.Gaps) > 0 {
-			why = exposureCapGapDetail(sr.ExposureCapStatus)
-		}
-		if why == "" {
-			return "", false
-		}
-		*closeFraction = 1
-		if sr.Pending != "" {
-			sr.reversedByPending = append(sr.reversedByPending, sc.ID)
-		}
-		return why, true
+	if why == "" && reversesPosition(*signal, posQty, posSide) && sc.Type != "futures" && len(sr.ExposureCapStatus.Gaps) > 0 {
+		why = exposureCapGapDetail(sr.ExposureCapStatus)
 	}
 	if why == "" {
 		return "", false
 	}
-	if sr.Pending != "" && (posQty <= 0 || sc.AllowScaleIn || sc.ScaleIn != nil) {
+	_, closes = holdIncrease(signal, closeFraction, posQty, posSide, allowsLong, allowsShort)
+	switch {
+	case sr.Pending == "":
+	case closes:
+		sr.reversedByPending = append(sr.reversedByPending, sc.ID)
+	case posQty <= 0 || sc.AllowScaleIn || sc.ScaleIn != nil:
 		sr.heldByPending = append(sr.heldByPending, sc.ID)
 	}
-	*signal = 0
-	return why, false
+	return why, closes
 }
 
 func (sr *scopeCycleRisk) runsAgain(sc StrategyConfig, s *StrategyState) bool {
 	return slices.Contains(sr.heldByPending, sc.ID) || slices.Contains(sr.reversedByPending, sc.ID) && !strategyHasOpenPositions(s)
+}
+
+func logNotionalHold(logger *StrategyLogger, signalStr string, closes bool) string {
+	if closes {
+		logger.Warn("Notional cap: the %s reversal only closes the open position — new opens blocked, exits continue (#1344)", signalStr)
+		return "notional cap: " + signalStr + " reversal only closes the open position"
+	}
+	logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
+	return "notional cap: " + signalStr + " signal suppressed"
 }
 
 func logPriceHold(logger *StrategyLogger, signalStr, why string, closes bool) {

@@ -148,9 +148,9 @@ func runOKXStep(c okxStepContext, sc StrategyConfig, check okxCheckFunc) (out ok
 			logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 			result.Signal = 0
 		}
-		if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, okxPosQty, okxPosSide, allowsLong, allowsShort) {
-			logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-			result.Signal = 0
+		capHeld, capCloses := sr.holdNotional(&result.Signal, &result.CloseFraction, okxPosQty, okxPosSide, allowsLong, allowsShort)
+		if capHeld {
+			logNotionalHold(logger, signalStr, capCloses)
 		}
 		priceHold, holdCloses := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, okxPosQty, okxPosSide, allowsLong, allowsShort)
 		if priceHold != "" {
@@ -170,7 +170,7 @@ func runOKXStep(c okxStepContext, sc StrategyConfig, check okxCheckFunc) (out ok
 		}
 		logEntryAdmission(entryAdm, signalStr, logger)
 		applyEntryAdmission(entryAdm, &result.Signal, &result.CloseFraction)
-		result.CloseReduceOnly = entryAdm.CloseOnly || holdCloses
+		result.CloseReduceOnly = entryAdm.CloseOnly || holdCloses || capCloses
 		if okxIsLive(sc.Args) && stratState.OKXProtection.holdsNewExposure() && result.Signal != 0 && result.CloseFraction == 0 && !result.CloseReduceOnly {
 			logger.Warn("OKX stop: %s held — protection %s is unresolved", signalStr, stratState.OKXProtection.AlgoClientID)
 			result.Signal = 0
