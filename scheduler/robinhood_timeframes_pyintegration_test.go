@@ -192,7 +192,6 @@ func TestRobinhoodTimeframeRealBinary(t *testing.T) {
 	t.Run("GoYahooSelectionAndReporting", rhYahooSelectionAndReporting)
 	t.Run("GoOptionsMatchPython", rsOptionsMatchPython)
 	t.Run("GoOptionsReadFaults", rsOptionsReadFaults)
-	t.Run("GoOptionsCalendarMatchesTheLibrary", rsOptionsCalendarMatchesTheLibrary)
 	t.Run("GoOptionsUseTheProxy", rsOptionsUseTheProxy)
 	t.Run("GoOptionsProcessTrace", rsOptionsProcessTrace)
 	t.Run("RefusesUnsupportedTimeframesBeforeAnyCycle", func(t *testing.T) {

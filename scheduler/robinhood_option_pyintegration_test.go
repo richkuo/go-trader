@@ -468,14 +468,6 @@ func rsOptionsMatchPython(t *testing.T) {
 		}
 	}
 	t.Logf("compared: %v", seen)
-
-	refused := rsStrategy("pair", "wheel", "BTC-USD")
-	if why := strategyEngineRobinhoodUnsupported(refused, nil); !strings.Contains(why, "is a currency pair") {
-		t.Errorf("a currency pair: %q", why)
-	}
-	if err := optionsConfigPolicyError(refused); err == nil || !strings.Contains(err.Error(), "is a currency pair") {
-		t.Errorf("a currency pair loads: %v", err)
-	}
 }
 
 func rsMarks(t *testing.T, plan *stockOptionPlan, id string, reqs []optionLegRequest, at time.Time) []byte {

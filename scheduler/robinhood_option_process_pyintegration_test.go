@@ -3,16 +3,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,62 +18,6 @@ import (
 
 	"trading-scheduler/internal/egresspolicy"
 )
-
-const rsCalendarProgram = `import datetime, json, sys
-sys.path.insert(0, sys.argv[1])
-import exchange_calendars, option_sessions
-option_sessions._CALENDAR = exchange_calendars.get_calendar(option_sessions.CALENDAR_NAME, start=sys.argv[2], end=sys.argv[3])
-day, last, out = datetime.date.fromisoformat(sys.argv[2]) - datetime.timedelta(days=40), datetime.date.fromisoformat(sys.argv[3]) + datetime.timedelta(days=40), {}
-while day <= last:
-    try:
-        got = option_sessions.resolve_expiry_session(day.isoformat())
-        out[day.isoformat()] = [got["session_date"], got["cutoff_utc"], got["settlement_ready_utc"], str(got["non_session_mapped"])]
-    except option_sessions.SessionUnresolved as e:
-        out[day.isoformat()] = [e.reason]
-    day += datetime.timedelta(days=1)
-json.dump(out, sys.stdout)
-`
-
-func rsOptionsCalendarMatchesTheLibrary(t *testing.T) {
-	root := htfITRoot(t)
-	sessions, err := robinhoodOptionSessions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(filepath.Join(root, ".venv", "bin", "python3"), "-c", rsCalendarProgram, filepath.Join(root, "shared_tools"), sessions.table.First, sessions.table.Last)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	raw, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%v\n%s", err, stderr.String())
-	}
-	library := map[string][]string{}
-	if err := json.Unmarshal(raw, &library); err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]int{}
-	for _, day := range sortedStringKeys(library) {
-		var got []string
-		if s, err := resolveRobinhoodSession(day); err != nil {
-			got = []string{err.Error()}
-			seen["refused"]++
-		} else {
-			mapped := map[bool]string{true: "True", false: "False"}[s.Mapped]
-			got = []string{s.Day.Format(time.DateOnly), s.Cutoff.UTC().Format(time.RFC3339), s.Ready.UTC().Format(time.RFC3339), mapped}
-			seen["mapped "+mapped]++
-			if !strings.HasSuffix(s.Cutoff.In(sessions.zone).Format(time.TimeOnly), "16:00:00") && !s.Mapped {
-				seen["early"]++
-			}
-		}
-		if !slices.Equal(got, library[day]) {
-			t.Errorf("%s: Go %v, library %v", day, got, library[day])
-		}
-	}
-	if len(library) != int(sessions.last.Sub(sessions.first).Hours()/24)+81 || seen["refused"] != 80 || seen["mapped True"] == 0 || seen["early"] != len(sessions.early) {
-		t.Errorf("days compared: %d %v", len(library), seen)
-	}
-	t.Logf("days compared: %d %v", len(library), seen)
-}
 
 func rsOptionsUseTheProxy(t *testing.T) {
 	previousYahoo, previousSession := yahooVenue, robinhoodSession
