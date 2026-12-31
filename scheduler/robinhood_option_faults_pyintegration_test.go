@@ -37,6 +37,7 @@ type rsCycle struct {
 	refresh optionLegApplyResult
 	paged   int
 	harvest bool
+	blind   bool
 	closed  int
 }
 
@@ -49,6 +50,9 @@ func (v *rsVenue) book(t *testing.T, sc StrategyConfig, quoted bool, legs ...*Op
 	s := b.env.strat(sc.ID)
 	s.Cash = 100000
 	for _, leg := range legs {
+		if quoted && leg.MarkSource == "" {
+			leg.MarkSource = robinhoodMarkSourceQuote
+		}
 		s.OptionPositions[leg.ID] = leg
 	}
 	b.env.saveAll()
@@ -96,7 +100,11 @@ func (b *rsBook) run(c *rsCycle) *rsCycle {
 		c.log = buf.String()
 	}
 	notifier, sent := lcNotifier(b.env.cfg)
-	c.refresh = lcRefresh(b.env, b.sc, optionPricerFor(b.sc, optionPricers{}, feed), notifier, b.alerts, feed.optionRefreshAt(b.sc.ID))
+	refreshAt := feed.optionRefreshAt(b.sc.ID)
+	if c.blind {
+		feed = &marketFeedContext{}
+	}
+	c.refresh = lcRefresh(b.env, b.sc, optionPricerFor(b.sc, optionPricers{}, feed), notifier, b.alerts, refreshAt)
 	_, c.paged = lcSettlementAlerts(sent)
 	if c.harvest {
 		logger, buf := ocLogger(b.sc.ID)
@@ -544,7 +552,9 @@ func rsConfiguredSession(t *testing.T, v *rsVenue, good func(time.Time) *rsScene
 		if source == "capital_pct" {
 			sc.CapitalPct = 0.5
 		}
-		b := v.book(t, sc, false, rsLeg("SPY", "put", "sell", "2026-12-18", 425))
+		held := rsLeg("SPY", "put", "sell", "2026-12-18", 425)
+		held.MarkSource = robinhoodMarkSourceQuote
+		b := v.book(t, sc, false, held)
 		b.session.adopt(&rhToken{Type: "Bearer", Access: rsToken, Device: "stock-option-device"})
 		if source == "live" {
 			b.env.cfg.Strategies = append(b.env.cfg.Strategies, live)
@@ -598,6 +608,11 @@ func rsLegPriceSource(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, a
 		sc.Script = "shared_scripts/check_price.py"
 		return sc
 	}
+	contractReads := func(name string) int {
+		return len(v.seen(func(h rsHit) bool {
+			return h.Case == name && (h.Kind == "options/contract" || h.Kind == "marketdata/options")
+		}))
+	}
 	harvest := func(sc StrategyConfig) StrategyConfig {
 		sc.ThetaHarvest = &ThetaHarvestConfig{Enabled: true, MinDTEClose: 90}
 		return sc
@@ -607,6 +622,7 @@ func rsLegPriceSource(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, a
 		sc                   StrategyConfig
 	}{
 		{"model_leg_of_a_go_strategy", "2027-01-16", robinhoodMarkSourceModel, harvest(rsStrategy("source-saturday", "wheel", "SPY"))},
+		{"leg_with_no_source_of_a_go_strategy", "2027-01-16", "", harvest(rsStrategy("source-empty", "wheel", "SPY"))},
 		{"new_leg_of_a_custom_script", at.AddDate(0, 0, 37).Format(time.DateOnly), "", harvest(custom("source-custom"))},
 	} {
 		leg := rsLeg("SPY", "put", "sell", tc.expiry, 425)
@@ -615,6 +631,11 @@ func rsLegPriceSource(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, a
 			leg.OpenedAt = at
 		}
 		b := v.book(t, tc.sc, true, leg)
+		if tc.stored == "" {
+			b.state().OptionPositions[leg.ID].MarkSource = ""
+			b.env.saveAll()
+			b.env = b.env.restart()
+		}
 		first := b.run(&rsCycle{at: at, scene: good(at), marks: true})
 		if held := b.state().OptionPositions[leg.ID]; held.MarkError != "" || held.MarkSource != robinhoodMarkSourceModel || !held.MarkUpdatedAt.Equal(at) || !strings.Contains(first.report, "basis=quote") {
 			t.Errorf("%s: %+v\n%s", tc.name, held, first.report)
@@ -623,6 +644,9 @@ func rsLegPriceSource(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, a
 		c := b.run(&rsCycle{at: second, scene: good(second), marks: true, harvest: true})
 		if c.refresh.Marked != 1 || c.closed != 1 || b.state().OptionPositions[leg.ID] != nil {
 			t.Errorf("%s: want a mark and a DTE exit: %+v, %d closed\n%s\n%s", tc.name, c.refresh, c.closed, c.log, c.report)
+		}
+		if reads := contractReads(b.name); reads != 0 {
+			t.Errorf("%s: %d Robinhood contract reads", tc.name, reads)
 		}
 	}
 
@@ -648,4 +672,47 @@ func rsLegPriceSource(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, a
 	b.env.cfg.Strategies[0].CapitalPct = 0
 	b.run(&rsCycle{at: later.Add(time.Hour), scene: good(later.Add(time.Hour)), marks: true})
 	kept("a config with no quote basis", errOptionQuoteBasisGone.Error())
+
+	next := at.Add(time.Hour)
+	for _, tc := range []struct {
+		name, source, want string
+		quoted             bool
+		first              func(*rsCycle)
+	}{
+		{"source-entry-quote", robinhoodMarkSourceQuote, errOptionQuoteBasisGone.Error(), true, func(c *rsCycle) { c.scene.fault = rsReply("chart", " 1d ", 502, "") }},
+		{"source-entry-model", robinhoodMarkSourceModel, "", false, func(c *rsCycle) { c.blind = true }},
+	} {
+		b := v.book(t, rsStrategy(tc.name, "wheel", "SPY"), tc.quoted)
+		c := &rsCycle{at: at, scene: good(at)}
+		tc.first(c)
+		b.run(c)
+		legs := sortedOptionLegKeys(b.state().OptionPositions)
+		if !c.ok || len(legs) != 1 {
+			t.Errorf("%s: want one entry: %v\n%s", tc.name, legs, c.log)
+			continue
+		}
+		id := legs[0]
+		leg, before, reads := b.state().OptionPositions[id], b.legText(id), contractReads(tc.name)
+		if leg.MarkError == "" || leg.MarkSource != tc.source || !leg.MarkUpdatedAt.IsZero() || leg.Action != "sell" {
+			t.Errorf("%s: the entry with a failed mark: %+v", tc.name, leg)
+		}
+		b.sc.CapitalPct = 0.5
+		if tc.quoted {
+			b.sc.CapitalPct = 0
+		} else {
+			b.session = v.session(tc.name, true)
+		}
+		b.env.cfg.Strategies[0].CapitalPct = b.sc.CapitalPct
+		c = b.run(&rsCycle{at: next, scene: good(next), marks: true})
+		leg = b.state().OptionPositions[id]
+		if !strings.Contains(leg.MarkError, tc.want) || leg.MarkSource != tc.source || contractReads(tc.name) != reads {
+			t.Errorf("%s: the other basis: %+v\n%s", tc.name, leg, c.report)
+		}
+		if tc.quoted && b.legText(id) != before {
+			t.Errorf("%s: before %s, now %s", tc.name, before, b.legText(id))
+		}
+		if !tc.quoted && (leg.MarkError != "" || !leg.MarkUpdatedAt.Equal(next) || !strings.Contains(c.report, "basis=quote")) {
+			t.Errorf("%s: want a model mark on a quote config: %+v\n%s", tc.name, leg, c.report)
+		}
+	}
 }

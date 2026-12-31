@@ -70,6 +70,7 @@ type OptionsResult struct {
 	Regime            string          `json:"regime,omitempty"`
 	Timestamp         string          `json:"timestamp"`
 	Error             string          `json:"error,omitempty"`
+	EntrySource       string          `json:"-"`
 }
 
 func formatOptionsIVRank(result *OptionsResult) string {
@@ -255,6 +256,7 @@ func planOptionStructure(s *StrategyState, result *OptionsResult, spec optionCon
 			EntryPremium:       a.Premium,
 			Greeks:             a.Greeks,
 			OpenedAt:           now,
+			MarkSource:         result.EntrySource,
 		}
 		for j := range planned {
 			if sameOptionContract(planned[j].pos, pos) {

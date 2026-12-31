@@ -39,6 +39,9 @@ func (v *rsVenue) run(t *testing.T, name string, quoted bool, at time.Time, stat
 		strategies = slices.Clone(strategies)
 		for i := range strategies {
 			strategies[i].CapitalPct = 0.5
+			for _, leg := range state.Strategies[strategies[i].ID].OptionPositions {
+				leg.MarkSource = robinhoodMarkSourceQuote
+			}
 		}
 	}
 	r := &rsRun{id: name, quoted: quoted, at: at, cfg: &Config{Strategies: strategies}, state: state, session: v.session(name, quoted)}
@@ -405,7 +408,6 @@ func rsOptionsMatchPython(t *testing.T) {
 			sc.Script = "shared_scripts/custom_options_check.py"
 			state := rsState(sc)
 			for _, leg := range m.legs {
-				leg.MarkSource = map[bool]string{false: robinhoodMarkSourceModel, true: robinhoodMarkSourceQuote}[quoted]
 				state.Strategies[sc.ID].OptionPositions[leg.ID] = leg
 			}
 			run := v.run(t, name, quoted, m.at, state, sc)
@@ -494,7 +496,7 @@ func rsMarks(t *testing.T, plan *stockOptionPlan, id string, reqs []optionLegReq
 	t.Helper()
 	doc := rhMarksDocument{Contract: optionMarksContract, Platform: "robinhood", PremiumUnit: optionPremiumUnitUnderlying, Legs: []rhMarkLeg{}}
 	for _, req := range reqs {
-		doc.Legs = append(doc.Legs, plan.reader(id).legView(stockOptionView{plan: plan}, req).markLeg(req, at))
+		doc.Legs = append(doc.Legs, stockOptionView{plan: plan}.forLeg(req).markLeg(req, at))
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {

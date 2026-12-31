@@ -403,6 +403,9 @@ func runOptionsDecision(sc StrategyConfig, posJSON string, notifier *MultiNotifi
 	if err != nil {
 		result = &OptionsResult{Error: engineErrorPrefix + err.Error()}
 	}
+	if strategyEngineRobinhood(sc) {
+		result.EntrySource = feed.stockPlan().entrySource()
+	}
 	strategyEngineStatus.checked(sc.ID, result.Error != "")
 	return finishOptionsCheck(sc, result, notes, notifier, logger, func() {})
 }

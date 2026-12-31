@@ -215,7 +215,7 @@ func (p robinhoodEnginePricer) Refresh(reqs []optionLegRequest, refreshAt time.T
 	<-reader.done
 	doc := rhMarksDocument{Contract: optionMarksContract, Platform: regimePlatformRobinhood, PremiumUnit: optionPremiumUnitUnderlying, Legs: []rhMarkLeg{}}
 	for _, req := range reqs {
-		doc.Legs = append(doc.Legs, reader.legView(stockOptionView{plan: p.plan}, req).markLeg(req, refreshAt))
+		doc.Legs = append(doc.Legs, stockOptionView{plan: p.plan}.forLeg(req).markLeg(req, refreshAt))
 	}
 	raw, err := json.Marshal(doc)
 	if err == nil {

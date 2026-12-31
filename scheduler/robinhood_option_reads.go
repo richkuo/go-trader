@@ -97,6 +97,16 @@ func (p *stockOptionPlan) basis() string {
 	return optionBasisModel
 }
 
+func (p *stockOptionPlan) entrySource() string {
+	if p == nil {
+		return ""
+	}
+	if p.venue != nil {
+		return robinhoodMarkSourceQuote
+	}
+	return robinhoodMarkSourceModel
+}
+
 func (p *stockOptionPlan) reader(id string) *stockOptionReader {
 	if p == nil {
 		return nil
@@ -251,7 +261,7 @@ func (p *stockOptionPlan) discover(r *stockOptionReader) {
 	}
 	for _, leg := range r.legs {
 		if leg.PreError == "" {
-			run("mark", func() { r.legView(view, leg).markLeg(leg, p.at) })
+			run("mark", func() { view.forLeg(leg).markLeg(leg, p.at) })
 		}
 	}
 	work.Wait()
@@ -335,8 +345,8 @@ type stockOptionView struct {
 	model bool
 }
 
-func (r *stockOptionReader) legView(v stockOptionView, req optionLegRequest) stockOptionView {
-	v.model = req.MarkSource == robinhoodMarkSourceModel || req.MarkSource == "" && !r.inGo
+func (v stockOptionView) forLeg(req optionLegRequest) stockOptionView {
+	v.model = req.MarkSource != robinhoodMarkSourceQuote
 	return v
 }
 
