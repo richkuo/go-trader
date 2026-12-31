@@ -1525,6 +1525,7 @@ func main() {
 			continue
 		}
 		reads.startOKX()
+		reads.startDeribit()
 		reads.startFutures()
 		reads.readHyperliquid(feedCtx)
 		hlPrices := reads.book().lanePrices(laneHyperliquid)
@@ -1551,6 +1552,7 @@ func main() {
 			state.LatestSharedWalletMembers = nil
 			mu.Unlock()
 			reads.startRobinhood(startRHQuotes(robinhoodSession, nil, plan.symbols(laneRobinhood)...), nil)
+			reads.startRobinhoodStocks(nil)
 			reads.waitWithin(priceViewWait, plan.lanes()...)
 			mu.RLock()
 			totalPV, _ = computeTotalPortfolioValue(cfg.Strategies, state, reads.book(), nil, sharedWallets)
@@ -1562,6 +1564,7 @@ func main() {
 			feedCtx.startYahooCandles(dueStrategies, cfg)
 			feedCtx.startRobinhoodMarks()
 			feedCtx.startStockOptionReads(dueStrategies, cfg, state, &mu)
+			reads.startRobinhoodStocks(feedCtx.stocks)
 			regimeStoreReady := startRegimeStorePopulationWithExports(globalRegimeStore, dueStrategies, cfg.Regime, notifier, feedCtx, manualRegimeExportsFor(cfg, store, dueStrategies))
 			cyclePartitions := activePartitions(cfg.Strategies)
 			scopeRisk := make(map[RiskPartition]*scopeCycleRisk, len(cyclePartitions))

@@ -78,6 +78,16 @@ type yahooEvent struct {
 	Ratio float64
 }
 
+func (e yahooEvent) changesBasis() (bool, error) {
+	switch {
+	case !e.Split:
+		return false, nil
+	case !finiteAmount(e.Ratio):
+		return false, errors.New("malformed split field")
+	}
+	return e.Ratio != 0 && e.Ratio != 1, nil
+}
+
 type yahooChart struct {
 	Rows        []yahooRow
 	Events      []yahooEvent

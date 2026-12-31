@@ -6,29 +6,32 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
 	yahooCryptoKind      = "CRYPTOCURRENCY"
+	yahooStockKind       = "EQUITY"
+	yahooFundKind        = "ETF"
 	robinhoodViewReuse   = 30 * time.Second
 	robinhoodViewRequest = 1
 )
 
-func (c *yahooChart) riskMark(ticker string, now time.Time) mark {
-	m := mark{Price: c.Market.Price, Source: "yahoo " + ticker, Fallback: true, AsOf: c.Market.At, ReceivedAt: now}
+func (c *yahooChart) riskMark(ticker string, now time.Time, timeProblem markTimeRule, kinds ...string) mark {
+	m := mark{Price: c.Market.Price, Source: "yahoo " + ticker, AsOf: c.Market.At, ReceivedAt: now}
 	switch {
 	case c.Market.Symbol != ticker:
 		m.Reason = fmt.Sprintf("the Yahoo chart names %q, and %s was requested", c.Market.Symbol, ticker)
 	case c.Market.Currency != "USD":
 		m.Reason = fmt.Sprintf("the Yahoo chart is in the currency %q, and only USD is accepted", c.Market.Currency)
-	case c.Market.Kind != yahooCryptoKind:
-		m.Reason = fmt.Sprintf("the Yahoo chart is for the instrument type %q, and only %s is accepted", c.Market.Kind, yahooCryptoKind)
+	case !slices.Contains(kinds, c.Market.Kind):
+		m.Reason = fmt.Sprintf("the Yahoo chart is for the instrument type %q, and only %s is accepted", c.Market.Kind, strings.Join(kinds, " or "))
 	case !finitePositive(m.Price):
 		m.Reason = "the Yahoo market price is not a finite positive number"
 	default:
-		m.Reason = markTimeProblem(m.AsOf, now)
+		m.Reason = timeProblem(m.AsOf, now)
 	}
 	return m
 }
@@ -37,6 +40,8 @@ type robinhoodMarkCache struct {
 	mu    sync.Mutex
 	marks map[string]mark
 }
+
+type markTimeRule func(asOf, now time.Time) string
 
 var robinhoodSeenMarks = &robinhoodMarkCache{marks: map[string]mark{}}
 
@@ -49,11 +54,28 @@ func (c *robinhoodMarkCache) keep(coin string, m mark) {
 	c.marks[coin] = m
 }
 
-func (c *robinhoodMarkCache) seen(coin string, within time.Duration, now time.Time) (mark, bool) {
+func (c *robinhoodMarkCache) seen(coin string, within time.Duration, now time.Time, timeProblem markTimeRule) (mark, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m, ok := c.marks[coin]
-	return m, ok && now.Sub(m.ReceivedAt) < within && markTimeProblem(m.AsOf, now) == ""
+	return m, ok && now.Sub(m.ReceivedAt) < within && timeProblem(m.AsOf, now) == ""
+}
+
+func (c *robinhoodMarkCache) read(key string, class venueRequestClass, timeProblem markTimeRule, fetch func() (mark, error)) mark {
+	if class == venueRequestView {
+		if m, ok := c.seen(key, robinhoodViewReuse, time.Now().UTC(), timeProblem); ok {
+			return m
+		}
+	}
+	m, err := fetch()
+	var refused *venueBudgetError
+	if errors.As(err, &refused) {
+		if seen, ok := c.seen(key, markFreshLimit, time.Now().UTC(), timeProblem); ok {
+			return seen
+		}
+	}
+	c.keep(key, m)
+	return m
 }
 
 type robinhoodMarkSources struct {
@@ -65,41 +87,11 @@ type robinhoodMarkSources struct {
 
 func (r *priceReads) startRobinhood(quotes *rhQuotes, candles *candleCycle) {
 	src := robinhoodMarkSources{quotes: quotes, candles: candles, yahoo: yahooVenue, class: r.class()}
-	r.start(laneRobinhood, func(ctx context.Context, coins []string) map[string]mark {
+	slots := make(chan struct{}, yahooParallelReads)
+	r.startEach(laneRobinhood, func(ctx context.Context, i markInstrument) mark {
 		defer context.AfterFunc(ctx, quotes.stop)()
-		var mu sync.Mutex
-		var running sync.WaitGroup
-		slots := make(chan struct{}, yahooParallelReads)
-		out := make(map[string]mark, len(coins))
-		for _, coin := range coins {
-			running.Go(func() {
-				m := src.read(ctx, coin, slots)
-				mu.Lock()
-				out[coin] = m
-				mu.Unlock()
-				r.arrived(laneRobinhood, coin, m)
-			})
-		}
-		running.Wait()
-		return out
+		return robinhoodSeenMarks.read(i.Symbol, src.class, markTimeProblem, func() (mark, error) { return src.fetch(ctx, i.Symbol, slots) })
 	})
-}
-
-func (src robinhoodMarkSources) read(ctx context.Context, coin string, slots chan struct{}) mark {
-	if src.class == venueRequestView {
-		if m, ok := robinhoodSeenMarks.seen(coin, robinhoodViewReuse, time.Now().UTC()); ok {
-			return m
-		}
-	}
-	m, err := src.fetch(ctx, coin, slots)
-	var refused *venueBudgetError
-	if errors.As(err, &refused) {
-		if seen, ok := robinhoodSeenMarks.seen(coin, markFreshLimit, time.Now().UTC()); ok {
-			return seen
-		}
-	}
-	robinhoodSeenMarks.keep(coin, m)
-	return m
 }
 
 func (src robinhoodMarkSources) fetch(ctx context.Context, coin string, slots chan struct{}) (mark, error) {
@@ -134,7 +126,9 @@ func (src robinhoodMarkSources) yahooMark(ctx context.Context, coin string, slot
 	if err != nil {
 		return failedMark("yahoo "+ticker, "%v", err), err
 	}
-	return chart.riskMark(ticker, time.Now().UTC()), nil
+	m := chart.riskMark(ticker, time.Now().UTC(), markTimeProblem, yahooCryptoKind)
+	m.Fallback = true
+	return m, nil
 }
 
 func (src robinhoodMarkSources) plannedChart(ctx context.Context, ticker string) (*yahooChart, bool, error) {
@@ -188,7 +182,7 @@ func (c *yahooClient) markChart(ctx context.Context, ticker string, class venueR
 func startRHViewQuotes(session *rhSession, coins []string) *rhQuotes {
 	now := time.Now().UTC()
 	coins = slices.DeleteFunc(slices.Clone(coins), func(coin string) bool {
-		_, ok := robinhoodSeenMarks.seen(coin, robinhoodViewReuse, now)
+		_, ok := robinhoodSeenMarks.seen(coin, robinhoodViewReuse, now, markTimeProblem)
 		return ok
 	})
 	if len(coins) == 0 || session.current() == nil {

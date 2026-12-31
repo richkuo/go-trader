@@ -23,6 +23,7 @@ type mark struct {
 	ReceivedAt time.Time
 	Reason     string
 
+	splits []yahooEvent
 	logged bool
 }
 
@@ -46,6 +47,25 @@ func (m mark) unusable() string {
 		return "the price is not a finite positive number"
 	case m.Degraded:
 		return "the price came from the degraded " + m.Source + " fallback"
+	}
+	return ""
+}
+
+func (m mark) splitSince(symbol string, opened time.Time) string {
+	if opened.IsZero() {
+		return ""
+	}
+	for _, event := range m.splits {
+		if event.At <= opened.Unix() {
+			continue
+		}
+		changes, err := event.changesBasis()
+		if err != nil {
+			return err.Error()
+		}
+		if changes {
+			return fmt.Sprintf("%s split %g on %s changes the price basis, and the book keeps the old share quantity", symbol, event.Ratio, time.Unix(event.At, 0).UTC().Format(time.DateOnly))
+		}
 	}
 	return ""
 }
@@ -109,7 +129,7 @@ func (b *markBook) markFor(id, key string) (markInstrument, mark, string) {
 	m, ok := b.marks[i]
 	switch {
 	case ok:
-		return i, m, m.unusable()
+		return i, m, firstNonEmpty(m.unusable(), m.splitSince(i.Symbol, binding.opened))
 	case b.pending[i.lane()]:
 		return i, mark{}, "the price read has not ended"
 	}

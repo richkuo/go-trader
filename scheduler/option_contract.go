@@ -428,7 +428,7 @@ func legacyCashSettledUnderlyingWarnings(state *AppState, strategies []StrategyC
 	})
 	out := make([]string, 0, len(hits))
 	for _, h := range hits {
-		out = append(out, fmt.Sprintf("options strategy %s on %s settles expiry in cash but holds a legacy long %s quantity=%g cost_basis=%g from an earlier physical assignment; it is kept and not repriced, and a cycle with no %s price key values it at cost basis (#1917)",
+		out = append(out, fmt.Sprintf("options strategy %s on %s settles expiry in cash but holds a legacy long %s quantity=%g cost_basis=%g from an earlier physical assignment; it is kept and valued at the current %s price of its venue, and a missing price holds the new entries of its partition (#1917, #2329)",
 			h.id, h.platform, h.symbol, h.pos.Quantity, h.pos.AvgCost, h.symbol))
 	}
 	return out

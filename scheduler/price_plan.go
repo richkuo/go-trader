@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -12,11 +13,14 @@ const (
 	markVenueRobinhood   = "robinhood"
 	markVenueBinanceUS   = "binanceus"
 	markVenueTopStep     = "topstep"
+	markVenueDeribit     = "deribit"
 
 	markMarketPerps   = "perps"
 	markMarketSwap    = "swap"
 	markMarketSpot    = "spot"
 	markMarketFutures = "futures"
+	markMarketStock   = "stock"
+	markMarketIndex   = "index"
 )
 
 type markLane struct{ Venue, Market string }
@@ -24,12 +28,14 @@ type markLane struct{ Venue, Market string }
 func (l markLane) String() string { return l.Venue + " " + l.Market }
 
 var (
-	laneHyperliquid = markLane{markVenueHyperliquid, markMarketPerps}
-	laneOKXSwap     = markLane{markVenueOKX, markMarketSwap}
-	laneOKXSpot     = markLane{markVenueOKX, markMarketSpot}
-	laneRobinhood   = markLane{markVenueRobinhood, markMarketSpot}
-	laneBinanceUS   = markLane{markVenueBinanceUS, markMarketSpot}
-	laneFutures     = markLane{markVenueTopStep, markMarketFutures}
+	laneHyperliquid    = markLane{markVenueHyperliquid, markMarketPerps}
+	laneOKXSwap        = markLane{markVenueOKX, markMarketSwap}
+	laneOKXSpot        = markLane{markVenueOKX, markMarketSpot}
+	laneRobinhood      = markLane{markVenueRobinhood, markMarketSpot}
+	laneRobinhoodStock = markLane{markVenueRobinhood, markMarketStock}
+	laneBinanceUS      = markLane{markVenueBinanceUS, markMarketSpot}
+	laneFutures        = markLane{markVenueTopStep, markMarketFutures}
+	laneDeribit        = markLane{markVenueDeribit, markMarketIndex}
 )
 
 type markInstrument struct {
@@ -46,6 +52,8 @@ func (i markInstrument) name() string {
 		return i.Symbol + "-" + i.Quote
 	case laneRobinhood:
 		return i.Symbol + "/" + i.Quote
+	case laneDeribit:
+		return deribitIndexName(i.Symbol)
 	}
 	return i.Symbol
 }
@@ -69,6 +77,8 @@ func markInstrumentFor(platform, strategyType, symbol string, hedgeLeg bool) (ma
 		return on(laneRobinhood, "USD")
 	case platform == markVenueTopStep && strategyType == "futures":
 		return on(laneFutures, "USD")
+	case strategyType == "options":
+		return optionUnderlyingInstrument(platform, symbol)
 	case strategyType == "spot":
 		_, quote, _ := strings.Cut(symbol, "/")
 		return on(laneBinanceUS, quote)
@@ -76,10 +86,28 @@ func markInstrumentFor(platform, strategyType, symbol string, hedgeLeg bool) (ma
 	return markInstrument{}, fmt.Sprintf("no price source serves %s on platform %q with strategy type %q", symbol, platform, strategyType)
 }
 
+func optionUnderlyingInstrument(platform, underlying string) (markInstrument, string) {
+	switch platform {
+	case markVenueRobinhood:
+		if why := robinhoodStockUnderlyingError(underlying); why != "" {
+			return markInstrument{}, why
+		}
+		return markInstrument{markVenueRobinhood, markMarketStock, underlying, "USD"}, ""
+	case markVenueOKX:
+		return markInstrument{markVenueOKX, markMarketSpot, underlying, "USDT"}, ""
+	case markVenueDeribit:
+		return markInstrument{markVenueDeribit, markMarketIndex, underlying, "USD"}, ""
+	case regimePlatformIBKR:
+		return markInstrument{markVenueBinanceUS, markMarketSpot, optionCandleSymbol(underlying), "USDT"}, ""
+	}
+	return markInstrument{}, fmt.Sprintf("no price source serves the underlying %s of an options strategy on platform %q", underlying, platform)
+}
+
 type markBinding struct {
 	instrument markInstrument
 	reason     string
 	held       bool
+	opened     time.Time
 }
 
 type pricePlan struct {
@@ -100,25 +128,29 @@ func configuredMarkSymbol(sc StrategyConfig) string {
 
 func buildPricePlan(strategies []StrategyConfig, state *AppState, reads binanceUSReadSelection) *pricePlan {
 	p := &pricePlan{binanceUS: reads, bindings: map[string]map[string]markBinding{}}
-	bind := func(id, platform, strategyType, symbol string, hedgeLeg, held bool) {
+	bind := func(id, platform, strategyType, symbol string, hedgeLeg bool, held *Position) {
 		own := p.bindings[id]
 		if own == nil {
 			own = map[string]markBinding{}
 			p.bindings[id] = own
 		}
 		instrument, reason := markInstrumentFor(platform, strategyType, symbol, hedgeLeg)
-		own[symbol] = markBinding{instrument: instrument, reason: reason, held: held}
+		b := markBinding{instrument: instrument, reason: reason, held: held != nil}
+		if held != nil {
+			b.opened = held.OpenedAt
+		}
+		own[symbol] = b
 	}
 	configured := make(map[string]bool, len(strategies))
 	for _, sc := range strategies {
 		configured[sc.ID] = true
 		if symbol := configuredMarkSymbol(sc); symbol != "" {
 			if _, reason := markInstrumentFor(sc.Platform, sc.Type, symbol, false); reason == "" {
-				bind(sc.ID, sc.Platform, sc.Type, symbol, false, false)
+				bind(sc.ID, sc.Platform, sc.Type, symbol, false, nil)
 			}
 		}
 		if coin := hedgeCoin(sc); coin != "" {
-			bind(sc.ID, sc.Platform, sc.Type, coin, true, false)
+			bind(sc.ID, sc.Platform, sc.Type, coin, true, nil)
 		}
 		if state == nil || state.Strategies[sc.ID] == nil {
 			continue
@@ -145,10 +177,10 @@ func buildPricePlan(strategies []StrategyConfig, state *AppState, reads binanceU
 	return p
 }
 
-func (p *pricePlan) bindPositions(bind func(id, platform, strategyType, symbol string, hedgeLeg, held bool), id, platform, strategyType string, s *StrategyState) {
+func (p *pricePlan) bindPositions(bind func(id, platform, strategyType, symbol string, hedgeLeg bool, held *Position), id, platform, strategyType string, s *StrategyState) {
 	for symbol, pos := range s.Positions {
 		if pos != nil && pos.Quantity != 0 {
-			bind(id, platform, strategyType, symbol, pos.isHedgeLeg(), true)
+			bind(id, platform, strategyType, symbol, pos.isHedgeLeg(), pos)
 		}
 	}
 }
@@ -161,6 +193,18 @@ func (p *pricePlan) symbols(lane markLane) []string {
 		}
 	}
 	return out
+}
+
+func (p *pricePlan) heldSince(i markInstrument) time.Time {
+	var first time.Time
+	for _, own := range p.bindings {
+		for _, b := range own {
+			if b.instrument == i && !b.opened.IsZero() && (first.IsZero() || b.opened.Before(first)) {
+				first = b.opened
+			}
+		}
+	}
+	return first
 }
 
 func configuredPriceSymbols(strategies []StrategyConfig, lane markLane) []string {
@@ -194,7 +238,7 @@ func (p *pricePlan) binanceUSOnly(strategies []StrategyConfig) bool {
 		return false
 	}
 	for _, sc := range strategies {
-		if len(p.bindings[sc.ID]) == 0 {
+		if sc.Type == "options" || len(p.bindings[sc.ID]) == 0 {
 			return false
 		}
 	}
@@ -235,6 +279,10 @@ func markSourceText(i markInstrument) string {
 			return "Robinhood quote with an open session; Yahoo has no ticker for this coin"
 		}
 		return "Robinhood quote with an open session, then Yahoo " + ticker + " (fallback)"
+	case laneRobinhoodStock:
+		return "Yahoo " + i.Symbol
+	case laneDeribit:
+		return "Deribit index " + i.name()
 	case laneFutures:
 		return "TopStep futures marks; a yfinance fallback is shown and is not used for risk"
 	}

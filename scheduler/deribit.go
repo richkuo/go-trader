@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,7 +12,7 @@ import (
 	"time"
 )
 
-const deribitAPIBase = "https://www.deribit.com/api/v2"
+var deribitAPIBase = "https://www.deribit.com/api/v2"
 
 type deribitTickerResult struct {
 	InstrumentName  string   `json:"instrument_name"`
@@ -57,8 +58,12 @@ func (d *DeribitPricer) apiBase() string {
 	return deribitAPIBase
 }
 
-func (d *DeribitPricer) getJSON(path string, out interface{}) error {
-	resp, err := d.client.Get(d.apiBase() + path)
+func (d *DeribitPricer) getJSON(ctx context.Context, path string, out interface{}) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.apiBase()+path, nil)
+	if err != nil {
+		return fmt.Errorf("deribit API request: %w", err)
+	}
+	resp, err := d.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("deribit API error: %w", err)
 	}
@@ -81,7 +86,7 @@ func (d *DeribitPricer) fetchTickerFull(instrument string) (*deribitTickerResult
 		Result *deribitTickerResult `json:"result"`
 		Error  *deribitRPCError     `json:"error"`
 	}
-	if err := d.getJSON("/public/ticker?instrument_name="+url.QueryEscape(instrument), &env); err != nil {
+	if err := d.getJSON(context.Background(), "/public/ticker?instrument_name="+url.QueryEscape(instrument), &env); err != nil {
 		return nil, err
 	}
 	if env.Error != nil {
@@ -91,6 +96,30 @@ func (d *DeribitPricer) fetchTickerFull(instrument string) (*deribitTickerResult
 		return nil, fmt.Errorf("deribit ticker %s: no result", instrument)
 	}
 	return env.Result, nil
+}
+
+func deribitIndexName(underlying string) string {
+	return strings.ToLower(strings.TrimSpace(underlying)) + deribitDeliveryIndexUSDSuffix
+}
+
+func (d *DeribitPricer) indexPrice(ctx context.Context, underlying string) (float64, error) {
+	index := deribitIndexName(underlying)
+	var env struct {
+		Result *struct {
+			IndexPrice *float64 `json:"index_price"`
+		} `json:"result"`
+		Error *deribitRPCError `json:"error"`
+	}
+	if err := d.getJSON(ctx, "/public/get_index_price?index_name="+url.QueryEscape(index), &env); err != nil {
+		return 0, err
+	}
+	switch {
+	case env.Error != nil:
+		return 0, fmt.Errorf("deribit index %s: %s (code %d)", index, env.Error.Message, env.Error.Code)
+	case env.Result == nil || env.Result.IndexPrice == nil || !finitePositive(*env.Result.IndexPrice):
+		return 0, fmt.Errorf("deribit index %s: index_price missing or not positive", index)
+	}
+	return *env.Result.IndexPrice, nil
 }
 
 func (d *DeribitPricer) Name() string { return "deribit" }
@@ -140,7 +169,7 @@ func (d *DeribitPricer) refreshFor(platform string, reqs []optionLegRequest, ref
 			continue
 		}
 		if !refreshAt.Before(cutoff) {
-			index := strings.ToLower(strings.TrimSpace(req.Underlying)) + deribitDeliveryIndexUSDSuffix
+			index := deribitIndexName(req.Underlying)
 			cacheKey := index + "|" + req.Expiry
 			lookup, seen := deliveries[cacheKey]
 			if !seen {
@@ -225,7 +254,7 @@ func (d *DeribitPricer) deliveryPrice(index, date string) (float64, bool, error)
 			Error *deribitRPCError `json:"error"`
 		}
 		path := fmt.Sprintf("/public/get_delivery_prices?index_name=%s&offset=%d&count=%d", url.QueryEscape(index), offset, deribitDeliveryPageSize)
-		if err := d.getJSON(path, &env); err != nil {
+		if err := d.getJSON(context.Background(), path, &env); err != nil {
 			return 0, false, err
 		}
 		if env.Error != nil {

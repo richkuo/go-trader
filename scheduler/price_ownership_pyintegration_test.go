@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,8 +169,163 @@ func (f *bnDaemonFixture) binanceUSReads() []string {
 	return out
 }
 
+func poWheel(t *testing.T, change func(s *StrategyState), adjust func(series *rsSeries)) (*bnDaemonFixture, *Config) {
+	t.Helper()
+	f, _, hl := poFixture(t)
+	f.sellHyperliquid(hl)
+	stocks, now := newRSVenue(t), time.Now().UTC()
+	series := rsDaily(t, now, rsWalk(11, 90, 450)...)
+	if adjust != nil {
+		adjust(series)
+	}
+	stocks.scene("live", &rsScene{now: now, series: map[yahooSeries]*rsSeries{{"SPY", "1d"}: series}})
+	f.env = append(f.env, yahooTestURLEnv+"="+stocks.srv.URL+"/live", "ROBINHOOD_USERNAME=", "ROBINHOOD_PASSWORD=", "ROBINHOOD_TOTP_SECRET=")
+	f.writeChecks("go", nil, map[string]any{"id": "rh-wheel", "type": "options", "platform": "robinhood", "script": optionsCheckScript, "args": []any{"wheel", "SPY", "--platform=robinhood", "--mode=paper"},
+		"capital": 100000, "max_drawdown_pct": 90, "circuit_breaker": true}, poReversal("hl-peer", "BTC"))
+	f.editConfig(func(doc map[string]any) { doc["portfolio_risk"] = map[string]any{"max_drawdown_pct": 60} })
+	cfg, err := LoadConfig(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := openEntryTestEnv(t, cfg)
+	defer env.store.Close()
+	env.state.partitionRisk(defaultPaperPartition).PeakValue = 200000
+	s := env.strat("rh-wheel")
+	s.Cash = 56000
+	s.Positions["SPY"] = &Position{Symbol: "SPY", TradePositionID: "assigned", Quantity: 100, InitialQuantity: 100, AvgCost: 440, Side: "long", OwnerStrategyID: s.ID, OpenedAt: now.AddDate(0, 0, -21).Truncate(time.Second)}
+	if change != nil {
+		change(s)
+	}
+	env.saveAll()
+	return f, cfg
+}
+
 func pvCaseVenueOwnedPrices(t *testing.T) {
 	t.Parallel()
+	t.Run("assigned_shares_keep_the_guards_and_the_entries_on", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := poWheel(t, nil, nil)
+		out, code := f.once()
+		env := openEntryTestEnv(t, cfg)
+		defer env.store.Close()
+		prs, wheel, peer := env.state.partitionRisk(defaultPaperPartition), env.strat("rh-wheel"), env.strat("hl-peer")
+		if want := (200000.0 - 102000) / 200000 * 100; code != 0 || math.Abs(prs.CurrentDrawdownPct-want) > 1e-6 || prs.KillSwitchActive || prs.PeakValue != 200000 {
+			t.Errorf("exit %d, drawdown %v, want %v from the SPY price 450: %+v", code, prs.CurrentDrawdownPct, want, prs)
+		}
+		calls := 0
+		for _, leg := range wheel.OptionPositions {
+			if leg.OptionType == "call" && leg.Action == "sell" && leg.Underlying == "SPY" {
+				calls++
+			}
+		}
+		if calls != 1 || len(wheel.OptionPositions) != 1 || wheel.Positions["SPY"] == nil || len(peer.Positions) != 1 || strings.Contains(out, "Price hold: ") {
+			t.Errorf("%d covered calls in %d legs, %d peer positions, or a hold", calls, len(wheel.OptionPositions), len(peer.Positions))
+		}
+		t.Logf("drawdown %.2f%%, covered calls %d, peer positions %d", prs.CurrentDrawdownPct, calls, len(peer.Positions))
+		if t.Failed() {
+			t.Logf("%s", out)
+		}
+	})
+
+	t.Run("a_loss_streak_closes_assigned_shares_at_the_current_price", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := poWheel(t, func(s *StrategyState) { s.RiskState.ConsecutiveLosses = 5 }, nil)
+		out, code := f.once()
+		env := openEntryTestEnv(t, cfg)
+		defer env.store.Close()
+		s := env.strat("rh-wheel")
+		if code != 0 || len(s.Positions) != 0 || s.Cash != 101000 || hasUnpricedBook(s) || !s.RiskState.CircuitBreaker {
+			t.Errorf("exit %d, positions %v, cash %v, want 101000 from 100 shares at 450, unpriced book %v, breaker %v", code, s.Positions, s.Cash, hasUnpricedBook(s), s.RiskState.CircuitBreaker)
+		}
+		t.Logf("cash %.0f, positions %d, unpriced book %v", s.Cash, len(s.Positions), hasUnpricedBook(s))
+		if t.Failed() {
+			t.Logf("%s", out)
+		}
+	})
+
+	for name, bad := range map[string]struct {
+		adjust func(series *rsSeries)
+		why    string
+	}{
+		"split": {func(series *rsSeries) {
+			series.events = append(series.events, rsEvent{series.rows[len(series.rows)-3].at, 10})
+		}, "SPY split 10 on "},
+		"stale": {func(series *rsSeries) { series.quoted = time.Unix(series.rows[len(series.rows)-4].at, 0) }, "the quote is stale"},
+	} {
+		t.Run("assigned_shares_with_no_sound_price_hold_entries_"+name, func(t *testing.T) {
+			t.Parallel()
+			f, cfg := poWheel(t, nil, bad.adjust)
+			out, code := f.once()
+			env := openEntryTestEnv(t, cfg)
+			defer env.store.Close()
+			if prs := env.state.partitionRisk(defaultPaperPartition); code != 0 || prs.CurrentDrawdownPct != 0 || prs.KillSwitchActive || len(env.strat("hl-peer").Positions) != 0 || !strings.Contains(out, bad.why) || !strings.Contains(out, "Price hold: ") {
+				t.Errorf("exit %d, a price that is not sound was used, or its gap has no reason: %+v\n%s", code, prs, out)
+			}
+		})
+	}
+
+	t.Run("legacy_underlying_longs_of_cash_platforms_have_a_price", func(t *testing.T) {
+		t.Parallel()
+		f, _, _ := poFixture(t)
+		deribit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/public/get_index_price" || r.URL.Query().Get("index_name") != "btc_usd" {
+				t.Errorf("Deribit received %s", r.URL)
+			}
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","result":{"index_price":61000,"estimated_delivery_price":61000}}`)
+		}))
+		t.Cleanup(deribit.Close)
+		okx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"code":"0","msg":"","data":[{"instId":"BTC-USDT","last":"62000","ts":"%d"}]}`, time.Now().UnixMilli())
+		}))
+		t.Cleanup(okx.Close)
+		f.v.market("BTC", "USDT", "TRADING", `"63000"`)
+		site := t.TempDir()
+		blocked := bnPythonSite + `
+def _offline(self, method, url, *args, **kwargs):
+    if not url.startswith((_target, "https://api.binance.us")):
+        raise requests.exceptions.ConnectionError("offline fixture")
+    return _request(self, method, url, *args, **kwargs)
+requests.Session.request = _offline
+`
+		if err := os.WriteFile(filepath.Join(site, "sitecustomize.py"), []byte(blocked), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.env = append(f.env, "PYTHONPATH="+site, deribitTestURLEnv+"="+deribit.URL, okxTestURLEnv+"="+okx.URL)
+		var strategies []map[string]any
+		held := map[string]string{}
+		for _, platform := range []string{"deribit", "okx", "ibkr"} {
+			sc := ibStrategy(platform+"-wheel", "wheel", "BTC", map[string]any{"platform": platform, "args": []any{"wheel", "BTC", "--platform=" + platform, "--mode=paper"}})
+			if platform != "ibkr" {
+				delete(sc, "strategy_engine")
+			}
+			strategies = append(strategies, sc)
+			held[platform+"-wheel"] = "BTC"
+		}
+		f.writeChecks("go", nil, strategies...)
+		f.editConfig(func(doc map[string]any) { doc["portfolio_risk"] = map[string]any{"max_drawdown_pct": 90} })
+		cfg := f.seedLongs(held)
+		out, code := f.once()
+		if code != 0 || strings.Contains(out, "has no current mark") || strings.Contains(out, "Price hold: ") {
+			t.Errorf("exit %d, or a gap in the first cycle", code)
+		}
+		d := f.start()
+		d.waitLog("one cycle", 120*time.Second, func(out string) bool { return strings.Count(out, "=== Cycle ") >= 2 })
+		s := poGetStatus(t, d.port)
+		d.stop()
+		for id, want := range map[string]float64{"deribit-wheel": 61900, "okx-wheel": 62900, "ibkr-wheel": 63900} {
+			if got := s.Strategies[id]; math.Abs(got.Value-want) > 1e-6 || got.Incomplete != "" {
+				t.Errorf("%s: value %v gap %q, want %v", id, got.Value, got.Incomplete, want)
+			}
+			t.Logf("%s: value %.0f", id, s.Strategies[id].Value)
+		}
+		if q := f.quantities(cfg); len(s.Incomplete) != 0 || q["deribit-wheel"] != 1 {
+			t.Errorf("gaps %v, books %v", s.Incomplete, q)
+		}
+		if t.Failed() {
+			t.Logf("%s\n%s", out, d.output())
+		}
+	})
+
 	t.Run("robinhood_alone_trades_without_binance_us", func(t *testing.T) {
 		t.Parallel()
 		f, _, _ := poFixture(t)

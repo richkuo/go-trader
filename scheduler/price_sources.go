@@ -124,6 +124,28 @@ func (r *priceReads) start(lane markLane, read func(ctx context.Context, symbols
 	}()
 }
 
+func (r *priceReads) startEach(lane markLane, read func(ctx context.Context, i markInstrument) mark) {
+	r.start(lane, func(ctx context.Context, symbols []string) map[string]mark {
+		var mu sync.Mutex
+		var running sync.WaitGroup
+		out := make(map[string]mark, len(symbols))
+		for _, i := range r.plan.instruments {
+			if i.lane() != lane {
+				continue
+			}
+			running.Go(func() {
+				m := read(ctx, i)
+				mu.Lock()
+				out[i.Symbol] = m
+				mu.Unlock()
+				r.arrived(lane, i.Symbol, m)
+			})
+		}
+		running.Wait()
+		return out
+	})
+}
+
 func (r *priceReads) stop(lanes ...markLane) {
 	for _, lane := range lanes {
 		r.mu.Lock()
@@ -252,6 +274,17 @@ func (r *priceReads) startOKX() {
 	}
 }
 
+func (r *priceReads) startDeribit() {
+	venue := NewDeribitPricer()
+	r.startEach(laneDeribit, func(ctx context.Context, i markInstrument) mark {
+		price, err := venue.indexPrice(ctx, i.Symbol)
+		if err != nil {
+			return failedMark(markVenueDeribit, "%v", err)
+		}
+		return mark{Price: price, Source: "deribit index " + i.name(), ReceivedAt: time.Now().UTC()}
+	})
+}
+
 func (r *priceReads) startFutures() {
 	r.start(laneFutures, func(_ context.Context, symbols []string) map[string]mark {
 		prices, mode, err := FetchFuturesMarks(symbols)
@@ -352,9 +385,11 @@ func startPriceViews(plan *pricePlan) *priceReads {
 	r := newPriceReads(plan, true)
 	r.startBinanceUS()
 	r.startOKX()
+	r.startDeribit()
 	r.startFutures()
 	r.startHyperliquid()
 	r.startRobinhood(startRHViewQuotes(robinhoodSession, plan.symbols(laneRobinhood)), nil)
+	r.startRobinhoodStocks(nil)
 	return r
 }
 
