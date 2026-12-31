@@ -1031,6 +1031,92 @@ func bnCaseChecksProcessTrace(t *testing.T) {
 	})
 }
 
+func bnCaseSlowCandlesHoldNoStop(t *testing.T) {
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	f, v := newBNDaemonFixture(t), newHLOrdersVenue(t, true)
+	f.buyMarket("A")
+	stopSent := make(chan struct{})
+	var sent sync.Once
+	f.v.set(func() {
+		f.v.fault = func(r bnRequest, _ http.ResponseWriter) bool {
+			if r.Path == "/api/v3/klines" {
+				select {
+				case <-stopSent:
+				case <-time.After(binanceUSBatchTimeout):
+				}
+			}
+			return false
+		}
+	})
+	v.position = hlReadsPosition("ETH", "0.5")
+	v.stop(4401, "ETH", "A", "0.5", "1800")
+	v.set(func() {
+		v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			if r.Type == "userRole" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"role": "agent", "data": map[string]any{"user": hlReadsAccount}})
+			}
+			return r.Type == "userRole"
+		}
+		v.script = func(a hlSentAction, _ int, _ http.ResponseWriter) bool {
+			if o := a.order(); o != nil && o["r"] == true {
+				sent.Do(func() { close(stopSent) })
+			}
+			return false
+		}
+	})
+	live := map[string]any{"id": "hl-live", "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript, "args": []any{"hold", "ETH", "1h", "--mode=live"},
+		"capital": 10000, "leverage": 5, "max_drawdown_pct": 90, "trailing_stop_pct": 3}
+	f.writeChecks("go", nil, live, bnStrategy("bn-buy", "sma_crossover", "A/USDT", nil))
+	blob, err := os.ReadFile(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(blob, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["hyperliquid_client"] = map[string]any{"reads": hlReadsGo, "orders": hlReadsGo}
+	if blob, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.cfgPath, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := openEntryTestEnv(t, cfg)
+	opened := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	s := env.strat("hl-live")
+	s.Positions["ETH"] = &Position{Symbol: "ETH", TradePositionID: "seed-hl", Quantity: 0.5, InitialQuantity: 0.5, AvgCost: 2000, Side: "long", Multiplier: 1, Leverage: 5, OwnerStrategyID: "hl-live",
+		EntryATR: 40, RiskAnchorPrice: 2000, StopLossOID: 4401, StopLossTriggerPx: 1800, StopLossHighWaterPx: 2000, OpenedAt: opened}
+	s.TradeHistory = append(s.TradeHistory, Trade{Timestamp: opened, StrategyID: "hl-live", Symbol: "ETH", PositionID: "seed-hl", Side: "buy", Quantity: 0.5, Price: 2000, Value: 1000, TradeType: "perps"})
+	env.saveAll()
+	env.store.Close()
+
+	f.env = append(f.env, "PYTHONPATH="+hlReadsPythonDir(t), "HL_READS_TEST_URL="+v.srv.URL, "HL_READS_TEST_LOG="+f.launches, manualRegimeTestHLInfoEnv+"="+v.srv.URL,
+		"HYPERLIQUID_TESTNET=")
+	out, code := f.once()
+	select {
+	case <-stopSent:
+	default:
+		t.Errorf("no stop update reached the venue, sent %v", v.sentTypes())
+	}
+	if code != 0 || strings.Count(out, "[binanceus-candles] ") != 1 || !strings.Contains(out, "[binanceus-candles] keys=1 failed=0") || f.quantities(cfg)["bn-buy"] <= 0 {
+		t.Errorf("exit %d, the stop update did not come before the candle reply, or the spot check did not use that reply", code)
+	}
+	env = openEntryTestEnv(t, cfg)
+	defer env.store.Close()
+	if p := env.strat("hl-live").Positions["ETH"]; p == nil || p.StopLossTriggerPx != 1940 || !slices.Contains(v.restingStops(), p.StopLossOID) {
+		t.Errorf("the book holds %+v, the venue rests %v", p, v.restingStops())
+	}
+	if t.Failed() {
+		t.Logf("%s", out)
+	}
+}
+
 func bnCompareChecks(t *testing.T) {
 	f := newBNDaemonFixture(t)
 	f.buyMarket("A")

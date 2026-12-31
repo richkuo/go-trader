@@ -2425,7 +2425,6 @@ func main() {
 			}
 
 			regimeStoreReady()
-			feedCtx.finishSpotCandles()
 			mu.Lock()
 			for _, sc := range dueStrategies {
 				payload := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
@@ -3444,6 +3443,7 @@ func main() {
 		}
 
 		if *once {
+			feedCtx.finishSpotCandles()
 			strategyEngineShadows.drain()
 			fmt.Println("--once flag set, exiting after single cycle.")
 			return

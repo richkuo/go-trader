@@ -168,6 +168,13 @@ func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) 
 		}
 	}
 	c.readSpotCandles(needs, len(collectPriceSymbols(cfg.Strategies)))
+	report, candles, budget := make(chan struct{}), c.spot.candles, binanceUSVenue.budget
+	c.spotReport = report
+	go func() {
+		defer close(report)
+		candles.finish()
+		printSpotCandles(candles, budget.view(), time.Since(candles.started))
+	}()
 }
 
 func (c *marketFeedContext) readSpotCandles(needs []candleNeed, pricedSymbols int) {
@@ -177,23 +184,20 @@ func (c *marketFeedContext) readSpotCandles(needs []candleNeed, pricedSymbols in
 }
 
 func (c *marketFeedContext) finishSpotCandles() {
-	if c == nil || c.spot == nil {
-		return
+	if c != nil && c.spotReport != nil {
+		<-c.spotReport
 	}
-	candles := c.spot.candles
-	candles.finish()
-	failed, reasons := 0, []string{}
+}
+
+func printSpotCandles(candles *candleCycle, budget venueRequestBudgetView, took time.Duration) {
+	failed, reasons := 0, ""
 	for _, e := range candles.entries {
 		if e.err != nil {
 			failed++
-			reasons = append(reasons, fmt.Sprintf("%s %s: %v", e.symbol, e.key.Timeframe, e.err))
+			reasons += fmt.Sprintf("[binanceus-candles] WARN: %s %s: %v\n", e.symbol, e.key.Timeframe, e.err)
 		}
 	}
-	budget := binanceUSVenue.budget.view()
-	fmt.Printf("[binanceus-candles] keys=%d failed=%d used_weight=%d/%d seconds=%.1f\n", len(candles.entries), failed, budget.Used, budget.Limit, time.Since(candles.started).Seconds())
-	for _, reason := range reasons {
-		fmt.Printf("[binanceus-candles] WARN: %s\n", reason)
-	}
+	fmt.Printf("[binanceus-candles] keys=%d failed=%d used_weight=%d/%d seconds=%.1f\n%s", len(candles.entries), failed, budget.Used, budget.Limit, took.Seconds(), reasons)
 }
 
 func runSpotEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, feed *marketFeedContext) (*SpotResult, string, error) {

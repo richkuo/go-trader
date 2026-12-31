@@ -1086,6 +1086,7 @@ func TestCheckQuotePrecision(t *testing.T) {
 		{"BinanceUSReadCompare", bnCaseReadCompare},
 		{"BinanceUSCandleReads", bnCaseCandleReads},
 		{"BinanceUSCheckFaults", bnCaseCheckFaults},
+		{"BinanceUSSlowCandlesHoldNoStop", bnCaseSlowCandlesHoldNoStop},
 		{"BinanceUSChecksProcessTrace", bnCaseChecksProcessTrace},
 		{"SchedulerCycleKeepsTinySpotQuotes", qpCaseCheckQuotePrecisionSchedulerCycleKeepsTinySpotQuotes},
 		{"PaperBookingUsesTheFullQuote", qpCaseCheckQuotePrecisionPaperBookingUsesTheFullQuote},
