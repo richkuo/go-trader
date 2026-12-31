@@ -329,6 +329,7 @@ type feedWeightRefusal struct {
 	Keep        int
 	StartupLeft int
 	Detail      string
+	Busy        bool
 }
 
 func (e *feedWeightRefusal) Error() string {

@@ -570,6 +570,10 @@ func (a *feedWeightAuthority) sendUnrecorded(p *feedRequestPermit, why error) {
 	p.durable, p.unrecorded = false, true
 	a.forget(p.id)
 	a.logf("[feed-weight-shared] WARN: owner=%s sends reason=%s type=%s weight=%d outside the shared record (%v); the record gets the weight when it works again", a.key, p.reason, p.reqType, p.cost, why)
+	var r *feedWeightRefusal
+	if errors.As(why, &r) && r.Busy {
+		return
+	}
 	a.reportMu.Lock()
 	defer a.reportMu.Unlock()
 	if a.unrecordedOpen {
@@ -781,6 +785,12 @@ func (t *feedAuthTx) logLine(format string, args ...any) {
 	t.logs = append(t.logs, fmt.Sprintf(format, args...))
 }
 
+func feedSharedBusy(detail string) *feedWeightRefusal {
+	r := feedSharedRefusal(feedWeightCauseSharedStorage, detail)
+	r.Busy = true
+	return r
+}
+
 func (a *feedWeightAuthority) acquireGate(ctx context.Context) *feedWeightRefusal {
 	timer := time.NewTimer(feedAuthorityLockWait)
 	defer timer.Stop()
@@ -788,7 +798,7 @@ func (a *feedWeightAuthority) acquireGate(ctx context.Context) *feedWeightRefusa
 	case a.gate <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return feedSharedRefusal(feedWeightCauseSharedStorage, fmt.Sprintf("waiting for the shared weight transaction gate: %v", ctx.Err()))
+		return feedSharedBusy(fmt.Sprintf("waiting for the shared weight transaction gate: %v", ctx.Err()))
 	case <-timer.C:
 		return feedSharedRefusal(feedWeightCauseSharedStorage, fmt.Sprintf("the shared weight transaction gate stayed busy for %s", feedAuthorityLockWait))
 	}
@@ -827,6 +837,9 @@ func (a *feedWeightAuthority) openAuthorityLock(ctx context.Context) (*os.File, 
 	}
 	if err := feedFlockPoll(ctx, f, syscall.LOCK_EX, feedAuthorityLockWait); err != nil {
 		f.Close()
+		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+			return nil, feedSharedBusy(fmt.Sprintf("waiting for the shared weight lock %s: %v", a.lockPath(), err))
+		}
 		return nil, feedSharedRefusal(feedWeightCauseSharedStorage, fmt.Sprintf("shared weight lock %s was not acquired within %s: %v", a.lockPath(), feedAuthorityLockWait, err))
 	}
 	if err := feedAuthorityHookAt("lock:held"); err != nil {

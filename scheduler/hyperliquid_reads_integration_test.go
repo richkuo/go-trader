@@ -475,16 +475,6 @@ func TestHLReadsBudgetKeepsRoomForProtectiveReads(t *testing.T) {
 	o.l.setProtectiveDemand(0)
 	o.l.setActionDemand(0)
 	alerts()
-	broken("a failed shared record", func(point string) error { return fmt.Errorf("controlled shared storage failure at %s", point) }, func() {}, 1)
-	if got := alerts(); len(got) != 1 || !strings.Contains(got[0], "OUTSIDE THE SHARED WEIGHT RECORD") {
-		t.Fatalf("owner messages for one outage: %q", got)
-	}
-	broken("a record that cannot be saved", func(point string) error {
-		if point == "write" {
-			return errors.New("controlled full disk")
-		}
-		return nil
-	}, func() {}, 3)
 	lock, err := os.OpenFile(o.a.lockPath(), os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -495,7 +485,20 @@ func TestHLReadsBudgetKeepsRoomForProtectiveReads(t *testing.T) {
 			return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
 		}
 		return nil
-	}, func() { syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }, 5)
+	}, func() { syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }, 1)
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("a busy record sent %q", got)
+	}
+	broken("a failed shared record", func(point string) error { return fmt.Errorf("controlled shared storage failure at %s", point) }, func() {}, 3)
+	if got := alerts(); len(got) != 1 || !strings.Contains(got[0], "OUTSIDE THE SHARED WEIGHT RECORD") {
+		t.Fatalf("owner messages for one outage: %q", got)
+	}
+	broken("a record that cannot be saved", func(point string) error {
+		if point == "write" {
+			return errors.New("controlled full disk")
+		}
+		return nil
+	}, func() {}, 5)
 	if got := alerts(); len(got) != 0 {
 		t.Fatalf("a repeated outage sent %q again", got)
 	}
