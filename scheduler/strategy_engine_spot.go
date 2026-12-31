@@ -241,7 +241,7 @@ func prepareSpotEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeCon
 	in = &engineCheckInput{id: sc.ID, pos: posCtx, symbol: plan.args.symbol, tf: plan.args.timeframe, limit: plan.limit, atr: atrMethod,
 		decisionTF: closedBarDecisionRegimeTimeframe(sc, rc), spot: &plan}
 	in.pos.RestingTP, in.pos.StopATR = nil, nil
-	in.slot = hlBatchSlot{ID: sc.ID, Strategy: plan.args.strategy, Mode: string(ScopePaper), HTFFilter: sc.HTFFilter, RegimeATRWindow: hlBatchRegimeATRWindow(sc, rc), ClosedBar: sc.ClosedBarDecisions}
+	in.slot = hlBatchSlot{ID: sc.ID, Strategy: plan.args.strategy, Mode: string(portfolioScopeFor(sc)), HTFFilter: sc.HTFFilter, RegimeATRWindow: hlBatchRegimeATRWindow(sc, rc), ClosedBar: sc.ClosedBarDecisions}
 	refs, err := buildStrategyRefsArg(sc, "", false)
 	if err != nil {
 		return nil, "", fmt.Errorf("strategy refs: %w", err)

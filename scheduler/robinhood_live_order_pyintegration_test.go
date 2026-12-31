@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"math"
 	"math/big"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -45,8 +43,7 @@ type rhLiveEnv struct {
 	t        *testing.T
 	root     string
 	dir      string
-	routes   string
-	log      string
+	venue    *rhVenue
 	cfg      *Config
 	store    *StateStore
 	state    *AppState
@@ -66,8 +63,7 @@ func newRHLiveEnv(t *testing.T, strategies ...StrategyConfig) *rhLiveEnv {
 		t:      t,
 		root:   root,
 		dir:    dir,
-		routes: filepath.Join(dir, "routes.json"),
-		log:    filepath.Join(dir, "requests.jsonl"),
+		venue:  newRHVenue(t),
 		mock:   &mockNotifier{},
 		logger: &StrategyLogger{stratID: "rh-test", writer: io.Discard},
 	}
@@ -78,11 +74,6 @@ func newRHLiveEnv(t *testing.T, strategies ...StrategyConfig) *rhLiveEnv {
 		t.Fatal(err)
 	}
 	t.Setenv(robinhoodSessionDirEnv, filepath.Join(resolvedDir, robinhoodSessionDirName))
-	t.Setenv("PYTHONPATH", filepath.Join(root, "shared_scripts", "testdata", "robinhood_offline"))
-	t.Setenv("RH_OFFLINE_STUB_MODE", "routes")
-	t.Setenv("RH_OFFLINE_STUB_ROUTES", e.routes)
-	t.Setenv("RH_OFFLINE_STUB_LOG", e.log)
-	t.Setenv("RH_OFFLINE_STUB_STDOUT_NOISE", "")
 	t.Setenv("ROBINHOOD_USERNAME", "offline-user")
 	t.Setenv("ROBINHOOD_PASSWORD", "offline-pass")
 	t.Setenv("ROBINHOOD_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
@@ -140,47 +131,21 @@ func (e *rhLiveEnv) reopen() {
 
 func (e *rhLiveEnv) setRoutes(routes rhRoutes) {
 	e.t.Helper()
-	if _, err := os.Stat(e.log); err == nil {
-		e.requireListed()
-		e.sent = append(e.sent, e.orderPosts()...)
-	}
+	e.requireListed()
+	e.sent = append(e.sent, e.orderPosts()...)
 	if _, ok := routes["GET "+rhTestSession]; !ok {
 		routes = rhWith(routes, rhRoutes{"GET " + rhTestSession: {rhHoldings()}})
 	}
 	if _, ok := routes["GET "+rhTestAccounts]; !ok {
 		routes = rhWith(routes, rhRoutes{"GET " + rhTestAccounts: {rhAccountRoute(rhTestAccount)}})
 	}
-	b, err := json.Marshal(routes)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	if err := os.WriteFile(e.routes, b, 0o600); err != nil {
-		e.t.Fatal(err)
-	}
-	if err := os.WriteFile(e.log, nil, 0o600); err != nil {
-		e.t.Fatal(err)
-	}
+	e.venue.set(routes)
 }
 
 func (e *rhLiveEnv) requests() []rhLoggedRequest {
-	e.t.Helper()
-	f, err := os.Open(e.log)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	defer f.Close()
 	var out []rhLoggedRequest
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) == "" {
-			continue
-		}
-		var r rhLoggedRequest
-		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-			e.t.Fatalf("request log line %q: %v", sc.Text(), err)
-		}
-		out = append(out, r)
+	for _, hit := range e.venue.seen() {
+		out = append(out, rhLoggedRequest{Method: hit.Method, URL: hit.URL, Body: hit.Body, Listed: &hit.Listed})
 	}
 	return out
 }
@@ -189,7 +154,7 @@ func (e *rhLiveEnv) requireListed() {
 	e.t.Helper()
 	for _, r := range e.requests() {
 		if r.Listed == nil || !*r.Listed {
-			e.t.Errorf("the script sent %s %s, which the test fixture does not list", r.Method, r.URL)
+			e.t.Errorf("go-trader sent %s %s, which the test fixture does not list", r.Method, r.URL)
 		}
 	}
 }
@@ -400,6 +365,7 @@ func rhWith(base rhRoutes, extra rhRoutes) rhRoutes {
 func rhOrderURL(id string) string { return rhTestOrders + id + "/" }
 
 func TestRobinhoodLiveOrderSignalOutcomes(t *testing.T) {
+	t.Run("GoSendFaultsSendOneOrder", rhGoSendFaults)
 	t.Run("BuyBooksTheConfirmedVenueFill", func(t *testing.T) {
 		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 		e.setRoutes(rhWith(rhPrepRoutes(), rhRoutes{
@@ -558,25 +524,22 @@ func TestRobinhoodLiveOrderSignalOutcomes(t *testing.T) {
 	})
 	t.Run("GoGuardRefusesMalformedResults", func(t *testing.T) {
 		cases := []struct {
-			name   string
-			stdout string
-			exit   string
+			name  string
+			reply string
+			err   error
 		}{
-			{"empty_fill", `{"execution":{"action":"buy","symbol":"BTC","fill":{}},"order_outcome":"filled","order":{"id":"ord-1"}}`, "0"},
-			{"zero_price", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":0,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"}}`, "0"},
-			{"zero_quantity", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":100,"quantity":0,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"}}`, "0"},
-			{"overflow_price", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":1e400,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"}}`, "0"},
-			{"missing_outcome", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":100,"quantity":1,"oid":"ord-1"}},"order":{"id":"ord-1"}}`, "0"},
-			{"no_output", ``, "1"},
-			{"no_fill_with_exit_zero", `{"execution":{"action":"buy","symbol":"BTC"},"order_outcome":"rejected","error":"refused"}`, "0"},
+			{"empty_fill", `{"execution":{"action":"buy","symbol":"BTC","fill":{}},"order_outcome":"filled","order":{"id":"ord-1"}}`, nil},
+			{"zero_price", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":0,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"}}`, nil},
+			{"zero_quantity", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":100,"quantity":0,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"}}`, nil},
+			{"overflow_price", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":1e400,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"}}`, nil},
+			{"missing_outcome", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":100,"quantity":1,"oid":"ord-1"}},"order":{"id":"ord-1"}}`, nil},
+			{"no_result", ``, errRobinhoodNoConfirmedFill},
+			{"no_fill_without_the_no_fill_error", `{"execution":{"action":"buy","symbol":"BTC"},"order_outcome":"rejected","error":"refused"}`, nil},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				sc := rhLiveSpot("rh-btc", "BTC", 1000)
-				sc.Script = "shared_scripts/testdata/robinhood_offline/print_result.py"
-				e := newRHLiveEnv(t, sc)
-				t.Setenv("RH_FIXTURE_STDOUT", tc.stdout)
-				t.Setenv("RH_FIXTURE_EXIT", tc.exit)
+				e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
+				rhFixtureExecute(t, tc.reply, tc.err)
 				if trades, _ := e.signal("rh-btc", 1, 0, 100); trades != 0 {
 					t.Fatalf("trades = %d, want 0", trades)
 				}
@@ -596,22 +559,22 @@ func TestRobinhoodLiveOrderSignalOutcomes(t *testing.T) {
 }
 
 func TestRobinhoodLiveOrderHeldAttemptResolution(t *testing.T) {
+	t.Run("GoResolvesARowOfThePythonRelease", rhGoResolvesARowOfThePythonRelease)
 	t.Run("ForcedTerminationHoldsAcrossRestartAndRecoverySettlesOnce", func(t *testing.T) {
 		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 		robinhoodOrderScriptTimeout = 1500 * time.Millisecond
 		e.setRoutes(rhWith(rhPrepRoutes(), rhRoutes{
-			"POST " + rhTestOrders:             {rhAccepted("buy")},
-			"GET " + rhOrderURL(rhTestOrderID): {{"sleep_s": 60, "status": 200, "json": map[string]interface{}{}}},
+			"POST " + rhTestOrders: {{"sleep_s": 60, "status": 201, "json": map[string]interface{}{}}},
 		}))
 		if trades, _ := e.signal("rh-btc", 1, 0, 100); trades != 0 {
 			t.Fatalf("trades = %d, want 0", trades)
 		}
 		row := e.onlyAttempt()
 		if row.Status != robinhoodAttemptUnknown {
-			t.Fatalf("a killed order script must leave the attempt unknown, got %+v", row)
+			t.Fatalf("an order operation out of time must leave the attempt unknown, got %+v", row)
 		}
 		if s := e.state.Strategies["rh-btc"]; s.Cash != 1000 || len(s.Positions) != 0 {
-			t.Fatalf("book changed after a killed order script")
+			t.Fatalf("book changed after an order operation out of time")
 		}
 		robinhoodOrderScriptTimeout = 14 * time.Second
 
@@ -1145,6 +1108,7 @@ func rhSellFilled(cumulative, average string) rhRoutes {
 }
 
 func TestRobinhoodLiveOrderKillSwitch(t *testing.T) {
+	t.Run("HoldingsFaultsKeepTheBook", func(t *testing.T) { rhGoHoldingsFaultsKeepTheBook(t, false) })
 	t.Run("ConfirmsFlatWithAFreshRead", func(t *testing.T) {
 		t.Run("filled_and_verified_flat", func(t *testing.T) {
 			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
@@ -1511,6 +1475,7 @@ func (e *rhLiveEnv) phasedFetcher(phases ...rhRoutes) RobinhoodPositionsFetcher 
 }
 
 func TestRobinhoodLiveOrderCircuitBreaker(t *testing.T) {
+	t.Run("HoldingsFaultsKeepTheBook", func(t *testing.T) { rhGoHoldingsFaultsKeepTheBook(t, true) })
 	t.Run("KeepsExposureUntilVerifiedFlat", func(t *testing.T) {
 		t.Run("filled_and_flat_clears_pending", func(t *testing.T) {
 			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
@@ -2144,12 +2109,8 @@ func TestRobinhoodLiveOrderProbeArgvsParse(t *testing.T) {
 		script string
 		argv   []string
 	}{
-		{robinhoodResolveScript, robinhoodExecuteProbeArgv},
-		{robinhoodResolveScript, robinhoodExecuteSellProbeArgv},
 		{robinhoodResolveScript, probeArgv},
 		{robinhoodResolveScript, probeCompositeArgv},
-		{robinhoodResolveScript, robinhoodResolveProbeArgv},
-		{robinhoodLiveCloseScript, robinhoodCloseProbeArgv},
 	} {
 		if err := probeOneCheckScript(c.script, c.argv); err != nil {
 			t.Errorf("%s %v: %v", c.script, c.argv, err)
@@ -2157,15 +2118,6 @@ func TestRobinhoodLiveOrderProbeArgvsParse(t *testing.T) {
 	}
 	if err := probeOneCheckScript(robinhoodLiveCloseScript, []string{"--symbol=BTC", "--unknown-flag", "--probe-only"}); err == nil {
 		t.Error("an unknown close argv must fail the probe")
-	}
-	bogus := append([]string{}, robinhoodExecuteSellProbeArgv...)
-	for i, arg := range bogus {
-		if arg == "--close-kind=whole" {
-			bogus[i] = "--close-kind=bogus"
-		}
-	}
-	if err := probeOneCheckScript(robinhoodResolveScript, bogus); err == nil {
-		t.Error("a sell argv with an unknown close kind must fail the probe")
 	}
 }
 
@@ -2420,6 +2372,15 @@ func rhOnlyPost(t *testing.T, e *rhLiveEnv) rhPostedOrder {
 	return posts[0]
 }
 
+func rhFixtureExecute(t *testing.T, reply string, runErr error) {
+	t.Helper()
+	previous := robinhoodExecuteFn
+	robinhoodExecuteFn = func(string, string, string, float64, float64, string, RobinhoodSellArgs) (*RobinhoodExecuteResult, string, error) {
+		return parseRobinhoodOrderOutput([]byte(reply), "", runErr)
+	}
+	t.Cleanup(func() { robinhoodExecuteFn = previous })
+}
+
 func rhFixtureBuy(echo string) string {
 	out := `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":100,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"},"requested_quantity":1`
 	if echo != "" {
@@ -2446,6 +2407,7 @@ func rhFixtureClose(echo string) string {
 const rhValidSellPriceJSON = `{"bid_price":99,"sent_price":99,"price_decimals":2,"price_increment":0.01,"rule":"floor_increment","today_price":99}`
 
 func TestRobinhoodLiveOrderPricing(t *testing.T) {
+	t.Run("GoOrdersMatchTheReference", rhGoOrdersMatchTheReference)
 	t.Run("BuyLimitStaysWithinTheCashAndBooksTheConfirmedFill", func(t *testing.T) {
 		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 		e.setRoutes(rhWith(rhPricedPrep("0.01", "0.000001", "60000", "59990"), rhRoutes{
@@ -2720,13 +2682,10 @@ func TestRobinhoodLiveOrderPricing(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				sc := rhLiveSpot("rh-btc", "BTC", 1000)
-				sc.Script = "shared_scripts/testdata/robinhood_offline/print_result.py"
-				e := newRHLiveEnv(t, sc)
+				e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 				var logBuf bytes.Buffer
 				e.logger = &StrategyLogger{stratID: "rh-btc", writer: &logBuf}
-				t.Setenv("RH_FIXTURE_STDOUT", rhFixtureBuy(tc.echo))
-				t.Setenv("RH_FIXTURE_EXIT", "0")
+				rhFixtureExecute(t, rhFixtureBuy(tc.echo), nil)
 				if trades, _ := e.signal("rh-btc", 1, 0, 100); trades != 1 {
 					t.Fatalf("trades = %d, want the confirmed fill booked", trades)
 				}
@@ -2747,11 +2706,8 @@ func TestRobinhoodLiveOrderPricing(t *testing.T) {
 			})
 		}
 		t.Run("invalid_core_still_holds", func(t *testing.T) {
-			sc := rhLiveSpot("rh-btc", "BTC", 1000)
-			sc.Script = "shared_scripts/testdata/robinhood_offline/print_result.py"
-			e := newRHLiveEnv(t, sc)
-			t.Setenv("RH_FIXTURE_STDOUT", `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":0,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"},"buy_sizing":`+rhBuySizingJSON(1000, 100.5, 1)+`}`)
-			t.Setenv("RH_FIXTURE_EXIT", "0")
+			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
+			rhFixtureExecute(t, `{"execution":{"action":"buy","symbol":"BTC","fill":{"avg_px":0,"quantity":1,"oid":"ord-1"}},"order_outcome":"filled","order":{"id":"ord-1"},"buy_sizing":`+rhBuySizingJSON(1000, 100.5, 1)+`}`, nil)
 			if trades, _ := e.signal("rh-btc", 1, 0, 100); trades != 0 {
 				t.Fatalf("trades = %d, want 0", trades)
 			}
@@ -2780,12 +2736,10 @@ func TestRobinhoodLiveOrderPricing(t *testing.T) {
 				e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 				e.setPosition("rh-btc", "BTC", 0.5, 90)
 				orig := robinhoodCloseFn
-				robinhoodCloseFn = func(script, symbol, refID string, quantity float64, expectedAccountID string) (*RobinhoodCloseResult, string, error) {
-					return RunRobinhoodClose("shared_scripts/testdata/robinhood_offline/print_result.py", symbol, refID, quantity, expectedAccountID)
+				robinhoodCloseFn = func(string, string, string, float64, string) (*RobinhoodCloseResult, string, error) {
+					return parseRobinhoodCloseOutput([]byte(rhFixtureClose(tc.echo)), "", nil)
 				}
 				t.Cleanup(func() { robinhoodCloseFn = orig })
-				t.Setenv("RH_FIXTURE_STDOUT", rhFixtureClose(tc.echo))
-				t.Setenv("RH_FIXTURE_EXIT", "0")
 				closer := newRobinhoodEmergencyCloser(e.deps(), robinhoodOriginKillSwitch)
 				if _, err := closer(RobinhoodCloseRequest{Symbol: "BTC", Quantity: 0.5, ExpectedAccountID: rhTestAccount}); err != nil {
 					t.Fatalf("close err = %v, want the confirmed fill accepted", err)

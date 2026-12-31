@@ -184,6 +184,7 @@ func robinhoodTimeframeITConfig(t *testing.T, dir, name string, strat map[string
 }
 
 func TestRobinhoodTimeframeRealBinary(t *testing.T) {
+	t.Run("GoRobinhoodProcessTrace", rhGoProcessTrace)
 	t.Run("GoYahooChecksMatchPython", rhYahooChecksMatchPython)
 	t.Run("GoYahooReadFaults", rhYahooReadFaults)
 	t.Run("GoYahooProcessTrace", rhYahooProcessTrace)

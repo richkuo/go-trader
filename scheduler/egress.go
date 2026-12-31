@@ -359,12 +359,6 @@ func (r *egressRuntime) childPolicyEnv() map[string]string {
 
 func egressChildEnvironment(overrides map[string]string) []string {
 	policy := processEgress.childPolicyEnv()
-	if policy == nil {
-		if len(overrides) == 0 {
-			return nil
-		}
-		return processEnvironment(overrides)
-	}
 	merged := make(map[string]string, len(overrides)+len(policy))
 	for k, v := range overrides {
 		merged[k] = v
@@ -536,13 +530,20 @@ func egressDataTargets(cfg *Config, feedRole bool) []string {
 	if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return robinhoodDecidesInGo(sc, cfg.Regime) }) {
 		hosts = append(hosts, urlHost(yahooAPIURL))
 	}
+	if slices.ContainsFunc(cfg.Strategies, isRobinhoodLiveSpot) {
+		hosts = append(hosts, robinhoodAPIHost, robinhoodNummusHost)
+	}
 	return hosts
 }
 
 func warnEgressDataTargets(ctx context.Context, hosts []string) {
 	for _, host := range hosts {
 		if err := egressStartupCheck(ctx, []string{host}); err != nil {
-			fmt.Fprintf(os.Stderr, "[egress] WARN: %v; the start continues, and only the reads of %s fail until it answers through the proxy\n", err, host)
+			use := "only the reads of " + host
+			if host == robinhoodAPIHost || host == robinhoodNummusHost {
+				use = "the Robinhood reads, logins and orders that use " + host
+			}
+			fmt.Fprintf(os.Stderr, "[egress] WARN: %v; the start continues, and %s fail until it answers through the proxy\n", err, use)
 		}
 	}
 }

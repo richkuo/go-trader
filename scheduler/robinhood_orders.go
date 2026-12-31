@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,9 +55,7 @@ const robinhoodQtyTolerance = 1e-9
 
 const robinhoodHoldReminderInterval = time.Hour
 
-var robinhoodResolveScript = "shared_scripts/check_robinhood.py"
-
-var robinhoodResolveFn = RunRobinhoodResolveOrder
+var robinhoodResolveFn = resolveRobinhoodOrder
 
 type robinhoodOrderAttempt struct {
 	AttemptID      string
@@ -487,17 +484,12 @@ func confirmRobinhoodFill(fill *RobinhoodFill, requestedQty float64) error {
 	return nil
 }
 
-func robinhoodExitedWithCode(runErr error, code int) bool {
-	var exitErr *exec.ExitError
-	return errors.As(runErr, &exitErr) && exitErr.ExitCode() == code
-}
-
 func classifyRobinhoodOrderOutcome(res *RobinhoodExecuteResult, runErr error, a *robinhoodOrderAttempt, requestedQty float64) (robinhoodOrderClass, string) {
 	if res == nil {
 		if runErr != nil {
-			return robinhoodOrderUnknown, fmt.Sprintf("the order script gave no readable result: %v", runErr)
+			return robinhoodOrderUnknown, fmt.Sprintf("the order operation gave no readable result: %v", runErr)
 		}
-		return robinhoodOrderUnknown, "the order script gave no result"
+		return robinhoodOrderUnknown, "the order operation gave no result"
 	}
 	if a != nil {
 		if res.RefID != "" && res.RefID != a.RefID {
@@ -521,7 +513,7 @@ func classifyRobinhoodOrderOutcome(res *RobinhoodExecuteResult, runErr error, a 
 	switch res.OrderOutcome {
 	case robinhoodOutcomeFilled, robinhoodOutcomePartiallyFilled:
 		if runErr != nil || res.Error != "" {
-			return robinhoodOrderUnknown, fmt.Sprintf("outcome %s arrived with a failed exit or an error (%v %s)", res.OrderOutcome, runErr, res.Error)
+			return robinhoodOrderUnknown, fmt.Sprintf("outcome %s arrived with an error (%v %s)", res.OrderOutcome, runErr, res.Error)
 		}
 		var fill *RobinhoodFill
 		if res.Execution != nil {
@@ -550,8 +542,8 @@ func classifyRobinhoodOrderOutcome(res *RobinhoodExecuteResult, runErr error, a 
 		}
 		return robinhoodOrderConfirmed, ""
 	case robinhoodOutcomeRejected, robinhoodOutcomeNotSent, robinhoodOutcomeNoFill, robinhoodOutcomeNotFound:
-		if !robinhoodExitedWithCode(runErr, 1) {
-			return robinhoodOrderUnknown, fmt.Sprintf("outcome %s arrived without the failure exit (%v)", res.OrderOutcome, runErr)
+		if !errors.Is(runErr, errRobinhoodNoConfirmedFill) {
+			return robinhoodOrderUnknown, fmt.Sprintf("outcome %s arrived without the no-fill error (%v)", res.OrderOutcome, runErr)
 		}
 		if res.Execution != nil && res.Execution.Fill != nil {
 			return robinhoodOrderUnknown, fmt.Sprintf("outcome %s arrived with a fill", res.OrderOutcome)

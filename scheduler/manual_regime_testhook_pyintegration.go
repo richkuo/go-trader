@@ -28,6 +28,7 @@ const (
 	limitQueueTestFaultEnv      = "GO_TRADER_TEST_LIMIT_QUEUE_FAULT_DIR"
 	binanceUSTestURLEnv         = "GO_TRADER_TEST_BINANCEUS_URL"
 	yahooTestURLEnv             = "GO_TRADER_TEST_YAHOO_URL"
+	robinhoodTestURLEnv         = "GO_TRADER_TEST_ROBINHOOD_URL"
 
 	manualEntryTestLimitOrigSize    = 0.01
 	manualEntryTestLimitLotDecimals = 5
@@ -143,6 +144,10 @@ func manualRegimeTestVenueRecord(path string, entry map[string]any) {
 	f.Write(append(blob, '\n'))
 }
 
+func newRHTestClient(base string) *rhClient {
+	return newRHClient(base+"/"+robinhoodAPIHost, base+"/"+robinhoodNummusHost)
+}
+
 func init() {
 	if u := os.Getenv(binanceUSTestURLEnv); u != "" {
 		binanceUSVenue = newBinanceUSClient(u)
@@ -150,6 +155,13 @@ func init() {
 	if u := os.Getenv(yahooTestURLEnv); u != "" {
 		yahooVenue = newYahooClient(u)
 	}
+	robinhoodVenue := os.Getenv(robinhoodTestURLEnv)
+	if robinhoodVenue == "" {
+		robinhoodVenue = "http://127.0.0.1:9"
+	} else {
+		rhVerificationPause = 50 * time.Millisecond
+	}
+	robinhoodSession = newRHSession(newRHTestClient(robinhoodVenue))
 	if u := os.Getenv(manualRegimeTestHLInfoEnv); u != "" {
 		hlMainnetURL = u
 	}

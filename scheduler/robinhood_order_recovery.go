@@ -93,7 +93,7 @@ func resolveOneRobinhoodAttempt(d robinhoodEmergencyDeps, strategyID, attemptID,
 	defer release()
 	req := robinhoodResolveRequestFor(&snap, orderID, cancelOpen)
 	req.VerifyFields = orderID != "" && orderID != snap.VenueOrderID
-	res, stderr, err := robinhoodResolveFn(robinhoodResolveScript, req)
+	res, stderr, err := robinhoodResolveFn(robinhoodCheckScript, req)
 	if stderr != "" {
 		fmt.Printf("[rh-resolve] %s %s stderr: %s\n", snap.AttemptID, snap.Symbol, stderr)
 	}

@@ -4957,8 +4957,15 @@ func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx Posi
 	if err != nil {
 		logger.Warn("Failed to marshal strategy refs: %v", err)
 	}
-	logger.Running(sc.Script, args)
+	result, stderr, ok := launchRobinhoodCheck(sc, args, notifier, logger)
+	if !ok {
+		return nil, "", 0, false
+	}
+	return finishRobinhoodCheck(sc, prices, notifier, logger, result, stderr, func() { logger.RunningOnFailure(sc.Script, args) })
+}
 
+func launchRobinhoodCheck(sc StrategyConfig, args []string, notifier *MultiNotifier, logger *StrategyLogger) (*RobinhoodResult, string, bool) {
+	logger.Running(sc.Script, args)
 	result, stderr, err := RunRobinhoodCheck(checkChildPriority(sc), sc.Script, args)
 	if err != nil {
 		logger.RunningOnFailure(sc.Script, args)
@@ -4967,9 +4974,9 @@ func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx Posi
 			logger.Error("stderr: %s", stderr)
 		}
 		notifyScriptFailure(notifier, sc, scriptFailureCrash, err.Error())
-		return nil, "", 0, false
+		return nil, "", false
 	}
-	return finishRobinhoodCheck(sc, prices, notifier, logger, result, stderr, func() { logger.RunningOnFailure(sc.Script, args) })
+	return result, stderr, true
 }
 
 func finishRobinhoodCheck(sc StrategyConfig, prices map[string]float64, notifier *MultiNotifier, logger *StrategyLogger, result *RobinhoodResult, stderr string, onFailure func()) (*RobinhoodResult, string, float64, bool) {
@@ -5014,7 +5021,7 @@ func finishRobinhoodCheck(sc StrategyConfig, prices map[string]float64, notifier
 	return result, signalStr, price, true
 }
 
-var robinhoodExecuteFn = RunRobinhoodExecute
+var robinhoodExecuteFn = executeRobinhoodOrder
 var okxExecuteFn = RunOKXExecute
 
 func runRobinhoodExecuteOrder(store *StateStore, state *AppState, mu *sync.RWMutex, sc StrategyConfig, s *StrategyState, result *RobinhoodResult, signalStr string, price, cash float64, cashReconcileRequired bool, posQty float64, posSide string, hurst HurstGateDecision, cfgs []StrategyConfig, notifier *MultiNotifier, logger *StrategyLogger) (*robinhoodOrderAttempt, bool) {
@@ -5169,7 +5176,7 @@ func runRobinhoodExecuteOrder(store *StateStore, state *AppState, mu *sync.RWMut
 	if side == "sell" {
 		var sizeErr error
 		if execResult == nil {
-			sizeErr = fmt.Errorf("the order script gave no result")
+			sizeErr = fmt.Errorf("the order operation gave no result")
 		} else {
 			sizing, sizeErr = checkRobinhoodSellSizing(execResult.Sizing, req, execResult)
 		}

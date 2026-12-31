@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -271,7 +272,7 @@ func TestRobinhoodLiveOrderSizedSell(t *testing.T) {
 	t.Run("SellResultWithoutSentQuantityHolds", func(t *testing.T) {
 		cases := []struct {
 			name     string
-			stdout   string
+			reply    string
 			keptSent float64
 		}{
 			{"no_sizing", rhFixtureSell(0.5, 0.5, ""), 0},
@@ -282,12 +283,9 @@ func TestRobinhoodLiveOrderSizedSell(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				sc := rhLiveSpot("rh-btc", "BTC", 1000)
-				sc.Script = "shared_scripts/testdata/robinhood_offline/print_result.py"
-				e := newRHLiveEnv(t, sc)
+				e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 				e.setPosition("rh-btc", "BTC", 0.5, 90)
-				t.Setenv("RH_FIXTURE_STDOUT", tc.stdout)
-				t.Setenv("RH_FIXTURE_EXIT", "0")
+				rhFixtureExecute(t, tc.reply, nil)
 				if trades, _ := e.signal("rh-btc", -1, 0, 99); trades != 0 {
 					t.Fatalf("trades = %d, want 0", trades)
 				}
@@ -355,15 +353,13 @@ func TestRobinhoodLiveOrderSizedSell(t *testing.T) {
 		t.Run("unknown_sent_quantity_is_never_released", func(t *testing.T) {
 			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 			e.setPosition("rh-btc", "BTC", 0.5, 90)
-			robinhoodOrderScriptTimeout = 1500 * time.Millisecond
-			e.setRoutes(rhWith(rhPrepRoutes(), rhRoutes{"GET " + rhTestHoldings: {{"sleep_s": 60, "status": 200, "json": map[string]interface{}{}}}}))
+			rhFixtureExecute(t, "", errors.New("the earlier release ended its order script"))
 			if trades, _ := e.signal("rh-btc", -1, 0, 99); trades != 0 {
 				t.Fatalf("trades = %d, want 0", trades)
 			}
-			robinhoodOrderScriptTimeout = 14 * time.Second
 			row := e.onlyAttempt()
 			if row.Status != robinhoodAttemptUnknown {
-				t.Fatalf("a killed order script must leave the attempt unknown, got %+v", row)
+				t.Fatalf("an order with no readable result must leave the attempt unknown, got %+v", row)
 			}
 			old := time.Now().Add(-40 * time.Minute)
 			if _, err := e.store.primary().db.Exec(`UPDATE robinhood_order_attempts SET created_at_ms = ? WHERE attempt_id = ?`, old.UnixMilli(), row.ID); err != nil {

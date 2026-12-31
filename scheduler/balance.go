@@ -19,6 +19,8 @@ func FetchPlatformBalance(platform string) (float64, error) {
 			return 0, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS env var not set")
 		}
 		return fetchHyperliquidBalance(addr)
+	case "robinhood":
+		return fetchRobinhoodBalance(robinhoodSession)
 	default:
 		return fetchPythonBalance(platform)
 	}
