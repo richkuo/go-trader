@@ -31,6 +31,11 @@ func TestMain(m *testing.M) {
 	workers, _ := strconv.Atoi(os.Getenv(testWorkersEnv))
 	os.Unsetenv(testWorkersEnv)
 	os.Setenv(paperChildNiceEnv, "0")
+	for _, name := range []string{"GO_TRADER_TEST_HL_INFO_URL", "GO_TRADER_TEST_BINANCEUS_URL"} {
+		if os.Getenv(name) == "" {
+			os.Setenv(name, "http://127.0.0.1:1")
+		}
+	}
 	prebuild := strings.Fields(os.Getenv(testPrebuildEnv))
 	os.Unsetenv(testPrebuildEnv)
 	if len(prebuild) > 0 {

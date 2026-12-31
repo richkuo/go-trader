@@ -74,6 +74,7 @@ type agentEnvVar struct {
 }
 
 var agentInfoEnvVars = []agentEnvVar{
+	{Name: "ALL_PROXY", Purpose: "Proxy that only the Python scripts use. When it is set without HTTPS_PROXY and hyperliquid_client has no value, the Hyperliquid reads and orders stay in Python.", Secret: true},
 	{Name: "ANTHROPIC_API_KEY", Purpose: "Anthropic API key for the #1137 LLM entry-analysis pipeline (shared_scripts/llm_review.py) and the #1997 trade mark analysis API provider (shared_scripts/llm_strategy_feedback.py, operator-started from the dashboard, needs trade_feedback_analysis.api_model) and the #2186 strategy improvement analysis provider (shared_scripts/llm_strategy_improvement.py, operator-started per partition from the dashboard, needs strategy_improvement_analysis.api_model); only those Python children read it, and Go only checks presence to warn or to refuse an API analysis without it.", Secret: true},
 	{Name: "DISCORD_BOT_TOKEN", Purpose: "Discord bot token for notifications.", Secret: true},
 	{Name: "DISCORD_OWNER_ID", Purpose: "Discord user ID that receives owner-only DMs and mutating commands.", Secret: false},
@@ -92,6 +93,7 @@ var agentInfoEnvVars = []agentEnvVar{
 	{Name: "GO_TRADER_RUNTIME", Purpose: "Process runtime policy: unset on a host, \"container\" in the Docker image (image-only updates, restart by exit, wildcard status bind with a token, databases under /data).", Secret: false},
 	{Name: "GO_TRADER_SERVICE", Purpose: "systemd unit name used by the updater's restart path.", Secret: false},
 	{Name: "GO_TRADER_STATUS_BIND", Purpose: "Status server bind address when --status-bind is not given (default localhost); a non-loopback value needs GO_TRADER_RUNTIME=container and STATUS_AUTH_TOKEN.", Secret: false},
+	{Name: "HTTPS_PROXY", Purpose: "Proxy of outgoing requests when egress does not require a proxy. When it applies to Binance US and binanceus_client.reads has no value, the Binance US reads stay in Python, which connects directly.", Secret: true},
 	{Name: "HYPERLIQUID_ACCOUNT_ADDRESS", Purpose: "Hyperliquid account address for live perps.", Secret: false},
 	{Name: "HYPERLIQUID_SECRET_KEY", Purpose: "Hyperliquid signing key for live perps execution. An API wallet key has a fixed lifetime; the scheduler warns 14, 7, 3 and 1 days before it ends and sends a CRITICAL when Hyperliquid no longer knows it.", Secret: true},
 	{Name: "HYPERLIQUID_TESTNET", Purpose: "Set to 1 to use the Hyperliquid testnet API; the scheduler reads paper lot sizes from the same endpoint the adapter uses.", Secret: false},

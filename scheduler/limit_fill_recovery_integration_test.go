@@ -121,9 +121,7 @@ func (h *limitProofHarness) killSwitchPass() killSwitchLimitOrderReport {
 		Cancel: func(script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
 			return runHyperliquidCancelOrderFn(hlAccountRecoveryWriteAuth(symbol, hlWriteCancel).forOrder(oid), script, symbol, oid)
 		},
-		Status: func(script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
-			return runHyperliquidLimitStatusFn(script, symbol, oids, sinceMs)
-		},
+		Status: killSwitchLimitStatus,
 		Delete: func(o PendingLimitOrder) error {
 			unlock, err := h.store.tryLiveManualActionLock()
 			if err != nil {
@@ -381,7 +379,7 @@ func TestLimitWatermarkCommitProof(t *testing.T) {
 
 		d := newCLIManualCoreDeps(h.cfg, h.store, nil)
 		res := &manualCoreResult{}
-		if _, err := clearRestingLimitRemainderForPositionAction(d, res, h.sc, "manual-close", h.sc.ID, "ETH", nil); err == nil || !strings.Contains(err.Error(), "carries no proof that it committed") {
+		if _, err := clearRestingLimitRemainderForPositionAction(d, res, h.sc, "manual-close", h.sc.ID, "ETH", feedRestHLCloseStatus, nil); err == nil || !strings.Contains(err.Error(), "carries no proof that it committed") {
 			t.Fatalf("the manual remainder path must refuse the unproven row, got %v", err)
 		}
 
@@ -748,7 +746,7 @@ func TestLimitUnprovenWatermarkOperatorText(t *testing.T) {
 		}
 
 		d := newCLIManualCoreDeps(h.cfg, h.store, nil)
-		_, err := clearRestingLimitRemainderForPositionAction(d, &manualCoreResult{}, h.sc, "manual-close", h.sc.ID, "ETH", nil)
+		_, err := clearRestingLimitRemainderForPositionAction(d, &manualCoreResult{}, h.sc, "manual-close", h.sc.ID, "ETH", feedRestHLCloseStatus, nil)
 		if err == nil || !strings.Contains(err.Error(), "states no booked size") {
 			t.Fatalf("the manual remainder path must refuse the unproven row without a booked size, got %v", err)
 		}

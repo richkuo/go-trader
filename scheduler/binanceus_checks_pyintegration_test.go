@@ -1001,7 +1001,9 @@ func bnCaseChecksProcessTrace(t *testing.T) {
 			engine  string
 			refused string
 		}{
-			{"no value", "go", map[string]any{"strategy_engine": nil}, "python", ""},
+			{"no value", "go", map[string]any{"strategy_engine": nil}, "go", ""},
+			{"no value with python prices", "python", map[string]any{"strategy_engine": nil}, "python", ""},
+			{"no value with an unsupported argument", "go", map[string]any{"strategy_engine": nil, "args": []any{"hold", "A/USDT", "1h", "--ohlcv-limit=300"}}, "python", ""},
 			{"python with Go prices", "go", map[string]any{"strategy_engine": "python"}, "python", ""},
 			{"go", "go", nil, "go", ""},
 			{"no mode", "go", map[string]any{"args": []any{"sma_crossover", "A/USDT", "1h"}}, "go", ""},
@@ -1028,7 +1030,7 @@ func bnCaseChecksProcessTrace(t *testing.T) {
 				}
 				continue
 			}
-			if code != 0 || !strings.Contains(doc, `"strategy_engine_effective":"`+tc.engine+`"`) || !strings.Contains(list, `"in-one":"`+tc.engine+`"`) || !strings.Contains(text, tc.engine) {
+			if code != 0 || !strings.Contains(doc, `"strategy_engine_effective":"`+tc.engine+`"`) || !strings.Contains(list, `"in-one":"`+tc.engine+`"`) || !strings.Contains(strings.ToLower(text), tc.engine) {
 				t.Errorf("%s: exit %d, want %s\n%s\n%s\n%s", tc.name, code, tc.engine, text, doc, list)
 			}
 		}

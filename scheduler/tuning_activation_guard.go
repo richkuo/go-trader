@@ -287,7 +287,7 @@ func readHyperliquidFlatEvidence(ledgerCtx context.Context) tuningVenueFlatReade
 		if err != nil {
 			return tuningVenueFlatEvidence{}, fmt.Errorf("open orders: %w", err)
 		}
-		snap, err := readHyperliquidPositionsStrict(ctx, hlPositionTarget{Account: account, Endpoint: hlMainnetURL})
+		snap, err := readHyperliquidPositionsStrictFor(ctx, hlPositionTarget{Account: account, Endpoint: hlMainnetURL}, feedRestTuningFlat)
 		if err != nil {
 			return tuningVenueFlatEvidence{}, fmt.Errorf("positions: %w", err)
 		}
@@ -323,7 +323,7 @@ func readHyperliquidOpenOrdersStrict(ctx context.Context, account, coin string) 
 	if err != nil {
 		return nil, err
 	}
-	reason := string(feedRestKillSwitch)
+	reason := string(feedRestTuningFlat)
 	ctx = withFeedInput(withFeedReason(ctx, reason), reason)
 	var out []string
 	err = hlInfoPost(ctx, hlInfoCall{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"os"
@@ -464,7 +465,100 @@ func hlOrdersPythonLaunches(t *testing.T, path string) (moved, other map[string]
 	return moved, other
 }
 
+func hlCaseDefaultEngine(t *testing.T) {
+	root := entryOperatorRepoRoot(t)
+	const id = "hl-default-btc"
+	for _, tc := range []struct {
+		name, engine, agent string
+		keys                map[string]any
+	}{
+		{"no engine key", hlReadsGo, "Go-http-client", nil},
+		{"python", hlReadsPython, "python", map[string]any{"strategy_engine": "python", "hyperliquid_client": map[string]any{"reads": "python"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, socket := newHLOrdersVenue(t, true), newMRPSocket(t)
+			useHLOrders(t, hlReadsGo, v)
+			mark := strconv.FormatFloat(mrpMark(), 'f', 4, 64)
+			v.set(func() {
+				v.mids["BTC"], v.position = mark, hlReadsPosition("BTC", "0.5")
+				v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+					switch r.Type {
+					case "candleSnapshot":
+						rows := []any{}
+						last := time.Now().UnixMilli() / mrpIntervalMs * mrpIntervalMs
+						for open := last - 200*mrpIntervalMs; open <= last; open += mrpIntervalMs {
+							rows = append(rows, mrpCandle("BTC", open))
+						}
+						_ = json.NewEncoder(w).Encode(rows)
+					case "fundingHistory":
+						_, _ = w.Write([]byte("[]"))
+					default:
+						return false
+					}
+					return true
+				}
+			})
+			dir, site := t.TempDir(), hlReadsPythonDir(t)
+			cfgPath, launches := filepath.Join(dir, "config.json"), filepath.Join(dir, "python.log")
+			doc := map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 5, "db_file": filepath.Join(dir, "state.db"), "market_feed": "websocket",
+				"log_dir": filepath.Join(dir, "logs"), "auto_update": "off", "status_token": "fixture-status-token",
+				"strategies": []any{map[string]any{"id": id, "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript, "allow_no_edge": true,
+					"args": []any{"hold", "BTC", "1m", "--mode=live"}, "capital": 10000, "leverage": 1, "max_drawdown_pct": 90, "stop_loss_atr_mult": 2,
+					"close_strategy": map[string]any{"name": "tiered_tp_pct", "params": map[string]any{"tp_tiers": []any{map[string]any{"profit_pct": 0.03, "close_fraction": 1.0}}}}}}}
+			maps.Copy(doc, tc.keys)
+			blob, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgPath, blob, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := openEntryTestEnv(t, cfg)
+			env.strat(id).Positions["BTC"] = &Position{Symbol: "BTC", TradePositionID: "pos-default", Quantity: 0.5, InitialQuantity: 0.5, AvgCost: 90, EntryATR: 1, Side: "long", Multiplier: 1, Leverage: 1,
+				OwnerStrategyID: id, OpenedAt: time.Now().Add(-time.Hour), RiskAnchorPrice: 90, ATRMethodAtOpen: ATRMethodSimple}
+			env.saveAll()
+			env.store.Close()
+
+			cmd := exec.Command(pyintegrationBinary(t), "--config", cfgPath, "--once", "--status-port", strconv.Itoa(htfITFreePort(t)))
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(), "PYTHONPATH="+site, "HL_READS_TEST_URL="+v.srv.URL, "HL_READS_TEST_LOG="+launches,
+				manualRegimeTestHLInfoEnv+"="+v.srv.URL, manualRegimeTestHLWSEnv+"="+socket.url(), "HYPERLIQUID_TESTNET=", "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=",
+				"HTTP_PROXY=http://127.0.0.1:9", "HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost")
+			raw, err := cmd.CombinedOutput()
+			out := string(raw)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			other := map[string]string{hlReadsGo: "python", hlReadsPython: "Go-http-client"}[tc.engine]
+			if v.count("exchange/order", tc.agent) == 0 || v.count("exchange/", other)+v.count("exchange/order", other) != 0 || v.size("BTC") != 0 {
+				t.Fatalf("the close went through %v, the venue holds %v\n%s", v.sentTypes(), v.size("BTC"), out)
+			}
+			moved, others := hlOrdersPythonLaunches(t, launches)
+			checks, reads := others["check_hyperliquid.py"], hlReadsPythonLaunches(t, launches)
+			if tc.engine == hlReadsGo && len(moved)+len(reads)+checks != 0 || tc.engine == hlReadsPython && (moved["--execute"] == 0 || checks == 0) {
+				t.Fatalf("Python children: orders %v, reads %v, others %v\n%s", moved, reads, others, out)
+			}
+			for _, want := range []string{"[hl-reads] mode=" + tc.engine, "[hl-orders] mode=" + tc.engine, "[strategy-engine] checks: live go=" + map[string]string{hlReadsGo: "1 python=0", hlReadsPython: "0 python=1"}[tc.engine], "engine=" + tc.engine} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the startup output lacks %q\n%s", want, out)
+				}
+			}
+			t.Logf("requests by engine: orders %v; Python children %v %v %v", v.sentTypes(), moved, reads, others)
+			env = openEntryTestEnv(t, cfg)
+			defer env.store.Close()
+			if len(env.strat(id).Positions) != 0 || len(env.strat(id).TradeHistory) == 0 {
+				t.Fatalf("the close is not booked: %+v\n%s", env.strat(id).Positions, out)
+			}
+		})
+	}
+}
+
 func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
+	t.Run("default_engine", hlCaseDefaultEngine)
 	root := entryOperatorRepoRoot(t)
 	v := newHLOrdersVenue(t, true)
 	useHLOrders(t, hlReadsGo, v)

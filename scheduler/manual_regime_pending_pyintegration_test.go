@@ -1024,6 +1024,7 @@ func regimeReadinessPendingProcess(t *testing.T, mode string) {
 	cfg := e.writeConfig("pending.json", func(doc map[string]any) {
 		doc["interval_seconds"] = mrpPendingCycleSeconds
 		doc["status_port"] = port
+		doc["strategy_engine"] = "python"
 		doc["strategies"] = strategies
 		if mode == "shared" {
 			doc["market_feed"] = "shared"

@@ -537,6 +537,7 @@ const (
 	feedRestLotMeta   feedRestReason = "lot_metadata"
 
 	feedRestKillSwitch feedRestReason = "kill_switch_positions"
+	feedRestTuningFlat feedRestReason = "tuning_flat_check"
 
 	feedRestAccountingFunding feedRestReason = "accounting_funding"
 
@@ -554,6 +555,10 @@ const (
 	feedRestHLQuoteRead          feedRestReason = "hl_quote_read"
 	feedRestHLFillHistory        feedRestReason = "hl_fill_history"
 	feedRestHLDiagnosticsCandles feedRestReason = "hl_diagnostics_candles"
+
+	feedRestHLKillSwitchStatus feedRestReason = "hl_kill_switch_status"
+	feedRestHLCloseStatus      feedRestReason = "hl_close_status"
+	feedRestHLStopATR          feedRestReason = "hl_stop_atr"
 
 	feedRestHLSignedClose  feedRestReason = "hl_signed_close"
 	feedRestHLSignedStop   feedRestReason = "hl_signed_stop"

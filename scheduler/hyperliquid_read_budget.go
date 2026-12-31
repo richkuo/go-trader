@@ -102,19 +102,6 @@ func hlActionKeepCap(perMinute int) int {
 	return max(perMinute-hlReadFullScanWeight, perMinute/4)
 }
 
-func hlActionLoadEstimate(cfg *Config) hlProtectiveLoad {
-	var load hlProtectiveLoad
-	if cfg != nil {
-		for _, sc := range cfg.Strategies {
-			if isHLLiveReconcilable(sc) {
-				load.Positions++
-				load.RestingStops++
-			}
-		}
-	}
-	return load
-}
-
 func hlProtectiveDemandOf(cfg *Config, load hlProtectiveLoad) int {
 	tick := max(schedulerTickSeconds(cfg), 1)
 	cycles := max((60+tick-1)/tick, 1)
@@ -219,6 +206,13 @@ func hlReadWeightPerMinute(cfg *Config) int {
 	return hlReadLedgerPerMinute
 }
 
+func hlReadBudgetShortfall(cfg *Config, demand int) string {
+	if perMinute, need := hlReadWeightPerMinute(cfg), max(demand, hlReadFullScanWeight); perMinute < need {
+		return fmt.Sprintf("market_feed_weight_budget.weight_per_minute is %d, and Go reads and orders need %d or more", perMinute, need)
+	}
+	return ""
+}
+
 func hlReadBudgetWarnings(cfg *Config, demand int) []string {
 	perMinute := hlReadWeightPerMinute(cfg)
 	var out []string
@@ -227,10 +221,6 @@ func hlReadBudgetWarnings(cfg *Config, demand int) []string {
 	}
 	if perMinute < hlReadFullScanWeight {
 		out = append(out, fmt.Sprintf("the Hyperliquid read allocation of %d weight per minute is below %d, the weight of one limit order proof that scans nearly 10000 fills", perMinute, hlReadFullScanWeight))
-	}
-	keep := hlActionKeepCap(perMinute)
-	if action := hlActionDemandOf(cfg, hlActionLoadEstimate(cfg)); action > keep {
-		out = append(out, fmt.Sprintf("the Hyperliquid allocation keeps at most %d weight per minute for signed closes, stops and cancels, below the demand %d of one position for each live strategy; a protective order can hold until the next cycle", keep, action))
 	}
 	return out
 }

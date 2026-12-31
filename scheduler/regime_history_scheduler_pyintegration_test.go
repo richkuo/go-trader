@@ -76,6 +76,7 @@ func TestRegimeHistorySchedulerOnceRecordsVerifiedClosedBars(t *testing.T) {
 	blob, err := json.MarshalIndent(map[string]any{
 		"config_version": CurrentConfigVersion, "interval_seconds": 60,
 		"db_file": dbPath, "log_dir": filepath.Join(dir, "logs"), "regime": regime,
+		"binanceus_client": map[string]any{"reads": "python"},
 		"strategies": []any{map[string]any{
 			"id": "bus-sma-btc", "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py",
 			"args": []string{"sma_crossover", "BTC/USDT", "1h"}, "capital": 1000, "max_drawdown_pct": 90, "interval_seconds": 60,

@@ -561,7 +561,7 @@ func pendingLimitOrdersForStrategySymbol(stateDB *StateStore, strategyID, symbol
 	return matching, nil
 }
 
-func clearRestingLimitRemainderForPositionAction(d manualCoreDeps, res *manualCoreResult, sc StrategyConfig, cmdName, strategyID, symbol string, beforeCancel func() error) ([]int64, error) {
+func clearRestingLimitRemainderForPositionAction(d manualCoreDeps, res *manualCoreResult, sc StrategyConfig, cmdName, strategyID, symbol string, statusReason feedRestReason, beforeCancel func() error) ([]int64, error) {
 	orders, err := pendingLimitOrdersForStrategySymbol(d.stateDB, strategyID, symbol)
 	if err != nil {
 		return nil, manualFailf("error: could not check for resting limit orders (%v) — refusing %s to avoid double-firing an on-chain order; retry once the scheduler is reachable", err, cmdName)
@@ -600,7 +600,7 @@ func clearRestingLimitRemainderForPositionAction(d manualCoreDeps, res *manualCo
 
 		cancelledOIDs = append(cancelledOIDs, o.OrderOID)
 
-		statusRes, sstderr, serr := runHyperliquidLimitStatusFn(sc.Script, o.Symbol, []int64{o.OrderOID}, limitStatusSinceMs(o.CreatedAt))
+		statusRes, sstderr, serr := runHyperliquidLimitStatusFn(statusReason, sc.Script, o.Symbol, []int64{o.OrderOID}, limitStatusSinceMs(o.CreatedAt))
 		if sstderr != "" {
 			res.errf("[limit-status] %s stderr: %s", strategyID, sstderr)
 		}
@@ -1189,7 +1189,7 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 				return res, err
 			}
 		}
-		cancelledRemainders, err := clearRestingLimitRemainderForPositionAction(d, res, sc, "manual-add", strategyID, sc.Symbol, beforeCancel)
+		cancelledRemainders, err := clearRestingLimitRemainderForPositionAction(d, res, sc, "manual-add", strategyID, sc.Symbol, feedRestHLLimitStatus, beforeCancel)
 		if err != nil {
 			return res, err
 		}
@@ -1433,7 +1433,7 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 	}
 	defer unlock()
 
-	cancelledLimitOIDs, err := clearRestingLimitRemainderForPositionAction(d, res, sc, "manual-close", strategyID, sc.Symbol, nil)
+	cancelledLimitOIDs, err := clearRestingLimitRemainderForPositionAction(d, res, sc, "manual-close", strategyID, sc.Symbol, feedRestHLCloseStatus, nil)
 	if err != nil {
 		return res, err
 	}

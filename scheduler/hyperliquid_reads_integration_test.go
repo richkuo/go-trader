@@ -3,16 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -428,16 +431,135 @@ func TestHLReadsBudgetKeepsRoomForProtectiveReads(t *testing.T) {
 		t.Fatalf("a signed cancel beside refused feed and protective reads (refused=%t): %+v sent=%d", exhausted, stop, signed.Load())
 	}
 
-	feedAuthorityHook = func(point string) error { return fmt.Errorf("controlled shared storage failure at %s", point) }
-	before := v.count("", "")
-	res, _, err = RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
-	stop := cancel()
-	feedAuthorityHook = nil
-	if stop.CancelStopLossSucceeded || stop.Error == "" || signed.Load() != 1 {
-		t.Fatalf("a failed shared record must refuse the signed cancel unsent: %+v sent=%d", stop, signed.Load())
+	store := openTestStore(t, newLimitTestStateDB(t))
+	entry := func() *HyperliquidExecuteResult {
+		res, _, _ := RunHyperliquidExecute(hlOrdersRecord(store, owner, hlIntentSignal, 0, hlWriteExecute), owner.Script, "ETH", "buy", 0.5, 0, 0, 0, "", 0, hlCloseModeNone, hlExecuteSnapshot{})
+		return res
 	}
-	if err != nil || *res.Orders[0].FillsProven || res.Orders[0].FillsReason != "retryable" || v.count("", "") != before {
-		t.Fatalf("a failed shared record must refuse the read unsent: %+v err=%v sent=%d", res, err, v.count("", "")-before)
+	alerts := func() (out []string) {
+		for _, ev := range o.a.sharedReport() {
+			if ev.Kind == "protective_unrecorded" {
+				out = append(out, formatFeedSharedAlert(ev, "fixture", "i", o.a.key))
+			}
+		}
+		return out
+	}
+	broken := func(name string, fail func(point string) error, repair func(), sent int64) {
+		e.settle(o)
+		charged, _, _ := faCharged(e.record(), o.a.key)
+		feedAuthorityHook = fail
+		before := v.count("", "")
+		res, _, err := RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{9001}, at)
+		refused := entry()
+		if err != nil || *res.Orders[0].FillsProven || res.Orders[0].FillsReason != "retryable" || refused.OrderOutcome != hlOrderOutcomeNotSent || !strings.Contains(refused.Error, feedWeightCauseSharedStorage) || v.count("", "") != before || signed.Load() != sent {
+			t.Fatalf("%s must refuse the read and the entry unsent: %+v %+v err=%v sent=%d", name, res, refused, err, v.count("", "")-before)
+		}
+		time.Sleep(feedAuthorityFaultRetry + 50*time.Millisecond)
+		began := time.Now()
+		first, second := cancel(), cancel()
+		took := time.Since(began)
+		feedAuthorityHook = nil
+		repair()
+		if !first.CancelStopLossSucceeded || !second.CancelStopLossSucceeded || signed.Load() != sent+2 || took > 3*time.Second {
+			t.Fatalf("%s must not stop or repeat a signed cancel: %+v %+v sent=%d in %s", name, first, second, signed.Load()-sent, took)
+		}
+		time.Sleep(feedAuthorityFaultRetry + 50*time.Millisecond)
+		o.a.heartbeatOnce(context.Background())
+		o.a.heartbeatOnce(context.Background())
+		after, _, open := faCharged(e.record(), o.a.key)
+		if want := 2 * (hlReadOpenOrdersWeight + 1); after-charged != want || open != 0 {
+			t.Fatalf("%s: the record gained %d weight and %d open, want %d", name, after-charged, open, want)
+		}
+		t.Logf("%s: 2 signed cancels in %s, entry and read held, %d weight added to the record later", name, took.Round(time.Millisecond), after-charged)
+	}
+	o.l.setProtectiveDemand(0)
+	o.l.setActionDemand(0)
+	alerts()
+	lock, err := os.OpenFile(o.a.lockPath(), os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	broken("a record that another process locks", func(point string) error {
+		if point == "reserve:before" {
+			return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		}
+		return nil
+	}, func() { syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }, 1)
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("a busy record sent %q", got)
+	}
+	broken("a failed shared record", func(point string) error { return fmt.Errorf("controlled shared storage failure at %s", point) }, func() {}, 3)
+	if got := alerts(); len(got) != 1 || !strings.Contains(got[0], "OUTSIDE THE SHARED WEIGHT RECORD") {
+		t.Fatalf("owner messages for one outage: %q", got)
+	}
+	broken("a record that cannot be saved", func(point string) error {
+		if point == "write" {
+			return errors.New("controlled full disk")
+		}
+		return nil
+	}, func() {}, 5)
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("a repeated outage sent %q again", got)
+	}
+	e.settle(o)
+	feedAuthorityHook = func(point string) error { return fmt.Errorf("controlled long outage at %s", point) }
+	if stop := cancel(); !stop.CancelStopLossSucceeded {
+		t.Fatalf("a signed cancel at the start of a long outage: %+v", stop)
+	}
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("an outage inside the alert gap sent %q", got)
+	}
+	o.a.reportMu.Lock()
+	o.a.unrecordedAt = time.Now().Add(-feedUnrecordedAlertGap)
+	o.a.reportMu.Unlock()
+	cancel()
+	cancel()
+	if got := alerts(); len(got) != 1 || !strings.Contains(got[0], "OUTSIDE THE SHARED WEIGHT RECORD") {
+		t.Fatalf("an outage that continues past the alert gap must give one owner message: %q", got)
+	}
+	cancel()
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("one long outage sent %q again", got)
+	}
+	feedAuthorityHook = nil
+	o.a.heartbeatOnce(context.Background())
+	want := signed.Load()
+	for saves := 1; saves <= 5; saves++ {
+		e.settle(o)
+		charged, _, _ := faCharged(e.record(), o.a.key)
+		seen := 0
+		feedAuthorityHook = func(point string) error {
+			if point == "write" {
+				if seen++; seen > saves {
+					return errors.New("controlled full disk")
+				}
+			}
+			return nil
+		}
+		stop := cancel()
+		feedAuthorityHook = nil
+		o.a.heartbeatOnce(context.Background())
+		want++
+		after, _, open := faCharged(e.record(), o.a.key)
+		if !stop.CancelStopLossSucceeded || signed.Load() != want || after-charged != hlReadOpenOrdersWeight+1 || open != 0 {
+			t.Fatalf("a record that fails after %d saves: %+v sent=%d of %d, weight %d, open %d", saves, stop, signed.Load(), want, after-charged, open)
+		}
+	}
+	e.settle(o)
+	if err := os.Remove(o.a.recordPath()); err != nil {
+		t.Fatal(err)
+	}
+	o.a.heartbeatOnce(context.Background())
+	if refused := entry(); !strings.Contains(refused.Error, feedWeightCauseSharedHold) || e.record().Recovery == nil {
+		t.Fatalf("an entry in a recovery hold: %+v", refused)
+	}
+	if stop := cancel(); !stop.CancelStopLossSucceeded || signed.Load() != want+1 {
+		t.Fatalf("a signed cancel in a recovery hold: %+v sent=%d", stop, signed.Load())
+	}
+	e.settle(o)
+	if res := entry(); res.OrderOutcome == hlOrderOutcomeNotSent {
+		t.Fatalf("an entry after the record works again: %+v", res)
 	}
 }
 
@@ -483,7 +605,7 @@ func TestHLReadsRefusalsAndExceptionsPerProcess(t *testing.T) {
 	if msg := cancel(); !strings.Contains(msg, errFeedHostPaused.Error()) {
 		t.Fatalf("a signed cancel during the feed's host pause: %q", msg)
 	}
-	publishHLReadSelection(&Config{})
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsPython}})
 	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo, Orders: hlReadsGo}})
 	status := hlReadsStatus([]StrategyConfig{{ID: "x", Platform: "hyperliquid", Script: "custom/check.py"}})
 	if status.Configured != hlReadsGo || status.Effective != hlReadsMixed || status.Generation != 3 || len(status.Budget.HostPause) == 0 {
@@ -629,7 +751,7 @@ func TestHLReadsDeadlineBoundsEveryPage(t *testing.T) {
 	}
 	go read()
 	<-arrived
-	publishHLReadSelection(&Config{})
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsPython}})
 	close(gate)
 	if res := <-done; !*res.Orders[0].FillsProven || currentHLReadSelection().Mode != hlReadsPython || v.count("userFillsByTime", "python") != 0 {
 		t.Fatalf("a reload changed the engine of a read in progress: %+v", res)

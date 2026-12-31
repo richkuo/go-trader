@@ -220,6 +220,7 @@ func htfITCaseHTFFilterIntegrationSchedulerOnceHoldsEntriesAndKeepsCloses(t *tes
 	blob, err := json.MarshalIndent(map[string]any{
 		"config_version": CurrentConfigVersion, "interval_seconds": 60,
 		"db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"), "strategies": entries,
+		"binanceus_client": map[string]any{"reads": "python"},
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

@@ -566,6 +566,25 @@ func TestHLOrdersSendOnceWithUniqueNonces(t *testing.T) {
 	})
 }
 
+func hlOrdersUseAllowance(t *testing.T, v *hlOrdersVenue) *feedRequestLedger {
+	t.Helper()
+	l := hlReadBudgetState.Load().ledger
+	for {
+		permit, err := l.acquire(feedHostOf(v.srv.URL), string(feedRestHLWalletCheck), "orderStatus", "fixture", 0)
+		if err != nil {
+			break
+		}
+		if err := permit.beginSend(); err != nil {
+			t.Fatal(err)
+		}
+		permit.settle(0)
+	}
+	if used := l.weightStatus().SteadyUsed; used != hlReadLedgerPerMinute {
+		t.Fatalf("the fixture used %d weight, want all of %d", used, hlReadLedgerPerMinute)
+	}
+	return l
+}
+
 func TestHLOrdersKeepProtectionOnStrictRefusals(t *testing.T) {
 	sc := hlOrdersStrategy("perps")
 	stopPct := 5.0
@@ -614,6 +633,84 @@ func TestHLOrdersKeepProtectionOnStrictRefusals(t *testing.T) {
 			t.Fatalf("close without metadata: %+v", res)
 		}
 		oldKept(t, v, "")
+	})
+	t.Run("used allowance", func(t *testing.T) {
+		v := setup(t)
+		l := hlOrdersUseAllowance(t, v)
+		at := time.Now().Add(-time.Minute).UnixMilli()
+		execute := func(side string, size float64, mode hlCloseMode) *HyperliquidExecuteResult {
+			t.Helper()
+			kind, book := hlIntentClose, 0.7
+			if mode == hlCloseModeNone {
+				kind, book = hlIntentSignal, 0
+			}
+			res, _, err := RunHyperliquidExecute(hlOrdersRecord(openTestStore(t, newLimitTestStateDB(t)), sc, kind, book, hlWriteExecute), sc.Script, "ETH", side, size, 0, 0, 0, "", 0, mode, hlExecuteSnapshot{})
+			if res == nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		held := func(when string) {
+			t.Helper()
+			sent, reads := len(v.sent), v.count("", "")
+			if res := execute("buy", 0.5, hlCloseModeNone); res.OrderOutcome != hlOrderOutcomeNotSent || !strings.Contains(res.Error, "exhausted") {
+				t.Fatalf("an entry %s: %+v", when, res)
+			}
+			if res, _, _ := RunHyperliquidLimitStatus(hyperliquidCheckScript, "ETH", []int64{41}, at); res == nil || *res.Orders[0].FillsProven {
+				t.Fatalf("an ordinary read %s: %+v", when, res)
+			}
+			if len(v.sent) != sent || v.count("", "") != reads {
+				t.Fatalf("held work reached the venue %s: %v", when, v.sentTypes())
+			}
+		}
+		held("before the protective work")
+		moved := update(41)
+		if got := v.restingStops(); len(got) != 1 || moved.StopLossOID != got[0] || got[0] == 41 {
+			t.Fatalf("the stop replacement: %+v with stops %v", moved, got)
+		}
+		orders, readErr, err := RunHyperliquidListOpenOrderOIDs(sc.Script, "ETH")
+		if err != nil || readErr != "" || len(orders) != 1 {
+			t.Fatalf("the open order read of a stop check: %v %q %v", orders, readErr, err)
+		}
+		if closed := execute("sell", 0.2, hlCloseModeReduceOnly); closed.OrderOutcome != "filled" || v.size("ETH") != 0.5 {
+			t.Fatalf("the reduce-only close: %+v with %v on the venue", closed, v.size("ETH"))
+		}
+		held("after the protective work")
+		snap, err := newHLKillSwitchPositionReader(withFeedLedger(context.Background(), l))(context.Background(), hlPositionTarget{Account: hlReadsAccount, Endpoint: v.srv.URL})
+		if err != nil || len(snap.Positions) != 1 {
+			t.Fatalf("the kill switch position read: %+v err=%v", snap, err)
+		}
+		if res, _, err := runHyperliquidClose(hlAccountRecoveryWriteAuth("ETH", hlWriteClose), hyperliquidLiveCloseScript, "ETH", nil, v.restingStops(), false); err != nil || res.OrderOutcome != "filled" || v.size("ETH") != 0 {
+			t.Fatalf("the whole close: %+v err=%v", res, err)
+		}
+		if got := strings.Join(v.sentTypes(), " "); got != "batchModify order cancel order" {
+			t.Fatalf("sent %q, want each protective action one time", got)
+		}
+		st := l.weightStatus()
+		if over := st.SteadyUsed - st.PerMinute; over <= 0 || st.Totals.Debt != over || st.Pending != 0 || st.InFlight != 0 {
+			t.Fatalf("the ledger holds %+v, want the protective weight as debt", st)
+		}
+		t.Logf("sent %q; weight used %d of %d, debt %d", v.sentTypes(), st.SteadyUsed, st.PerMinute, st.Totals.Debt)
+		v.fault = func(_ hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+		if stop := update(41); stop.OpenOrderCheckError == "" {
+			t.Fatalf("a stop change on a rate-limited venue: %+v", stop)
+		}
+		reads := v.count("", "")
+		if stop := update(41); !strings.Contains(stop.OpenOrderCheckError, "paused") || v.count("", "") != reads || len(v.sent) != 4 {
+			t.Fatalf("a stop change in the venue pause: %+v", stop)
+		}
+	})
+	t.Run("flip with a used allowance", func(t *testing.T) {
+		v := setup(t)
+		hlOrdersUseAllowance(t, v)
+		store := openTestStore(t, newLimitTestStateDB(t))
+		res, _, err := RunHyperliquidExecute(hlOrdersRecord(store, sc, hlIntentSignal, 0.7, hlWriteExecute), sc.Script, "ETH", "sell", 1.2, 5, 41, 0.7, "", 0, hlCloseModeNone, hlExecuteSnapshot{})
+		if err != nil || res.OrderOutcome != "filled" || v.size("ETH") != -0.5 || res.StopLossError != "" || strings.Join(v.sentTypes(), " ") != "cancel order order" {
+			t.Fatalf("a flip out of a held position: %+v err=%v sent %v", res, err, v.sentTypes())
+		}
 	})
 	t.Run("refused cancel", func(t *testing.T) {
 		v := setup(t)
@@ -712,6 +809,139 @@ func TestHLOrdersKeepProtectionOnStrictRefusals(t *testing.T) {
 		})
 		if plan := run(); !plan.OnChainConfirmedFlat || v.size("ETH") != 0 {
 			t.Fatalf("the strict read shows %v, but flat=%t: %v", v.size("ETH"), plan.OnChainConfirmedFlat, plan.LogLines)
+		}
+	})
+	restLimit := func(t *testing.T, v *hlOrdersVenue, store *StateStore, owner string) {
+		t.Helper()
+		v.set(func() {
+			v.rest(61, map[string]any{"b": true, "p": "1950", "s": "0.5", "r": false, "t": map[string]any{"limit": map[string]any{"tif": "Alo"}}}, "ETH")
+		})
+		if _, err := store.InsertPendingLimitOrder(PendingLimitOrder{StrategyID: owner, Symbol: "ETH", Side: "long", OrderOID: 61, LimitPrice: 1950, OrderSize: 0.5, TIF: "Alo", EntryATR: 40, CreatedAt: time.Now().Add(-time.Minute).UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ordinaryHeld := func(t *testing.T, v *hlOrdersVenue) {
+		t.Helper()
+		reads := v.count("", "")
+		res, _, _ := runHyperliquidLimitStatusFn(feedRestHLLimitStatus, hyperliquidCheckScript, "ETH", []int64{61}, time.Now().Add(-time.Minute).UnixMilli())
+		if res == nil || *res.Orders[0].FillsProven || v.count("", "") != reads {
+			t.Fatalf("the ordinary limit order poll must stay held: %+v with %d new reads", res, v.count("", "")-reads)
+		}
+	}
+	t.Run("kill switch clears an ownerless limit order with a used allowance", func(t *testing.T) {
+		for _, paused := range []bool{false, true} {
+			v := setup(t)
+			store := openTestStore(t, newLimitTestStateDB(t))
+			restLimit(t, v, store, sc.ID)
+			l := hlOrdersUseAllowance(t, v)
+			ordinaryHeld(t, v)
+			if paused {
+				v.fault = func(_ hlReadsRequest, _ int, w http.ResponseWriter) bool {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return true
+				}
+				update(41)
+				v.set(func() { v.fault = nil })
+			}
+			reads := v.count("", "")
+			report := cancelKillSwitchRestingLimitOrders(store.LoadPendingLimitOrders, []StrategyConfig{sc}, killSwitchLimitOrderDeps{
+				Cancel: func(script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
+					return runHyperliquidCancelOrderFn(hlAccountRecoveryWriteAuth(symbol, hlWriteCancel).forOrder(oid), script, symbol, oid)
+				},
+				Status:              killSwitchLimitStatus,
+				Delete:              store.DeletePendingLimitOrderIfUnchanged,
+				MarkCancelRequested: store.MarkPendingLimitOrderCancelRequested,
+			}, time.Minute)
+			rows, err := store.LoadPendingLimitOrders()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := strings.Join(v.sentTypes(), " ")
+			if paused {
+				if sent != "" || v.count("", "") != reads || len(rows) != 1 || report.ConfirmedClear() || !strings.Contains(strings.Join(report.Unresolved, " "), "paused") {
+					t.Fatalf("a venue pause must hold the pass: sent %q, %d reads, %d rows, %+v", sent, v.count("", "")-reads, len(rows), report)
+				}
+				continue
+			}
+			if sent != "cancel" || len(rows) != 0 || !report.ConfirmedClear() || v.count("orderStatus", "") < 2 {
+				t.Fatalf("the kill switch must read, cancel one time and read again: sent %q, %d status reads, %d rows, %+v", sent, v.count("orderStatus", ""), len(rows), report)
+			}
+			st := l.weightStatus()
+			if over := st.SteadyUsed - st.PerMinute; over <= 0 || st.Totals.Debt != over {
+				t.Fatalf("the ledger holds %+v, want the kill switch weight as debt", st)
+			}
+			ordinaryHeld(t, v)
+			t.Logf("sent %q after %d status reads; debt %d", sent, v.count("orderStatus", ""), st.Totals.Debt)
+		}
+	})
+	t.Run("kill switch books a leg that its stop closed with a used allowance", func(t *testing.T) {
+		v := setup(t)
+		v.fault = func(r hlReadsRequest, nth int, _ http.ResponseWriter) bool {
+			if r.Type == "clearinghouseState" && nth == 2 {
+				v.set(func() {
+					v.position = hlOrdersFlat()
+					v.drop(41)
+					fill := hlReadsFill(41, 410, "ETH", "0.7", "1897.5", "0.61", time.Now().UnixMilli())
+					fill["side"], fill["dir"], fill["closedPnl"] = "A", "Close Long", "-71.75"
+					v.fills = append(v.fills, fill)
+				})
+			}
+			return false
+		}
+		hlOrdersUseAllowance(t, v)
+		plan := planKillSwitchClose(KillSwitchCloseInputs{HLAddr: hlReadsAccount, HLEndpoint: hlInfoEndpoint(), HLLiveAll: []StrategyConfig{sc}, HLCloser: defaultHyperliquidLiveCloser,
+			HLReader: newHLKillSwitchPositionReader(context.Background()), HLNoFillRecoverer: defaultHLKillSwitchNoFillRecoverer, HLStopLossOIDs: map[string][]int64{"ETH": {41}},
+			PortfolioReason: "test", CloseTimeout: 30 * time.Second})
+		fill, ok := plan.CloseReport.Fills["ETH"]
+		if !ok || !plan.OnChainConfirmedFlat || math.Abs(fill.AvgPx-1897.5) > 1e-9 || fill.Fee != 0.61 || fill.OID != 41 || strings.Contains(strings.Join(v.sentTypes(), " "), "order") {
+			t.Fatalf("recovered fill %+v flat=%t sent %v: %v", fill, plan.OnChainConfirmedFlat, v.sentTypes(), plan.LogLines)
+		}
+		s := NewStrategyState(sc)
+		s.Positions["ETH"] = &Position{Symbol: "ETH", Quantity: 0.7, InitialQuantity: 0.7, AvgCost: 2000, Side: "long", Multiplier: 1, OwnerStrategyID: sc.ID, StopLossOID: 41}
+		forceCloseKillSwitchPositions(s, sc, map[string]float64{"ETH": 1800}, plan.CloseReport.Fills, []StrategyConfig{sc}, nil, nil, nil)
+		if len(s.Positions) != 0 || len(s.TradeHistory) != 1 || math.Abs(s.TradeHistory[0].Price-1897.5) > 1e-9 || s.TradeHistory[0].ExchangeFee != 0.61 {
+			t.Fatalf("the book must use the venue price and fee: %+v", s.TradeHistory)
+		}
+		t.Logf("booked %.1f with fee %.2f while the mark is 1800", s.TradeHistory[0].Price, s.TradeHistory[0].ExchangeFee)
+	})
+	t.Run("manual close after a limit remainder with a used allowance", func(t *testing.T) {
+		v := setup(t)
+		manual := hlOrdersStrategy("manual")
+		env := openEntryTestEnv(t, newEntryTestConfig(t, manual))
+		useEntryTradeRecorder(t, env.store)
+		env.strat(manual.ID).Positions["ETH"] = &Position{Symbol: "ETH", Quantity: 0.7, InitialQuantity: 0.7, AvgCost: 2000, Side: "long", Multiplier: 1, Leverage: 1, OwnerStrategyID: manual.ID, EntryATR: 40, StopLossOID: 41, StopLossTriggerPx: 1900, OpenedAt: time.Now().UTC(), TradePositionID: "p1"}
+		env.saveAll()
+		restLimit(t, v, env.store, manual.ID)
+		hlOrdersUseAllowance(t, v)
+		ordinaryHeld(t, v)
+		res, err := manualCloseCore(newCLIManualCoreDeps(env.cfg, env.store, nil), manual, manualCloseInputs{StrategyID: manual.ID})
+		if err != nil || v.size("ETH") != 0 || strings.Count(strings.Join(v.sentTypes(), " "), "order") != 1 {
+			t.Fatalf("the manual close: %+v err=%v with %v on the venue after %v", res, err, v.size("ETH"), v.sentTypes())
+		}
+	})
+	t.Run("limit fill gets its measured stop distance with a used allowance", func(t *testing.T) {
+		v := newHLOrdersVenue(t, true)
+		useHLOrders(t, hlReadsGo, v)
+		cfg, state, db, manual, _ := hlReadsLimitFixture(t, v.hlReadsVenue)
+		mult := 1.5
+		manual.StopLossATRMult = &mult
+		cfg.Strategies[0] = manual
+		if _, err := db.db.Exec("UPDATE pending_limit_orders SET entry_atr = 0"); err != nil {
+			t.Fatal(err)
+		}
+		runHyperliquidLimitStatusFn = func(reason feedRestReason, script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
+			res, stderr, err := runHyperliquidLimitStatusFor(reason, script, symbol, oids, sinceMs)
+			hlOrdersUseAllowance(t, v)
+			return res, stderr, err
+		}
+		var mu sync.RWMutex
+		reconcilePendingLimitOrders(state, cfg, openTestStore(t, db), &mu, nil, nil)
+		pos := state.Strategies[manual.ID].Positions["ETH"]
+		if pos == nil || pos.Quantity != 0.3 || v.count("candleSnapshot", "") == 0 {
+			t.Fatalf("the proven fill was not booked with a measured ATR: %+v with %d candle reads", pos, v.count("candleSnapshot", ""))
+		}
+		if fallback, _ := computeFallbackATR(pos.AvgCost, manual.Leverage); pos.EntryATR <= 0 || pos.EntryATR == fallback {
+			t.Fatalf("the stop distance uses ATR %v, the fallback is %v", pos.EntryATR, fallback)
 		}
 	})
 }

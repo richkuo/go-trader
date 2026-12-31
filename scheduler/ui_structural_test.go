@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 func newTestGetRequest(url string) *http.Request {
@@ -386,6 +388,82 @@ func TestUIPaperToLive(t *testing.T) {
 		rec := mutationPost(ss, ss.handleAPIConfirm, "/api/confirm", body, nil)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "already live") {
 			t.Fatalf("already-live confirm status = %d body %s, want 400 already-live", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("PaperToLiveNamesTheEnginesThatWillRun", func(t *testing.T) {
+		okx := map[string]interface{}{"id": "hl-momentum-eth", "type": "perps", "platform": "okx", "script": "shared_scripts/check_okx.py",
+			"args": []string{"momentum", "ETH", "1h", "--mode=paper"}, "capital": 100, "max_drawdown_pct": 10, "leverage": 1, "direction": "long"}
+		custom := paperResearchMomentum()
+		custom["script"] = "shared_scripts/my_check.py"
+		cases := []struct {
+			name           string
+			root, own      string
+			client         string
+			account, feed  string
+			sc             map[string]interface{}
+			checks, orders string
+			also           string
+			engine         string
+		}{
+			{name: "default", checks: "Go", orders: "Go", engine: strategyEngineGo},
+			{name: "own python", own: "python", checks: `Python (its own strategy_engine value "python" is kept)`, orders: "Go", engine: strategyEnginePython},
+			{name: "own go", own: "go", checks: "Go", orders: "Go", also: `The strategy_engine value "go" of the paper strategy is removed.`, engine: strategyEngineGo},
+			{name: "root python", root: "python", checks: `Python (the root strategy_engine is "python")`, orders: "Go", engine: strategyEnginePython},
+			{name: "root python and own go", root: "python", own: "go", checks: `Python (the root strategy_engine is "python")`, orders: "Go", also: `The strategy_engine value "go" of the paper strategy is removed.`, engine: strategyEnginePython},
+			{name: "orders python", client: "python", checks: "Go", orders: `Python (hyperliquid_client selects "python")`, engine: strategyEngineGo},
+			{name: "no account", account: "none", checks: "Go", orders: "Python (Go cannot run them: HYPERLIQUID_ACCOUNT_ADDRESS is not set)", engine: strategyEngineGo},
+			{name: "no sealed candles", feed: "rest", checks: "Python (Go cannot run them: the check has no sealed candles", orders: "Go", engine: strategyEnginePython},
+			{name: "custom script", sc: custom, checks: "Python (Go cannot run them: ", orders: "Python (Go cannot run them: script shared_scripts/my_check.py is not the built-in check)", engine: strategyEnginePython},
+			{name: "no go engine", sc: okx, checks: "Python (this platform has no Go checks)", orders: "Python (this platform has no Go orders)", engine: strategyEnginePython},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+				if tc.account != "" {
+					t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "")
+				}
+				sc := tc.sc
+				if sc == nil {
+					sc = paperResearchMomentum()
+				}
+				sc["allow_no_edge"] = true
+				if tc.own != "" {
+					sc["strategy_engine"] = tc.own
+				}
+				root := map[string]interface{}{"market_feed": "websocket"}
+				if tc.feed != "" {
+					root["market_feed"] = tc.feed
+				}
+				if tc.root != "" {
+					root["strategy_engine"] = tc.root
+				}
+				if tc.client != "" {
+					root["hyperliquid_client"] = map[string]interface{}{"orders": tc.client}
+				}
+				ss, path := paperResearchServer(t, root, sc)
+				d, fake := newPaperResearchDiscord(ss, "no")
+				opts := []*discordgo.ApplicationCommandInteractionDataOption{stringOpt("strategy", "hl-momentum-eth")}
+				i, _ := discordInteraction("paper-to-live", opts...)
+				d.handlePaperToLive(fake, i, opts)
+				confirm := structuralConfirm(t, ss, "paper-to-live", "hl-momentum-eth", `{}`)
+				done, err := ss.executePaperToLive("hl-momentum-eth")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for where, text := range map[string]string{"discord": strings.Join(fake.dms, "\n"), "dashboard": confirm.Description, "result": done} {
+					if !strings.Contains(text, "Signal checks: "+tc.checks) || !strings.Contains(text, "Orders: "+tc.orders) || !strings.Contains(text, tc.also) {
+						t.Errorf("%s says %q, want checks %q and orders %q", where, text, tc.checks, tc.orders)
+					}
+				}
+				cfg, err := LoadConfigForProbe(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strategyEngineByConfig(cfg.Strategies[0], cfg).Engine; got != tc.engine {
+					t.Errorf("the scheduler runs the checks on %s, the test states %s", got, tc.engine)
+				}
+				t.Log(done)
+			})
 		}
 	})
 	t.Run("PaperToLiveReadsBothModeForms", func(t *testing.T) {

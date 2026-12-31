@@ -694,6 +694,11 @@ func ibCaseOptionReads(t *testing.T) {
 				refused++
 			}
 		}
+		for _, line := range feed.options.failed {
+			if strings.Contains(line, "budget is used up for candle reads") {
+				refused++
+			}
+		}
 		if refused == 0 || client.budget.view().Used > 25 {
 			t.Errorf("%d options reads were refused at used weight %d", refused, client.budget.view().Used)
 		}
@@ -1174,7 +1179,9 @@ func ibCaseOptionsInspect(t *testing.T) {
 		engine  string
 		refused string
 	}{
-		{"no value", "go", map[string]any{"strategy_engine": nil}, "python", ""},
+		{"no value", "go", map[string]any{"strategy_engine": nil}, "go", ""},
+		{"no value with python prices", "python", map[string]any{"strategy_engine": nil}, "python", ""},
+		{"no value with an unsupported argument", "go", map[string]any{"strategy_engine": nil, "args": []any{"wheel", "BTC", "[]", "--platform=ibkr"}}, "python", ""},
 		{"go", "go", nil, "go", ""},
 		{"split mode", "go", args("butterfly", "ETH", "--platform=ibkr", "--mode", "paper"), "go", ""},
 		{"no mode", "go", args("butterfly", "ETH", "--platform=ibkr"), "go", ""},

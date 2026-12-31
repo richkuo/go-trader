@@ -15,7 +15,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
-- `.claude/rules/hedge.md`:hedge files
+- `.claude/rules/hedge.md`:hedge
 - `.claude/rules/market-feed.md`:HL+Binance US reads,HL orders,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:inspect,channel routing
 - `.claude/rules/robinhood.md`:session
@@ -23,7 +23,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
-- Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=symlink
+- Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
@@ -57,7 +57,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
-- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,paper BinanceUS spot|IBKR options ONLY;live|spot|options `go`,live `shadow`=own key ONLY,shadow never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
+- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,paper BinanceUS spot|IBKR options ONLY;own>root>`go`;unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`

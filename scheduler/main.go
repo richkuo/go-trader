@@ -208,10 +208,12 @@ func main() {
 		os.Exit(code)
 	}
 	hlReads := publishHLReadSelection(cfg)
-	fmt.Printf("[hl-reads] mode=%s generation=%d\n", hlReads.Mode, hlReads.Generation)
-	fmt.Printf("[hl-orders] mode=%s generation=%d\n", hlOrdersMode(hlReads.Orders), hlReads.Generation)
+	for _, line := range hlEngineStartupLines(cfg, hlReads) {
+		fmt.Println(line)
+	}
 	binanceUSReads := publishBinanceUSReadSelection(cfg)
-	fmt.Printf("[binanceus-reads] mode=%s generation=%d\n", binanceUSReads.Mode, binanceUSReads.Generation)
+	fmt.Printf("[binanceus-reads] mode=%s generation=%d\n", hlHeldText(binanceUSReads.Mode, binanceUSClientDefaultHold(cfg)), binanceUSReads.Generation)
+	fmt.Println(strategyEngineStartupLine(cfg))
 	statusBindHost := resolveStatusBindHost(*statusBindFlag)
 	if err := validateStatusBind(statusBindHost, cfg.StatusToken); err != nil {
 		fmt.Fprintf(os.Stderr, "[server] CRITICAL: refusing to start: %v\n", err)
@@ -1993,9 +1995,7 @@ func main() {
 						Cancel: func(script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
 							return runHyperliquidCancelOrderFn(hlAccountRecoveryWriteAuth(symbol, hlWriteCancel).forOrder(oid), script, symbol, oid)
 						},
-						Status: func(script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
-							return runHyperliquidLimitStatusFn(script, symbol, oids, sinceMs)
-						},
+						Status: killSwitchLimitStatus,
 						Delete: func(o PendingLimitOrder) error {
 							if store == nil {
 								return fmt.Errorf("state db unavailable")

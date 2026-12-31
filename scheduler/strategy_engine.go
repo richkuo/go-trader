@@ -29,29 +29,30 @@ func strategyEngineLive(sc StrategyConfig) bool {
 	return strategyEngineEligible(sc) && portfolioScopeFor(sc) == ScopeLive
 }
 
-// strategyEngineMode is the configured engine. The root value and the Go default reach Hyperliquid paper checks only. A live strategy reads
-// its own value and otherwise runs Python.
+// strategyEngineMode is the configured engine: the own value, then the root value, then Go. A strategy that has no Go check runs Python.
 func strategyEngineMode(sc StrategyConfig) string {
-	if strategyEngineVenueReader(sc) && normalizeStrategyEngine(sc.StrategyEngine) == strategyEngineGo {
-		return strategyEngineGo
-	}
-	if !strategyEngineEligible(sc) {
+	if !strategyEngineEligible(sc) && !strategyEngineVenueReader(sc) {
 		return strategyEnginePython
 	}
-	if mode := normalizeStrategyEngine(sc.StrategyEngine); mode != "" {
-		return mode
-	}
-	if strategyEngineLive(sc) {
-		return strategyEnginePython
-	}
-	if sc.strategyEngineRoot != "" {
-		return sc.strategyEngineRoot
-	}
-	return strategyEngineGo
+	return firstNonEmpty(normalizeStrategyEngine(sc.StrategyEngine), sc.strategyEngineRoot, strategyEngineGo)
 }
 
 func strategyEngineVenueReader(sc StrategyConfig) bool {
 	return strategyEngineSpot(sc) || strategyEngineIBKROptions(sc)
+}
+
+func strategyEngineVenueUnsupported(sc StrategyConfig, rc *RegimeConfig) string {
+	switch {
+	case sc.binanceUSGoHold != "":
+		return sc.binanceUSGoHold
+	case strategyEngineSpot(sc):
+		return strategyEngineSpotUnsupported(sc, rc)
+	}
+	return strategyEngineIBKROptionsUnsupported(sc)
+}
+
+func strategyEngineVenueInGo(sc StrategyConfig, rc *RegimeConfig) bool {
+	return strategyEngineVenueReader(sc) && strategyEngineSelect(sc, rc, nil).Engine == strategyEngineGo
 }
 
 func strategyEngineIsDefault(sc StrategyConfig) bool {
@@ -217,11 +218,12 @@ func strategyEngineSelect(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedC
 	if choice.Configured == strategyEnginePython {
 		return choice
 	}
-	if strategyEngineVenueReader(sc) {
-		choice.Engine = strategyEngineGo
-		return choice
+	switch {
+	case !strategyEngineVenueReader(sc):
+		choice.Reason = strategyEngineUnsupported(sc, rc, feed)
+	case normalizeStrategyEngine(sc.StrategyEngine) == "":
+		choice.Reason = strategyEngineVenueUnsupported(sc, rc)
 	}
-	choice.Reason = strategyEngineUnsupported(sc, rc, feed)
 	if choice.Reason == "" {
 		choice.Compare = choice.shadow()
 		if !choice.Compare {
@@ -612,10 +614,6 @@ func strategyEngineSource(sc StrategyConfig) string {
 	switch {
 	case normalizeStrategyEngine(sc.StrategyEngine) != "":
 		return "per-strategy"
-	case strategyEngineVenueReader(sc):
-		return "default"
-	case strategyEngineLive(sc):
-		return "live default"
 	case sc.strategyEngineRoot != "":
 		return "inherited from global"
 	}
@@ -644,6 +642,37 @@ func (c strategyEngineChoice) inspect() string {
 		return "the check runs Python: " + c.Reason
 	}
 	return "the check runs Go"
+}
+
+func strategyEngineStartupLine(cfg *Config) string {
+	counts := map[string]map[string]int{}
+	for _, sc := range cfg.Strategies {
+		if !strategyEngineEligible(sc) && !strategyEngineVenueReader(sc) {
+			continue
+		}
+		scope := string(portfolioScopeFor(sc))
+		if counts[scope] == nil {
+			counts[scope] = map[string]int{}
+		}
+		counts[scope][strategyEngineByConfig(sc, cfg).Engine]++
+	}
+	line := "[strategy-engine] checks:"
+	for _, scope := range []PortfolioScope{ScopeLive, ScopePaper} {
+		n := counts[string(scope)]
+		line += fmt.Sprintf(" %s go=%d python=%d mixed=%d;", scope, n[strategyEngineGo], n[strategyEnginePython], n[strategyEngineMixed])
+	}
+	return strings.TrimSuffix(line, ";")
+}
+
+func strategyEngineSummaryTag(sc StrategyConfig, cfg *Config) string {
+	if !strategyEngineEligible(sc) && !strategyEngineVenueReader(sc) {
+		return ""
+	}
+	plan := strategyEngineByConfig(sc, cfg)
+	if plan.Reason == "" {
+		return "engine=" + plan.Engine
+	}
+	return fmt.Sprintf("engine=%s (%s)", plan.Engine, plan.Reason)
 }
 
 func strategyEngineInspectJSON(sc StrategyConfig, cfg *Config, out map[string]interface{}) {

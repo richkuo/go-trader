@@ -350,7 +350,7 @@ func TestIBKROptionMarksPyIntegration(t *testing.T) {
 	t.Run("options_only_scheduler_once", func(t *testing.T) {
 		dir := t.TempDir()
 		dbPath := filepath.Join(dir, "state.db")
-		sc := StrategyConfig{ID: "ib-once", Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py",
+		sc := StrategyConfig{ID: "ib-once", Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py", StrategyEngine: strategyEnginePython,
 			Args: []string{"wheel", "BTC", "--platform=ibkr", "--mode=paper"}, Capital: 100000, MaxDrawdownPct: 50}
 		cfg := &Config{DBFile: dbPath, Strategies: []StrategyConfig{sc}}
 		if anyRobinhoodOptions(cfg) || len(ibkrOptionsCheckScripts(cfg)) != 1 {

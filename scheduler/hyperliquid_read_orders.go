@@ -330,11 +330,11 @@ func hlLimitResting(ev hlLimitEvidence, open map[int64]bool, oid int64) (*bool, 
 	return &no, ""
 }
 
-func goHyperliquidLimitStatus(sel hlReadSelection, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string) {
+func goHyperliquidLimitStatus(sel hlReadSelection, reason feedRestReason, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string) {
 	sideEffectWG.Add(1)
 	defer sideEffectWG.Done()
 	res := &HyperliquidLimitStatusResult{Platform: "hyperliquid"}
-	op, cancel, err := beginHLReadOp(shutdownSideEffectCtx, sel, string(feedRestHLLimitStatus), true, scriptTimeout)
+	op, cancel, err := beginHLReadOp(shutdownSideEffectCtx, sel, string(reason), true, scriptTimeout)
 	defer cancel()
 	if err != nil {
 		res.Error = err.Error()

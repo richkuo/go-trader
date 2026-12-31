@@ -86,8 +86,8 @@ func (op hlReadOp) candles(coin, interval string, startMs, endMs int64) ([]hlCan
 	return out, nil
 }
 
-func goHyperliquidFetchATR(sel hlReadSelection, symbol, timeframe string, period int, atrMethod string) *HyperliquidFetchATRResult {
-	op, cancel, err := beginHLReadOp(shutdownReadOnlyCtx, sel, string(feedRestHLManualATR), false, scriptTimeout)
+func goHyperliquidFetchATR(sel hlReadSelection, reason feedRestReason, symbol, timeframe string, period int, atrMethod string) *HyperliquidFetchATRResult {
+	op, cancel, err := beginHLReadOp(shutdownReadOnlyCtx, sel, string(reason), false, scriptTimeout)
 	defer cancel()
 	if err != nil {
 		return &HyperliquidFetchATRResult{Error: err.Error()}

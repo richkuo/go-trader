@@ -210,7 +210,7 @@ func init() {
 		}
 		return nil, "", fmt.Errorf("manual venue substitute refuses cancellations")
 	}
-	runHyperliquidLimitStatusFn = func(script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
+	runHyperliquidLimitStatusFn = func(_ feedRestReason, script, symbol string, oids []int64, sinceMs int64) (*HyperliquidLimitStatusResult, string, error) {
 		manualRegimeTestVenueRecord(logPath, map[string]any{"kind": "limit_status", "symbol": symbol, "oids": len(oids)})
 		if !cancelOK {
 			return nil, "", fmt.Errorf("manual venue substitute refuses limit status reads")
@@ -229,7 +229,7 @@ func init() {
 		}
 		return out, "", nil
 	}
-	runHyperliquidFetchATRFn = func(script, symbol, timeframe string, period int, atrMethod string) (*HyperliquidFetchATRResult, string, error) {
+	runHyperliquidFetchATRFn = func(_ feedRestReason, script, symbol, timeframe string, period int, atrMethod string) (*HyperliquidFetchATRResult, string, error) {
 		manualRegimeTestVenueRecord(logPath, map[string]any{"kind": "fetch_atr", "symbol": symbol, "timeframe": timeframe})
 		return nil, "", fmt.Errorf("manual venue substitute refuses private candle fetches")
 	}

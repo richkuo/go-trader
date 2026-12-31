@@ -317,8 +317,8 @@ func (op *hlOrderOp) lookupFee(oid, sinceMs int64) (float64, bool) {
 			if matched {
 				return total, true
 			}
-		} else if feedRateLimitErr(err) {
-			op.warnf("the fill fee lookup of order %d was rate limited; it is not repeated", oid)
+		} else if feedRateLimitErr(err) || errors.Is(err, errFeedBudgetExhausted) {
+			op.warnf("the fill fee lookup of order %d is not repeated: %v", oid, err)
 			return 0, false
 		}
 		if try == hlFeeLookupTries || op.remaining() < hlExchangeMinTimeout {

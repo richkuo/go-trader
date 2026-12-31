@@ -768,7 +768,7 @@ func newOptionPricers() optionPricers {
 }
 
 func optionPricerFor(sc StrategyConfig, shared optionPricers, feed *marketFeedContext) OptionPricer {
-	if strategyEngineIBKROptions(sc) && strategyEngineMode(sc) == strategyEngineGo {
+	if strategyEngineIBKROptions(sc) && strategyEngineVenueInGo(sc, nil) {
 		return ibkrEnginePricer{feed.optionPlan()}
 	}
 	switch sc.Platform {

@@ -208,6 +208,8 @@ cat > "$WORK/config.json" <<EOF
   "log_dir": "$WORK/logs",
   "status_port": $STATUS_PORT,
   "egress": {"proxy_required": true},
+  "hyperliquid_client": {"reads": "python", "orders": "python"},
+  "strategy_engine": "python",
   "strategies": [
     {"id": "hl-momentum-btc", "type": "perps", "script": "shared_scripts/check_hyperliquid.py", "args": ["momentum", "BTC", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true}
   ]
@@ -398,6 +400,55 @@ expect_out '"mode": ?"proxy"' "status reports proxy mode"
 expect_out '"enforcement": ?"attested"' "status reports attested enforcement"
 kill "$daemon_pid" 2>/dev/null || true
 wait "$daemon_pid" 2>/dev/null || true
+
+echo "== start and reload agree on the engine when only the environment turns proxy mode on"
+daemon_pids() {
+    local p args
+    for p in $(ip netns pids "$NS"); do
+        args=$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline") || continue
+        if [[ "$args" == "$WORK/go-trader --config "* ]]; then echo "$p"; fi
+    done
+}
+no_daemon() { [[ -z "$(daemon_pids)" ]]; }
+reader_view() {
+    curl -fsS --max-time 5 "http://127.0.0.1:$STATUS_PORT/status" 2>/dev/null | python3 -c 'import json, sys
+v = json.load(sys.stdin)["binanceus_client"]
+print("reads=%s hold=%s generation=%s" % (v["configured"], v.get("default_hold_reason") or "none", v["generation"]))' || true
+}
+daemon_pids | xargs -r kill || true
+wait_for 60 "the first daemon stopped" no_daemon
+cat > "$WORK/proxy-env.json" <<EOF
+{
+  "config_version": 20,
+  "interval_seconds": 300,
+  "db_file": "$WORK/state/proxy-env.db",
+  "log_dir": "$WORK/logs",
+  "status_port": $STATUS_PORT,
+  "strategies": [
+    {"id": "bn-proxy", "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py", "args": ["sma_crossover", "BTC/USDT", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true}
+  ]
+}
+EOF
+chmod 0644 "$WORK/proxy-env.json"
+as_worker env "GO_TRADER_EGRESS_PROXY=$PROXY_URL" "HTTPS_PROXY=http://10.231.0.1:9443" "SSL_CERT_FILE=$WORK/ca.pem" /bin/sh -c "cd '$TREE' && exec '$WORK/go-trader' --config '$WORK/proxy-env.json'" > "$WORK/proxy-env.log" 2>&1 &
+pids+=($!)
+if wait_for 90 "the environment-only proxy daemon answers" curl -fsS --max-time 2 "http://127.0.0.1:$STATUS_PORT/health"; then
+    LAST_OUT=$(cat "$WORK/proxy-env.log")
+    expect_out '\[egress\] proxy mode: on' "GO_TRADER_EGRESS_PROXY alone turns proxy mode on"
+    expect_out '\[binanceus-reads\] mode=go generation=1' "Binance US prices start in Go through the policy proxy"
+    expect_out '\[strategy-engine\] checks: .*paper go=1 python=0' "the Binance US check starts in Go despite HTTPS_PROXY"
+    LAST_OUT=$(reader_view)
+    expect_out '^reads=go hold=none generation=1$' "status names the Go reader and no reason after the start"
+    sed -i 's/"interval_seconds": 300/"interval_seconds": 600/' "$WORK/proxy-env.json"
+    daemon_pids | xargs -r kill -HUP || true
+    wait_for 60 "the reload was applied" grep -q 'interval_seconds: 300 -> 600' "$WORK/proxy-env.log" || true
+    LAST_OUT=$(reader_view)
+    expect_out '^reads=go hold=none generation=1$' "the reload keeps the reader that the start published"
+else
+    cat "$WORK/proxy-env.log" >&2
+fi
+daemon_pids | xargs -r kill || true
+wait_for 60 "the environment-only proxy daemon stopped" no_daemon
 
 echo "== controller loss keeps the namespace closed"
 kill -9 "$ctl_pid"

@@ -26,7 +26,7 @@ func TestLiveEngineSwitchThroughTheScheduler(t *testing.T) {
 	port := htfITFreePort(t)
 	write := func(feed string, engines map[string]string, extra ...map[string]any) string {
 		return e.writeConfig("config.json", func(doc map[string]any) {
-			doc["status_port"], doc["strategy_engine"], doc["market_feed"] = port, "go", feed
+			doc["status_port"], doc["strategy_engine"], doc["market_feed"] = port, "python", feed
 			var list []any
 			for _, id := range []string{"sw-a", "sw-b"} {
 				sc := mrpManualStrategy(id, "short")
@@ -146,7 +146,7 @@ func TestLiveEngineSwitchThroughTheScheduler(t *testing.T) {
 		daemon.waitFreshCycle()
 	}
 	stage("start", "python", "python", "python", 2, 1)
-	inspect("sw-a", "python (live default)", "python")
+	inspect("sw-a", "python (inherited from global)", "python")
 
 	reload(map[string]string{"sw-a": "shadow", "sw-b": "go"})
 	var shadow *strategyEngineView

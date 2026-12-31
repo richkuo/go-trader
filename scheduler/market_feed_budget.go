@@ -186,6 +186,7 @@ type feedRequestLedger struct {
 	totals         feedBudgetTotals
 	hosts          map[string]*feedHostPause
 	closeOnSuccess bool
+	burstCap       bool
 
 	weight       *feedWeightPolicy
 	wStartupLeft int
@@ -328,6 +329,7 @@ type feedWeightRefusal struct {
 	Keep        int
 	StartupLeft int
 	Detail      string
+	Busy        bool
 }
 
 func (e *feedWeightRefusal) Error() string {
@@ -540,8 +542,8 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 
 func feedProtectiveReason(reason string) bool {
 	switch feedRestReason(reason) {
-	case feedRestKillSwitch, feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills,
-		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead:
+	case feedRestKillSwitch, feedRestTuningFlat, feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills,
+		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR:
 		return true
 	}
 	return false
@@ -553,6 +555,19 @@ func feedActionReason(reason string) bool {
 		return true
 	}
 	return false
+}
+
+func feedMustSendReason(reason string) bool {
+	switch feedRestReason(reason) {
+	case feedRestKillSwitch, feedRestHLOpenOrders, feedRestHLEntryRecovery, feedRestHLCloseFills, feedRestHLLimitExposure,
+		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR:
+		return true
+	}
+	return feedActionReason(reason)
+}
+
+func (l *feedRequestLedger) mustSend(reason string) bool {
+	return !l.burstCap && feedMustSendReason(reason)
 }
 
 func (l *feedRequestLedger) setActionDemand(weight int) {
@@ -624,7 +639,7 @@ func (l *feedRequestLedger) protectiveKeepLocked(since time.Time) int {
 }
 
 func (l *feedRequestLedger) admissionKeepLocked(spec feedAcquireSpec, steady int, now time.Time) int {
-	if l.weight == nil || steady <= 0 || feedActionReason(spec.reason) {
+	if l.weight == nil || steady <= 0 || l.mustSend(spec.reason) {
 		return 0
 	}
 	since := now.Add(-feedBudgetWindow)
@@ -673,9 +688,10 @@ func (l *feedRequestLedger) priceLocked(reqType string, rows int) (cost, epoch i
 
 func feedWeightRequiredReason(reason string) bool {
 	switch feedRestReason(reason) {
-	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestDrift,
+	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestTuningFlat, feedRestDrift,
 		feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills, feedRestHLEntryRecovery,
 		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles,
+		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
 		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck:
 		return false
 	}
@@ -749,7 +765,7 @@ func (l *feedRequestLedger) weightDecisionLocked(spec feedAcquireSpec, cost int,
 	used := l.steadyUsedLocked()
 	l.wDemand = pushFeedDemand(l.wDemand, now, used+steady+spec.keepWeight)
 	keep := l.admissionKeepLocked(spec, steady, now)
-	if used+steady+spec.keepWeight+keep <= l.weight.PerMinute {
+	if l.mustSend(spec.reason) || used+steady+spec.keepWeight+keep <= l.weight.PerMinute {
 		return startupPart, nil
 	}
 	cause := feedWeightCauseExhausted
@@ -773,11 +789,17 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	}
 	l.pruneLocked(now)
 	cost, epoch, priceCause, priceDetail := l.priceLocked(spec.reqType, spec.rows)
+	mustSend := l.mustSend(spec.reason)
+	if mustSend && priceCause == feedWeightCauseBound {
+		if atCap, err := hlInfoWeightAtCap(spec.reqType); err == nil {
+			cost, priceCause = atCap, ""
+		}
+	}
 	useStartup := spec.reason == string(feedRestBootstrap) && l.startupLeft > 0
 	if !useStartup {
 		l.demand = pushFeedDemand(l.demand, now, len(l.window)+spec.keep+1)
 	}
-	if !useStartup && l.enforce && len(l.window)+spec.keep >= l.perMinute {
+	if !useStartup && !mustSend && l.enforce && len(l.window)+spec.keep >= l.perMinute {
 		l.totals.Refused++
 		l.totals.RefusedByReason[spec.reason]++
 		return nil, fmt.Errorf("%w: %d of %d requests used in the last %s (reason %s, %s)",
@@ -832,7 +854,7 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	}
 	return &feedRequestPermit{l: l, host: spec.host, reason: spec.reason, reqType: spec.reqType, input: spec.input,
 		cost: cost, startupPart: startupPart, epoch: epoch, wState: feedPermitPending, atCap: atCap,
-		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, action: action, protectiveKeep: protectiveKeep}, nil
+		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, action: action, mustSend: mustSend, protectiveKeep: protectiveKeep}, nil
 }
 
 func (l *feedRequestLedger) unreserve(p *feedRequestPermit, spec feedAcquireSpec, refusal error) {
@@ -1152,7 +1174,7 @@ func feedBudgetAcquireBounded(ctx context.Context, baseURL, reqType string, rows
 		return nil, err
 	}
 	spec := feedAcquireSpecFrom(ctx, baseURL, reqType, rows)
-	if spec.reason != string(feedRestBootstrap) {
+	if spec.reason != string(feedRestBootstrap) && spec.reason != string(feedRestHLFillHistory) {
 		return l.acquireShared(ctx, spec, false)
 	}
 	for {
@@ -1181,7 +1203,7 @@ func feedBudgetAcquireBounded(ctx context.Context, baseURL, reqType string, rows
 			if !feedSharedCause(cause) {
 				l.countWeightRefusal(spec, cause)
 			}
-			return nil, fmt.Errorf("bootstrap waited for weight capacity until its key deadline ended (%v): %w", ctx.Err(), err)
+			return nil, fmt.Errorf("%s waited for weight capacity until its key deadline ended (%v): %w", spec.reason, ctx.Err(), err)
 		case <-wake:
 		case <-timer.C:
 		}
@@ -1199,6 +1221,10 @@ func (l *feedRequestLedger) acquireShared(ctx context.Context, spec feedAcquireS
 		return permit, nil
 	}
 	if derr := a.reserve(ctx, permit); derr != nil {
+		if permit.mustSend && ctx.Err() == nil && feedWeightRefusalCause(derr) != "" {
+			a.sendUnrecorded(permit, derr)
+			return permit, nil
+		}
 		l.unreserve(permit, spec, derr)
 		var r *feedWeightRefusal
 		if errors.As(derr, &r) {

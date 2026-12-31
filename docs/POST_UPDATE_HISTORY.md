@@ -2,59 +2,75 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Go is the default for Hyperliquid, Binance US and IBKR
+
+Runtime default; the existing keys `hyperliquid_client`, `binanceus_client` and `strategy_engine` keep their values and are hot-reloadable. No SQLite, ledger export or comparison input change.
+Before this change a missing value meant Python for the reads and orders of Hyperliquid, the checks of live Hyperliquid strategies, the prices of Binance US, the checks of Binance US paper spot strategies, and IBKR paper options.
+Now a missing value means Go for each of them, and these parts start no Python process. The root `strategy_engine` now also reaches live Hyperliquid, Binance US paper spot and IBKR options strategies.
+Affected strategies: each Hyperliquid `perps` and `manual` strategy, real money included; each Binance US paper spot strategy; each IBKR paper options strategy; and each strategy that needs a Binance US price. Deribit, OKX, Luno, TopStep and Robinhood checks and orders do not change.
+Go had not sent a real Hyperliquid order at the time of this change. The owner approved the default without a testnet order.
+A config that loaded before still loads. A setup that Go cannot serve keeps Python, and the startup output, `inspect` and `/status` give the reason: a small `market_feed_weight_budget`, a proxy that only Python uses, a missing or malformed account address, a custom script, an unsupported argument, or no sealed candles.
+IBKR options strategies on Go run after all other strategies in a cycle, so another paper options strategy can reach a shared paper limit first.
+A settings evidence window that starts before the update and ends after it holds two engines, so a ledger comparison refuses it. Choose a window on one side of the update.
+Go counts the request weight of its orders. Stops, take-profits, cancels, closes and their reads are sent also when the allowance is used up or the shared weight record fails. Entries and other reads wait. After a 429 all Go requests of the process stop for 60 seconds; the Python path had no such pause.
+A long `backfill` history now waits for request weight instead of failing after about 17 pages.
+Operator action: none to use Go. Watch the first live order: its fill, its stop on the exchange, and `storage-inspect` with no open order record. Keep the host clock synchronized, because Go entries carry a venue deadline of 2 minutes.
+Opt-out for each part, then SIGHUP: `"hyperliquid_client": {"reads": "python"}` for reads and orders; `"hyperliquid_client": {"orders": "python"}` for orders only; `"binanceus_client": {"reads": "python"}` for prices, spot checks and IBKR options; `"strategy_engine": "python"` at the root for all checks, or on one strategy.
+Rollback: positions, stops and history do not change. Before a return to an older release, resolve each open row that `storage-inspect` lists, because that release can ignore the order records.
+
 ### Issue 2319: IBKR paper options can run in Go
 
 Opt-in; the existing per-strategy key `strategy_engine` now takes `"go"` on IBKR options strategies. No SQLite, ledger export or comparison input change.
 Before this change each check, mark refresh and regime label of these strategies started its own Python process, and `"go"` failed the load.
-Now `"strategy_engine": "go"` runs them in the scheduler process on one set of reads for each cycle. It needs `"binanceus_client": {"reads": "go"}`. The default stays `"python"`, and the root `strategy_engine` does not reach these strategies.
+Now `"strategy_engine": "go"` runs them in the scheduler process on one set of reads for each cycle. It needs `"binanceus_client": {"reads": "go"}`. The default was `"python"` in this release, and the root `strategy_engine` did not reach these strategies.
 These strategies run after all other strategies in a cycle, so a slow venue reply does not delay a risk check, a stop update or another strategy. A wait that ends early fails the options check with its reason.
 A settlement still needs one complete 30-minute window of one symbol at or after 16:05 London. Anything else keeps the leg open.
 Deribit, OKX and Robinhood options keep Python.
-Operator action: none to keep Python. Before a switch, run `go-trader binanceus-read-compare --checks` with the config and environment of the service, and get the approval of the owner.
+Operator action: see "Go is the default for Hyperliquid, Binance US and IBKR" above, which replaces the `"python"` default of this entry.
 Rollback: set `strategy_engine` to `"python"` on these strategies and send SIGHUP. An older release refuses `"go"` on them, so remove the key before a return to it.
 
 ### Issue 2327: Binance US paper spot checks can run in Go
 
 Opt-in; the existing per-strategy key `strategy_engine` now takes `"go"` on Binance US paper spot strategies. No SQLite, ledger export or comparison input change.
 Before this change each check of these strategies and each of their regime bundles started one Python process that read its own candles, and `"go"` failed the load.
-Now `"strategy_engine": "go"` reads the candles once for each symbol and timeframe in a cycle, and runs the check and the regime label in the scheduler process. It needs `"binanceus_client": {"reads": "go"}`. The default stays `"python"`, and the root `strategy_engine` does not reach these strategies.
+Now `"strategy_engine": "go"` reads the candles once for each symbol and timeframe in a cycle, and runs the check and the regime label in the scheduler process. It needs `"binanceus_client": {"reads": "go"}`. The default was `"python"` in this release, and the root `strategy_engine` did not reach these strategies.
 Go refuses stale, repeated and unreadable candles that Python can accept. A failed read fails the check, and no Python process starts as a fallback.
 Candle reads leave room for two full price batches in the request budget. A 429 or 418 on a candle read also pauses price reads.
 Luno, live orders, option jobs and manual backtests keep their behavior.
-Operator action: none to keep Python. Before a switch, run `go-trader binanceus-read-compare --checks --catalog` with the config and environment of the service, and get the approval of the owner.
+Operator action: see "Go is the default for Hyperliquid, Binance US and IBKR" above, which replaces the `"python"` default of this entry.
 Rollback: set `strategy_engine` to `"python"` on these strategies and send SIGHUP. An older release refuses `"go"` on them, so remove the key before a return to it.
 
 ### Issue 2318: Binance US prices can be read in Go
 
 Opt-in; new config block `binanceus_client`. The wait after a skipped cycle and the end of `--once` are runtime defaults. No SQLite, ledger export or comparison input change.
 Before this change each read of Binance US prices started one `check_price.py` process: in a cycle, a summary, a status request, a paper close and a Robinhood account release.
-Now `"binanceus_client": {"reads": "go"}` reads the whole price batch in the scheduler process. The default `"python"` keeps the old behavior. Checks, candles, regime labels and option jobs stay in Python.
+Now `"binanceus_client": {"reads": "go"}` reads the whole price batch in the scheduler process. The default of this release, `"python"`, keeps the old behavior. In this release, checks, candles, regime labels and option jobs stay in Python.
 In `go` mode a symbol with no usable price is left out and logged, and no Python process starts as a fallback. After a 429 or 418 no request leaves before `Retry-After` ends, and cycles that need these prices are skipped for that time, with their live risk checks.
 Two price rules differ from Python: Go never computes a price from the open price and the price change, and it leaves out a negative price.
 For both readers, a cycle that is skipped because no price is available now waits 30 seconds before the next try; before, it started again at once and could use a full CPU core. A reload, a stop and the other wake-ups end the wait early. `--once` now ends after one skipped cycle with exit status 1; before, it did not end.
-Operator action: none to keep Python. Before a switch, run `go-trader binanceus-read-compare` with the config and environment of the service, and get the approval of the owner. A script that calls `--once` must accept exit status 1 as "no price was available".
+Operator action: see "Go is the default for Hyperliquid, Binance US and IBKR" above, which replaces the `"python"` default of this entry. A script that calls `--once` must accept exit status 1 as "no price was available".
 Rollback: set `reads` to `"python"` and send SIGHUP. An older release ignores the block and uses Python.
 
 ### Issue 2309: Hyperliquid orders, stops, cancels and closes can run in Go
 
 Opt-in; new key `hyperliquid_client.orders`; one new live-only table `hl_send_intents`, created at the first start; no ledger export or comparison input change.
 Before this change each Hyperliquid order, stop change, protection sync, cancel, close and API wallet check started one Python process.
-Now `"hyperliquid_client": {"reads": "go", "orders": "go"}` signs and sends these actions in the scheduler process. The default `"python"` keeps the old behavior. Checks and startup probes stay in Python.
+Now `"hyperliquid_client": {"reads": "go", "orders": "go"}` signs and sends these actions in the scheduler process. The default of this release, `"python"`, keeps the old behavior. In this release, checks and startup probes stay in Python.
 In `go` mode each action is sent one time. A reply that is lost or unreadable is `unknown`, and a saved record holds new entries of that strategy and coin until the venue proves the result. Closes, stops and cancels continue.
 A failed save of that record refuses a new entry. It never blocks a stop, a cancel or a reducing close.
 Protective actions have reserved request weight. During a 429 pause of up to 60 seconds, a new stop or close waits and resting protection stays.
-Operator action: none to keep Python. Before the first use with real money, complete the testnet runbook (SKILL.md, Hyperliquid orders in Go) and get the approval of the owner. Give each process its own API wallet.
+Operator action: see "Go is the default for Hyperliquid, Binance US and IBKR" above, which replaces the `"python"` default of this entry. Give each process its own API wallet.
 Rollback: set `orders` to `"python"` and send SIGHUP. An older release refuses the key and ignores the table, so resolve each open row that `storage-inspect` lists, then remove the key.
 
 ### Issue 2308: Hyperliquid order and fill reads can run in Go
 
 Opt-in; new config block `hyperliquid_client`; no SQLite, ledger export or comparison input change.
 Before this change each open-order list, limit order status, entry recovery, fill history, manual ATR, diagnostics candle range and quote read started one Python process.
-Now `"hyperliquid_client": {"reads": "go"}` runs these reads in the scheduler process with one request weight budget. The default `"python"` keeps the old behavior, also the mainnet-only exposure check of a limit fill. Orders, stops, cancels and closes stay in Python.
+Now `"hyperliquid_client": {"reads": "go"}` runs these reads in the scheduler process with one request weight budget. The default of this release, `"python"`, keeps the old behavior, also the mainnet-only exposure check of a limit fill. In this release, orders, stops, cancels and closes stay in Python.
 A custom check script and an empty `HYPERLIQUID_ACCOUNT_ADDRESS` keep Python for their reads, and `/status` names them.
 In `go` mode an unreadable or malformed venue reply is an error, and no Python process starts as a fallback.
 With a `market_feed_weight_budget`, the scheduler keeps weight free for these reads. A small allocation can then hold feed refreshes and entries, and the scheduler prints a warning.
-Operator action: none to keep Python. Before a switch, run `go-trader hl-read-compare` with the environment of the service.
+Operator action: see "Go is the default for Hyperliquid, Binance US and IBKR" above, which replaces the `"python"` default of this entry.
 Rollback: set `reads` to `"python"` and send SIGHUP. Remove the block before a return to an older release, which refuses the unknown key.
 
 ### Issue 2288: paper strategies no longer make live checks wait for exchange lot sizes
@@ -97,7 +113,7 @@ Opt-in; hot-reloadable per-strategy key `strategy_engine` on a live Hyperliquid 
 Before this change a live check always ran Python, and the Go engine did not have the live rule that suppresses a partial close below the venue minimum.
 Now a live strategy accepts its own value `python`, `shadow` or `go`. A missing value is Python, also when the root value is `go`, and a paper strategy that is promoted to live loses its value. With `shadow` Python decides and sends every order, and the scheduler evaluates the same frozen inputs in Go in the background. With `go` the Go engine decides and the Python sender still sends the order. The live minimum rule uses the lot size that the scheduler keeps in memory; it is unknown until the first successful refresh after a start, and an unknown lot size skips the rule, as in Python.
 Python checks report one more output field, `close_gate_input`. The Go and Python parts must come from one release, as before.
-Operator action: none to stay on Python. To test Go on a live strategy, follow the live procedure in `SKILL.md` § Go Strategy Engine. Rollback at any time: set `python` on the strategy and send SIGHUP; positions, stops and history do not change. Before a return to an older release, remove `strategy_engine` from each live strategy, because the older release refuses `go` and `shadow` there.
+Operator action: none to stay on Python in this release. To test Go on a live strategy, follow the live procedure in `SKILL.md` § Go Strategy Engine. Rollback at any time: set `python` on the strategy and send SIGHUP; positions, stops and history do not change. Before a return to an older release, remove `strategy_engine` from each live strategy, because the older release refuses `go` and `shadow` there.
 
 ### Issue 2276: the settings journal has its own file beside each state file
 

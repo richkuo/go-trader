@@ -234,7 +234,7 @@ func (op *hlOrderOp) prepareExecute(c hlExecuteCall) (hlExecutePlan, error) {
 }
 
 func (c hlExecuteCall) reason() feedRestReason {
-	if c.CloseMode != hlCloseModeNone {
+	if c.CloseMode != hlCloseModeNone || c.PrevPosQty > 0 {
 		return feedRestHLSignedClose
 	}
 	return feedRestHLSignedEntry
@@ -270,7 +270,7 @@ func goHLExecute(auth hlWriteAuth, c hlExecuteCall) (*HyperliquidExecuteResult, 
 	setLeverage := c.MarginMode != "" && !op.leverageMatches(c.MarginMode, int(c.Leverage), c.Snapshot)
 	planned := append(repeatHLReason(op.cancelReason(), len(c.CancelOIDs)), c.reason())
 	if setLeverage {
-		planned = append(planned, feedRestHLSignedEntry)
+		planned = append(planned, c.reason())
 	}
 	if c.StopLossPct > 0 {
 		planned = append(planned, feedRestHLSignedStop)

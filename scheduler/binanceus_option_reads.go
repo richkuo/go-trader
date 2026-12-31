@@ -88,7 +88,7 @@ func (c *marketFeedContext) planOptionReads(due []StrategyConfig, state *AppStat
 	plan := newOptionReadPlan(tradingNow())
 	mu.RLock()
 	for _, sc := range due {
-		if strategyEngineIBKROptions(sc) && strategyEngineMode(sc) == strategyEngineGo {
+		if strategyEngineIBKROptions(sc) && strategyEngineVenueInGo(sc, nil) {
 			plan.add(sc, collectOptionLegRequests(state.Strategies[sc.ID], sc.Platform, plan.at))
 		}
 	}

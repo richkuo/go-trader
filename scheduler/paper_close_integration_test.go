@@ -1109,7 +1109,9 @@ func TestPaperCloseRealMarkFetchersAndRestingLimitRefusal(t *testing.T) {
 			}
 		}
 		both(`"55000"`)
-		python := func() { publishBinanceUSReadSelection(&Config{}) }
+		python := func() {
+			publishBinanceUSReadSelection(&Config{BinanceUSClient: &BinanceUSClientConfig{Reads: binanceUSReadsPython}})
+		}
 		for name, run := range map[string]func(string, func()) string{"Discord": discord, "dashboard": dashboard} {
 			for _, id := range []string{"bn-p", "rh-p"} {
 				open()

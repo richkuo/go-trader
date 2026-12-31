@@ -109,8 +109,9 @@ func sjOwnedFiles(t *testing.T, bin, template string) *sjOwned {
 	for name, doc := range map[string]map[string]any{
 		o.cfg: {
 			"config_version": CurrentConfigVersion, "interval_seconds": 60, "db_file": o.db, "log_dir": filepath.Join(dir, "logs"), "auto_update": "off",
-			"paper_sources": []any{map[string]any{"id": "lab", "db_file": o.lab}},
-			"strategies":    []any{strategy("bus-ev", nil), strategy("bus-lab", map[string]any{"paper_source": "lab"})},
+			"binanceus_client": map[string]any{"reads": "python"},
+			"paper_sources":    []any{map[string]any{"id": "lab", "db_file": o.lab}},
+			"strategies":       []any{strategy("bus-ev", nil), strategy("bus-lab", map[string]any{"paper_source": "lab"})},
 		},
 		filepath.Join(dir, "offline.json"): {"ccxt": map[string]any{"BTC/USDT|1h": candles}, "tickers": map[string]any{"BTC/USDT": 100}},
 	} {

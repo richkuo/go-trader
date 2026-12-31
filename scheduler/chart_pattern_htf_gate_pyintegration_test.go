@@ -73,7 +73,7 @@ func chartPatternITConfig(t *testing.T, dir string, factor int) string {
 	path := filepath.Join(dir, "config.json")
 	blob, err := json.MarshalIndent(map[string]any{
 		"config_version": CurrentConfigVersion, "interval_seconds": 60,
-		"db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"),
+		"db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"), "binanceus_client": map[string]any{"reads": "python"},
 		"strategies": []any{map[string]any{
 			"id": chartPatternITID, "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py",
 			"args": []string{chartPatternStrategyName, "BTC/USDT", "1h"}, "capital": 1000, "max_drawdown_pct": 90, "interval_seconds": 60,

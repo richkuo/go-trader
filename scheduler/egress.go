@@ -507,7 +507,7 @@ func egressStartupTargets(cfg *Config, feedRole bool) []string {
 		if cfg.marketFeedWebsocketEnabled() {
 			set[hlHost] = true
 		}
-		if binanceUSClientReads(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
+		if binanceUSClientSetting(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
 			set[urlHost(binanceUSAPIURL)] = true
 		}
 	}

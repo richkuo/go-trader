@@ -120,6 +120,8 @@ type feedRequestPermit struct {
 
 	protective     bool
 	action         bool
+	mustSend       bool
+	unrecorded     bool
 	protectiveKeep int
 }
 
@@ -213,7 +215,12 @@ func (p *feedRequestPermit) beginSendShared(a *feedWeightAuthority) error {
 		return refusal
 	}
 	l.mu.Unlock()
-	if err := a.markSending(context.Background(), p); err != nil {
+	err := a.markSending(context.Background(), p)
+	if err != nil && p.mustSend && feedWeightRefusalCause(err) != "" {
+		a.sendUnrecorded(p, err)
+		err = nil
+	}
+	if err != nil {
 		l.mu.Lock()
 		p.done = true
 		l.releaseLocked(p)
@@ -258,10 +265,16 @@ func (p *feedRequestPermit) beginSendShared(a *feedWeightAuthority) error {
 }
 
 func (p *feedRequestPermit) sharedClose(c feedAuthClose) {
-	if p == nil || !p.durable || p.l == nil {
+	if p == nil || (!p.durable && !p.unrecorded) || p.l == nil {
 		return
 	}
 	if a := p.l.sharedAuthority(); a != nil {
+		if p.unrecorded {
+			a.owe(p, c.charge+c.debt)
+			if !c.pause {
+				return
+			}
+		}
 		a.closePermit(context.Background(), p, c)
 	}
 }

@@ -128,6 +128,7 @@ spot_json='{"assets":["BTC"],"enableSpot":true,"spotStrategies":["sma_crossover"
 prepare_service() {
     say "prepare a healthy service for the $GO_TRADER_TEST_PART part"
     cli init --json "$spot_json" >/dev/null || fail "init --json on a fresh volume failed"
+    edit_config 'binanceus_client={"reads":"python"}' || fail "the Python price reader could not be set"
     compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "service did not become healthy"
 }
 
@@ -241,6 +242,7 @@ compose rm -s -f go-trader >/dev/null
 printf 'STATUS_AUTH_TOKEN=%s\n' "$token" >"$work/go-trader.env"
 ok "non-loopback bind refused outside the container; wildcard without a token refused before serving; unknown runtime refused"
 
+edit_config 'binanceus_client={"reads":"python"}' || fail "the Python price reader could not be set"
 say "service start, publishing and authentication"
 compose up -d --wait --wait-timeout 180 go-trader >/dev/null || fail "service did not become healthy"
 published="$(compose port go-trader 8099)"
@@ -394,7 +396,7 @@ in_clean() { docker exec "$clean" sh -c "grep -l -- '$1' /proc/[0-9]*/cmdline 2>
 clean_slow_running() { (( $(in_clean '[s]low_check') >= 2 )); }
 clean_supervisor_gone() { (( $(in_clean '[s]upervise') == 0 )); }
 wait_for 120 "slow check under an exec supervisor" clean_slow_running
-spid="$(docker exec "$clean" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "^/app/go-trader supervise" && basename "$p"; done' | sed -n 1p)"
+spid="$(docker exec "$clean" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "^/app/go-trader supervise" && basename "$p"; done; true' | sed -n 1p)"
 [[ -n "$spid" ]] || fail "supervisor pid not found"
 docker exec "$clean" sh -c "kill -TERM $spid"
 wait_for 30 "supervisor exit" clean_supervisor_gone

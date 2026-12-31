@@ -54,7 +54,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		cfg.ATRMethod = next.ATRMethod
 	}
 	if normalizeStrategyEngine(cfg.StrategyEngine) != normalizeStrategyEngine(next.StrategyEngine) {
-		addChange("strategy_engine: %q -> %q (Hyperliquid paper checks without their own strategy_engine)", cfg.StrategyEngine, next.StrategyEngine)
+		addChange("strategy_engine: %q -> %q (each Hyperliquid, Binance US spot and IBKR options strategy without its own strategy_engine)", cfg.StrategyEngine, next.StrategyEngine)
 		cfg.StrategyEngine = next.StrategyEngine
 	}
 	if cfg.AlertThrottleInterval != next.AlertThrottleInterval {
@@ -183,7 +183,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		sc.leverageDefaulted = ns.leverageDefaulted
 		sc.stopLossATRMultDefaulted = ns.stopLossATRMultDefaulted
 		sc.paperCircuitBreakerOff = ns.paperCircuitBreakerOff
-		sc.strategyEngineRoot = ns.strategyEngineRoot
+		sc.strategyEngineRoot, sc.binanceUSGoHold = ns.strategyEngineRoot, ns.binanceUSGoHold
 		if sc.Leverage != ns.Leverage {
 			addChange("strategy[%s].leverage: %.2fx -> %.2fx", sc.ID, sc.Leverage, ns.Leverage)
 			sc.Leverage = ns.Leverage
@@ -486,7 +486,7 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	}
 	cfg.HyperliquidClient = next.HyperliquidClient
 	if cur, nxt := binanceUSClientReads(cfg), binanceUSClientReads(next); cur != nxt {
-		addChange("binanceus_client.reads: %s -> %s (a price batch in progress keeps its reader)", cur, nxt)
+		addChange("binanceus_client.reads: %s -> %s (a price batch in progress keeps its reader; a Binance US spot or IBKR options strategy without its own strategy_engine follows it)", cur, nxt)
 	}
 	cfg.BinanceUSClient = next.BinanceUSClient
 
@@ -907,6 +907,7 @@ func strategyRestartShape(sc StrategyConfig) StrategyConfig {
 	sc.leverageDefaulted = false
 	sc.paperCircuitBreakerOff = false
 	sc.strategyEngineRoot = ""
+	sc.binanceUSGoHold = ""
 	sc.StrategyEngine = ""
 	sc.closeProfile = nil
 	sc.SizingLeverage = 0

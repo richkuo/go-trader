@@ -828,6 +828,7 @@ type StrategyConfig struct {
 	stopLossATRMultDefaulted    bool                     `json:"-"`
 	paperCircuitBreakerOff      bool                     `json:"-"`
 	strategyEngineRoot          string                   `json:"-"`
+	binanceUSGoHold             string                   `json:"-"`
 	closeProfile                *closeProfileResolution  `json:"-"`
 	MaxDrawdownPct              float64                  `json:"max_drawdown_pct"`
 	CircuitBreaker              *bool                    `json:"circuit_breaker,omitempty"`
@@ -1402,6 +1403,10 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 			cfg.Strategies[i].leverageDefaulted = true
 		}
 		cfg.Strategies[i].strategyEngineRoot = normalizeStrategyEngine(cfg.StrategyEngine)
+		cfg.Strategies[i].binanceUSGoHold = ""
+		if strategyEngineVenueReader(cfg.Strategies[i]) {
+			cfg.Strategies[i].binanceUSGoHold = binanceUSGoHold(&cfg)
+		}
 		cfg.Strategies[i].paperCircuitBreakerOff = !cfg.PaperCircuitBreakersEnabled() && portfolioScopeFor(cfg.Strategies[i]) == ScopePaper
 		if cfg.Strategies[i].Type == "perps" && cfg.Strategies[i].SizingLeverage == 0 && cfg.Strategies[i].RiskPerTradePct == nil {
 			cfg.Strategies[i].SizingLeverage = cfg.Strategies[i].Leverage

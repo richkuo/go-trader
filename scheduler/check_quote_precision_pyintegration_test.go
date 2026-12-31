@@ -295,6 +295,7 @@ func (s *qpScheduler) config(strategies []StrategyConfig) string {
 		"strategies":       strategies,
 
 		"paper_circuit_breakers": true,
+		"binanceus_client":       map[string]any{"reads": "python"},
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -1122,7 +1123,7 @@ func qpOptionsDaily(kind string) string {
 }
 
 func qpOptionsHarvestSC(id string) StrategyConfig {
-	return StrategyConfig{ID: id, Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py",
+	return StrategyConfig{ID: id, Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py", StrategyEngine: strategyEnginePython,
 		Args: []string{"vol_mean_reversion", "BTC", "--platform=ibkr"}, Capital: 1000, MaxDrawdownPct: 50,
 		ThetaHarvest: &ThetaHarvestConfig{Enabled: true, ProfitTargetPct: 60, StopLossPct: 200, MinDTEClose: 3}}
 }
@@ -1672,7 +1673,7 @@ func qpCaseCheckQuotePrecisionOptionsStructureContract(t *testing.T) {
 	root := qpRoot(t)
 
 	t.Run("real_butterfly_books_whole_and_commits_with_the_save", func(t *testing.T) {
-		sc := StrategyConfig{ID: "qp-opt-fly", Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py",
+		sc := StrategyConfig{ID: "qp-opt-fly", Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py", StrategyEngine: strategyEnginePython,
 			Args: []string{"butterfly", "BTC", "--platform=ibkr"}, Capital: 100000, MaxDrawdownPct: 50}
 		qpResetScriptFailures(t, sc.ID)
 		qpEnv(t, root, map[string]string{"QP_QUOTE": "100000", "QP_CLOSE": "100000", "QP_DAILY": qpMidRankDaily()})

@@ -28,6 +28,9 @@ func ParseKey(text string) (*Key, error) {
 	if len(text) >= 2 && (text[:2] == "0x" || text[:2] == "0X") {
 		text = text[2:]
 	}
+	if len(text) == 63 {
+		text = "0" + text
+	}
 	if len(text) != 64 {
 		return nil, errKey
 	}

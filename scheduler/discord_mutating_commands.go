@@ -436,7 +436,102 @@ func removeStrategyFromRoot(root map[string]json.RawMessage, id string) error {
 	return setConfigStrategies(root, list)
 }
 
-const promotionEngineNote = "Its signal checks start on the Python strategy engine; a strategy_engine value of the paper strategy is removed."
+func promoteStrategyInRoot(root map[string]json.RawMessage, id string) (args []string, note string, err error) {
+	if err := diskStrategyPromotionRefusal(root, id); err != nil {
+		return nil, "", err
+	}
+	paperEngine := rootStrategyEngine(root, id)
+	if _, args, err = flipStrategyToLive(root, id); err != nil {
+		return nil, "", err
+	}
+	return args, promotionEngineNote(root, id, paperEngine), nil
+}
+
+func rootStrategyEngine(root map[string]json.RawMessage, id string) string {
+	list, _ := configStrategies(root)
+	for _, raw := range list {
+		if strategyRawID(raw) == id {
+			var item struct {
+				Engine string `json:"strategy_engine"`
+			}
+			_ = json.Unmarshal(raw, &item)
+			return normalizeStrategyEngine(item.Engine)
+		}
+	}
+	return ""
+}
+
+func promotionEngineNote(promoted map[string]json.RawMessage, id, paperEngine string) string {
+	unknown := func(why any) string {
+		return fmt.Sprintf("Signal checks and orders: engine unknown, because the live config does not load (%v).", why)
+	}
+	data, err := json.Marshal(promoted)
+	if err != nil {
+		return unknown(err)
+	}
+	cfg, err := loadConfigDataOpts("", data, true, true, configLoadOptions{skipRegimeSideArtifact: true})
+	if err != nil {
+		return unknown(err)
+	}
+	sc, ok := scByIDLookup(cfg, id)
+	if !ok {
+		return unknown(fmt.Sprintf("strategy %q is missing", id))
+	}
+	note := fmt.Sprintf("Signal checks: %s. Orders: %s.", promotedCheckEngine(sc, cfg), promotedOrderEngine(sc, cfg))
+	if kept := normalizeStrategyEngine(sc.StrategyEngine); paperEngine != "" && kept == "" {
+		note += fmt.Sprintf(" The strategy_engine value %q of the paper strategy is removed.", paperEngine)
+	}
+	return note
+}
+
+func promotedCheckEngine(sc StrategyConfig, cfg *Config) string {
+	switch {
+	case !strategyEngineEligible(sc) && !strategyEngineVenueReader(sc):
+		return "Python (this platform has no Go checks)"
+	case normalizeStrategyEngine(sc.StrategyEngine) == strategyEnginePython:
+		return `Python (its own strategy_engine value "python" is kept)`
+	case strategyEngineMode(sc) == strategyEnginePython:
+		return `Python (the root strategy_engine is "python")`
+	}
+	text := func(c strategyEngineChoice) string {
+		if c.Engine == strategyEngineGo {
+			return "Go"
+		}
+		return fmt.Sprintf("Python (Go cannot run them: %s)", c.Reason)
+	}
+	plan := strategyEngineByConfig(sc, cfg)
+	if plan.uniform() && plan.Own == plan.used()[0].Choice {
+		return text(plan.Own)
+	}
+	parts := make([]string, 0, len(plan.Profiles)+1)
+	for _, p := range plan.Profiles {
+		parts = append(parts, fmt.Sprintf("regime profile %s: %s", p.Name, text(p.Choice)))
+	}
+	return strings.Join(append(parts, "no regime profile active: "+text(plan.Own)), "; ")
+}
+
+func promotedOrderEngine(sc StrategyConfig, cfg *Config) string {
+	if sc.Platform != "hyperliquid" {
+		return "Python (this platform has no Go orders)"
+	}
+	if set := cfg.hyperliquidClient(); set.Reads == hlReadsPython || set.Orders == hlReadsPython {
+		return `Python (hyperliquid_client selects "python")`
+	}
+	if hyperliquidClientOrders(cfg) != hlReadsGo {
+		return fmt.Sprintf("Python (Go cannot run them: %s)", hyperliquidClientDefaultHold(cfg))
+	}
+	for _, e := range hlReadStaticExceptions([]StrategyConfig{sc}) {
+		switch e.Code {
+		case hlReadExceptionScript:
+			return fmt.Sprintf("Python (Go cannot run them: script %s is not the built-in check)", e.Script)
+		case hlReadExceptionAccount:
+			return "Python (Go cannot run them: HYPERLIQUID_ACCOUNT_ADDRESS is not set)"
+		case hlReadExceptionAddress:
+			return "Python (Go cannot run them: HYPERLIQUID_ACCOUNT_ADDRESS is not a valid address)"
+		}
+	}
+	return "Go"
+}
 
 func flipStrategyToLive(root map[string]json.RawMessage, id string) (before, after []string, err error) {
 	id = strings.TrimSpace(id)
@@ -477,7 +572,10 @@ func flipStrategyToLive(root map[string]json.RawMessage, id string) (before, aft
 		return nil, nil, err
 	}
 	item["args"] = nb
-	delete(item, "strategy_engine")
+	var engine string
+	if json.Unmarshal(item["strategy_engine"], &engine) != nil || normalizeStrategyEngine(engine) != strategyEnginePython {
+		delete(item, "strategy_engine")
+	}
 	rawItem, err := json.Marshal(item)
 	if err != nil {
 		return nil, nil, err
@@ -1052,7 +1150,12 @@ func (d *DiscordNotifier) handlePaperToLive(s discordTransport, i *discordgo.Int
 		followupText(s, i, "Refused: "+reason)
 		return
 	}
-	if !d.confirmDestructive(interactionUserID(i), fmt.Sprintf("⚠️ Switch strategy `%s` from PAPER to LIVE? After restart it places **real orders with real funds**. %s", id, promotionEngineNote)) {
+	note, err := d.ss.previewPaperToLive(id)
+	if err != nil {
+		followupText(s, i, "paper-to-live failed: "+err.Error())
+		return
+	}
+	if !d.confirmDestructive(interactionUserID(i), fmt.Sprintf("⚠️ Switch strategy `%s` from PAPER to LIVE? After restart it places **real orders with real funds**. %s", id, note)) {
 		followupText(s, i, "Cancelled — no confirmation received.")
 		return
 	}
