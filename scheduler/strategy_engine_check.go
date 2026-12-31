@@ -16,15 +16,6 @@ import (
 
 const engineMinCandles = 30
 
-// Python rounds an indicator to six decimals unless its strategy asks for full precision (FULL_PRECISION_INDICATOR_PREFIXES in check_hyperliquid.py).
-var fullPrecisionIndicatorPrefixes = []string{"eom_", "mfi_", "ama_", "dt_", "erp_", "stc_", "rcr_", "trix_", "cpr_", "mir_",
-	"cce_", "smi_", "efp_", "tsi_", "klinger_", "vsb_", "sai_", "invfvg_"}
-
-var textIndicatorColumns = []string{"eom_reason", "ama_reason", "dt_reason", "erp_reason", "stc_reason", "rcr_reason",
-	"trix_reason", "cpr_reason", "mir_reason", "cce_reason", "smi_reason", "efp_reason",
-	"tsi_reason", "klinger_reason", "cvd_reason", "meb_reason", "bll_reason", "vpr_reason",
-	"ppr_reason", "obi_reason", "vsb_reason", "sai_reason", "invfvg_reason"}
-
 var engineHTFExcluded = []string{fundingScalarStrategyName, fundingRecordsStrategyName}
 
 type engineFrameKey struct {
@@ -58,6 +49,7 @@ type engineSignalState struct {
 
 // engineCycle keeps the frames and closed-bar selections that the checks of one sealed snapshot share.
 type engineCycle struct {
+	market   *engineMarket
 	snapshot *marketSnapshot
 	mu       sync.Mutex
 	frames   map[engineFrameKey]*engineFrame
@@ -75,9 +67,11 @@ func (c *marketFeedContext) engineCycle() *engineCycle {
 }
 
 func newEngineCycle(snapshot *marketSnapshot) *engineCycle {
-	return &engineCycle{snapshot: snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
+	return &engineCycle{market: hyperliquidEngineMarket, snapshot: snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
 		sections: map[string]map[string]any{}}
 }
+
+func (c *engineCycle) cutoffMs() int64 { return c.snapshot.decisionCutoff().UnixMilli() }
 
 func (c *engineCycle) frame(spec marketPayloadFrameSpec) (*engineFrame, error) {
 	c.mu.Lock()
@@ -124,14 +118,6 @@ func (f *engineFrame) tail(limit int) ([][]float64, *strategyengine.SealedTiming
 	return f.rows[from:], timing
 }
 
-func selectSealedClosed(f *engineFrame, timeframe string, cutoffMs int64, limit, minRows int) (*strategyengine.ClosedSelection, error) {
-	rows, timing := f.tail(limit + 1)
-	if err := strategyengine.CheckSealedTiming(rows, timing, timeframe); err != nil {
-		return nil, err
-	}
-	return strategyengine.SelectClosed(rows, timing.Bars, timeframe, cutoffMs, limit, minRows)
-}
-
 func (c *engineCycle) signal(f *engineFrame, key engineSignalKey) *engineSignalState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -146,12 +132,12 @@ func (c *engineCycle) signal(f *engineFrame, key engineSignalKey) *engineSignalS
 		return s
 	}
 	timeframe := key.Key.Timeframe
-	s.frame, s.err = strategyengine.NewFrame(rows, nil, strategyengine.Timing{IntervalMS: strategyengine.FixedDurationMS(timeframe), Decision: &strategyengine.DecisionTime{}})
+	s.frame, s.err = strategyengine.NewFrame(rows, nil, c.market.currentTiming(timeframe, key.Timed))
 	if s.err != nil || !key.Timed {
 		return s
 	}
-	s.cutoffMs = c.snapshot.decisionCutoff().UnixMilli()
-	selection, err := selectSealedClosed(f, timeframe, s.cutoffMs, key.Limit, strategyengine.MinClosedRows)
+	s.cutoffMs = c.cutoffMs()
+	selection, err := c.market.selectClosed(f, timeframe, s.cutoffMs, key.Limit, strategyengine.MinClosedRows)
 	if err != nil {
 		s.hold = err.Error()
 	}
@@ -498,7 +484,7 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		return held(e.signal.hold)
 	}
 	selection := e.signal.selection
-	frame, err := selection.Frame()
+	frame, err := e.cycle.market.closedFrame(selection)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -517,9 +503,9 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		if tf != e.tf {
 			closed, hold := e.closedFrame(tf, e.limit, selection.BoundaryMS, 1)
 			if hold != "" {
-				return held(fmt.Sprintf("decision regime %s: %s", tf, hold))
+				return held(e.cycle.market.hold("decision regime", tf, hold))
 			}
-			if regimeFrame, err = closed.Frame(); err != nil {
+			if regimeFrame, err = e.cycle.market.closedFrame(closed); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -538,12 +524,12 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		closed, hold := e.closedFrame(htf.timeframe, strategyengine.HTFLimit, selection.BoundaryMS, strategyengine.HTFEMAPeriod)
 		if hold != "" {
 			htf.unavailable(hold)
-			return held(fmt.Sprintf("higher timeframe %s: %s", htf.timeframe, hold))
+			return held(e.cycle.market.hold("higher timeframe", htf.timeframe, hold))
 		}
 		htf.closed = closed
 	}
 	out.ClosedBar = &ClosedBarDecision{Enabled: true, CutoffMs: selection.CutoffMS, DecisionBoundaryMs: selection.BoundaryMS, BarOpenMs: selection.BarOpenMS,
-		ClosureRule: strategyengine.RuleHyperliquidNative, IntervalMs: selection.IntervalMS, Rows: len(selection.Rows),
+		ClosureRule: e.cycle.market.closureRule, IntervalMs: selection.IntervalMS, Rows: len(selection.Rows),
 		FormingRowsDropped: selection.FormingRows, InputSHA256: selection.InputSHA256()}
 	return frame, payload, nil
 }
@@ -554,7 +540,7 @@ func (e *engineCheck) closedFrame(timeframe string, limit int, cutoffMs int64, m
 	if f == nil {
 		return nil, fmt.Sprintf("market payload has no frame for %s", key.PayloadID())
 	}
-	selection, err := selectSealedClosed(f, timeframe, cutoffMs, limit, minRows)
+	selection, err := e.cycle.market.selectClosed(f, timeframe, cutoffMs, limit, minRows)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -563,16 +549,17 @@ func (e *engineCheck) closedFrame(timeframe string, limit int, cutoffMs int64, m
 
 // evaluate runs the open strategy and the configured closes. Without strategy refs it runs the open strategy alone.
 func (e *engineCheck) evaluate(openName string, params map[string]interface{}, frame, decision *strategyengine.Frame, market closeEvalMarket) (*entryExitEvaluation, *strategyengine.Result, int, error) {
+	platform := e.cycle.market.platform
 	run := func(name string, params map[string]interface{}, protection bool) (*strategyengine.Result, error) {
 		on := decision
 		if protection {
 			on = frame
 		}
-		result, _, err := strategyengine.Evaluate(name, "futures", params, on)
+		result, _, err := strategyengine.Evaluate(name, platform, params, on)
 		return result, err
 	}
 	checkParams := func(name string, params map[string]interface{}) error {
-		_, err := strategyengine.ResolveParams(name, "futures", params)
+		_, err := strategyengine.ResolveParams(name, platform, params)
 		return err
 	}
 	if len(e.slot.StrategyRefs) == 0 {
@@ -587,7 +574,7 @@ func (e *engineCheck) evaluate(openName string, params map[string]interface{}, f
 		Invert: e.refs.Invert, Evaluate: run, CheckParams: checkParams}
 	if e.slot.PositionCtx != nil {
 		request.Position = closeEvalPosition{Side: e.pos.Side, AvgCost: e.pos.AvgCost, Quantity: e.pos.Quantity, InitialQuantity: e.pos.InitialQuantity,
-			EntryATR: e.pos.EntryATR, RiskAnchorPrice: e.pos.RiskAnchorPrice, Regime: e.pos.Regime, RestingLimit: true}
+			EntryATR: e.pos.EntryATR, RiskAnchorPrice: e.pos.RiskAnchorPrice, Regime: e.pos.Regime, RestingLimit: e.cycle.market.restingLimit}
 	}
 	evaluation, err := evaluateEntryExit(request)
 	if err != nil {
@@ -608,7 +595,7 @@ func (e *engineCheck) indicators(out *HyperliquidResult, last *strategyengine.Re
 		hasATR = hasATR || c.Name == "atr"
 		switch {
 		case c.Name == "position":
-		case c.Text != nil && slices.Contains(textIndicatorColumns, c.Name):
+		case c.Text != nil && slices.Contains(e.cycle.market.textColumns, c.Name):
 			if out.IndicatorLabels == nil {
 				out.IndicatorLabels = map[string]string{}
 			}
@@ -616,22 +603,22 @@ func (e *engineCheck) indicators(out *HyperliquidResult, last *strategyengine.Re
 		case c.Text != nil:
 			// Python also reports a text cell that reads as a number, such as a quote price.
 			if v, ok := strategyengine.PythonFloat(c.Text[len(c.Text)-1]); ok {
-				putEngineIndicator(out.Indicators, c.Name, v)
+				e.putIndicator(out.Indicators, c.Name, v)
 			}
 		default:
-			putEngineIndicator(out.Indicators, c.Name, c.Values[len(c.Values)-1])
+			e.putIndicator(out.Indicators, c.Name, c.Values[len(c.Values)-1])
 		}
 	}
 	if !hasATR {
-		putEngineIndicator(out.Indicators, "atr", strategyengine.LastATR(decision, e.atr))
+		e.putIndicator(out.Indicators, "atr", strategyengine.LastATR(decision, e.atr))
 	}
 }
 
-func putEngineIndicator(out map[string]interface{}, name string, v float64) {
+func (e *engineCheck) putIndicator(out map[string]interface{}, name string, v float64) {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return
 	}
-	if !slices.ContainsFunc(fullPrecisionIndicatorPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+	if !e.cycle.market.keepsFullPrecision(name) {
 		v = strategyengine.RoundDigits(v, 6)
 	}
 	out[name] = v

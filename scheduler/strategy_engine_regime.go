@@ -120,9 +120,9 @@ func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[stri
 		views[name] = v
 	}
 	doc := map[string]any{"platform": req.Key.Platform, "symbol": req.Key.Symbol, "timeframe": req.Key.Timeframe,
-		"bar_time": pythonISOTime(frame.TimeMS[frame.Len()-1]), "regime": windows, "views": views}
+		"bar_time": cycle.market.barTime(frame.TimeMS[frame.Len()-1]), "regime": windows, "views": views}
 	if req.ClosedHistory {
-		doc["closed_history"] = engineClosedHistory(req, sealed, specs, cycle.snapshot.decisionCutoff().UnixMilli())
+		doc["closed_history"] = engineClosedHistory(req, sealed, specs, cycle)
 	}
 	return doc, nil
 }
@@ -147,14 +147,15 @@ func pythonISOTime(ms int64) string {
 	return t.Format("2006-01-02T15:04:05.000000+00:00")
 }
 
-func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map[string]strategyengine.RegimeSpec, cutoffMs int64) map[string]any {
+func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map[string]strategyengine.RegimeSpec, cycle *engineCycle) map[string]any {
+	cutoffMs := cycle.cutoffMs()
 	doc := map[string]any{"version": regimeHistoryWireVersion, "source": req.Key.Platform, "cutoff_ms": cutoffMs, "last_open_ms": 0, "last_bar_ms": 0, "gap": ""}
 	gap := func(err error) map[string]any {
 		doc["gap"] = err.Error()
 		return doc
 	}
 	rows, timing := sealed.tail(req.OhlcvLimit)
-	if err := strategyengine.CheckSealedTiming(rows, timing, req.Key.Timeframe); err != nil {
+	if err := cycle.market.checkTiming(rows, timing, req.Key.Timeframe); err != nil {
 		return gap(err)
 	}
 	doc["last_open_ms"], doc["last_bar_ms"] = timing.Bars[len(rows)-1].OpenMS, int64(rows[len(rows)-1][0])
@@ -162,7 +163,7 @@ func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map
 	if err != nil {
 		return gap(err)
 	}
-	frame, err := selection.Frame()
+	frame, err := cycle.market.closedFrame(selection)
 	if err != nil {
 		return gap(err)
 	}
@@ -170,7 +171,7 @@ func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map
 	if err != nil {
 		return gap(err)
 	}
-	doc["closed"] = map[string]any{"rule": strategyengine.RuleHyperliquidNative, "interval_ms": selection.IntervalMS, "cutoff_ms": selection.CutoffMS,
+	doc["closed"] = map[string]any{"rule": cycle.market.closureRule, "interval_ms": selection.IntervalMS, "cutoff_ms": selection.CutoffMS,
 		"bar_open_ms": selection.BarOpenMS, "boundary_ms": selection.BoundaryMS, "forming_rows_dropped": selection.FormingRows,
 		"rows": len(selection.Rows), "windows": windows}
 	return doc

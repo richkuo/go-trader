@@ -11,6 +11,7 @@ import (
 
 const (
 	RuleHyperliquidNative = "hyperliquid_native_close"
+	RuleOpeningTime       = "opening_time_fixed_duration"
 	MinClosedRows         = 30
 )
 
