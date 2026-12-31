@@ -200,32 +200,62 @@ func poWheel(t *testing.T, change func(s *StrategyState), adjust func(series *rs
 	return f, cfg
 }
 
-func pvCaseVenueOwnedPrices(t *testing.T) {
-	t.Parallel()
-	t.Run("assigned_shares_keep_the_guards_and_the_entries_on", func(t *testing.T) {
-		t.Parallel()
-		f, cfg := poWheel(t, nil, nil)
-		out, code := f.once()
-		env := openEntryTestEnv(t, cfg)
-		defer env.store.Close()
-		prs, wheel, peer := env.state.partitionRisk(defaultPaperPartition), env.strat("rh-wheel"), env.strat("hl-peer")
-		if want := (200000.0 - 102000) / 200000 * 100; code != 0 || math.Abs(prs.CurrentDrawdownPct-want) > 1e-6 || prs.KillSwitchActive || prs.PeakValue != 200000 {
-			t.Errorf("exit %d, drawdown %v, want %v from the SPY price 450: %+v", code, prs.CurrentDrawdownPct, want, prs)
-		}
-		calls := 0
-		for _, leg := range wheel.OptionPositions {
-			if leg.OptionType == "call" && leg.Action == "sell" && leg.Underlying == "SPY" {
-				calls++
-			}
-		}
-		if calls != 1 || len(wheel.OptionPositions) != 1 || wheel.Positions["SPY"] == nil || len(peer.Positions) != 1 || strings.Contains(out, "Price hold: ") {
-			t.Errorf("%d covered calls in %d legs, %d peer positions, or a hold", calls, len(wheel.OptionPositions), len(peer.Positions))
-		}
-		t.Logf("drawdown %.2f%%, covered calls %d, peer positions %d", prs.CurrentDrawdownPct, calls, len(peer.Positions))
-		if t.Failed() {
-			t.Logf("%s", out)
+func poQuietShare(t *testing.T, clock, quoted time.Duration, sessionsBack int, reported bool) (*bnDaemonFixture, *Config) {
+	t.Helper()
+	sessions, err := robinhoodOptionSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	days := rsSessionsUntil(t, time.Now(), 2)
+	at := func(day time.Time, clock time.Duration) time.Time {
+		return time.Date(day.Year(), day.Month(), day.Day(), 0, int(clock.Minutes()), 0, 0, sessions.zone)
+	}
+	f, cfg := poWheel(t, nil, func(series *rsSeries) {
+		series.quoted = at(days[1-sessionsBack], quoted)
+		if !reported {
+			series.current = &yahooSpan{}
 		}
 	})
+	f.env = append(f.env, stockQuoteTestClockEnv+"="+at(days[1], clock).Format(time.RFC3339))
+	return f, cfg
+}
+
+func pvCaseVenueOwnedPrices(t *testing.T) {
+	t.Parallel()
+	for name, fixture := range map[string]func(t *testing.T) (*bnDaemonFixture, *Config){
+		"assigned_shares": func(t *testing.T) (*bnDaemonFixture, *Config) { return poWheel(t, nil, nil) },
+		"shares_last_traded_at_1020_at_1030": func(t *testing.T) (*bnDaemonFixture, *Config) {
+			return poQuietShare(t, 630*time.Minute, 620*time.Minute, 0, true)
+		},
+		"shares_halted_until_the_close": func(t *testing.T) (*bnDaemonFixture, *Config) {
+			return poQuietShare(t, 1050*time.Minute, 620*time.Minute, 0, true)
+		},
+	} {
+		t.Run(name+"_keep_the_guards_and_the_entries_on", func(t *testing.T) {
+			t.Parallel()
+			f, cfg := fixture(t)
+			out, code := f.once()
+			env := openEntryTestEnv(t, cfg)
+			defer env.store.Close()
+			prs, wheel, peer := env.state.partitionRisk(defaultPaperPartition), env.strat("rh-wheel"), env.strat("hl-peer")
+			if want := (200000.0 - 102000) / 200000 * 100; code != 0 || math.Abs(prs.CurrentDrawdownPct-want) > 1e-6 || prs.KillSwitchActive || prs.PeakValue != 200000 {
+				t.Errorf("exit %d, drawdown %v, want %v from the SPY price 450: %+v", code, prs.CurrentDrawdownPct, want, prs)
+			}
+			calls := 0
+			for _, leg := range wheel.OptionPositions {
+				if leg.OptionType == "call" && leg.Action == "sell" && leg.Underlying == "SPY" {
+					calls++
+				}
+			}
+			if calls != 1 || len(wheel.OptionPositions) != 1 || wheel.Positions["SPY"] == nil || len(peer.Positions) != 1 || strings.Contains(out, "Price hold: ") {
+				t.Errorf("%d covered calls in %d legs, %d peer positions, or a hold", calls, len(wheel.OptionPositions), len(peer.Positions))
+			}
+			t.Logf("drawdown %.2f%%, covered calls %d, peer positions %d", prs.CurrentDrawdownPct, calls, len(peer.Positions))
+			if t.Failed() {
+				t.Logf("%s", out)
+			}
+		})
+	}
 
 	t.Run("a_loss_streak_closes_assigned_shares_at_the_current_price", func(t *testing.T) {
 		t.Parallel()
@@ -244,17 +274,27 @@ func pvCaseVenueOwnedPrices(t *testing.T) {
 	})
 
 	for name, bad := range map[string]struct {
-		adjust func(series *rsSeries)
-		why    string
+		fixture func(t *testing.T) (*bnDaemonFixture, *Config)
+		why     string
 	}{
-		"split": {func(series *rsSeries) {
-			series.events = append(series.events, rsEvent{series.rows[len(series.rows)-3].at, 10})
+		"split": {func(t *testing.T) (*bnDaemonFixture, *Config) {
+			return poWheel(t, nil, func(series *rsSeries) {
+				series.events = append(series.events, rsEvent{series.rows[len(series.rows)-3].at, 10})
+			})
 		}, "SPY split 10 on "},
-		"stale": {func(series *rsSeries) { series.quoted = time.Unix(series.rows[len(series.rows)-4].at, 0) }, "the quote is stale"},
+		"stale": {func(t *testing.T) (*bnDaemonFixture, *Config) {
+			return poWheel(t, nil, func(series *rsSeries) { series.quoted = time.Unix(series.rows[len(series.rows)-4].at, 0) })
+		}, "the quote is stale"},
+		"no_trade_since_the_open": {func(t *testing.T) (*bnDaemonFixture, *Config) {
+			return poQuietShare(t, 630*time.Minute, 960*time.Minute, 1, true)
+		}, "before the session that opened at"},
+		"session_not_reported": {func(t *testing.T) (*bnDaemonFixture, *Config) {
+			return poQuietShare(t, 630*time.Minute, 620*time.Minute, 0, false)
+		}, "does not report the current regular session"},
 	} {
 		t.Run("assigned_shares_with_no_sound_price_hold_entries_"+name, func(t *testing.T) {
 			t.Parallel()
-			f, cfg := poWheel(t, nil, bad.adjust)
+			f, cfg := bad.fixture(t)
 			out, code := f.once()
 			env := openEntryTestEnv(t, cfg)
 			defer env.store.Close()

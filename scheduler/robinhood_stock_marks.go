@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var stockQuoteClock = time.Now
+
 type stockMarkSource struct {
 	stocks *stockOptionPlan
 	yahoo  *yahooClient
@@ -30,7 +32,7 @@ func (src stockMarkSource) fetch(ctx context.Context, ticker string, since time.
 	if err != nil {
 		return failedMark("yahoo "+ticker, "%v", err), err
 	}
-	m := chart.riskMark(ticker, time.Now().UTC(), stockTimeProblem, yahooStockKind, yahooFundKind)
+	m := chart.riskMark(ticker, stockQuoteClock().UTC(), stockTimeProblem, yahooStockKind, yahooFundKind)
 	m.splits = chart.Events
 	return m, nil
 }
@@ -88,9 +90,9 @@ func (p *stockOptionPlan) dailyChart(ctx context.Context, ticker string) (span y
 	return span, true, nil
 }
 
-func stockTimeProblem(asOf, now time.Time) string {
-	why := markTimeProblem(asOf, now)
-	if why == "" || asOf.IsZero() || asOf.After(now) {
+func stockTimeProblem(m mark, now time.Time) string {
+	why := markTimeProblem(m, now)
+	if why == "" || m.AsOf.IsZero() || m.AsOf.After(now) {
 		return why
 	}
 	sessions, err := robinhoodOptionSessions()
@@ -98,15 +100,18 @@ func stockTimeProblem(asOf, now time.Time) string {
 		return err.Error()
 	}
 	due := now.Add(-markFreshLimit)
-	traded, ok := sessions.lastTraded(due)
+	opens, closes, ok := sessions.latestSession(due)
 	switch {
 	case !ok:
 		return fmt.Sprintf("the %s calendar has no session near %s", sessions.table.Calendar, now.UTC().Format(time.DateOnly))
-	case traded.Before(due):
-		traded = traded.Add(-markFreshLimit)
+	case m.AsOf.Before(opens):
+		return fmt.Sprintf("the quote is stale: its time is %s, before the session that opened at %s", m.AsOf.UTC().Format(time.RFC3339), opens.UTC().Format(time.RFC3339))
+	case due.After(closes) || m.session.holds(m.AsOf) && m.session.holds(due):
+		return ""
 	}
-	if asOf.Before(traded) {
-		return why
-	}
-	return ""
+	return why + ", and the Yahoo chart does not report the current regular session"
+}
+
+func (s yahooSpan) holds(at time.Time) bool {
+	return s.Start > 0 && s.Start <= at.Unix() && at.Unix() <= s.End
 }

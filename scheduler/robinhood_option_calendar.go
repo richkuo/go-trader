@@ -134,18 +134,14 @@ func (s *optionSessions) closing(day time.Time) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), int(clock/time.Hour), int(clock%time.Hour/time.Minute), 0, 0, s.zone).UTC()
 }
 
-func (s *optionSessions) lastTraded(at time.Time) (time.Time, bool) {
+func (s *optionSessions) latestSession(at time.Time) (opens, closes time.Time, ok bool) {
 	today := civilDate(at.In(s.zone))
 	for day := today; today.Sub(day) <= optionSessionSearchDays*24*time.Hour; day = day.AddDate(0, 0, -1) {
-		if !s.open(day) || at.Before(time.Date(day.Year(), day.Month(), day.Day(), 9, 30, 0, 0, s.zone)) {
-			continue
+		if opens = time.Date(day.Year(), day.Month(), day.Day(), 9, 30, 0, 0, s.zone); s.open(day) && !at.Before(opens) {
+			return opens, s.closing(day), true
 		}
-		if closing := s.closing(day); at.After(closing) {
-			return closing, true
-		}
-		return at, true
 	}
-	return time.Time{}, false
+	return time.Time{}, time.Time{}, false
 }
 
 func (s *optionSessions) resolve(expiry string) (optionSession, error) {

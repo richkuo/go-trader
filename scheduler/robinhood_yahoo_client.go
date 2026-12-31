@@ -103,6 +103,7 @@ type yahooMarketQuote struct {
 	Symbol, Currency, Kind string
 	Price                  float64
 	At                     time.Time
+	Session                yahooSpan
 }
 
 func (c *yahooClient) chart(ctx context.Context, ask yahooAsk) (*yahooChart, error) {
@@ -213,6 +214,7 @@ type yahooReply struct {
 				Kind        any             `json:"instrumentType"`
 				MarketPrice any             `json:"regularMarketPrice"`
 				MarketTime  any             `json:"regularMarketTime"`
+				Current     json.RawMessage `json:"currentTradingPeriod"`
 			} `json:"meta"`
 			Timestamp  []int64         `json:"timestamp"`
 			Events     json.RawMessage `json:"events"`
@@ -254,6 +256,12 @@ func parseYahooChart(body []byte) (*yahooChart, error) {
 	chart.Market.Price, _ = result.Meta.MarketPrice.(float64)
 	if at, _ := result.Meta.MarketTime.(float64); at > 0 && at <= 1<<40 {
 		chart.Market.At = time.Unix(int64(at), 0).UTC()
+	}
+	var current struct {
+		Regular yahooSpan `json:"regular"`
+	}
+	if json.Unmarshal(result.Meta.Current, &current) == nil {
+		chart.Market.Session = current.Regular
 	}
 	if chart.Zone == "" {
 		return nil, malformed("no exchange time zone")

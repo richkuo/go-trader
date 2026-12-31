@@ -36,7 +36,7 @@ func (t okxTicker) mark(instID string, now time.Time) mark {
 	case m.Price == 0:
 		m.Reason = "the last price is not a finite positive number"
 	default:
-		m.Reason = markTimeProblem(m.AsOf, now)
+		m.Reason = markTimeProblem(m, now)
 	}
 	return m
 }

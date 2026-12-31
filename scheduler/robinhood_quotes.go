@@ -121,7 +121,7 @@ func rhQuoteMark(body map[string]any, pairID, coin string, price float64, now ti
 	case symbol != strings.ToUpper(coin)+"USD":
 		m.Reason = fmt.Sprintf("the quote names the pair %q, and %sUSD was requested", symbol, coin)
 	default:
-		m.Reason = markTimeProblem(m.AsOf, now)
+		m.Reason = markTimeProblem(m, now)
 	}
 	return m
 }

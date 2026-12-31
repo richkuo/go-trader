@@ -23,8 +23,9 @@ type mark struct {
 	ReceivedAt time.Time
 	Reason     string
 
-	splits []yahooEvent
-	logged bool
+	splits  []yahooEvent
+	session yahooSpan
+	logged  bool
 }
 
 func failedMark(source, format string, args ...any) mark {
@@ -77,7 +78,8 @@ func (m mark) label() string {
 	return m.Source
 }
 
-func markTimeProblem(asOf, now time.Time) string {
+func markTimeProblem(m mark, now time.Time) string {
+	asOf := m.AsOf
 	switch age := now.Sub(asOf); {
 	case asOf.IsZero():
 		return "the quote carries no time"

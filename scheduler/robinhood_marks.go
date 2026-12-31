@@ -20,7 +20,7 @@ const (
 )
 
 func (c *yahooChart) riskMark(ticker string, now time.Time, timeProblem markTimeRule, kinds ...string) mark {
-	m := mark{Price: c.Market.Price, Source: "yahoo " + ticker, AsOf: c.Market.At, ReceivedAt: now}
+	m := mark{Price: c.Market.Price, Source: "yahoo " + ticker, AsOf: c.Market.At, ReceivedAt: now, session: c.Market.Session}
 	switch {
 	case c.Market.Symbol != ticker:
 		m.Reason = fmt.Sprintf("the Yahoo chart names %q, and %s was requested", c.Market.Symbol, ticker)
@@ -31,7 +31,7 @@ func (c *yahooChart) riskMark(ticker string, now time.Time, timeProblem markTime
 	case !finitePositive(m.Price):
 		m.Reason = "the Yahoo market price is not a finite positive number"
 	default:
-		m.Reason = timeProblem(m.AsOf, now)
+		m.Reason = timeProblem(m, now)
 	}
 	return m
 }
@@ -41,7 +41,7 @@ type robinhoodMarkCache struct {
 	marks map[string]mark
 }
 
-type markTimeRule func(asOf, now time.Time) string
+type markTimeRule func(m mark, now time.Time) string
 
 var robinhoodSeenMarks = &robinhoodMarkCache{marks: map[string]mark{}}
 
@@ -58,7 +58,7 @@ func (c *robinhoodMarkCache) seen(coin string, within time.Duration, now time.Ti
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m, ok := c.marks[coin]
-	return m, ok && now.Sub(m.ReceivedAt) < within && timeProblem(m.AsOf, now) == ""
+	return m, ok && now.Sub(m.ReceivedAt) < within && timeProblem(m, now) == ""
 }
 
 func (c *robinhoodMarkCache) read(key string, class venueRequestClass, timeProblem markTimeRule, fetch func() (mark, error)) mark {
