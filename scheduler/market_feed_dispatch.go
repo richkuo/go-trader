@@ -24,6 +24,7 @@ type marketFeedContext struct {
 	engine     *engineCycle
 	spot       *engineCycle
 	spotReport chan struct{}
+	options    *optionReadPlan
 	lots       map[string]hlLotLookup
 }
 

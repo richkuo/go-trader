@@ -442,6 +442,10 @@ func logRegimeHistoryGap(b *RegimeBundle, rc *RegimeConfig) {
 }
 
 func processRegimeTransitionAlerts(st *StateStore, store *RegimeStore, rc *RegimeConfig, notifier *MultiNotifier, now time.Time) {
+	processRegimeTransitions(st, store, rc, notifier, now, nil, false)
+}
+
+func processRegimeTransitions(st *StateStore, store *RegimeStore, rc *RegimeConfig, notifier *MultiNotifier, now time.Time, deferred map[regimeBundleKey]chan struct{}, late bool) {
 	if st == nil || store == nil || rc == nil {
 		return
 	}
@@ -461,6 +465,10 @@ func processRegimeTransitionAlerts(st *StateStore, store *RegimeStore, rc *Regim
 	liveKeys := make(map[regimeBundleKey]bool, len(bundles))
 
 	for _, b := range bundles {
+		if b != nil && (deferred[b.Key] != nil) != late {
+			liveKeys[b.Key] = true
+			continue
+		}
 		if b == nil || b.Err != "" {
 			continue
 		}

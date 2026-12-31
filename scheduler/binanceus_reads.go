@@ -110,15 +110,20 @@ func publishBinanceUSReadSelection(cfg *Config) binanceUSReadSelection {
 }
 
 func (sel binanceUSReadSelection) FetchPrices(symbols []string, class venueRequestClass) (map[string]float64, error) {
+	prices, _, err := sel.FetchPricesWithReasons(symbols, class)
+	return prices, err
+}
+
+func (sel binanceUSReadSelection) FetchPricesWithReasons(symbols []string, class venueRequestClass) (map[string]float64, map[string]*binanceUSReadError, error) {
 	if sel.Mode != binanceUSReadsGo {
 		prices, _, err := fetchPricesPython(symbols)
-		return prices, err
+		return prices, nil, err
 	}
 	prices, missing, err := binanceUSVenue.fetchPrices(shutdownReadOnlyCtx, symbols, class)
 	if shutdownReadOnlyCtx.Err() == nil {
 		logBinanceUSReads(prices, missing, class)
 	}
-	return prices, err
+	return prices, missing, err
 }
 
 func logBinanceUSReads(prices map[string]float64, missing map[string]*binanceUSReadError, class venueRequestClass) {
@@ -153,6 +158,6 @@ func binanceUSReadsStatus() *binanceUSReadStatusView {
 	return view
 }
 
-func binanceUSPricedStrategy(sc StrategyConfig) bool {
-	return len(collectPriceSymbols([]StrategyConfig{sc})) > 0
+func binanceUSReadingStrategy(sc StrategyConfig) bool {
+	return len(collectPriceSymbols([]StrategyConfig{sc})) > 0 || strategyEngineIBKROptions(sc) && strategyEngineMode(sc) == strategyEngineGo
 }

@@ -143,12 +143,15 @@ func (p spotCandlePlan) needs() []candleNeed {
 }
 
 func spotBundleNeed(req regimeBundleRequest) candleNeed {
+	if req.Key.Platform == regimePlatformIBKR {
+		return candleNeed{optionCandleSymbol(req.Key.Symbol), req.Key.Timeframe, req.OhlcvLimit, candleRankOptions}
+	}
 	return candleNeed{req.Key.Symbol, req.Key.Timeframe, req.OhlcvLimit, candleRankBundle}
 }
 
-func newSpotEngineCycle(candles *candleCycle) *engineCycle {
+func newVenueEngineCycle(market *engineMarket, candles *candleCycle) *engineCycle {
 	c := newEngineCycle(nil)
-	c.market, c.candles = spotEngineMarket, candles
+	c.market, c.candles = market, candles
 	return c
 }
 
@@ -159,28 +162,35 @@ func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) 
 			needs = append(needs, spotCandleNeeds(sc, cfg.Regime).needs()...)
 		}
 	}
-	if len(needs) == 0 {
+	if needs = append(needs, c.options.needs()...); len(needs) == 0 {
 		return
 	}
 	for _, req := range collectRegimeBundleRequests(due, cfg.Regime) {
-		if req.Key.Platform == regimePlatformBinanceUS && regimeBundleEngine(req, due, cfg.Regime, c) == strategyEngineGo {
+		if venueRegimePlatform(req.Key.Platform) && regimeBundleEngine(req, due, cfg.Regime, c) == strategyEngineGo {
 			needs = append(needs, spotBundleNeed(req))
 		}
 	}
 	c.readSpotCandles(needs, len(collectPriceSymbols(cfg.Strategies)))
-	report, candles, budget := make(chan struct{}), c.spot.candles, binanceUSVenue.budget
+	report, candles, budget, options := make(chan struct{}), c.spot.candles, binanceUSVenue.budget, c.options
+	if options != nil {
+		options.start(shutdownReadOnlyCtx, binanceUSVenue, candles)
+	}
 	c.spotReport = report
 	go func() {
 		defer close(report)
 		candles.finish()
 		printSpotCandles(candles, budget.view(), time.Since(candles.started))
+		if options != nil {
+			<-options.finished
+			options.report()
+		}
 	}()
 }
 
 func (c *marketFeedContext) readSpotCandles(needs []candleNeed, pricedSymbols int) {
 	client := binanceUSVenue
 	client.budget.setReserve(binanceUSMarketsWeight + 2*binanceUSTickerWeight*pricedSymbols)
-	c.spot = newSpotEngineCycle(startCandleCycle(shutdownReadOnlyCtx, binanceUSCandles{client}, needs, client.budget.now(), client.batchTimeout))
+	c.spot = newVenueEngineCycle(spotEngineMarket, startCandleCycle(shutdownReadOnlyCtx, binanceUSCandles{client}, needs, client.budget.now(), client.batchTimeout))
 }
 
 func (c *marketFeedContext) finishSpotCandles() {

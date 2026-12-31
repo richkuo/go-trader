@@ -18,15 +18,18 @@ const (
 	candleRankSignal = iota
 	candleRankDecision
 	candleRankBundle
+	candleRankOptions
 )
 
 type candleRow struct {
 	OpenMs int64
 	Cells  [candleFields]float64
 	Defect string
+	Broken string
 }
 
 type candleSource interface {
+	Prepare(ctx context.Context) error
 	Key(symbol, timeframe string) (marketFeedKey, error)
 	Fetch(ctx context.Context, key marketFeedKey, rows int) ([]candleRow, error)
 	MaxRows() int
@@ -54,23 +57,58 @@ type candleCycle struct {
 	source  candleSource
 	cutoff  time.Time
 	started time.Time
+	needs   []candleNeed
 	names   map[candleName]*candleEntry
 	entries []*candleEntry
+	planned chan struct{}
 	sealed  chan struct{}
+	stop    context.CancelCauseFunc
 
 	mu sync.Mutex
 }
 
-var errCandleDeadline = errors.New("no reply before the cycle deadline")
+var (
+	errCandleDeadline   = errors.New("no reply before the cycle deadline")
+	errVenueReadStopped = errors.New("the scheduler stopped the read")
+)
 
 func startCandleCycle(parent context.Context, source candleSource, needs []candleNeed, cutoff time.Time, timeout time.Duration) *candleCycle {
-	c := &candleCycle{source: source, cutoff: cutoff, started: time.Now(), names: map[candleName]*candleEntry{}, sealed: make(chan struct{})}
+	stoppable, stop := context.WithCancelCause(parent)
+	ctx, cancel := context.WithTimeout(stoppable, timeout)
+	c := &candleCycle{source: source, cutoff: cutoff, started: time.Now(), needs: needs, names: map[candleName]*candleEntry{}, planned: make(chan struct{}), sealed: make(chan struct{}), stop: stop}
+	go func() {
+		defer close(c.sealed)
+		defer stop(nil)
+		defer cancel()
+		err := source.Prepare(ctx)
+		if err != nil && ctx.Err() != nil {
+			err = venueReadStopReason(context.Cause(ctx))
+		}
+		c.plan(err)
+		go c.read(ctx)
+		for _, e := range c.entries {
+			select {
+			case <-e.done:
+			case <-ctx.Done():
+				c.seal(context.Cause(ctx))
+				return
+			}
+		}
+	}()
+	return c
+}
+
+func (c *candleCycle) plan(unprepared error) {
+	defer close(c.planned)
 	byKey := map[marketFeedKey]*candleEntry{}
-	for _, need := range needs {
+	for _, need := range c.needs {
 		name := candleName{need.Symbol, need.Timeframe}
 		e := c.names[name]
 		if e == nil {
-			key, err := source.Key(need.Symbol, need.Timeframe)
+			key, err := marketFeedKey{Symbol: need.Symbol, Timeframe: need.Timeframe}, unprepared
+			if err == nil {
+				key, err = c.source.Key(need.Symbol, need.Timeframe)
+			}
 			if e = byKey[key]; e == nil || err != nil {
 				e = &candleEntry{key: key, symbol: need.Symbol, rank: need.Rank, done: make(chan struct{})}
 				if err != nil {
@@ -83,26 +121,11 @@ func startCandleCycle(parent context.Context, source candleSource, needs []candl
 			}
 			c.names[name] = e
 		}
-		e.rows, e.rank = max(e.rows, min(need.Rows, source.MaxRows())), min(e.rank, need.Rank)
+		e.rows, e.rank = max(e.rows, min(need.Rows, c.source.MaxRows())), min(e.rank, need.Rank)
 	}
 	slices.SortFunc(c.entries, func(a, b *candleEntry) int {
 		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.key.String(), b.key.String()), cmp.Compare(a.symbol, b.symbol))
 	})
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	go c.read(ctx)
-	go func() {
-		defer close(c.sealed)
-		defer cancel()
-		for _, e := range c.entries {
-			select {
-			case <-e.done:
-			case <-ctx.Done():
-				c.seal(ctx.Err())
-				return
-			}
-		}
-	}()
-	return c
 }
 
 func (c *candleCycle) read(ctx context.Context) {
@@ -139,11 +162,18 @@ func (c *candleCycle) store(e *candleEntry, reply []candleRow, err error) bool {
 	return true
 }
 
-func (c *candleCycle) seal(cause error) {
-	err := errCandleDeadline
-	if errors.Is(cause, context.Canceled) {
-		err = errors.New("the scheduler stopped the read")
+func venueReadStopReason(cause error) error {
+	switch {
+	case errors.Is(cause, context.DeadlineExceeded):
+		return errCandleDeadline
+	case errors.Is(cause, context.Canceled):
+		return errVenueReadStopped
 	}
+	return cause
+}
+
+func (c *candleCycle) seal(cause error) {
+	err := venueReadStopReason(cause)
 	for _, e := range c.entries {
 		c.store(e, nil, err)
 	}
@@ -152,6 +182,27 @@ func (c *candleCycle) seal(cause error) {
 func (c *candleCycle) finish() { <-c.sealed }
 
 func (c *candleCycle) rows(symbol, timeframe string, rows int) (marketFeedKey, []candleRow, error) {
+	return c.tail(symbol, timeframe, rows, func(row candleRow) string { return row.Defect })
+}
+
+func (c *candleCycle) closes(symbol, timeframe string, rows int) ([]float64, error) {
+	_, tail, err := c.tail(symbol, timeframe, rows, func(row candleRow) string { return row.Broken })
+	out := make([]float64, len(tail))
+	for i, row := range tail {
+		out[i] = row.Cells[4]
+	}
+	return out, err
+}
+
+func (c *candleCycle) wait(symbol, timeframe string) {
+	<-c.planned
+	if e := c.names[candleName{symbol, timeframe}]; e != nil {
+		<-e.done
+	}
+}
+
+func (c *candleCycle) tail(symbol, timeframe string, rows int, defect func(candleRow) string) (marketFeedKey, []candleRow, error) {
+	<-c.planned
 	e := c.names[candleName{symbol, timeframe}]
 	rows = min(rows, c.source.MaxRows())
 	if e == nil || rows > e.rows {
@@ -163,8 +214,8 @@ func (c *candleCycle) rows(symbol, timeframe string, rows int) (marketFeedKey, [
 	}
 	tail := e.reply[max(0, len(e.reply)-rows):]
 	for _, row := range tail {
-		if row.Defect != "" {
-			return e.key, nil, fmt.Errorf("the %s %s candle at %s %s", symbol, timeframe, candleTimeText(row.OpenMs), row.Defect)
+		if why := defect(row); why != "" {
+			return e.key, nil, fmt.Errorf("the %s %s candle at %s %s", symbol, timeframe, candleTimeText(row.OpenMs), why)
 		}
 	}
 	if n := len(tail); n > 0 && c.cutoff.UnixMilli() >= candleBoundaryMs(tail[n-1].OpenMs, timeframe, 2) {
@@ -197,6 +248,14 @@ type binanceUSCandles struct{ client *binanceUSClient }
 
 func (s binanceUSCandles) MaxRows() int { return binanceUSKlinesMaxRows }
 
+func (s binanceUSCandles) Prepare(ctx context.Context) error {
+	if _, err := s.client.currentMarkets(ctx, venueRequestCandle); err != nil {
+		return venueReadCause(err)
+	}
+	s.client.refreshMarketsWhenDue(venueRequestCandle)
+	return nil
+}
+
 func (s binanceUSCandles) Key(symbol, timeframe string) (marketFeedKey, error) {
 	s.client.mu.Lock()
 	markets := s.client.markets
@@ -206,7 +265,7 @@ func (s binanceUSCandles) Key(symbol, timeframe string) (marketFeedKey, error) {
 	}
 	id, ok := markets.resolve(symbol)
 	if !ok {
-		return marketFeedKey{}, fmt.Errorf("Binance US lists no market %s", symbol)
+		return marketFeedKey{}, unlistedBinanceUSMarket(symbol)
 	}
 	return marketFeedKey{Host: s.client.base, Namespace: candleNamespaceSpot, Symbol: id, Timeframe: timeframe}, nil
 }
@@ -216,11 +275,22 @@ func (s binanceUSCandles) Fetch(ctx context.Context, key marketFeedKey, rows int
 	if failure == nil {
 		return reply, nil
 	}
-	switch failure.kind {
-	case "paused", "status 429", "status 418":
-		return nil, fmt.Errorf("rate limited: %w", failure)
+	return nil, venueReadCause(failure)
+}
+
+func venueReadCause(err error) error {
+	var failure *binanceUSReadError
+	if errors.As(err, &failure) {
+		switch failure.kind {
+		case "paused", "status 429", "status 418":
+			return fmt.Errorf("rate limited: %w", failure)
+		}
 	}
-	return nil, failure
+	return err
+}
+
+func unlistedBinanceUSMarket(symbol string) error {
+	return binanceUSFailure("unknown symbol", "Binance US lists no market %s", symbol)
 }
 
 func (c *engineCycle) candleFrame(need candleNeed) (*engineFrame, error) {

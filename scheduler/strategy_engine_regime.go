@@ -32,6 +32,22 @@ func regimeBundleEngine(req regimeBundleRequest, due []StrategyConfig, rc *Regim
 	return engine
 }
 
+func (c *marketFeedContext) regimeCycle(platform string) *engineCycle {
+	switch {
+	case !venueRegimePlatform(platform):
+		return c.engineCycle()
+	case c != nil && platform == regimePlatformBinanceUS:
+		return c.spot
+	case c != nil && c.options != nil:
+		return c.options.cycle
+	}
+	return nil
+}
+
+func venueRegimePlatform(platform string) bool {
+	return platform == regimePlatformBinanceUS || platform == regimePlatformIBKR
+}
+
 func regimeBundleShadowReaders(req regimeBundleRequest, due []StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) []string {
 	var readers []string
 	for _, sc := range due {
@@ -46,13 +62,9 @@ func runRegimeBundle(ctx context.Context, req regimeBundleRequest, marketStdin [
 	if engine != strategyEngineGo {
 		return runRegimeBundleCheckFn(ctx, req, marketStdin)
 	}
-	var cycle *engineCycle
-	if req.Key.Platform != regimePlatformBinanceUS {
-		cycle = feed.engineCycle()
-	} else if feed == nil || feed.spot == nil {
+	cycle := feed.regimeCycle(req.Key.Platform)
+	if cycle == nil {
 		return nil, fmt.Errorf("regime bundle %s: strategy engine: no candle was read for this bundle", req.Key)
-	} else {
-		cycle = feed.spot
 	}
 	bundle, err := runRegimeBundleEngine(req, cycle, time.Now().UTC())
 	strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
@@ -168,8 +180,11 @@ func pythonISOTime(ms int64) string {
 }
 
 func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map[string]strategyengine.RegimeSpec, cycle *engineCycle) map[string]any {
-	cutoffMs := cycle.cutoffMs()
-	doc := map[string]any{"version": regimeHistoryWireVersion, "source": req.Key.Platform, "cutoff_ms": cutoffMs, "last_open_ms": 0, "last_bar_ms": 0, "gap": ""}
+	cutoffMs, source := cycle.cutoffMs(), req.Key.Platform
+	if cycle.candles != nil {
+		source = regimePlatformBinanceUS
+	}
+	doc := map[string]any{"version": regimeHistoryWireVersion, "source": source, "cutoff_ms": cutoffMs, "last_open_ms": 0, "last_bar_ms": 0, "gap": ""}
 	gap := func(err error) map[string]any {
 		doc["gap"] = err.Error()
 		return doc

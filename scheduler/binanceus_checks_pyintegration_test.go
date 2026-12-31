@@ -545,6 +545,8 @@ func bnCaseCandleReads(t *testing.T) {
 			t.Fatalf("a read with a failed proxy: %v after %d venue requests", err, len(v.goRequests())-before)
 		}
 	})
+
+	t.Run("options_join_the_cycle", ibCaseOptionReads)
 }
 
 func bnStrategy(id, name, symbol string, extra map[string]any) map[string]any {
@@ -587,7 +589,7 @@ func (f *bnDaemonFixture) childRuns() map[string]int {
 			out["probe"]++
 			continue
 		}
-		for _, script := range []string{"check_strategy.py", "check_price.py", "check_regime.py"} {
+		for _, script := range []string{"check_strategy.py", "check_price.py", "check_regime.py", "check_options.py", "fetch_option_marks.py"} {
 			if strings.Contains(line, script) {
 				out[script]++
 			}
@@ -831,6 +833,8 @@ func bnCaseCheckFaults(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("options", ibCaseOptionFaults)
 }
 
 func bnCaseChecksProcessTrace(t *testing.T) {
@@ -1029,15 +1033,16 @@ func bnCaseChecksProcessTrace(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("options_engine_follows_the_config", ibCaseOptionsProcessTrace)
+	t.Run("options_inspect_and_listing", ibCaseOptionsInspect)
+	t.Run("options_on_two_engines_share_one_regime_job", ibCaseOptionsSharedBundle)
 }
 
 func bnCaseSlowCandlesHoldNoStop(t *testing.T) {
-	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
-	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
-	f, v := newBNDaemonFixture(t), newHLOrdersVenue(t, true)
+	f := newBNDaemonFixture(t)
 	f.buyMarket("A")
 	stopSent := make(chan struct{})
-	var sent sync.Once
 	f.v.set(func() {
 		f.v.fault = func(r bnRequest, _ http.ResponseWriter) bool {
 			if r.Path == "/api/v3/klines" {
@@ -1049,6 +1054,35 @@ func bnCaseSlowCandlesHoldNoStop(t *testing.T) {
 			return false
 		}
 	})
+	v, cfg := f.liveStop(stopSent, nil, nil, bnStrategy("bn-buy", "sma_crossover", "A/USDT", nil))
+	out, code := f.once()
+	select {
+	case <-stopSent:
+	default:
+		t.Errorf("no stop update reached the venue, sent %v", v.sentTypes())
+	}
+	if code != 0 || strings.Count(out, "[binanceus-candles] ") != 1 || !strings.Contains(out, "[binanceus-candles] keys=1 failed=0") || f.quantities(cfg)["bn-buy"] <= 0 {
+		t.Errorf("exit %d, the stop update did not come before the candle reply, or the spot check did not use that reply", code)
+	}
+	env := openEntryTestEnv(t, cfg)
+	defer env.store.Close()
+	if p := env.strat("hl-live").Positions["ETH"]; p == nil || p.StopLossTriggerPx != 1940 || !slices.Contains(v.restingStops(), p.StopLossOID) {
+		t.Errorf("the book holds %+v, the venue rests %v", p, v.restingStops())
+	}
+	if t.Failed() {
+		t.Logf("%s", out)
+	}
+	t.Run("options_reads", ibCaseSlowReadsHoldNothing)
+}
+
+func (f *bnDaemonFixture) liveStop(stopSent chan struct{}, regime any, before []map[string]any, after ...map[string]any) (*hlOrdersVenue, *Config) {
+	t := f.t
+	t.Helper()
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	f.env = append(f.env, "HYPERLIQUID_ACCOUNT_ADDRESS="+hlReadsAccount, "HYPERLIQUID_SECRET_KEY="+hlOrdersTestKey)
+	v := newHLOrdersVenue(t, true)
+	var sent sync.Once
 	v.position = hlReadsPosition("ETH", "0.5")
 	v.stop(4401, "ETH", "A", "0.5", "1800")
 	v.set(func() {
@@ -1067,7 +1101,7 @@ func bnCaseSlowCandlesHoldNoStop(t *testing.T) {
 	})
 	live := map[string]any{"id": "hl-live", "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript, "args": []any{"hold", "ETH", "1h", "--mode=live"},
 		"capital": 10000, "leverage": 5, "max_drawdown_pct": 90, "trailing_stop_pct": 3}
-	f.writeChecks("go", nil, live, bnStrategy("bn-buy", "sma_crossover", "A/USDT", nil))
+	f.writeChecks("go", regime, append(append(before, live), after...)...)
 	blob, err := os.ReadFile(f.cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1098,23 +1132,7 @@ func bnCaseSlowCandlesHoldNoStop(t *testing.T) {
 
 	f.env = append(f.env, "PYTHONPATH="+hlReadsPythonDir(t), "HL_READS_TEST_URL="+v.srv.URL, "HL_READS_TEST_LOG="+f.launches, manualRegimeTestHLInfoEnv+"="+v.srv.URL,
 		"HYPERLIQUID_TESTNET=")
-	out, code := f.once()
-	select {
-	case <-stopSent:
-	default:
-		t.Errorf("no stop update reached the venue, sent %v", v.sentTypes())
-	}
-	if code != 0 || strings.Count(out, "[binanceus-candles] ") != 1 || !strings.Contains(out, "[binanceus-candles] keys=1 failed=0") || f.quantities(cfg)["bn-buy"] <= 0 {
-		t.Errorf("exit %d, the stop update did not come before the candle reply, or the spot check did not use that reply", code)
-	}
-	env = openEntryTestEnv(t, cfg)
-	defer env.store.Close()
-	if p := env.strat("hl-live").Positions["ETH"]; p == nil || p.StopLossTriggerPx != 1940 || !slices.Contains(v.restingStops(), p.StopLossOID) {
-		t.Errorf("the book holds %+v, the venue rests %v", p, v.restingStops())
-	}
-	if t.Failed() {
-		t.Logf("%s", out)
-	}
+	return v, cfg
 }
 
 func bnCompareChecks(t *testing.T) {
@@ -1176,4 +1194,5 @@ func bnCompareChecks(t *testing.T) {
 	if out, code = f.command("binanceus-read-compare", "--config", f.cfgPath, "--catalog"); code != 2 {
 		t.Fatalf("--catalog alone: exit %d\n%s", code, out)
 	}
+	t.Run("options", ibCaseCompareAndReplay)
 }

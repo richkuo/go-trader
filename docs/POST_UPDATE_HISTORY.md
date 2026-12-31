@@ -2,6 +2,17 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2319: IBKR paper options can run in Go
+
+Opt-in; the existing per-strategy key `strategy_engine` now takes `"go"` on IBKR options strategies. No SQLite, ledger export or comparison input change.
+Before this change each check, mark refresh and regime label of these strategies started its own Python process, and `"go"` failed the load.
+Now `"strategy_engine": "go"` runs them in the scheduler process on one set of reads for each cycle. It needs `"binanceus_client": {"reads": "go"}`. The default stays `"python"`, and the root `strategy_engine` does not reach these strategies.
+These strategies run after all other strategies in a cycle, so a slow venue reply does not delay a risk check, a stop update or another strategy. A wait that ends early fails the options check with its reason.
+A settlement still needs one complete 30-minute window of one symbol at or after 16:05 London. Anything else keeps the leg open.
+Deribit, OKX and Robinhood options keep Python.
+Operator action: none to keep Python. Before a switch, run `go-trader binanceus-read-compare --checks` with the config and environment of the service, and get the approval of the owner.
+Rollback: set `strategy_engine` to `"python"` on these strategies and send SIGHUP. An older release refuses `"go"` on them, so remove the key before a return to it.
+
 ### Issue 2327: Binance US paper spot checks can run in Go
 
 Opt-in; the existing per-strategy key `strategy_engine` now takes `"go"` on Binance US paper spot strategies. No SQLite, ledger export or comparison input change.

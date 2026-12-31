@@ -553,7 +553,7 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if line := formatHLOrdersInspect(sc, cfg); line != "" {
 		fmt.Fprintf(&b, "  hyperliquid_orders:  %s\n", line)
 	}
-	if binanceUSPricedStrategy(sc) {
+	if binanceUSReadingStrategy(sc) {
 		fmt.Fprintf(&b, "  binanceus_reads:     %s\n", binanceUSClientReads(cfg))
 	}
 	if sc.RestingTPTradeThrough {
@@ -799,7 +799,7 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	}
 	strategyEngineInspectJSON(sc, cfg, out)
 	hlReadsInspectJSON(sc, cfg, out)
-	if binanceUSPricedStrategy(sc) {
+	if binanceUSReadingStrategy(sc) {
 		out["binanceus_client_reads"] = binanceUSClientReads(cfg)
 	}
 	if sc.RiskPerTradePct != nil {

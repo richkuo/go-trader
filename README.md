@@ -229,6 +229,8 @@ Generate via `./go-trader init` or `--json`. Skeleton:
 
 With that reader, one Binance US paper spot strategy with `"strategy_engine": "go"` also gets its candles, check and regime label in the scheduler process. Run `./go-trader binanceus-read-compare --checks` first.
 
+One IBKR paper options strategy with `"strategy_engine": "go"` gets its check, marks, settlement reads and regime label in the same way. The same comparison covers it. See [SKILL.md](SKILL.md), "IBKR options in Go".
+
 ### Split live, paper and paper-source state files
 
 | Field | Description | Default |
@@ -334,7 +336,7 @@ Values: `every` / `per_check` / `always`, `hourly`, `daily`, Go durations (`30m`
 | `regime_override_allowed` | Opt-in. Lets an operator set a temporary regime label for this strategy with `./go-trader regime-override set\|clear\|show <id>` (set and clear need a running daemon and a Discord `confirm`). Needs `regime.enabled` and a decision that reads the regime label. The measured regime keeps recording; the override only changes this strategy's decisions and can expire after a time limit | false |
 | `interval_seconds` | Check interval (0 → global) | 0 |
 | `htf_filter` | Higher-timeframe trend filter (50-EMA on the default higher timeframe). Missing, short or unusable higher-timeframe candles hold new entries and additions while closes and protection continue, and repeated failures alert; restart-required | false |
-| `strategy_engine` | HL perps and `manual`: `"go"` (no Python child) or `"python"`. The root key of the same name is the default of the paper ones. A live strategy reads only its own value, runs Python with no value, and also takes `"shadow"`: Python decides and Go is compared in the background. Needs `market_feed` `websocket` or `shared`; a check that Go does not support runs Python. A Binance US paper spot strategy runs Python with no value; its own `"go"` needs `binanceus_client.reads` `"go"`, and it does not need `market_feed`; see SKILL.md Go Strategy Engine | paper `"go"`, live `"python"` |
+| `strategy_engine` | HL perps and `manual`: `"go"` (no Python child) or `"python"`. The root key of the same name is the default of the paper ones. A live strategy reads only its own value, runs Python with no value, and also takes `"shadow"`: Python decides and Go is compared in the background. Needs `market_feed` `websocket` or `shared`; a check that Go does not support runs Python. A Binance US paper spot strategy and an IBKR options strategy run Python with no value; their own `"go"` needs `binanceus_client.reads` `"go"`, and they do not need `market_feed`; see SKILL.md Go Strategy Engine | paper `"go"`, live `"python"` |
 | `closed_bar_decisions` | Binance.US spot, OKX spot/perps, HL perps — signal, entry ATR and entry sizing use the last closed bar (as the backtester does); protection keeps current prices; restart-required | false |
 | `resting_tp_trade_through` | HL perps paper only — a tier take-profit books only after a completed bar since entry traded one tick past the venue-rounded limit (the backtester models the same rule with `--resting-tp-trade-through`); live is unchanged; JSON `true`/`false` only; restart-required | false |
 | `open_strategy` | Co-located ref `{name, params}` overriding entry; falls back to `args[0]` | null |

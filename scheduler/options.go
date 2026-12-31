@@ -589,6 +589,7 @@ type optionsDispatch struct {
 	Mu                    *sync.RWMutex
 	Notifier              *MultiNotifier
 	Logger                *StrategyLogger
+	Feed                  *marketFeedContext
 }
 
 func runOptionsDispatch(d optionsDispatch) (int, []string) {
@@ -598,7 +599,7 @@ func runOptionsDispatch(d optionsDispatch) (int, []string) {
 	if d.PositionsErr != nil {
 		logger.Error("Options check skipped: %v", d.PositionsErr)
 		notifyScriptFailure(d.Notifier, sc, scriptFailureError, d.PositionsErr.Error())
-	} else if r, sig, ok := runOptionsCheck(sc, d.PositionsJSON, d.Notifier, logger); ok {
+	} else if r, sig, ok := runOptionsDecision(sc, d.PositionsJSON, d.Notifier, logger, d.Feed); ok {
 		result, signalStr = r, sig
 		filterOptionsEntryActions(d, result)
 	}

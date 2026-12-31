@@ -37,5 +37,5 @@ paths:
 
 ## Hedge
 
-- `hyperliquidPublicTradeAlertRow`:hedge-leg rows private.
-- `hedge.go`:HL perps only;ONE reconciler(`hedgeTargetDecision`+`runHedgeSync`);ownership ONLY `Position.HedgeFor`;PnL via `RecordHedgeTradeResult`,never `RecordTradeResult`;fail-closed unwind+CRITICAL DM.
+- `hyperliquidPublicTradeAlertRow`:hedge-leg rows private
+- `hedge.go`:HL perps only;ONE reconciler(`hedgeTargetDecision`+`runHedgeSync`);ownership ONLY `Position.HedgeFor`;PnL via `RecordHedgeTradeResult`,never `RecordTradeResult`;fail-closed unwind+CRITICAL DM
