@@ -2,6 +2,17 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2327: Binance US paper spot checks can run in Go
+
+Opt-in; the existing per-strategy key `strategy_engine` now takes `"go"` on Binance US paper spot strategies. No SQLite, ledger export or comparison input change.
+Before this change each check of these strategies and each of their regime bundles started one Python process that read its own candles, and `"go"` failed the load.
+Now `"strategy_engine": "go"` reads the candles once for each symbol and timeframe in a cycle, and runs the check and the regime label in the scheduler process. It needs `"binanceus_client": {"reads": "go"}`. The default stays `"python"`, and the root `strategy_engine` does not reach these strategies.
+Go refuses stale, repeated and unreadable candles that Python can accept. A failed read fails the check, and no Python process starts as a fallback.
+Candle reads leave room for two full price batches in the request budget. A 429 or 418 on a candle read also pauses price reads.
+Luno, live orders, option jobs and manual backtests keep their behavior.
+Operator action: none to keep Python. Before a switch, run `go-trader binanceus-read-compare --checks --catalog` with the config and environment of the service, and get the approval of the owner.
+Rollback: set `strategy_engine` to `"python"` on these strategies and send SIGHUP. An older release refuses `"go"` on them, so remove the key before a return to it.
+
 ### Issue 2318: Binance US prices can be read in Go
 
 Opt-in; new config block `binanceus_client`. The wait after a skipped cycle and the end of `--once` are runtime defaults. No SQLite, ledger export or comparison input change.

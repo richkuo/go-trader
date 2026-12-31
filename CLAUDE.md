@@ -1,6 +1,6 @@
 # go-trader
 
-Guardrails;mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`:regenerate+verify
+Mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`
 Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
@@ -11,11 +11,11 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - Command files: `scripts/agent_guide.py`, `scripts/check_pre_pr.sh`
 
 ## Area rules
-- Rule files load per `paths:`;in subagent/worktree/post-compaction/pre new area file,Read first
+- Rule files load per `paths:`;subagent/worktree/post-compaction/new area file:Read first
 - `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
-- `.claude/rules/hedge.md`:files naming a hedge
+- `.claude/rules/hedge.md`:hedge files
 - `.claude/rules/market-feed.md`:HL+Binance US reads,HL orders,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:inspect,channel routing
 - `.claude/rules/robinhood.md`:session
@@ -23,7 +23,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
-- Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=transition symlink
+- Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=symlink
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
@@ -57,7 +57,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
-- `strategy_engine*.go`/`strategyengine/`:HL perps+`manual` ONLY;live `go`|`shadow`=own key ONLY,shadow never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
+- `strategy_engine*.go`/`strategyengine/`:HL perps+`manual`,BinanceUS paper spot ONLY;live|spot `go`,live `shadow`=own key ONLY,shadow never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
@@ -119,11 +119,11 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 ## PRs/issues
 - Best solution:cost/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
 - No bare `#N` in lists;verification after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
-- Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings restate invariant,list breaking states(inverse,compound)
+- Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
 
 ## Deploy
 - Update ONLY `bash scripts/update.sh --restart`,never Go alone:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
-- Container:image-only;mode via `GO_TRADER_RUNTIME` ONLY;restart=drain+save+exit
+- Container:image-only;mode=`GO_TRADER_RUNTIME` ONLY;restart=drain+save+exit
 - Exit codes(`RestartPreventExitStatus`):probe 78(never from `hyperliquid_agent_status.go`),singleton 79,storage 80
 - Ownership over ALL files(+`--once`) precedes migration/startup write;unit edits:`daemon-reload`
 - Post-update:SKILL.md Post-Update Agent Protocol;Python-launcher change:smoke `--once`(daemon off).Failed update restores `update_take_snapshot` copy,never `git reset --hard`
@@ -135,7 +135,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 ## Testing
 - Unit tests only if no run proves|silent regression:rare venue states,money math,paper/live parity,DB migrations,large refactors
   - Deribit/OKX/Luno/TopStep:no venue tests
-  - Else run real binaries/scripts(build/`probe`/`--once`);PR lists cmds+log lines/criterion
+  - Else run real binaries/scripts(build/`probe`/`--once`);PR:cmds+log lines/criterion
   - Kept test edit/removal:Outdated/Wrong/Obsolete+checkable ground;no ground=fix code
 - Kept suites+`bash scripts/check_pre_pr.sh` pass:`go -C scheduler test ./...`(`-tags pyintegration`=SOLE Python-spawning),pytest `shared_{strategies,tools}/ backtest/`,`shared_scripts/test_*.py` by path.CI `-n auto`:never bare-`import` ambiguous name
 - Tabbed Go:Python `replace(old,new,1)`.`tiered_tp_atr`/`trailing_stop_atr_mult` need `Position.EntryATR`;`*_live` recompute via `atr_source`;`avwap_stop`=virtual exit only

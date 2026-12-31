@@ -42,6 +42,9 @@ type SpotResult struct {
 	Indicators map[string]interface{} `json:"indicators"`
 	Timestamp  string                 `json:"timestamp"`
 	Error      string                 `json:"error,omitempty"`
+
+	IndicatorLabels map[string]string `json:"indicator_labels,omitempty"`
+	raw             engineRawOutput
 }
 
 type HyperliquidResult struct {

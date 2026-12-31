@@ -16,15 +16,6 @@ import (
 
 const engineMinCandles = 30
 
-// Python rounds an indicator to six decimals unless its strategy asks for full precision (FULL_PRECISION_INDICATOR_PREFIXES in check_hyperliquid.py).
-var fullPrecisionIndicatorPrefixes = []string{"eom_", "mfi_", "ama_", "dt_", "erp_", "stc_", "rcr_", "trix_", "cpr_", "mir_",
-	"cce_", "smi_", "efp_", "tsi_", "klinger_", "vsb_", "sai_", "invfvg_"}
-
-var textIndicatorColumns = []string{"eom_reason", "ama_reason", "dt_reason", "erp_reason", "stc_reason", "rcr_reason",
-	"trix_reason", "cpr_reason", "mir_reason", "cce_reason", "smi_reason", "efp_reason",
-	"tsi_reason", "klinger_reason", "cvd_reason", "meb_reason", "bll_reason", "vpr_reason",
-	"ppr_reason", "obi_reason", "vsb_reason", "sai_reason", "invfvg_reason"}
-
 var engineHTFExcluded = []string{fundingScalarStrategyName, fundingRecordsStrategyName}
 
 type engineFrameKey struct {
@@ -34,6 +25,7 @@ type engineFrameKey struct {
 // engineFrame is one sealed candle frame. Every check of a cycle shares it, so nothing may change it.
 type engineFrame struct {
 	id           string
+	key          marketFeedKey
 	rows         [][]float64
 	timing       *strategyengine.SealedTiming
 	stale        bool
@@ -42,6 +34,7 @@ type engineFrame struct {
 
 type engineSignalKey struct {
 	Key   marketFeedKey
+	Pair  marketFeedKey
 	Limit int
 	Timed bool
 	Rows  int
@@ -53,12 +46,15 @@ type engineSignalState struct {
 	timed     bool
 	cutoffMs  int64
 	selection *strategyengine.ClosedSelection
+	decision  *strategyengine.Frame
 	hold      string
 }
 
 // engineCycle keeps the frames and closed-bar selections that the checks of one sealed snapshot share.
 type engineCycle struct {
+	market   *engineMarket
 	snapshot *marketSnapshot
+	candles  *candleCycle
 	mu       sync.Mutex
 	frames   map[engineFrameKey]*engineFrame
 	signals  map[engineSignalKey]*engineSignalState
@@ -75,8 +71,15 @@ func (c *marketFeedContext) engineCycle() *engineCycle {
 }
 
 func newEngineCycle(snapshot *marketSnapshot) *engineCycle {
-	return &engineCycle{snapshot: snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
+	return &engineCycle{market: hyperliquidEngineMarket, snapshot: snapshot, frames: map[engineFrameKey]*engineFrame{}, signals: map[engineSignalKey]*engineSignalState{},
 		sections: map[string]map[string]any{}}
+}
+
+func (c *engineCycle) cutoffMs() int64 {
+	if c.candles != nil {
+		return c.candles.cutoff.UnixMilli()
+	}
+	return c.snapshot.decisionCutoff().UnixMilli()
 }
 
 func (c *engineCycle) frame(spec marketPayloadFrameSpec) (*engineFrame, error) {
@@ -124,15 +127,7 @@ func (f *engineFrame) tail(limit int) ([][]float64, *strategyengine.SealedTiming
 	return f.rows[from:], timing
 }
 
-func selectSealedClosed(f *engineFrame, timeframe string, cutoffMs int64, limit, minRows int) (*strategyengine.ClosedSelection, error) {
-	rows, timing := f.tail(limit + 1)
-	if err := strategyengine.CheckSealedTiming(rows, timing, timeframe); err != nil {
-		return nil, err
-	}
-	return strategyengine.SelectClosed(rows, timing.Bars, timeframe, cutoffMs, limit, minRows)
-}
-
-func (c *engineCycle) signal(f *engineFrame, key engineSignalKey) *engineSignalState {
+func (c *engineCycle) signal(f, pair *engineFrame, pairSymbol string, key engineSignalKey) *engineSignalState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if s := c.signals[key]; s != nil {
@@ -141,17 +136,25 @@ func (c *engineCycle) signal(f *engineFrame, key engineSignalKey) *engineSignalS
 	s := &engineSignalState{timed: key.Timed}
 	c.signals[key] = s
 	rows, _ := f.tail(key.Limit)
+	var extra map[string][]float64
+	if pair != nil {
+		pairRows, _ := pair.tail(key.Limit)
+		rows, extra = joinPairCloses(rows, pairRows)
+	}
 	if len(rows) < engineMinCandles {
 		s.err = fmt.Errorf("Insufficient data: %d candles", len(rows))
 		return s
 	}
 	timeframe := key.Key.Timeframe
-	s.frame, s.err = strategyengine.NewFrame(rows, nil, strategyengine.Timing{IntervalMS: strategyengine.FixedDurationMS(timeframe), Decision: &strategyengine.DecisionTime{}})
+	s.frame, s.err = strategyengine.NewFrame(rows, extra, c.market.currentTiming(timeframe, key.Timed))
 	if s.err != nil || !key.Timed {
 		return s
 	}
-	s.cutoffMs = c.snapshot.decisionCutoff().UnixMilli()
-	selection, err := selectSealedClosed(f, timeframe, s.cutoffMs, key.Limit, strategyengine.MinClosedRows)
+	s.cutoffMs = c.cutoffMs()
+	selection, err := c.market.selectClosed(f, timeframe, s.cutoffMs, key.Limit, strategyengine.MinClosedRows)
+	if err == nil && pair != nil {
+		s.decision, err = c.closedPair(selection, pair, key, pairSymbol)
+	}
 	if err != nil {
 		s.hold = err.Error()
 	}
@@ -189,6 +192,7 @@ type engineCheckInput struct {
 	regimeWindows  string
 	decisionTF     string
 	injectedRegime *string
+	spot           *spotCandlePlan
 }
 
 type engineCheck struct {
@@ -305,7 +309,7 @@ func (in *engineCheckInput) decide(cycle *engineCycle, lot hlLotLookup, books *e
 			e.frames[spec.Key] = f
 		}
 	}
-	if e.mark <= 0 {
+	if e.mark <= 0 && in.snapshot != nil {
 		if mid, ok := in.snapshot.mids[e.symbol]; ok && mid.Px > 0 && in.snapshot.SealedAt.Sub(mid.RecvAt) <= feedMidStaleAfter {
 			e.mark = mid.Px
 		}
@@ -318,13 +322,10 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 	if e.refs.OpenSide != nil && (e.refs.Invert || e.slot.ClosedBar) {
 		return nil, errors.New("open_side cannot be combined with invert_open_signal or closed_bar_decisions")
 	}
-	signalKey := feedKeyFor(e.symbol, e.tf)
-	signalFrame := e.frames[signalKey]
-	if signalFrame == nil {
-		return nil, fmt.Errorf("market payload has no frame for %s", signalKey.PayloadID())
+	var err error
+	if e.signal, err = e.signalState(); err != nil {
+		return nil, err
 	}
-	e.signal = e.cycle.signal(signalFrame, engineSignalKey{Key: signalKey, Limit: e.limit, Rows: len(signalFrame.rows),
-		Timed: e.slot.ClosedBar || e.pos.RestingTP != nil || e.pos.StopATR != nil})
 	if e.signal.err != nil {
 		return nil, e.signal.err
 	}
@@ -348,10 +349,7 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 	out := &HyperliquidResult{raw: engineRawOutput{Regimes: map[string]json.RawMessage{"regime": regimeText}}, Strategy: e.slot.Strategy, Symbol: e.symbol, Timeframe: e.tf, Price: price, Indicators: map[string]interface{}{},
 		Mode: e.slot.Mode, Platform: "hyperliquid", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")}
 
-	openName := e.slot.Strategy
-	if e.refs.Open != nil && e.refs.Open.Name != "" {
-		openName = e.refs.Open.Name
-	}
+	openName := e.openName()
 	htf := e.newHTF(openName)
 	decision := frame
 	if e.slot.ClosedBar {
@@ -406,6 +404,40 @@ func (e *engineCheck) run() (*HyperliquidResult, error) {
 		out.StopATR = e.stopATR(*e.pos.StopATR)
 	}
 	return out, nil
+}
+
+func (e *engineCheck) openName() string {
+	if e.refs.Open != nil && e.refs.Open.Name != "" {
+		return e.refs.Open.Name
+	}
+	return e.slot.Strategy
+}
+
+func (e *engineCheck) signalState() (*engineSignalState, error) {
+	if e.spot != nil {
+		return e.spotSignal()
+	}
+	key := feedKeyFor(e.symbol, e.tf)
+	frame := e.frames[key]
+	if frame == nil {
+		return nil, fmt.Errorf("market payload has no frame for %s", key.PayloadID())
+	}
+	return e.cycle.signal(frame, nil, "", engineSignalKey{Key: key, Limit: e.limit, Rows: len(frame.rows),
+		Timed: e.slot.ClosedBar || e.pos.RestingTP != nil || e.pos.StopATR != nil}), nil
+}
+
+func (e *engineCheck) sideFrame(timeframe string, spot *candleNeed) (*engineFrame, error) {
+	if e.spot == nil {
+		key := feedKeyFor(e.symbol, timeframe)
+		if f := e.frames[key]; f != nil {
+			return f, nil
+		}
+		return nil, fmt.Errorf("market payload has no frame for %s", key.PayloadID())
+	}
+	if spot == nil {
+		return nil, fmt.Errorf("the %s %s candles are outside the read plan of this check", e.symbol, timeframe)
+	}
+	return e.cycle.candleFrame(*spot)
 }
 
 func (e *engineCheck) applyVenueCloseGate(fields *StrategyDecisionFields, signal int, price float64) int {
@@ -498,9 +530,13 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		return held(e.signal.hold)
 	}
 	selection := e.signal.selection
-	frame, err := selection.Frame()
+	own, err := e.cycle.market.closedFrame(selection)
 	if err != nil {
 		return nil, nil, err
+	}
+	frame := own
+	if e.signal.decision != nil {
+		frame = e.signal.decision
 	}
 	if htf.openName == fundingRecordsStrategyName {
 		if e.closedFunding, err = e.fundingRecords(int64(selection.Rows[0][0]), selection.BoundaryMS); err != nil {
@@ -509,17 +545,21 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 	}
 	var payload *RegimePayload
 	if e.regimeEnabled {
-		regimeFrame := frame
+		regimeFrame := own
 		tf := e.decisionTF
 		if tf == "" {
 			tf = e.tf
 		}
 		if tf != e.tf {
-			closed, hold := e.closedFrame(tf, e.limit, selection.BoundaryMS, 1)
-			if hold != "" {
-				return held(fmt.Sprintf("decision regime %s: %s", tf, hold))
+			var need *candleNeed
+			if e.spot != nil {
+				need = e.spot.decisionRegime
 			}
-			if regimeFrame, err = closed.Frame(); err != nil {
+			closed, hold := e.closedFrame(tf, need, e.limit, selection.BoundaryMS, 1)
+			if hold != "" {
+				return held(e.cycle.market.hold("decision regime", tf, hold))
+			}
+			if regimeFrame, err = e.cycle.market.closedFrame(closed); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -535,26 +575,28 @@ func (e *engineCheck) closedDecision(htf *engineHTF, windows map[string]strategy
 		}
 	}
 	if htf.applies {
-		closed, hold := e.closedFrame(htf.timeframe, strategyengine.HTFLimit, selection.BoundaryMS, strategyengine.HTFEMAPeriod)
+		closed, hold := e.closedFrame(htf.timeframe, htf.need(), strategyengine.HTFLimit, selection.BoundaryMS, strategyengine.HTFEMAPeriod)
 		if hold != "" {
 			htf.unavailable(hold)
-			return held(fmt.Sprintf("higher timeframe %s: %s", htf.timeframe, hold))
+			return held(e.cycle.market.hold("higher timeframe", htf.timeframe, hold))
 		}
 		htf.closed = closed
 	}
 	out.ClosedBar = &ClosedBarDecision{Enabled: true, CutoffMs: selection.CutoffMS, DecisionBoundaryMs: selection.BoundaryMS, BarOpenMs: selection.BarOpenMS,
-		ClosureRule: strategyengine.RuleHyperliquidNative, IntervalMs: selection.IntervalMS, Rows: len(selection.Rows),
+		ClosureRule: e.cycle.market.closureRule, IntervalMs: selection.IntervalMS, Rows: len(selection.Rows),
 		FormingRowsDropped: selection.FormingRows, InputSHA256: selection.InputSHA256()}
 	return frame, payload, nil
 }
 
-func (e *engineCheck) closedFrame(timeframe string, limit int, cutoffMs int64, minRows int) (*strategyengine.ClosedSelection, string) {
-	key := feedKeyFor(e.symbol, timeframe)
-	f := e.frames[key]
-	if f == nil {
-		return nil, fmt.Sprintf("market payload has no frame for %s", key.PayloadID())
+func (e *engineCheck) closedFrame(timeframe string, spot *candleNeed, limit int, cutoffMs int64, minRows int) (*strategyengine.ClosedSelection, string) {
+	f, err := e.sideFrame(timeframe, spot)
+	if err != nil {
+		if e.spot != nil {
+			err = fmt.Errorf("fetching %s %s candles failed: %w", e.symbol, timeframe, err)
+		}
+		return nil, err.Error()
 	}
-	selection, err := selectSealedClosed(f, timeframe, cutoffMs, limit, minRows)
+	selection, err := e.cycle.market.selectClosed(f, timeframe, cutoffMs, limit, minRows)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -563,16 +605,17 @@ func (e *engineCheck) closedFrame(timeframe string, limit int, cutoffMs int64, m
 
 // evaluate runs the open strategy and the configured closes. Without strategy refs it runs the open strategy alone.
 func (e *engineCheck) evaluate(openName string, params map[string]interface{}, frame, decision *strategyengine.Frame, market closeEvalMarket) (*entryExitEvaluation, *strategyengine.Result, int, error) {
+	platform := e.cycle.market.platform
 	run := func(name string, params map[string]interface{}, protection bool) (*strategyengine.Result, error) {
 		on := decision
 		if protection {
 			on = frame
 		}
-		result, _, err := strategyengine.Evaluate(name, "futures", params, on)
+		result, _, err := strategyengine.Evaluate(name, platform, params, on)
 		return result, err
 	}
 	checkParams := func(name string, params map[string]interface{}) error {
-		_, err := strategyengine.ResolveParams(name, "futures", params)
+		_, err := strategyengine.ResolveParams(name, platform, params)
 		return err
 	}
 	if len(e.slot.StrategyRefs) == 0 {
@@ -587,7 +630,7 @@ func (e *engineCheck) evaluate(openName string, params map[string]interface{}, f
 		Invert: e.refs.Invert, Evaluate: run, CheckParams: checkParams}
 	if e.slot.PositionCtx != nil {
 		request.Position = closeEvalPosition{Side: e.pos.Side, AvgCost: e.pos.AvgCost, Quantity: e.pos.Quantity, InitialQuantity: e.pos.InitialQuantity,
-			EntryATR: e.pos.EntryATR, RiskAnchorPrice: e.pos.RiskAnchorPrice, Regime: e.pos.Regime, RestingLimit: true}
+			EntryATR: e.pos.EntryATR, RiskAnchorPrice: e.pos.RiskAnchorPrice, Regime: e.pos.Regime, RestingLimit: e.cycle.market.restingLimit}
 	}
 	evaluation, err := evaluateEntryExit(request)
 	if err != nil {
@@ -608,7 +651,7 @@ func (e *engineCheck) indicators(out *HyperliquidResult, last *strategyengine.Re
 		hasATR = hasATR || c.Name == "atr"
 		switch {
 		case c.Name == "position":
-		case c.Text != nil && slices.Contains(textIndicatorColumns, c.Name):
+		case c.Text != nil && slices.Contains(e.cycle.market.textColumns, c.Name):
 			if out.IndicatorLabels == nil {
 				out.IndicatorLabels = map[string]string{}
 			}
@@ -616,22 +659,22 @@ func (e *engineCheck) indicators(out *HyperliquidResult, last *strategyengine.Re
 		case c.Text != nil:
 			// Python also reports a text cell that reads as a number, such as a quote price.
 			if v, ok := strategyengine.PythonFloat(c.Text[len(c.Text)-1]); ok {
-				putEngineIndicator(out.Indicators, c.Name, v)
+				e.putIndicator(out.Indicators, c.Name, v)
 			}
 		default:
-			putEngineIndicator(out.Indicators, c.Name, c.Values[len(c.Values)-1])
+			e.putIndicator(out.Indicators, c.Name, c.Values[len(c.Values)-1])
 		}
 	}
 	if !hasATR {
-		putEngineIndicator(out.Indicators, "atr", strategyengine.LastATR(decision, e.atr))
+		e.putIndicator(out.Indicators, "atr", strategyengine.LastATR(decision, e.atr))
 	}
 }
 
-func putEngineIndicator(out map[string]interface{}, name string, v float64) {
+func (e *engineCheck) putIndicator(out map[string]interface{}, name string, v float64) {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return
 	}
-	if !slices.ContainsFunc(fullPrecisionIndicatorPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+	if !e.cycle.market.keepsFullPrecision(name) {
 		v = strategyengine.RoundDigits(v, 6)
 	}
 	out[name] = v
@@ -689,10 +732,12 @@ func (h *engineHTF) closes(timeframe string, limit int) ([]float64, error) {
 	if h.closed != nil {
 		rows = h.closed.Rows
 	} else {
-		key := feedKeyFor(h.check.symbol, timeframe)
-		f := h.check.frames[key]
-		if f == nil {
-			return nil, fmt.Errorf("MarketPayloadError: market payload has no frame for %s", key.PayloadID())
+		f, err := h.check.sideFrame(timeframe, h.need())
+		if err != nil && h.check.spot == nil {
+			err = fmt.Errorf("MarketPayloadError: %w", err)
+		}
+		if err != nil {
+			return nil, err
 		}
 		rows, _ = f.tail(limit)
 	}
@@ -701,6 +746,13 @@ func (h *engineHTF) closes(timeframe string, limit int) ([]float64, error) {
 		out[i] = row[4]
 	}
 	return out, nil
+}
+
+func (h *engineHTF) need() *candleNeed {
+	if h.check.spot == nil {
+		return nil
+	}
+	return h.check.spot.htf
 }
 
 func (h *engineHTF) echo() *HTFFilterEcho {

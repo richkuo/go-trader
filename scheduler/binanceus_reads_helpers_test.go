@@ -3,8 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,13 +32,14 @@ type bnVenue struct {
 	last     map[string]string
 	limit    int
 	used     string
+	candles  map[string][][]any
 	requests []bnRequest
 	fault    func(r bnRequest, w http.ResponseWriter) bool
 }
 
 func newBNVenue(t *testing.T) *bnVenue {
 	t.Helper()
-	v := &bnVenue{last: map[string]string{}, limit: 6000}
+	v := &bnVenue{last: map[string]string{}, limit: 6000, candles: map[string][][]any{}}
 	v.srv = httptest.NewServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.srv.Close)
 	return v
@@ -69,6 +73,7 @@ func (v *bnVenue) serve(w http.ResponseWriter, r *http.Request) {
 	fault, used, limit := v.fault, v.used, v.limit
 	last, listed := v.last[req.Symbol]
 	markets, _ := json.Marshal(v.markets)
+	series, recorded := v.candles[req.Symbol+"|"+r.URL.Query().Get("interval")]
 	v.mu.Unlock()
 	if used != "" {
 		w.Header().Set("X-MBX-USED-WEIGHT-1M", used)
@@ -84,6 +89,11 @@ func (v *bnVenue) serve(w http.ResponseWriter, r *http.Request) {
 			last = `,"lastPrice":` + last
 		}
 		fmt.Fprintf(w, `{"symbol":%q,"bidQty":"1.0"%s}`, req.Symbol, last)
+	case req.Path == "/api/v3/klines" && recorded:
+		if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n < len(series) {
+			series = series[len(series)-n:]
+		}
+		_ = json.NewEncoder(w).Encode(series)
 	case req.Path == "/api/v3/klines":
 		now := time.Now().Truncate(time.Hour)
 		rows := make([][]any, 0, 200)
@@ -95,6 +105,28 @@ func (v *bnVenue) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprint(w, `{"code":-1121,"msg":"Invalid symbol."}`)
 	}
+}
+
+func (v *bnVenue) series(id, interval string, rows [][]any) {
+	v.set(func() { v.candles[id+"|"+interval] = rows })
+}
+
+func bnSeries(seed int64, interval string, now time.Time, count int, price float64) [][]any {
+	step := candleBoundaryMs(0, interval, 1)
+	rng := rand.New(rand.NewSource(seed))
+	last := now.UnixMilli() / step * step
+	text := func(v float64) string { return strconv.FormatFloat(v, 'f', 5, 64) }
+	rows := make([][]any, 0, count)
+	drift := rng.Float64()*0.002 - 0.001
+	for i := range count {
+		open := price
+		price *= math.Exp(drift + rng.NormFloat64()*0.008 + 0.01*math.Sin(float64(i)/17))
+		high, low := math.Max(open, price)*(1+rng.Float64()*0.004), math.Min(open, price)*(1-rng.Float64()*0.004)
+		at := last - int64(count-1-i)*step
+		volume := text(math.Exp(rng.NormFloat64() + 5))
+		rows = append(rows, []any{at, text(open), text(high), text(low), text(price), volume, at + step - 1, "1.0", 9, "0.5", "0.5", "0"})
+	}
+	return rows
 }
 
 func (v *bnVenue) goRequests() []bnRequest {

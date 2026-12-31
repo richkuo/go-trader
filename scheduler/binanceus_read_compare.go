@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const binanceUSReadCompareUsage = "Usage: go-trader binanceus-read-compare [--config <path>] [--symbols <A/USDT,B/USD>]"
+const binanceUSReadCompareUsage = "Usage: go-trader binanceus-read-compare [--config <path>] [--symbols <A/USDT,B/USD>] | [--config <path>] --checks [--catalog]"
 
 type binanceUSCompareRead struct {
 	name    string
@@ -56,13 +56,15 @@ func runBinanceUSReadCompare(args []string) int {
 	fs := flag.NewFlagSet("binanceus-read-compare", flag.ContinueOnError)
 	configPath := fs.String("config", "scheduler/config.json", "Path to config file")
 	symbolList := fs.String("symbols", "", "Comma-separated symbols; the default is each symbol that the config prices on Binance US")
+	checks := fs.Bool("checks", false, "Compare the Go checks and regime bundles of each Binance US spot strategy with Python on the same candles")
+	catalog := fs.Bool("catalog", false, "With --checks, also compare each spot strategy of the catalog on each configured symbol and timeframe")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if fs.NArg() != 0 {
+	if fs.NArg() != 0 || *catalog && !*checks || *checks && *symbolList != "" {
 		fmt.Fprintln(os.Stderr, binanceUSReadCompareUsage)
 		return 2
 	}
@@ -72,6 +74,9 @@ func runBinanceUSReadCompare(args []string) int {
 		return 1
 	}
 	applyProcessVenueWritePolicy(cfg)
+	if *checks {
+		return compareBinanceUSChecks(os.Stdout, cfg, *catalog)
+	}
 	symbols := splitHLCompareList(*symbolList)
 	if len(symbols) == 0 {
 		symbols = collectPriceSymbols(cfg.Strategies)

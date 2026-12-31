@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -45,7 +46,15 @@ func runRegimeBundle(ctx context.Context, req regimeBundleRequest, marketStdin [
 	if engine != strategyEngineGo {
 		return runRegimeBundleCheckFn(ctx, req, marketStdin)
 	}
-	bundle, err := runRegimeBundleEngine(req, feed.engineCycle(), time.Now().UTC())
+	var cycle *engineCycle
+	if req.Key.Platform != regimePlatformBinanceUS {
+		cycle = feed.engineCycle()
+	} else if feed == nil || feed.spot == nil {
+		return nil, fmt.Errorf("regime bundle %s: strategy engine: no candle was read for this bundle", req.Key)
+	} else {
+		cycle = feed.spot
+	}
+	bundle, err := runRegimeBundleEngine(req, cycle, time.Now().UTC())
 	strategyEngineStatus.checked(strategyEngineRegimeID, err != nil)
 	return bundle, err
 }
@@ -88,7 +97,7 @@ func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[stri
 	if len(specs) == 0 {
 		return nil, fmt.Errorf("empty regime window specification")
 	}
-	sealed, err := cycle.frame(regimeBundleFrameSpec(req))
+	sealed, err := cycle.bundleFrame(req)
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +129,22 @@ func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[stri
 		views[name] = v
 	}
 	doc := map[string]any{"platform": req.Key.Platform, "symbol": req.Key.Symbol, "timeframe": req.Key.Timeframe,
-		"bar_time": pythonISOTime(frame.TimeMS[frame.Len()-1]), "regime": windows, "views": views}
+		"bar_time": cycle.market.barTime(frame.TimeMS[frame.Len()-1]), "regime": windows, "views": views}
 	if req.ClosedHistory {
-		doc["closed_history"] = engineClosedHistory(req, sealed, specs, cycle.snapshot.decisionCutoff().UnixMilli())
+		doc["closed_history"] = engineClosedHistory(req, sealed, specs, cycle)
 	}
 	return doc, nil
+}
+
+func (c *engineCycle) bundleFrame(req regimeBundleRequest) (*engineFrame, error) {
+	if c.candles == nil {
+		return c.frame(regimeBundleFrameSpec(req))
+	}
+	f, err := c.candleFrame(spotBundleNeed(req))
+	if err == nil && len(f.rows) == 0 {
+		err = errors.New("Insufficient data: 0 candles (need 1)")
+	}
+	return f, err
 }
 
 func measureRegimeWindows(f *strategyengine.Frame, specs map[string]strategyengine.RegimeSpec) (map[string]strategyengine.RegimeSnapshot, error) {
@@ -147,14 +167,15 @@ func pythonISOTime(ms int64) string {
 	return t.Format("2006-01-02T15:04:05.000000+00:00")
 }
 
-func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map[string]strategyengine.RegimeSpec, cutoffMs int64) map[string]any {
+func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map[string]strategyengine.RegimeSpec, cycle *engineCycle) map[string]any {
+	cutoffMs := cycle.cutoffMs()
 	doc := map[string]any{"version": regimeHistoryWireVersion, "source": req.Key.Platform, "cutoff_ms": cutoffMs, "last_open_ms": 0, "last_bar_ms": 0, "gap": ""}
 	gap := func(err error) map[string]any {
 		doc["gap"] = err.Error()
 		return doc
 	}
 	rows, timing := sealed.tail(req.OhlcvLimit)
-	if err := strategyengine.CheckSealedTiming(rows, timing, req.Key.Timeframe); err != nil {
+	if err := cycle.market.checkTiming(rows, timing, req.Key.Timeframe); err != nil {
 		return gap(err)
 	}
 	doc["last_open_ms"], doc["last_bar_ms"] = timing.Bars[len(rows)-1].OpenMS, int64(rows[len(rows)-1][0])
@@ -162,7 +183,7 @@ func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map
 	if err != nil {
 		return gap(err)
 	}
-	frame, err := selection.Frame()
+	frame, err := cycle.market.closedFrame(selection)
 	if err != nil {
 		return gap(err)
 	}
@@ -170,7 +191,7 @@ func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map
 	if err != nil {
 		return gap(err)
 	}
-	doc["closed"] = map[string]any{"rule": strategyengine.RuleHyperliquidNative, "interval_ms": selection.IntervalMS, "cutoff_ms": selection.CutoffMS,
+	doc["closed"] = map[string]any{"rule": cycle.market.closureRule, "interval_ms": selection.IntervalMS, "cutoff_ms": selection.CutoffMS,
 		"bar_open_ms": selection.BarOpenMS, "boundary_ms": selection.BoundaryMS, "forming_rows_dropped": selection.FormingRows,
 		"rows": len(selection.Rows), "windows": windows}
 	return doc

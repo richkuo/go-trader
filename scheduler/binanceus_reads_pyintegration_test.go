@@ -35,6 +35,16 @@ def _request(self, method, url, *args, **kwargs):
         url = _target + url[len(host):]
     return _send(self, method, url, *args, **kwargs)
 requests.Session.request = _request
+if os.environ.get("BN_TEST_CHANGE"):
+    _load = json.load
+    def _changed(fh, **kwargs):
+        doc = _load(fh, **kwargs)
+        for candles in (doc.get("replies") or {}).get("candles", []) if isinstance(doc, dict) else []:
+            rows = json.loads(candles["body"])
+            rows[-1][4] = "119.5"
+            candles["body"] = json.dumps(rows)
+        return doc
+    json.load = _changed
 `
 
 func bnPythonDir(t *testing.T) string {
@@ -472,6 +482,7 @@ func bnGetStatus(t *testing.T, port int) bnStatusBody {
 const bnSkipLine = "skipping cycle"
 
 func bnCaseReadsProcessTrace(t *testing.T) {
+	t.Parallel()
 	t.Run("reload_faults_and_saved_book", func(t *testing.T) {
 		t.Parallel()
 		f := newBNDaemonFixture(t)
@@ -704,6 +715,7 @@ func bnCaseReadCompare(t *testing.T) {
 		t.Fatalf("no price at all: exit %d\n%s", code, out)
 	}
 	f.v.set(func() { f.v.fault = nil })
+	bnCompareChecks(t)
 
 	sent := len(f.v.goRequests())
 	for _, tc := range []struct {

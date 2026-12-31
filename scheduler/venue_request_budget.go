@@ -21,6 +21,7 @@ type venueRequestClass string
 const (
 	venueRequestTrading venueRequestClass = "trading"
 	venueRequestView    venueRequestClass = "view"
+	venueRequestCandle  venueRequestClass = "candle"
 )
 
 type venueRequestSent struct {
@@ -34,6 +35,7 @@ type venueRequestBudget struct {
 	now         func() time.Time
 	limit       int
 	limitSource string
+	reserve     int
 	seq         int64
 	sent        []venueRequestSent
 	reported    int
@@ -89,7 +91,11 @@ func (b *venueRequestBudget) admit(weight int, class venueRequestClass) (int64, 
 		return 0, &venuePausedError{until: b.pausedUntil}
 	}
 	share := b.limit
-	if class != venueRequestTrading {
+	switch class {
+	case venueRequestTrading:
+	case venueRequestCandle:
+		share = max(0, b.limit-b.reserve)
+	default:
 		share = b.limit / 2
 	}
 	if used := b.usedLocked(now); used+weight > share {
@@ -120,6 +126,12 @@ func (b *venueRequestBudget) setLimit(limit int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.limit, b.limitSource = limit, venueLimitVenue
+}
+
+func (b *venueRequestBudget) setReserve(weight int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reserve = max(0, weight)
 }
 
 func (b *venueRequestBudget) pause(retryAfter string, fallback, longest time.Duration) (time.Time, bool) {

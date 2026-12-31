@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ const (
 	binanceUSDefaultLimit      = 1200
 	binanceUSMarketsWeight     = 20
 	binanceUSTickerWeight      = 1
+	binanceUSKlinesWeight      = 1
+	binanceUSKlinesMaxRows     = 1000
 	binanceUSParallelReads     = 4
 	binanceUSRequestTimeout    = 10 * time.Second
 	binanceUSBatchTimeout      = 30 * time.Second
@@ -33,6 +36,7 @@ const (
 	binanceUSBanPause          = 2 * time.Minute
 	binanceUSLongestBan        = 72 * time.Hour
 	binanceUSTickerMaxBody     = 1 << 20
+	binanceUSKlinesMaxBody     = 4 << 20
 	binanceUSMarketsMaxBody    = 64 << 20
 )
 
@@ -61,6 +65,7 @@ type binanceUSClient struct {
 	budget         *venueRequestBudget
 	requestTimeout time.Duration
 	batchTimeout   time.Duration
+	record         func(path string, query url.Values, body []byte)
 
 	mu        sync.Mutex
 	markets   *binanceUSMarkets
@@ -118,7 +123,7 @@ func (c *binanceUSClient) get(ctx context.Context, path string, query url.Values
 			fallback = binanceUSBanPause
 		}
 		if until, longer := c.budget.pause(resp.Header.Get("Retry-After"), fallback, binanceUSLongestBan); longer {
-			fmt.Fprintf(os.Stderr, "[binanceus-reads] WARN: status %d from Binance US; no Go price request leaves before %s\n", resp.StatusCode, until.UTC().Format(time.RFC3339))
+			fmt.Fprintf(os.Stderr, "[binanceus-reads] WARN: status %d from Binance US; no Go request leaves before %s\n", resp.StatusCode, until.UTC().Format(time.RFC3339))
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -133,6 +138,9 @@ func (c *binanceUSClient) get(ctx context.Context, path string, query url.Values
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return binanceUSFailure("body", "%s: malformed reply: %s", path, processEgress.redact(err.Error()))
+	}
+	if c.record != nil {
+		c.record(path, query, body)
 	}
 	return nil
 }
@@ -293,6 +301,78 @@ func (c *binanceUSClient) lastPrice(ctx context.Context, id string, class venueR
 		return 0, binanceUSFailure("symbol", "the reply for %s names another symbol", id)
 	}
 	return binanceUSPrice(ticker["lastPrice"])
+}
+
+func (c *binanceUSClient) klines(ctx context.Context, id, timeframe string, rows int) ([]candleRow, *binanceUSReadError) {
+	const path = "/api/v3/klines"
+	query := url.Values{"symbol": {id}, "interval": {timeframe}, "limit": {strconv.Itoa(min(rows, binanceUSKlinesMaxRows))}}
+	var raw []json.RawMessage
+	if err := c.get(ctx, path, query, binanceUSKlinesWeight, venueRequestCandle, binanceUSKlinesMaxBody, &raw); err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, binanceUSFailure("body", "%s: malformed reply: want an array of candles", path)
+	}
+	return parseBinanceUSKlines(raw, c.budget.now()), nil
+}
+
+const (
+	candleFields       = 6
+	candleMaxClockSkew = time.Minute
+)
+
+var candleFieldNames = [candleFields]string{"opening time", "open", "high", "low", "close", "volume"}
+
+func parseBinanceUSKlines(raw []json.RawMessage, receivedAt time.Time) []candleRow {
+	out := make([]candleRow, len(raw))
+	for i, text := range raw {
+		row := &out[i]
+		if i > 0 {
+			row.OpenMs = out[i-1].OpenMs
+		}
+		var cells []json.RawMessage
+		if err := json.Unmarshal(text, &cells); err != nil || len(cells) < candleFields {
+			row.Defect = "has another shape than a candle"
+			continue
+		}
+		open, err := strconv.ParseInt(string(bytes.Trim(cells[0], `"`)), 10, 64)
+		if err != nil || open <= 0 || open > 1<<53 {
+			row.Defect = "has no usable opening time"
+			continue
+		}
+		row.OpenMs, row.Cells[0] = open, float64(open)
+		for k := 1; k < candleFields && row.Defect == ""; k++ {
+			value, ok := binanceUSNumber(cells[k])
+			if !ok {
+				row.Defect = fmt.Sprintf("has a %s value that is not a finite number", candleFieldNames[k])
+			}
+			row.Cells[k] = value
+		}
+		if row.Defect == "" && open > receivedAt.Add(candleMaxClockSkew).UnixMilli() {
+			row.Defect = "opens after the reply arrived"
+		}
+	}
+	slices.SortStableFunc(out, func(a, b candleRow) int { return cmp.Compare(a.OpenMs, b.OpenMs) })
+	for i := 1; i < len(out); i++ {
+		if timed := out[i].Cells[0] != 0 && out[i-1].Cells[0] != 0; timed && out[i].OpenMs == out[i-1].OpenMs && out[i].Defect == "" {
+			out[i].Defect = "repeats an opening time"
+		}
+	}
+	return out
+}
+
+var binanceUSDecimalNumber = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?$`)
+
+func binanceUSNumber(raw json.RawMessage) (float64, bool) {
+	text := string(bytes.TrimSpace(raw))
+	if strings.HasPrefix(text, `"`) && json.Unmarshal(raw, &text) != nil {
+		return 0, false
+	}
+	if len(text) > 64 || !binanceUSDecimalNumber.MatchString(text) {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(text, 64)
+	return v, err == nil && !math.IsInf(v, 0)
 }
 
 func (c *binanceUSClient) fetchPrices(parent context.Context, symbols []string, class venueRequestClass) (map[string]float64, map[string]*binanceUSReadError, error) {

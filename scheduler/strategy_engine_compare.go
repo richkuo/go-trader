@@ -286,8 +286,15 @@ func stripEngineEnvelope(doc map[string]any) {
 	}
 }
 
-func compareEngineResults(raw json.RawMessage, engine *HyperliquidResult) ([]engineFieldDifference, error) {
-	python := &HyperliquidResult{}
+type engineResult interface{ engineRaw() engineRawOutput }
+
+func (r *HyperliquidResult) engineRaw() engineRawOutput { return r.raw }
+
+func (r *SpotResult) engineRaw() engineRawOutput { return r.raw }
+
+func compareEngineResults(raw json.RawMessage, engine engineResult) ([]engineFieldDifference, error) {
+	resultType := reflect.TypeOf(engine).Elem()
+	python := reflect.New(resultType).Interface()
 	if err := json.Unmarshal(raw, python); err != nil {
 		return nil, err
 	}
@@ -308,8 +315,8 @@ func compareEngineResults(raw json.RawMessage, engine *HyperliquidResult) ([]eng
 	stripEngineEnvelope(decided)
 	var out []engineFieldDifference
 	add := appendEngineDifference(&out)
-	walkEngineDifferences("", reflect.TypeFor[HyperliquidResult](), kept, decided, add)
-	regimes, err := engineDocument(engine.raw.Regimes)
+	walkEngineDifferences("", resultType, kept, decided, add)
+	regimes, err := engineDocument(engine.engineRaw().Regimes)
 	if err != nil {
 		return nil, err
 	}
