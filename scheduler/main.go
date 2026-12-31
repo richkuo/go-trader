@@ -214,6 +214,9 @@ func main() {
 	binanceUSReads := publishBinanceUSReadSelection(cfg)
 	fmt.Printf("[binanceus-reads] mode=%s generation=%d\n", hlHeldText(binanceUSReads.Mode, binanceUSClientDefaultHold(cfg)), binanceUSReads.Generation)
 	fmt.Println(strategyEngineStartupLine(cfg))
+	for _, line := range strategyEngineRobinhoodStartupLines(cfg) {
+		fmt.Println(line)
+	}
 	statusBindHost := resolveStatusBindHost(*statusBindFlag)
 	if err := validateStatusBind(statusBindHost, cfg.StatusToken); err != nil {
 		fmt.Fprintf(os.Stderr, "[server] CRITICAL: refusing to start: %v\n", err)
@@ -1648,6 +1651,7 @@ func main() {
 		} else {
 			feedCtx.planOptionReads(dueStrategies, state, &mu, spotQuotes, spotQuoteFailures)
 			feedCtx.startSpotCandles(dueStrategies, cfg)
+			feedCtx.startYahooCandles(dueStrategies, cfg)
 			regimeStoreReady := startRegimeStorePopulationWithExports(globalRegimeStore, dueStrategies, cfg.Regime, notifier, feedCtx, manualRegimeExportsFor(cfg, store, dueStrategies))
 			cyclePartitions := activePartitions(cfg.Strategies)
 			scopeRisk := make(map[RiskPartition]*scopeCycleRisk, len(cyclePartitions))
@@ -2442,7 +2446,7 @@ func main() {
 			}
 			mu.Lock()
 			for _, sc := range dueStrategies {
-				if !feedCtx.readsOptions(sc.ID) {
+				if !feedCtx.readsInTail(sc.ID) {
 					syncRegimeLocked(sc)
 				}
 			}
@@ -2462,24 +2466,26 @@ func main() {
 			hlBatchResults := runHyperliquidBatchPrePass(dueUnlatched, state, &mu, cfg, prices, notifier, func(format string, a ...any) {
 				fmt.Printf(format+"\n", a...)
 			}, feedCtx)
-			optionReadsEnd := func() time.Time {
+			tailReadsEnd := func(waiting func(id string) bool) time.Time {
 				if *once {
 					return time.Time{}
 				}
 				mu.RLock()
 				current := effectiveStrategyIntervals(cfg.Strategies, state.Strategies, cfg.IntervalSeconds, drawdownWarnThresholdPct)
 				mu.RUnlock()
-				next, until := otherStrategiesNextPass(cfg, feedCtx, func(others *Config) time.Duration {
+				next, until := otherStrategiesNextPass(cfg, waiting, func(others *Config) time.Duration {
 					left := cycleSchedulerDelay(others, current, lastRun, lastEvaluated, time.Now(), tickSeconds, deadlineFeed, sharedFeedScheduleFor(cfg, sharedClient))
 					if audSec := liquidationAuditIntervalSeconds(others.Strategies, current); audSec > 0 && !lastLiquidationAudit.IsZero() && os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS") != "" {
 						left = min(left, max(0, time.Until(lastLiquidationAudit.Add(time.Duration(audSec)*time.Second))))
 					}
 					return left
 				})
-				othersNextPass = next
+				if othersNextPass.IsZero() || !next.IsZero() && next.Before(othersNextPass) {
+					othersNextPass = next
+				}
 				return until
 			}
-			syncOptionRegime := func(id string) {
+			syncTailRegime := func(id string) {
 				for _, sc := range dueStrategies {
 					if sc.ID == id {
 						mu.Lock()
@@ -2488,7 +2494,7 @@ func main() {
 					}
 				}
 			}
-			for sc := range feedCtx.strategiesInReadOrder(dueUnlatched, optionReadsEnd, syncOptionRegime) {
+			for sc := range feedCtx.strategiesInReadOrder(dueUnlatched, tailReadsEnd, syncTailRegime) {
 				stratState := state.Strategies[sc.ID]
 				if stratState == nil {
 					continue
@@ -2738,7 +2744,7 @@ func main() {
 							Cash: okxCash, PoolBalanceKnown: okxPoolBalanceKnown, CashReconcile: okxCashReconcile}, sc, okxOrdinaryCheck(prices, cfg, notifier))
 						trades, detail = okxOut.Trades, okxOut.Detail
 					} else if sc.Platform == "robinhood" {
-						if result, signalStr, price, ok := runRobinhoodCheck(sc, prices, rhPosCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger); ok {
+						if result, signalStr, price, ok := runRobinhoodDecision(sc, prices, rhPosCtx, cfg.Regime, resolveATRMethod(sc, cfg), notifier, logger, feedCtx); ok {
 							prices[result.Symbol] = price
 							storeRegime := globalRegimeStore.PayloadForStrategy(sc, cfg.Regime)
 							result.Regime = &storeRegime
@@ -4931,7 +4937,7 @@ func robinhoodSymbol(args []string) string {
 	return ""
 }
 
-func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger) (*RobinhoodResult, string, float64, bool) {
+func robinhoodCheckScriptArgs(sc StrategyConfig, posCtx PositionCtx, regime *RegimeConfig, atrMethod string) ([]string, error) {
 	args := append([]string{}, sc.Args...)
 	args = appendOpenCloseArgs(args, sc, posCtx)
 	if sc.HTFFilter {
@@ -4942,12 +4948,15 @@ func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx Posi
 	args = appendRegimePayloadArg(args, sc, regime)
 	args = appendATRMethodArg(args, atrMethod)
 	args = appendClosedBarDecisionArgs(args, sc, regime)
-	if refsArgs, err := buildStrategyRefsArg(sc, "", false); err != nil {
+	refsArgs, err := buildStrategyRefsArg(sc, "", false)
+	return appendAllowNoEdgeArg(append(args, refsArgs...), sc), err
+}
+
+func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger) (*RobinhoodResult, string, float64, bool) {
+	args, err := robinhoodCheckScriptArgs(sc, posCtx, regime, atrMethod)
+	if err != nil {
 		logger.Warn("Failed to marshal strategy refs: %v", err)
-	} else if len(refsArgs) > 0 {
-		args = append(args, refsArgs...)
 	}
-	args = appendAllowNoEdgeArg(args, sc)
 	logger.Running(sc.Script, args)
 
 	result, stderr, err := RunRobinhoodCheck(checkChildPriority(sc), sc.Script, args)
@@ -4960,28 +4969,23 @@ func runRobinhoodCheck(sc StrategyConfig, prices map[string]float64, posCtx Posi
 		notifyScriptFailure(notifier, sc, scriptFailureCrash, err.Error())
 		return nil, "", 0, false
 	}
+	return finishRobinhoodCheck(sc, prices, notifier, logger, result, stderr, func() { logger.RunningOnFailure(sc.Script, args) })
+}
+
+func finishRobinhoodCheck(sc StrategyConfig, prices map[string]float64, notifier *MultiNotifier, logger *StrategyLogger, result *RobinhoodResult, stderr string, onFailure func()) (*RobinhoodResult, string, float64, bool) {
 	logger.ScriptStderr(stderr)
-	if result.Error != "" {
-		logger.RunningOnFailure(sc.Script, args)
-		logger.Error("Script returned error: %s", result.Error)
-		notifyScriptFailure(notifier, sc, scriptFailureError, result.Error)
-		return nil, "", 0, false
+	msg := result.Error
+	if msg == "" {
+		msg = closedBarDecisionContractError(sc, result.StrategyDecisionFields)
 	}
-	if msg := closedBarDecisionContractError(sc, result.StrategyDecisionFields); msg != "" {
-		logger.RunningOnFailure(sc.Script, args)
-		logger.Error("Script returned error: %s", msg)
-		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
-		return nil, "", 0, false
+	if msg == "" {
+		msg = htfFilterContractError(sc, result.StrategyDecisionFields, htfFilterContext{})
 	}
-	if msg := htfFilterContractError(sc, result.StrategyDecisionFields, htfFilterContext{}); msg != "" {
-		logger.RunningOnFailure(sc.Script, args)
-		logger.Error("Script returned error: %s", msg)
-		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
-		return nil, "", 0, false
+	if want := robinhoodSymbol(sc.Args); msg == "" && result.Symbol != want {
+		msg = fmt.Sprintf("robinhood check returned symbol %q, but the configured coin is %q; the order path uses one canonical coin identity (#1908)", result.Symbol, want)
 	}
-	if want := robinhoodSymbol(sc.Args); result.Symbol != want {
-		msg := fmt.Sprintf("robinhood check returned symbol %q, but the configured coin is %q; the order path uses one canonical coin identity (#1908)", result.Symbol, want)
-		logger.RunningOnFailure(sc.Script, args)
+	if msg != "" {
+		onFailure()
 		logger.Error("Script returned error: %s", msg)
 		notifyScriptFailure(notifier, sc, scriptFailureError, msg)
 		return nil, "", 0, false

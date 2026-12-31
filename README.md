@@ -166,7 +166,7 @@ Strategies are auto-discovered from `shared_strategies/` at `go-trader init` tim
 | IBKR/CME | Options | BTC, ETH (others refused) | — (paper only) | 0.1-coin contracts; entry and marks use Black-Scholes on BinanceUS spot and the same 14-day measured volatility (no volatility opens no leg and fails the mark); expiries from a paper CME Micro weekday calendar; expiry cutoff 16:00 Europe/London; cash settlement at the BinanceUS one-minute close VWAP from 15:30 to 16:00 London, read from 16:05 London |
 | Hyperliquid | Perps | any HL-listed | `HYPERLIQUID_SECRET_KEY` | SDK public |
 | TopStep | Futures | ES, NQ, MES, MNQ, CL, GC | `TOPSTEP_API_KEY` / `_SECRET` / `_ACCOUNT_ID` | yfinance |
-| Robinhood | Crypto | BTC, ETH, SOL, DOGE, … | `ROBINHOOD_USERNAME` / `_PASSWORD` / `_TOTP_SECRET` | yfinance; timeframes `1m`, `2m`, `5m`, `15m`, `30m`, `1h`/`60m`, `90m`, `2h`, `4h`, `6h`, `8h`, `12h` (from Yahoo `1h`), `1d`, `1w`, `1M`/`1mo` |
+| Robinhood | Crypto | BTC, ETH, SOL, DOGE, … | `ROBINHOOD_USERNAME` / `_PASSWORD` / `_TOTP_SECRET` (paper checks that run in Go do not log in) | Yahoo (paper checks read it in Go, live checks through yfinance); timeframes `1m`, `2m`, `5m`, `15m`, `30m`, `1h`/`60m`, `90m`, `2h`, `4h`, `6h`, `8h`, `12h` (from Yahoo `1h`), `1d`, `1w`, `1M`/`1mo` |
 | Robinhood | Stock options | SPY, QQQ, AAPL, … | — (paper only) | Black-Scholes from measured realized volatility when logged out; when the Robinhood credentials are set, the check logs in and prices only from the authenticated option mark (expiry, strikes, premiums, Greeks) |
 | OKX (unmaintained) | Spot + Perps + Options | BTC, ETH, SOL | `OKX_API_KEY` / `_SECRET` / `_PASSPHRASE` (`OKX_SANDBOX=1` for demo); options paper only | CCXT public; options price only from a listed option ticker |
 | Luno (unmaintained) | Spot | BTC, ETH, … | None for orders: the generated `luno-` spot strategy uses the shared spot checker and has no Luno order route. Optional `LUNO_API_KEY` / `LUNO_API_SECRET` give the Luno adapter data access | Binance US candles through the shared spot checker |
@@ -226,6 +226,7 @@ Go is the default for each part that has a Go version, so these parts start no P
 - Hyperliquid checks, reads, orders, stops, cancels and closes, live and paper
 - Binance US prices and paper spot checks
 - IBKR paper options checks, marks and settlement reads
+- Robinhood paper crypto checks and regime labels, with no setting to go back to Python
 
 Go had not sent a real Hyperliquid order when it became the default. Watch the first live order, and give each process its own API wallet.
 
@@ -338,7 +339,7 @@ Values: `every` / `per_check` / `always`, `hourly`, `daily`, Go durations (`30m`
 | `regime_override_allowed` | Opt-in. Lets an operator set a temporary regime label for this strategy with `./go-trader regime-override set\|clear\|show <id>` (set and clear need a running daemon and a Discord `confirm`). Needs `regime.enabled` and a decision that reads the regime label. The measured regime keeps recording; the override only changes this strategy's decisions and can expire after a time limit | false |
 | `interval_seconds` | Check interval (0 → global) | 0 |
 | `htf_filter` | Higher-timeframe trend filter (50-EMA on the default higher timeframe). Missing, short or unusable higher-timeframe candles hold new entries and additions while closes and protection continue, and repeated failures alert; restart-required | false |
-| `strategy_engine` | HL perps and `manual`: `"go"` (no Python child) or `"python"`. The root key of the same name is the default of each one, live and paper. A live strategy also takes `"shadow"`: Python decides and Go is compared in the background. Needs `market_feed` `websocket` or `shared`; a check that Go does not support runs Python. A Binance US paper spot strategy and an IBKR options strategy use the same key, need `binanceus_client.reads` `"go"` and do not need `market_feed`; see SKILL.md Go Strategy Engine | `"go"` |
+| `strategy_engine` | HL perps and `manual`: `"go"` (no Python child) or `"python"`. The root key of the same name is the default of each one, live and paper. A live strategy also takes `"shadow"`: Python decides and Go is compared in the background. Needs `market_feed` `websocket` or `shared`; a check that Go does not support runs Python. A Binance US paper spot strategy and an IBKR options strategy use the same key, need `binanceus_client.reads` `"go"` and do not need `market_feed`. Robinhood has no engine setting; see SKILL.md Go Strategy Engine | `"go"` |
 | `closed_bar_decisions` | Binance.US spot, OKX spot/perps, HL perps — signal, entry ATR and entry sizing use the last closed bar (as the backtester does); protection keeps current prices; restart-required | false |
 | `resting_tp_trade_through` | HL perps paper only — a tier take-profit books only after a completed bar since entry traded one tick past the venue-rounded limit (the backtester models the same rule with `--resting-tp-trade-through`); live is unchanged; JSON `true`/`false` only; restart-required | false |
 | `open_strategy` | Co-located ref `{name, params}` overriding entry; falls back to `args[0]` | null |

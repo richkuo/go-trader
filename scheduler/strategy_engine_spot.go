@@ -33,8 +33,9 @@ var spotEngineMarket = &engineMarket{
 	closedFrame: func(selection *strategyengine.ClosedSelection) (*strategyengine.Frame, error) {
 		return strategyengine.NewFrame(selection.Rows, nil, strategyengine.Timing{NoTimeZone: true})
 	},
-	checkTiming: func([][]float64, *strategyengine.SealedTiming, string) error { return nil },
-	barTime:     func(ms int64) string { return strings.TrimSuffix(pythonISOTime(ms), "+00:00") },
+	checkTiming:   func([][]float64, *strategyengine.SealedTiming, string) error { return nil },
+	barTime:       func(ms int64) string { return strings.TrimSuffix(pythonISOTime(ms), "+00:00") },
+	historySource: regimePlatformBinanceUS,
 }
 
 func strategyEngineSpot(sc StrategyConfig) bool {
@@ -166,7 +167,7 @@ func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) 
 		return
 	}
 	for _, req := range collectRegimeBundleRequests(due, cfg.Regime) {
-		if venueRegimePlatform(req.Key.Platform) && regimeBundleEngine(req, due, cfg.Regime, c) == strategyEngineGo {
+		if venueRegimePlatform(req.Key) && req.Key.Platform != regimePlatformRobinhood && regimeBundleEngine(req, due, cfg.Regime, c) == strategyEngineGo {
 			needs = append(needs, spotBundleNeed(req))
 		}
 	}
@@ -194,8 +195,13 @@ func (c *marketFeedContext) readSpotCandles(needs []candleNeed, pricedSymbols in
 }
 
 func (c *marketFeedContext) finishSpotCandles() {
-	if c != nil && c.spotReport != nil {
-		<-c.spotReport
+	if c == nil {
+		return
+	}
+	for _, report := range []chan struct{}{c.spotReport, c.yahooReport} {
+		if report != nil {
+			<-report
+		}
 	}
 }
 
@@ -211,7 +217,7 @@ func printSpotCandles(candles *candleCycle, budget venueRequestBudgetView, took 
 }
 
 func runSpotEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, feed *marketFeedContext) (*SpotResult, string, error) {
-	in, notes, err := prepareSpotEngineCheck(sc, posCtx, rc, atrMethod)
+	in, notes, err := prepareSpotEngineCheck(sc, posCtx, rc, atrMethod, strategyEngineSpotUnsupported)
 	if err != nil {
 		return nil, notes, err
 	}
@@ -226,9 +232,9 @@ func runSpotEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig,
 		Price: result.Price, Indicators: result.Indicators, IndicatorLabels: result.IndicatorLabels, Timestamp: result.Timestamp, raw: result.raw}, notes, nil
 }
 
-func prepareSpotEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string) (in *engineCheckInput, notes string, err error) {
+func prepareSpotEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeConfig, atrMethod string, unsupported func(StrategyConfig, *RegimeConfig) string) (in *engineCheckInput, notes string, err error) {
 	defer recoverStrategyEngine(&notes, &err)
-	if why := strategyEngineSpotUnsupported(sc, rc); why != "" {
+	if why := unsupported(sc, rc); why != "" {
 		return nil, "", fmt.Errorf("%s", why)
 	}
 	plan := spotCandleNeeds(sc, rc)
@@ -272,7 +278,7 @@ func (e *engineCheck) spotSignal() (*engineSignalState, error) {
 			return nil, fmt.Errorf("No data returned for secondary symbol %s", plan.pair.Symbol)
 		}
 		key.Pair = pair.key
-	} else if e.openName() == pairsSpreadStrategyName {
+	} else if e.openName() == pairsSpreadStrategyName && e.cycle.market == spotEngineMarket {
 		e.note("Warning: pairs_spread requires a secondary symbol (symbol_b); degrading to self-mean-reversion. Pass a 4th argument to enable proper stat-arb (e.g. ETH/USDT for a BTC/USDT primary).")
 	}
 	return e.cycle.signal(frame, pair, plan.args.pair, key), nil
@@ -294,7 +300,7 @@ func joinPairCloses(rows, pair [][]float64) ([][]float64, map[string][]float64) 
 }
 
 func (c *engineCycle) closedPair(own *strategyengine.ClosedSelection, pair *engineFrame, key engineSignalKey, symbol string) (*strategyengine.Frame, error) {
-	other, err := c.market.selectClosed(pair, key.Key.Timeframe, own.CutoffMS, key.Limit, strategyengine.MinClosedRows)
+	other, err := c.selectClosed(pair, key.Key.Timeframe, own.CutoffMS, key.Limit, strategyengine.MinClosedRows)
 	if err != nil {
 		return nil, err
 	}

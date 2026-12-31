@@ -488,6 +488,10 @@ func promotedCheckEngine(sc StrategyConfig, cfg *Config) string {
 	switch {
 	case !strategyEngineEligible(sc) && !strategyEngineVenueReader(sc):
 		return "Python (this platform has no Go checks)"
+	case strategyEngineRobinhood(sc) && strategyEngineRobinhoodUnsupported(sc, regimeConfigOf(cfg)) != "":
+		return fmt.Sprintf("Python (%s)", strategyEngineRobinhoodUnsupported(sc, regimeConfigOf(cfg)))
+	case strategyEngineRobinhood(sc):
+		return "Go"
 	case normalizeStrategyEngine(sc.StrategyEngine) == strategyEnginePython:
 		return `Python (its own strategy_engine value "python" is kept)`
 	case strategyEngineMode(sc) == strategyEnginePython:

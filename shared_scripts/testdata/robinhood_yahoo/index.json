@@ -1,0 +1,558 @@
+{
+ "source": "https://query1.finance.yahoo.com/v8/finance/chart/",
+ "parameters": "range or period1 and period2, interval, includePrePost=False, events=div,splits,capitalGains",
+ "user_agent": "Mozilla/5.0",
+ "recordings": [
+  {
+   "file": "BTC-USD_1m_5d.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:22.892Z",
+   "sha256": "a67e62ea3c9e8703af1df346c24d0b9e7efba091342eee451adf94014b11948e"
+  },
+  {
+   "file": "BTC-USD_2m_5d.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "2m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:23.802Z",
+   "sha256": "82bf209654809b6b25ad5f710cccf3d43e073273ff67cee6c80fdcbaf37f88ae"
+  },
+  {
+   "file": "BTC-USD_5m_5d.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "5m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:24.654Z",
+   "sha256": "8462c8e1091b63767e653f2a18df5266635e9f06794484e2dc44585baf01c1da"
+  },
+  {
+   "file": "BTC-USD_15m_5d.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "15m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:25.463Z",
+   "sha256": "63726418d22e0374ff8f903d99400081d0e4a2631f1ef0292c4f934b634786bb"
+  },
+  {
+   "file": "BTC-USD_15m_1mo.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "15m",
+   "range": "1mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:26.310Z",
+   "sha256": "9a3f9644347534305aeb84d964836a00452a239c63ccdb0121b038c35cee5f1e"
+  },
+  {
+   "file": "BTC-USD_90m_1mo.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "90m",
+   "range": "1mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:27.125Z",
+   "sha256": "06f57c833833025603eefd21444086ceda800e32323e335a92fef027dc364123"
+  },
+  {
+   "file": "BTC-USD_1h_1mo.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1h",
+   "range": "1mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:27.939Z",
+   "sha256": "95057be030983ffc6f4d68fd2759a5177f6b15d300928ae6f9fdf6b54ffd25ac"
+  },
+  {
+   "file": "BTC-USD_1h_3mo.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1h",
+   "range": "3mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:28.783Z",
+   "sha256": "23d5355e39fbcdb63121053a8f34190d717866402636756942ee4ca28cf99254"
+  },
+  {
+   "file": "BTC-USD_1h_6mo.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1h",
+   "range": "6mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:29.663Z",
+   "sha256": "286535c08eeeff65bbf5b60d84441239622ecc27b460dce6ee9782a6dcaa551f"
+  },
+  {
+   "file": "BTC-USD_1d_1y.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1d",
+   "range": "1y",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:30.480Z",
+   "sha256": "0570a4767c6c9bf84a723f0dcbb35c629e74c4ad8328599250434afc8ea4e3db"
+  },
+  {
+   "file": "BTC-USD_1wk_5y.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1wk",
+   "range": "5y",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:31.283Z",
+   "sha256": "fda4c9dec03cd5f2ae63226be74a921569fcd8f95f346d37c1aa45352011ea1d"
+  },
+  {
+   "file": "BTC-USD_1wk_2y.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1wk",
+   "range": "2y",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:32.071Z",
+   "sha256": "83cb491c617595204a30a9f2e8f0616c00ec1633490bae2f9d309c984e9ca088"
+  },
+  {
+   "file": "BTC-USD_1mo_max.json.gz",
+   "ticker": "BTC-USD",
+   "interval": "1mo",
+   "range": "max",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:32.859Z",
+   "sha256": "9699d8605593457561dc632a9b5d956c0e2cd3f6c2e0ac99c04da454c22540ca"
+  },
+  {
+   "file": "SHIB-USD_1m_5d.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "1m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:33.730Z",
+   "sha256": "69dbf8716390053879c46c39da20a0671627a7b5de8d98de1fe0ab0ddad0191d"
+  },
+  {
+   "file": "SHIB-USD_2m_5d.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "2m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:34.581Z",
+   "sha256": "7ad7f49ff3e4f1df475f758d108d50e7156868a6753f2d7ac08b257f7c5c887d"
+  },
+  {
+   "file": "SHIB-USD_5m_5d.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "5m",
+   "range": "5d",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:35.397Z",
+   "sha256": "75f7b7f731ccd34c05013de31d9861e8169bd02a2a942dd67cbf4a30cf6f2121"
+  },
+  {
+   "file": "SHIB-USD_15m_1mo.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "15m",
+   "range": "1mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:36.255Z",
+   "sha256": "ad57ce976a9429ea4404194f498e4482f5fba1105d9005afef20fb2e852010f2"
+  },
+  {
+   "file": "SHIB-USD_90m_1mo.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "90m",
+   "range": "1mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:37.145Z",
+   "sha256": "9e575359bbc0e839107b1f22c8d21ff2181e07c3ac7b84661e23384cc5df8403"
+  },
+  {
+   "file": "SHIB-USD_1h_1mo.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "1h",
+   "range": "1mo",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:37.982Z",
+   "sha256": "4080f4150b6c1fcec7b2b3597be87d17ee7a9d49dcb0f02b20ae12f0d2baca07"
+  },
+  {
+   "file": "SHIB-USD_1d_1y.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "1d",
+   "range": "1y",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:38.771Z",
+   "sha256": "b22b2f5575b5c358cc07f6184d9e1bedf2d3e941224ba061b2de003233668f79"
+  },
+  {
+   "file": "SHIB-USD_1wk_5y.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "1wk",
+   "range": "5y",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:39.561Z",
+   "sha256": "417127f74a2940521c6496fd4fdba4c37c80ed457ad0ad9052f738e3f1bddbcf"
+  },
+  {
+   "file": "SHIB-USD_1mo_max.json.gz",
+   "ticker": "SHIB-USD",
+   "interval": "1mo",
+   "range": "max",
+   "status": 200,
+   "captured_at": "2026-12-31T10:38:40.344Z",
+   "sha256": "3c48cc593397184675f0f6ade945e4ad7ff6dedb83f5ac7b4f97ea8dabf105f4"
+  },
+  {
+   "file": "NOSUCHCOIN-USD_1h_1mo.json.gz",
+   "ticker": "NOSUCHCOIN-USD",
+   "interval": "1h",
+   "range": "1mo",
+   "status": 404,
+   "captured_at": "2026-12-31T10:38:41.133Z",
+   "sha256": "f0b5f9feeac9f1fc93c31b1edc03fbc1fda4acb3ec5e233ebb39d6f8b66e1769"
+  }
+ ],
+ "edits": {
+  "settling_5m": {
+   "derived": true,
+   "note": "the reply of 10:35:10, ten seconds after the 10:30 bar closed",
+   "ops": [
+    {
+     "op": "until",
+     "ticker": "BTC-USD",
+     "interval": "5m",
+     "at": 1798713300
+    }
+   ]
+  },
+  "not_started_5m": {
+   "derived": true,
+   "note": "the reply of 10:35:30 before Yahoo starts the 10:35 bar",
+   "ops": [
+    {
+     "op": "until",
+     "ticker": "BTC-USD",
+     "interval": "5m",
+     "at": 1798713000
+    }
+   ]
+  },
+  "missing_closed_5m": {
+   "derived": true,
+   "note": "the newest closed bar is absent",
+   "ops": [
+    {
+     "op": "until",
+     "ticker": "BTC-USD",
+     "interval": "5m",
+     "at": 1798713300
+    },
+    {
+     "op": "drop",
+     "ticker": "BTC-USD",
+     "interval": "5m",
+     "at": 1798713000
+    }
+   ]
+  },
+  "minute_after_midnight": {
+   "derived": true,
+   "note": "the reply of 00:05:30, so the 23:59 minute is inside the used rows",
+   "ops": [
+    {
+     "op": "until",
+     "ticker": "BTC-USD",
+     "interval": "1m",
+     "at": 1798675500
+    }
+   ]
+  },
+  "live_row_alone": {
+   "derived": true,
+   "note": "the live quote row is the only row of the current hour",
+   "ops": [
+    {
+     "op": "drop",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798711200
+    }
+   ]
+  },
+  "off_grid_inner": {
+   "derived": true,
+   "note": "one closed hour opens at 09:07",
+   "ops": [
+    {
+     "op": "move",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600,
+     "to": 1798708020
+    }
+   ]
+  },
+  "off_grid_final": {
+   "derived": true,
+   "note": "the last row is a closed hour that opens at 09:07",
+   "ops": [
+    {
+     "op": "until",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600
+    },
+    {
+     "op": "move",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600,
+     "to": 1798708020
+    }
+   ]
+  },
+  "twenty_nine_rows": {
+   "derived": true,
+   "note": "the live row merges, so 29 candles remain",
+   "ops": [
+    {
+     "op": "last",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "rows": 30
+    }
+   ]
+  },
+  "no_rows": {
+   "derived": true,
+   "note": "a valid reply with no rows",
+   "ops": [
+    {
+     "op": "last",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "rows": 0
+    }
+   ]
+  },
+  "missing_hour": {
+   "derived": true,
+   "note": "one hour of a closed 4h bucket is absent",
+   "ops": [
+    {
+     "op": "drop",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800
+    }
+   ]
+  },
+  "null_hour": {
+   "derived": true,
+   "note": "one hour of a closed 4h bucket has no price",
+   "ops": [
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "open",
+     "value": null
+    },
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "high",
+     "value": null
+    },
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "low",
+     "value": null
+    },
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "close",
+     "value": null
+    },
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "volume",
+     "value": null
+    }
+   ]
+  },
+  "null_volume": {
+   "derived": true,
+   "note": "one used row has no volume",
+   "ops": [
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "volume",
+     "value": null
+    }
+   ]
+  },
+  "repeated_row": {
+   "derived": true,
+   "note": "one hour is present twice and the second copy has another close",
+   "ops": [
+    {
+     "op": "repeat",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600
+    },
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600,
+     "column": "close",
+     "value": 1.5,
+     "copy": 1
+    }
+   ]
+  },
+  "live_row_on_monday": {
+   "derived": true,
+   "note": "the live quote row falls on the day that opens the week",
+   "ops": [
+    {
+     "op": "move_last",
+     "ticker": "BTC-USD",
+     "interval": "1wk",
+     "to": 1798454307
+    }
+   ]
+  },
+  "live_row_on_first": {
+   "derived": true,
+   "note": "the live quote row falls on the day that opens the month",
+   "ops": [
+    {
+     "op": "move_last",
+     "ticker": "BTC-USD",
+     "interval": "1mo",
+     "to": 1796121507
+    }
+   ]
+  },
+  "null_price": {
+   "derived": true,
+   "note": "one used row has no close",
+   "ops": [
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798606800,
+     "column": "close",
+     "value": null
+    }
+   ]
+  },
+  "old_rows": {
+   "derived": true,
+   "note": "the newest row is two bars old",
+   "ops": [
+    {
+     "op": "until",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798704000
+    }
+   ]
+  },
+  "other_zone": {
+   "derived": true,
+   "note": "the exchange time zone is not UTC",
+   "ops": [
+    {
+     "op": "zone",
+     "ticker": "BTC-USD",
+     "interval": "1d",
+     "value": "Europe/London"
+    }
+   ]
+  },
+  "no_periods": {
+   "derived": true,
+   "note": "the reply names no trading period",
+   "ops": [
+    {
+     "op": "no_periods",
+     "ticker": "BTC-USD",
+     "interval": "1h"
+    }
+   ]
+  },
+  "priced_months": {
+   "derived": true,
+   "note": "the months before the first price above zero are absent",
+   "ops": [
+    {
+     "op": "from",
+     "ticker": "SHIB-USD",
+     "interval": "1mo",
+     "at": 1617235200
+    }
+   ]
+  },
+  "price_jump": {
+   "derived": true,
+   "note": "the live quote is far above the other prices",
+   "ops": [
+    {
+     "op": "set_last",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "column": "high",
+     "value": 56000.0
+    },
+    {
+     "op": "set_last",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "column": "close",
+     "value": 56000.0
+    }
+   ]
+  },
+  "closed_price_jump": {
+   "derived": true,
+   "note": "the newest closed hour is far above the other prices",
+   "ops": [
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600,
+     "column": "high",
+     "value": 56000.0
+    },
+    {
+     "op": "set",
+     "ticker": "BTC-USD",
+     "interval": "1h",
+     "at": 1798707600,
+     "column": "close",
+     "value": 56000.0
+    }
+   ]
+  }
+ }
+}

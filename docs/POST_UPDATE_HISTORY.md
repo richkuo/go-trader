@@ -2,6 +2,20 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2321: Robinhood paper crypto checks run in Go
+
+Runtime default with no opt-out. No config key, SQLite, ledger export or comparison input change.
+Before this change each check of a Robinhood paper crypto strategy started Python, which read Yahoo through yfinance. Each regime label started one more Python process.
+Now the scheduler reads Yahoo, runs the check and measures the label. It sends one request for each coin and Yahoo interval of a cycle.
+Affected strategies: each `spot` strategy with platform `robinhood`, paper mode and the script `shared_scripts/check_robinhood.py`. Live Robinhood strategies, Robinhood options, custom scripts and unsupported arguments keep Python, and the startup output, `inspect` and `/status` give the reason.
+Price: with `ROBINHOOD_USERNAME` set, the Python check logged in and used the Robinhood mark price. The Go check does not log in and uses the Yahoo quote, so a paper fill can differ by the gap between the two. Without credentials the price source does not change.
+Order: these checks wait for Yahoo after all other strategies of a cycle, so another paper strategy can reach a shared paper limit first. A slow Yahoo reply holds only the checks that read it.
+Refused data: a missing price inside the used rows, a late newest row and a daily, weekly or monthly reply that is not in UTC now fail the check with the cause. Python accepted them.
+Config: a config that loaded before still loads. An own `strategy_engine` `"python"` has no effect and gives one startup warning. An own `"go"` or `"shadow"` stays refused.
+Egress proxy mode: Yahoo and Binance US only give market data, so a failed startup check of one of them now gives a warning and the start continues. Before this change a failed Binance US check stopped the start. The reads never leave the proxy.
+Why no opt-out: Go is the target engine, a paper check places no real order, and a second engine setting for one platform adds a state that must be tested.
+Rollback: install the older release. Positions, history and config need no change. A config with only Robinhood coins still runs no check, because a bare coin has no cycle price (issue 2329).
+
 ### Go is the default for Hyperliquid, Binance US and IBKR
 
 Runtime default; the existing keys `hyperliquid_client`, `binanceus_client` and `strategy_engine` keep their values and are hot-reloadable. No SQLite, ledger export or comparison input change.

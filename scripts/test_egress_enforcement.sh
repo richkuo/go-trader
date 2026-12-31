@@ -390,7 +390,24 @@ expect_out 'python client policy check passed' "Python client policy check passe
 hl_connects=$(grep -c '"target":"api.hyperliquid.xyz:443"' "$WORK/proxy-a.log" || true)
 if [[ "$hl_connects" -ge 2 ]]; then pass "the Go startup check and the Python check script both reached Hyperliquid through the proxy ($hl_connects tunnels)"; else bad "expected at least 2 Hyperliquid tunnels, saw $hl_connects"; fi
 
-as_worker env "GO_TRADER_EGRESS_PROXY=$PROXY_URL" "SSL_CERT_FILE=$WORK/ca.pem" /bin/sh -c "cd '$TREE' && exec '$WORK/go-trader' --config '$WORK/config.json'" > "$WORK/daemon.log" 2>&1 &
+cat > "$WORK/data-host.json" <<EOF
+{
+  "config_version": 20,
+  "interval_seconds": 300,
+  "db_file": "$WORK/state/data-host.db",
+  "log_dir": "$WORK/logs",
+  "status_port": $STATUS_PORT,
+  "egress": {"proxy_required": true},
+  "hyperliquid_client": {"reads": "python", "orders": "python"},
+  "strategy_engine": "python",
+  "strategies": [
+    {"id": "hl-momentum-btc", "type": "perps", "script": "shared_scripts/check_hyperliquid.py", "args": ["momentum", "BTC", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true},
+    {"id": "rh-sma-btc", "type": "spot", "platform": "robinhood", "script": "shared_scripts/check_robinhood.py", "args": ["sma_crossover", "BTC", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true}
+  ]
+}
+EOF
+chmod 0644 "$WORK/data-host.json"
+as_worker env "GO_TRADER_EGRESS_PROXY=$PROXY_URL" "SSL_CERT_FILE=$WORK/ca.pem" /bin/sh -c "cd '$TREE' && exec '$WORK/go-trader' --config '$WORK/data-host.json'" > "$WORK/daemon.log" 2>&1 &
 daemon_pid=$!
 pids+=($daemon_pid)
 wait_for 90 "the daemon status answers through the host status relay" curl -fsS --max-time 2 "http://127.0.0.1:$STATUS_PORT/health"
@@ -398,6 +415,9 @@ LAST_OUT=$(curl -fsS --max-time 5 "http://127.0.0.1:$STATUS_PORT/status" 2>&1 ||
 echo "$LAST_OUT" > "$WORK/status.json"
 expect_out '"mode": ?"proxy"' "status reports proxy mode"
 expect_out '"enforcement": ?"attested"' "status reports attested enforcement"
+LAST_OUT=$(cat "$WORK/daemon.log")
+expect_out 'startup check: api.hyperliquid.xyz reachable' "the venue host is still a required startup check"
+expect_out 'WARN: startup check query1.finance.yahoo.com through the proxy: TLS handshake: .*the start continues' "an unusable Yahoo host gives a warning and the daemon runs"
 kill "$daemon_pid" 2>/dev/null || true
 wait "$daemon_pid" 2>/dev/null || true
 

@@ -29,7 +29,7 @@ paths:
   - `*_client` unset=`go`,hold=Python+reason,no Python fallback;publish pre-read
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation;unreadable=error,not empty
   - `binanceus_*.go`:1 reader/price batch,no split,pinned per cycle|command;unpriced=omitted+logged;429|418=no send til `Retry-After`;status+summary stop at half budget,candles leave 2 batches;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
-  - IBKR options `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
+  - IBKR options+RH spot `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish

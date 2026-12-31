@@ -647,6 +647,7 @@ func regimeReadinessOnceIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := pyintegrationBinary(t)
+	yahoo, serveYahoo := rhYahooHTFFixture(t)
 	for _, stage := range []string{"cold-entry", "ready-entry", "cold-close"} {
 		spot := "up"
 		if stage == "cold-close" {
@@ -677,9 +678,10 @@ func regimeReadinessOnceIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		serveYahoo(fixture)
 		cmd := exec.Command(bin, "--config", cfgPath, "--once", "--status-port", fmt.Sprint(htfITFreePort(t)))
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(root, "shared_scripts", "testdata", "htf_offline"), "HTF_OFFLINE_FIXTURE="+fixture, "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=")
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(root, "shared_scripts", "testdata", "htf_offline"), "HTF_OFFLINE_FIXTURE="+fixture, yahooTestURLEnv+"="+yahoo, "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=")
 		raw, err := cmd.CombinedOutput()
 		log := string(raw)
 		if err != nil || strings.Contains(log, "network blocked by the htf offline fixture") {
