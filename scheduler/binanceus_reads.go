@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -20,11 +21,39 @@ type BinanceUSClientConfig struct {
 	Reads string `json:"reads,omitempty"`
 }
 
+func binanceUSClientSetting(cfg *Config) string {
+	if cfg == nil || cfg.BinanceUSClient == nil {
+		return ""
+	}
+	return cfg.BinanceUSClient.Reads
+}
+
+func binanceUSClientDefaultHold(cfg *Config) string {
+	if binanceUSClientSetting(cfg) != "" || cfg.enforcesEgressProxy() {
+		return ""
+	}
+	req, err := http.NewRequest(http.MethodGet, binanceUSVenue.base, nil)
+	if err != nil {
+		return ""
+	}
+	if proxy, err := http.ProxyFromEnvironment(req); proxy != nil || err != nil {
+		return "HTTPS_PROXY is set; the Python reader connects directly and the Go reader would use that proxy"
+	}
+	return ""
+}
+
 func binanceUSClientReads(cfg *Config) string {
-	if cfg == nil || cfg.BinanceUSClient == nil || cfg.BinanceUSClient.Reads != binanceUSReadsGo {
+	if set := binanceUSClientSetting(cfg); set == binanceUSReadsPython || set == "" && binanceUSClientDefaultHold(cfg) != "" {
 		return binanceUSReadsPython
 	}
 	return binanceUSReadsGo
+}
+
+func binanceUSGoHold(cfg *Config) string {
+	if binanceUSClientReads(cfg) == binanceUSReadsGo {
+		return ""
+	}
+	return hlHeldText(`binanceus_client.reads is "python"`, binanceUSClientDefaultHold(cfg))
 }
 
 func validateBinanceUSClientJSON(data []byte) []string {
@@ -70,6 +99,7 @@ func validateBinanceUSClientJSON(data []byte) []string {
 
 type binanceUSReadSelection struct {
 	Mode       string
+	Hold       string
 	Generation int64
 }
 
@@ -96,12 +126,11 @@ func binanceUSReadSelectionFor(pinned string) binanceUSReadSelection {
 func publishBinanceUSReadSelection(cfg *Config) binanceUSReadSelection {
 	binanceUSReadPublishMu.Lock()
 	defer binanceUSReadPublishMu.Unlock()
-	mode := binanceUSClientReads(cfg)
+	next := binanceUSReadSelection{Mode: binanceUSClientReads(cfg), Hold: binanceUSClientDefaultHold(cfg), Generation: 1}
 	cur := binanceUSReadSelectionState.Load()
-	if cur != nil && cur.Mode == mode {
+	if cur != nil && cur.Mode == next.Mode && cur.Hold == next.Hold {
 		return *cur
 	}
-	next := binanceUSReadSelection{Mode: mode, Generation: 1}
 	if cur != nil {
 		next.Generation = cur.Generation + 1
 	}
@@ -139,6 +168,7 @@ func logBinanceUSReads(prices map[string]float64, missing map[string]*binanceUSR
 type binanceUSReadStatusView struct {
 	Configured     string                 `json:"configured"`
 	Effective      string                 `json:"effective"`
+	DefaultHold    string                 `json:"default_hold_reason,omitempty"`
 	Generation     int64                  `json:"generation"`
 	Budget         venueRequestBudgetView `json:"budget"`
 	Markets        int                    `json:"markets"`
@@ -147,7 +177,7 @@ type binanceUSReadStatusView struct {
 
 func binanceUSReadsStatus() *binanceUSReadStatusView {
 	sel := currentBinanceUSReadSelection()
-	view := &binanceUSReadStatusView{Configured: sel.Mode, Effective: sel.Mode, Generation: sel.Generation}
+	view := &binanceUSReadStatusView{Configured: sel.Mode, Effective: sel.Mode, DefaultHold: sel.Hold, Generation: sel.Generation}
 	view.Budget = binanceUSVenue.budget.view()
 	binanceUSVenue.mu.Lock()
 	defer binanceUSVenue.mu.Unlock()
@@ -159,5 +189,5 @@ func binanceUSReadsStatus() *binanceUSReadStatusView {
 }
 
 func binanceUSReadingStrategy(sc StrategyConfig) bool {
-	return len(collectPriceSymbols([]StrategyConfig{sc})) > 0 || strategyEngineIBKROptions(sc) && strategyEngineMode(sc) == strategyEngineGo
+	return len(collectPriceSymbols([]StrategyConfig{sc})) > 0 || strategyEngineIBKROptions(sc) && strategyEngineVenueInGo(sc, nil)
 }

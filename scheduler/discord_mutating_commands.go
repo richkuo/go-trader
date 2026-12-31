@@ -477,7 +477,10 @@ func flipStrategyToLive(root map[string]json.RawMessage, id string) (before, aft
 		return nil, nil, err
 	}
 	item["args"] = nb
-	delete(item, "strategy_engine")
+	var engine string
+	if json.Unmarshal(item["strategy_engine"], &engine) != nil || normalizeStrategyEngine(engine) != strategyEnginePython {
+		delete(item, "strategy_engine")
+	}
 	rawItem, err := json.Marshal(item)
 	if err != nil {
 		return nil, nil, err

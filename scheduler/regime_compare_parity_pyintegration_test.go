@@ -639,7 +639,7 @@ func regimeReadinessOnceIntegration(t *testing.T) {
 		e["allowed_regimes"] = []string{"trending_up", "trending_down", "ranging"}
 	}
 	cfgPath := filepath.Join(dir, "config.json")
-	blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 60, "db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"), "regime": map[string]any{"enabled": true, "period": 50, "timeframe": "4h"}, "strategies": entries})
+	blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 60, "db_file": filepath.Join(dir, "state.db"), "log_dir": filepath.Join(dir, "logs"), "regime": map[string]any{"enabled": true, "period": 50, "timeframe": "4h"}, "strategies": entries, "binanceus_client": map[string]any{"reads": "python"}})
 	if err != nil {
 		t.Fatal(err)
 	}

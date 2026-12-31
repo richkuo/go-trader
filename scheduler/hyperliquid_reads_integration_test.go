@@ -483,7 +483,7 @@ func TestHLReadsRefusalsAndExceptionsPerProcess(t *testing.T) {
 	if msg := cancel(); !strings.Contains(msg, errFeedHostPaused.Error()) {
 		t.Fatalf("a signed cancel during the feed's host pause: %q", msg)
 	}
-	publishHLReadSelection(&Config{})
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsPython}})
 	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo, Orders: hlReadsGo}})
 	status := hlReadsStatus([]StrategyConfig{{ID: "x", Platform: "hyperliquid", Script: "custom/check.py"}})
 	if status.Configured != hlReadsGo || status.Effective != hlReadsMixed || status.Generation != 3 || len(status.Budget.HostPause) == 0 {
@@ -629,7 +629,7 @@ func TestHLReadsDeadlineBoundsEveryPage(t *testing.T) {
 	}
 	go read()
 	<-arrived
-	publishHLReadSelection(&Config{})
+	publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsPython}})
 	close(gate)
 	if res := <-done; !*res.Orders[0].FillsProven || currentHLReadSelection().Mode != hlReadsPython || v.count("userFillsByTime", "python") != 0 {
 		t.Fatalf("a reload changed the engine of a read in progress: %+v", res)

@@ -17,7 +17,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
-- `.claude/rules/hedge.md`:hedge files
+- `.claude/rules/hedge.md`:hedge
 - `.claude/rules/market-feed.md`:HL+Binance US reads,HL orders,`shared_scripts/`
 - `.claude/rules/merge-paper.md`:inspect,channel routing
 - `.claude/rules/robinhood.md`:session
@@ -25,7 +25,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
-- Go 1.26.2.Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`;`scheduler/config.json`=symlink
+- Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
@@ -59,7 +59,7 @@ Limits:this file<17500B(target 17000),rule<=8000B,line<=400B,`AGENTS.md`<=28000B
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
-- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,paper BinanceUS spot|IBKR options ONLY;live|spot|options `go`,live `shadow`=own key ONLY,shadow never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
+- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,paper BinanceUS spot|IBKR options ONLY;own>root>`go`;unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
@@ -190,17 +190,18 @@ Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyper
   - Seal bytes immutable;missed/evicted/pre-start key=`unavailable`,NEVER current data;sealer never takes `mu`
   - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,NEVER private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;ready backup fills ONLY missing|unready candle key,never by lookback
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback),refund ONLY `settle`;candle window>5000 rows NEVER sent;429=host pause,no retry,`rate_limited` til post-pause fetch,never unhealthy
+  - `*_client` unset=`go`,hold=Python+reason;publish pre any read
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation,no Python fallback;unreadable=error,never empty
-  - `binanceus_*.go`:1 reader/price batch,NEVER split,pinned per cycle|command,no Python fallback;unpriced=omitted+logged;429|418=no send til `Retry-After` ends;budget/process:status+summary stop at half,candles leave 2 batches;no-price cycle waits 30s;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
+  - `binanceus_*.go`:1 reader/price batch,NEVER split,pinned per cycle|command,no Python fallback;unpriced=omitted+logged;429|418=no send til `Retry-After` ends;status+summary stop at half budget,candles leave 2 batches;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
   - IBKR options `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;NEVER settle pre-ready
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,failed save NEVER blocks stop/cancel/reduce;preflight+weight pre-cancel
-  - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,seal v9 `forming_bar_omitted`);WS seal/repair incremental-only
+  - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
   - Funding checkpoint:validated pages ONLY,boundary recheck,never in a seal;complete records survive scalar/transient failure;conflict|missing anchor invalidates
   - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(residual room ONLY;deferral!=refusal);workers joined pre-freeze
   - Weight recovery DM ONLY if each refused required input passed OWN validation;removed=retired
   - Correction:outside `feedMu`,closed bars only,never `LastRecvAt`/seals/readiness
-  - Weight file(not SQLite):no `flock` wait under mutex;never unlink locks;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
+  - Weight file:no `flock` wait under mutex;never unlink locks;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
 - `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,never full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle
 
 ## Merge paper

@@ -1152,7 +1152,7 @@ func feedBudgetAcquireBounded(ctx context.Context, baseURL, reqType string, rows
 		return nil, err
 	}
 	spec := feedAcquireSpecFrom(ctx, baseURL, reqType, rows)
-	if spec.reason != string(feedRestBootstrap) {
+	if spec.reason != string(feedRestBootstrap) && spec.reason != string(feedRestHLFillHistory) {
 		return l.acquireShared(ctx, spec, false)
 	}
 	for {
@@ -1181,7 +1181,7 @@ func feedBudgetAcquireBounded(ctx context.Context, baseURL, reqType string, rows
 			if !feedSharedCause(cause) {
 				l.countWeightRefusal(spec, cause)
 			}
-			return nil, fmt.Errorf("bootstrap waited for weight capacity until its key deadline ended (%v): %w", ctx.Err(), err)
+			return nil, fmt.Errorf("%s waited for weight capacity until its key deadline ended (%v): %w", spec.reason, ctx.Err(), err)
 		case <-wake:
 		case <-timer.C:
 		}

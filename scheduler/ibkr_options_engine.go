@@ -81,19 +81,26 @@ func strategyEngineIBKROptionsConfigError(sc StrategyConfig, cfg *Config) string
 		return fmt.Sprintf(`%q is refused for IBKR options; use "python" or "go"`, mode)
 	}
 	if binanceUSClientReads(cfg) != binanceUSReadsGo {
-		return `"go" needs binanceus_client.reads "go"`
+		return hlHeldText(`"go" needs binanceus_client.reads "go"`, binanceUSClientDefaultHold(cfg))
 	}
-	if portfolioScopeFor(sc) != ScopePaper {
-		return `"go" is refused: the Go engine runs paper checks only on IBKR options`
-	}
-	if strings.TrimSpace(sc.Script) != optionsCheckScript {
-		return fmt.Sprintf(`"go" is refused: script %q is not the built-in check`, sc.Script)
-	}
-	if _, why := parseIBKROptionsArgs(sc.Args); why != "" {
+	if why := strategyEngineIBKROptionsUnsupported(sc); why != "" {
 		return `"go" is refused: ` + why
 	}
+	return ""
+}
+
+func strategyEngineIBKROptionsUnsupported(sc StrategyConfig) string {
+	if portfolioScopeFor(sc) != ScopePaper {
+		return "the Go engine runs paper checks only on IBKR options"
+	}
+	if strings.TrimSpace(sc.Script) != optionsCheckScript {
+		return fmt.Sprintf("script %q is not the built-in check", sc.Script)
+	}
+	if _, why := parseIBKROptionsArgs(sc.Args); why != "" {
+		return why
+	}
 	if err := optionsConfigPolicyError(sc); err != nil {
-		return `"go" is refused: ` + err.Error()
+		return err.Error()
 	}
 	return ""
 }

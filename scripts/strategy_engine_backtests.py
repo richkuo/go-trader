@@ -113,7 +113,7 @@ def main() -> None:
             path = pathlib.Path(folder) / "config.json"
             path.write_text(json.dumps(config))
             assert list(engine.configured_engines(path, config, ids).values()) == want, feed
-        for feed, want in (("websocket", ["go", "python", "go", "python", "go", "python"]), ("rest", ["python"] * 6)):
+        for feed, want in (("websocket", ["go", "go", "go", "python", "go", "python"]), ("rest", ["python"] * 6)):
             config = {"market_feed": feed, "strategy_engine": "go", "regime": regime, "strategies": [paper, *lives]}
             path.write_text(json.dumps(config))
             assert list(engine.configured_engines(path, config, live_ids).values()) == want, feed

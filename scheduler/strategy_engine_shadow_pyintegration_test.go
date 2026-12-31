@@ -242,7 +242,7 @@ func TestLiveEngineModesSendTheSameOrders(t *testing.T) {
 	for _, batched := range []bool{false, true} {
 		t.Run(fmt.Sprintf("batch=%t", batched), func(t *testing.T) {
 			results := map[string]map[string]string{}
-			for _, engine := range []string{"", strategyEngineShadow, strategyEngineGo} {
+			for _, engine := range []string{strategyEnginePython, "", strategyEngineShadow, strategyEngineGo} {
 				useEngineShadow(t, engineShadowQueueSize, engineShadowDeadline, true)
 				t.Run("engine="+engine, func(t *testing.T) {
 					strategies := []map[string]any{engineLiveStrategy("a", engine, nil)}
@@ -266,7 +266,7 @@ func TestLiveEngineModesSendTheSameOrders(t *testing.T) {
 						t.Fatalf("each strategy must open, close a part, close the rest and reverse, got %d orders\n%s\n%s", len(orders), strings.Join(orders, "\n"), x.log)
 					}
 					checks := engineChecks(x.children.started(t))
-					wantChecks := map[string]int{"": 6, strategyEngineShadow: 6}[engine]
+					wantChecks := map[string]int{strategyEnginePython: 6, strategyEngineShadow: 6}[engine]
 					if checks != wantChecks {
 						t.Fatalf("got %d Python checks, want %d\n%s", checks, wantChecks, strings.Join(x.children.started(t), "\n"))
 					}
@@ -290,14 +290,14 @@ func TestLiveEngineModesSendTheSameOrders(t *testing.T) {
 					}
 				})
 			}
-			for _, engine := range []string{strategyEngineShadow, strategyEngineGo} {
-				for name, want := range results[""] {
+			for _, engine := range []string{"", strategyEngineShadow, strategyEngineGo} {
+				for name, want := range results[strategyEnginePython] {
 					if got := results[engine][name]; got != want {
 						t.Errorf("%s: %s differs from the Python run\npython: %s\n%s: %s", engine, name, want, engine, got)
 					}
 				}
 			}
-			t.Logf("orders:\n%s", results[""]["orders"])
+			t.Logf("orders:\n%s", results[strategyEnginePython]["orders"])
 		})
 	}
 }
@@ -1336,16 +1336,43 @@ func TestLiveEnginePromotionAndScopes(t *testing.T) {
 	if cfg, err = LoadConfigReadOnly(path); err != nil {
 		t.Fatal(err)
 	}
-	if sc := cfg.Strategies[0]; !isLiveArgs(sc.Args) || sc.StrategyEngine != "" || strategyEngineByConfig(sc, cfg).Engine != strategyEnginePython || strings.Contains(string(root["strategies"]), "strategy_engine") {
-		t.Fatalf("a promoted strategy must start on Python, got %+v", sc)
+	if sc := cfg.Strategies[0]; !isLiveArgs(sc.Args) || sc.StrategyEngine != "" || strategyEngineByConfig(sc, cfg).Engine != strategyEngineGo || strings.Contains(string(root["strategies"]), "strategy_engine") {
+		t.Fatalf("a promoted strategy must use the default engine, got %+v", sc)
 	}
-	manual := map[string]any{"id": "m", "type": "manual", "platform": "hyperliquid", "script": hyperliquidCheckScript, "symbol": "BTC", "timeframe": "1h", "capital": 1000, "leverage": 1, "max_drawdown_pct": 90}
-	if cfg, err = load(t, "go", latrITStrategy("a", "live", nil), latrITStrategy("b", "live", map[string]any{"strategy_engine": ""}), manual); err != nil {
+	if _, err = load(t, "", latrITStrategy("a", "paper", map[string]any{"strategy_engine": "python"})); err != nil {
 		t.Fatal(err)
 	}
-	for _, sc := range cfg.Strategies {
-		if got := strategyEngineByConfig(sc, cfg); got.Engine != strategyEnginePython || got.Configured != strategyEnginePython || !strings.HasPrefix(formatStrategyEngineInspect(sc, cfg), "python (") {
-			t.Errorf("%s: a root go must not reach a live strategy, got %+v", sc.ID, got)
+	if raw, err = os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	root = map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := flipStrategyToLive(root, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = json.Marshal(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = LoadConfigReadOnly(path); err != nil {
+		t.Fatal(err)
+	}
+	if sc := cfg.Strategies[0]; !isLiveArgs(sc.Args) || strategyEngineByConfig(sc, cfg).Engine != strategyEnginePython {
+		t.Fatalf("a promotion dropped the python opt-out: %+v", sc)
+	}
+	manual := map[string]any{"id": "m", "type": "manual", "platform": "hyperliquid", "script": hyperliquidCheckScript, "symbol": "BTC", "timeframe": "1h", "capital": 1000, "leverage": 1, "max_drawdown_pct": 90}
+	for root, want := range map[string]string{"": "go", "go": "go", "python": "python"} {
+		if cfg, err = load(t, root, latrITStrategy("a", "live", nil), latrITStrategy("b", "live", map[string]any{"strategy_engine": ""}), manual); err != nil {
+			t.Fatal(err)
+		}
+		for _, sc := range cfg.Strategies {
+			if got := strategyEngineByConfig(sc, cfg); got.Engine != want || got.Configured != want || !strings.HasPrefix(formatStrategyEngineInspect(sc, cfg), want+" (") {
+				t.Errorf("%s: root %q gives %+v, want %s", sc.ID, root, got, want)
+			}
 		}
 	}
 	for engine, want := range map[string]string{"shadow": "Go comparison is on", "go": "go (per-strategy)"} {

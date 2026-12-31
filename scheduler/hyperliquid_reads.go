@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"trading-scheduler/internal/egresspolicy"
 )
 
 const (
@@ -22,6 +24,7 @@ const (
 
 	hlReadExceptionScript  = "custom_script"
 	hlReadExceptionAccount = "account_address_unset"
+	hlReadExceptionAddress = "account_address_invalid"
 )
 
 type HyperliquidClientConfig struct {
@@ -29,15 +32,40 @@ type HyperliquidClientConfig struct {
 	Orders string `json:"orders,omitempty"`
 }
 
+func (cfg *Config) hyperliquidClient() HyperliquidClientConfig {
+	if cfg == nil || cfg.HyperliquidClient == nil {
+		return HyperliquidClientConfig{}
+	}
+	return *cfg.HyperliquidClient
+}
+
+func (cfg *Config) enforcesEgressProxy() bool {
+	return processEgress.isActive() || cfg.egress().ProxyRequired || os.Getenv(egresspolicy.EnvMode) == egresspolicy.ModeProxy
+}
+
+func hyperliquidClientDefaultHold(cfg *Config) string {
+	switch set := cfg.hyperliquidClient(); {
+	case set.Reads == hlReadsPython, set.Orders == hlReadsGo, set.Reads != "" && set.Orders != "":
+		return ""
+	case !cfg.enforcesEgressProxy() && firstNonEmpty(os.Getenv("ALL_PROXY"), os.Getenv("all_proxy")) != "" && firstNonEmpty(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")) == "":
+		return "only ALL_PROXY names a proxy, and Go requests do not use it; set HTTPS_PROXY too"
+	case anyHyperliquidLive(cfg):
+		return hlReadBudgetShortfall(cfg, hlProtectiveDemandOf(cfg, hlProtectiveLoad{}))
+	}
+	return ""
+}
+
 func hyperliquidClientReads(cfg *Config) string {
-	if cfg == nil || cfg.HyperliquidClient == nil || cfg.HyperliquidClient.Reads != hlReadsGo {
+	set := cfg.hyperliquidClient()
+	if set.Reads == hlReadsPython || set.Reads == "" && hyperliquidClientDefaultHold(cfg) != "" {
 		return hlReadsPython
 	}
 	return hlReadsGo
 }
 
 func hyperliquidClientOrders(cfg *Config) string {
-	if hyperliquidClientReads(cfg) != hlReadsGo || cfg.HyperliquidClient.Orders != hlReadsGo {
+	set := cfg.hyperliquidClient()
+	if set.Orders == hlReadsPython || hyperliquidClientReads(cfg) == hlReadsPython || set.Orders == "" && hyperliquidClientDefaultHold(cfg) != "" {
 		return hlReadsPython
 	}
 	return hlReadsGo
@@ -84,7 +112,7 @@ func validateHyperliquidClientJSON(data []byte) []string {
 				errs = append(errs, fmt.Sprintf("hyperliquid_client: unknown field %q (allowed fields: reads, orders)", field))
 			}
 		}
-		if modes["orders"] == hlReadsGo && modes["reads"] != hlReadsGo {
+		if modes["orders"] == hlReadsGo && modes["reads"] == hlReadsPython {
 			errs = append(errs, `hyperliquid_client.orders "go" needs hyperliquid_client.reads "go"`)
 		}
 	}
@@ -94,6 +122,7 @@ func validateHyperliquidClientJSON(data []byte) []string {
 type hlReadSelection struct {
 	Mode       string
 	Orders     string
+	Hold       string
 	Generation int64
 }
 
@@ -113,12 +142,11 @@ func currentHLReadSelection() hlReadSelection {
 func publishHLReadSelection(cfg *Config) hlReadSelection {
 	hlReadPublishMu.Lock()
 	defer hlReadPublishMu.Unlock()
-	mode, orders := hyperliquidClientReads(cfg), hyperliquidClientOrders(cfg)
+	next := hlReadSelection{Mode: hyperliquidClientReads(cfg), Orders: hyperliquidClientOrders(cfg), Hold: hyperliquidClientDefaultHold(cfg), Generation: 1}
 	cur := hlReadSelectionState.Load()
-	if cur != nil && cur.Mode == mode && (cur.Orders == orders || cur.Orders == "" && orders == hlReadsPython) {
+	if cur != nil && cur.Mode == next.Mode && hlOrdersMode(cur.Orders) == next.Orders && cur.Hold == next.Hold {
 		return *cur
 	}
-	next := hlReadSelection{Mode: mode, Orders: orders, Generation: 1}
 	if cur != nil {
 		next.Generation = cur.Generation + 1
 	}
@@ -176,11 +204,26 @@ func selectHLBuiltinRead(script string, account bool) (hlReadSelection, bool) {
 }
 
 func hlReadAccountReady(script string) bool {
-	if hyperliquidAccountAddress() != "" {
+	code := hlReadAccountException()
+	if code == "" {
 		return true
 	}
-	noteHLReadException(hlReadExceptionAccount, script)
+	noteHLReadException(code, script)
 	return false
+}
+
+func hlReadAccountException() string {
+	switch address := hyperliquidAccountAddress(); {
+	case address == "":
+		return hlReadExceptionAccount
+	case !hlStrictAccountPattern.MatchString(address):
+		return hlReadExceptionAddress
+	}
+	return ""
+}
+
+func (e hlReadException) account() bool {
+	return e.Code == hlReadExceptionAccount || e.Code == hlReadExceptionAddress
 }
 
 const hlReadRequestTimeout = 10 * time.Second
@@ -250,8 +293,8 @@ func hlReadStaticExceptions(strategies []StrategyConfig) []hlReadException {
 			seen[hlReadException{Code: hlReadExceptionScript, Script: script}] = true
 		}
 	}
-	if hyperliquid && hyperliquidAccountAddress() == "" {
-		seen[hlReadException{Code: hlReadExceptionAccount}] = true
+	if code := hlReadAccountException(); hyperliquid && code != "" {
+		seen[hlReadException{Code: code}] = true
 	}
 	return sortedHLReadExceptions(seen)
 }
@@ -286,7 +329,7 @@ func hlOrdersMode(mode string) string {
 
 func hlOrdersEffective(mode string, exceptions []hlReadException) string {
 	for _, e := range exceptions {
-		if mode == hlReadsGo && e.Code == hlReadExceptionAccount {
+		if mode == hlReadsGo && e.account() {
 			return hlReadsPython
 		}
 	}
@@ -298,6 +341,7 @@ type hlReadStatusView struct {
 	Effective        string            `json:"effective"`
 	OrdersConfigured string            `json:"orders_configured"`
 	OrdersEffective  string            `json:"orders_effective"`
+	DefaultHold      string            `json:"default_hold_reason,omitempty"`
 	Generation       int64             `json:"generation"`
 	Exceptions       []hlReadException `json:"exceptions"`
 	Budget           *hlReadBudgetView `json:"budget,omitempty"`
@@ -305,7 +349,7 @@ type hlReadStatusView struct {
 
 func hlReadsStatus(strategies []StrategyConfig) *hlReadStatusView {
 	sel := currentHLReadSelection()
-	view := &hlReadStatusView{Configured: sel.Mode, OrdersConfigured: hlOrdersMode(sel.Orders), Generation: sel.Generation, Exceptions: []hlReadException{}}
+	view := &hlReadStatusView{Configured: sel.Mode, OrdersConfigured: hlOrdersMode(sel.Orders), DefaultHold: sel.Hold, Generation: sel.Generation, Exceptions: []hlReadException{}}
 	if sel.Mode == hlReadsGo {
 		merged := map[hlReadException]bool{}
 		for _, e := range hlReadStaticExceptions(strategies) {
@@ -314,7 +358,7 @@ func hlReadsStatus(strategies []StrategyConfig) *hlReadStatusView {
 		hlReadExceptions.Lock()
 		for e, at := range hlReadExceptions.seen {
 			delete(merged, e)
-			if e.Code == hlReadExceptionAccount {
+			if e.account() {
 				delete(merged, hlReadException{Code: e.Code})
 			}
 			e.FirstSeen = at
@@ -335,13 +379,13 @@ func formatHLReadsInspect(sc StrategyConfig, cfg *Config) string {
 	}
 	mode := hyperliquidClientReads(cfg)
 	if mode != hlReadsGo {
-		return mode
+		return hlHeldText(mode, hyperliquidClientDefaultHold(cfg))
 	}
 	exceptions := hlReadStaticExceptions([]StrategyConfig{sc})
 	line := fmt.Sprintf("%s; effective %s", mode, hlReadsEffective(mode, exceptions))
 	for _, e := range exceptions {
-		if e.Code == hlReadExceptionAccount {
-			line += "; account_address_unset keeps account reads in python (checked in the environment of this inspect process)"
+		if e.account() {
+			line += "; " + e.Code + " keeps account reads in python (checked in the environment of this inspect process)"
 			continue
 		}
 		line += fmt.Sprintf("; custom_script %s keeps its reads in python", e.Script)
@@ -362,6 +406,7 @@ func hlReadsInspectJSON(sc StrategyConfig, cfg *Config, out map[string]interface
 		exceptions = hlReadStaticExceptions([]StrategyConfig{sc})
 	}
 	out["hyperliquid_client_reads"] = mode
+	out["hyperliquid_client_default_hold_reason"] = hyperliquidClientDefaultHold(cfg)
 	out["hyperliquid_client_effective"] = hlReadsEffective(mode, exceptions)
 	out["hyperliquid_client_exceptions"] = exceptions
 	orders := hyperliquidClientOrders(cfg)
@@ -375,13 +420,13 @@ func formatHLOrdersInspect(sc StrategyConfig, cfg *Config) string {
 	}
 	mode := hyperliquidClientOrders(cfg)
 	if mode != hlReadsGo {
-		return mode
+		return hlHeldText(mode, hyperliquidClientDefaultHold(cfg))
 	}
 	exceptions := hlReadStaticExceptions([]StrategyConfig{sc})
 	line := fmt.Sprintf("%s; effective %s", mode, hlOrdersEffective(mode, exceptions))
 	for _, e := range exceptions {
-		if e.Code == hlReadExceptionAccount {
-			line += "; account_address_unset keeps every order in python (checked in the environment of this inspect process)"
+		if e.account() {
+			line += "; " + e.Code + " keeps every order in python (checked in the environment of this inspect process)"
 			continue
 		}
 		line += fmt.Sprintf("; custom_script %s keeps its orders in python", e.Script)
@@ -389,10 +434,39 @@ func formatHLOrdersInspect(sc StrategyConfig, cfg *Config) string {
 	return line
 }
 
+func hlHeldText(mode, hold string) string {
+	if hold == "" {
+		return mode
+	}
+	return mode + "; " + hold
+}
+
 func startHLReadsForCommand(cfg *Config) {
 	sel := publishHLReadSelection(cfg)
 	installHLReadBudget(nil)
-	if sel.Mode == hlReadsGo {
-		fmt.Fprintf(os.Stderr, "[hl-reads] mode=go coverage=%q\n[hl-orders] mode=%s\n", hlReadBudgetState.Load().coverage, hlOrdersMode(sel.Orders))
+	switch {
+	case sel.Mode == hlReadsGo:
+		fmt.Fprintf(os.Stderr, "[hl-reads] mode=go coverage=%q\n[hl-orders] mode=%s\n", hlReadBudgetState.Load().coverage, hlHeldText(hlOrdersMode(sel.Orders), sel.Hold))
+	case sel.Hold != "":
+		fmt.Fprintf(os.Stderr, "[hl-reads] mode=%s\n", hlHeldText(sel.Mode, sel.Hold))
 	}
+}
+
+func hlEngineStartupLines(cfg *Config, sel hlReadSelection) []string {
+	lines := []string{fmt.Sprintf("[hl-reads] mode=%s generation=%d", sel.Mode, sel.Generation), fmt.Sprintf("[hl-orders] mode=%s generation=%d", hlOrdersMode(sel.Orders), sel.Generation)}
+	if sel.Hold != "" {
+		lines = append(lines, fmt.Sprintf("[hl-reads] WARN: Go is the default, but reads=%s orders=%s: %s", sel.Mode, hlOrdersMode(sel.Orders), sel.Hold))
+	}
+	if sel.Mode != hlReadsGo || !anyHyperliquidLive(cfg) {
+		return lines
+	}
+	exceptions := hlReadStaticExceptions(cfg.Strategies)
+	for _, e := range exceptions {
+		if e.account() {
+			lines = append(lines, fmt.Sprintf("[hl-orders] WARN: %s keeps account reads and every order in python", e.Code))
+		} else {
+			lines = append(lines, fmt.Sprintf("[hl-orders] WARN: custom_script %s keeps its reads and orders in python", e.Script))
+		}
+	}
+	return lines
 }

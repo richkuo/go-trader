@@ -219,6 +219,13 @@ func hlReadWeightPerMinute(cfg *Config) int {
 	return hlReadLedgerPerMinute
 }
 
+func hlReadBudgetShortfall(cfg *Config, demand int) string {
+	if perMinute, need := hlReadWeightPerMinute(cfg), max(demand, hlReadFullScanWeight); perMinute < need {
+		return fmt.Sprintf("market_feed_weight_budget.weight_per_minute is %d, and Go reads and orders need %d or more", perMinute, need)
+	}
+	return ""
+}
+
 func hlReadBudgetWarnings(cfg *Config, demand int) []string {
 	perMinute := hlReadWeightPerMinute(cfg)
 	var out []string

@@ -94,7 +94,7 @@ func strategyEngineSpotConfigError(sc StrategyConfig, cfg *Config) string {
 		return fmt.Sprintf(`%q is refused for Binance US spot; use "python" or "go"`, mode)
 	}
 	if binanceUSClientReads(cfg) != binanceUSReadsGo {
-		return `"go" needs binanceus_client.reads "go"`
+		return hlHeldText(`"go" needs binanceus_client.reads "go"`, binanceUSClientDefaultHold(cfg))
 	}
 	if why := strategyEngineSpotUnsupported(sc, regimeConfigOf(cfg)); why != "" {
 		return `"go" is refused: ` + why
@@ -158,7 +158,7 @@ func newVenueEngineCycle(market *engineMarket, candles *candleCycle) *engineCycl
 func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) {
 	var needs []candleNeed
 	for _, sc := range due {
-		if strategyEngineSpot(sc) && strategyEngineMode(sc) == strategyEngineGo {
+		if strategyEngineSpot(sc) && strategyEngineVenueInGo(sc, cfg.Regime) {
 			needs = append(needs, spotCandleNeeds(sc, cfg.Regime).needs()...)
 		}
 	}

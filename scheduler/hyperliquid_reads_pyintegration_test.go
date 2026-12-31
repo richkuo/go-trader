@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -112,11 +113,13 @@ func TestHLReadsCompareCommandMatchesPython(t *testing.T) {
 		return path
 	}
 	bin, site := pyintegrationBinary(t), hlReadsPythonDir(t)
+	var extraEnv []string
 	run := func(args ...string) (string, int) {
 		cmd := exec.Command(bin, args...)
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "PYTHONPATH="+site, "HL_READS_TEST_URL="+v.srv.URL, manualRegimeTestHLInfoEnv+"="+v.srv.URL,
 			"HYPERLIQUID_SECRET_KEY=", "HYPERLIQUID_TESTNET=", "HYPERLIQUID_ACCOUNT_ADDRESS="+hlReadsAccount, "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=")
+		cmd.Env = append(cmd.Env, extraEnv...)
 		out, _ := cmd.CombinedOutput()
 		return string(out), cmd.ProcessState.ExitCode()
 	}
@@ -157,16 +160,39 @@ func TestHLReadsCompareCommandMatchesPython(t *testing.T) {
 	}{
 		{map[string]any{"reads": "go"}, 0, "hyperliquid_reads:   go; effective go"},
 		{map[string]any{"reads": "python"}, 0, "hyperliquid_reads:   python"},
-		{nil, 0, "hyperliquid_reads:   python"},
+		{nil, 0, "hyperliquid_reads:   go; effective go"},
+		{nil, 0, "hyperliquid_orders:  go; effective go"},
+		{map[string]any{"reads": "python"}, 0, "hyperliquid_orders:  python"},
 		{map[string]any{"reads": "rust"}, 1, "hyperliquid_client.reads must be"},
 		{map[string]any{"reads": ""}, 1, "hyperliquid_client.reads must be"},
 		{map[string]any{"reads": "go", "orders": "go"}, 0, "hyperliquid_orders:  go; effective go"},
-		{map[string]any{"reads": "go"}, 0, "hyperliquid_orders:  python"},
+		{map[string]any{"reads": "go"}, 0, "hyperliquid_orders:  go; effective go"},
+		{map[string]any{"orders": "python"}, 0, "hyperliquid_orders:  python"},
+		{map[string]any{"orders": "python"}, 0, "hyperliquid_reads:   go; effective go"},
 		{map[string]any{"reads": "python", "orders": "go"}, 1, `hyperliquid_client.orders "go" needs hyperliquid_client.reads "go"`},
 		{map[string]any{"read": "go"}, 1, `unknown field "read"`},
 	} {
 		if out, code := run("inspect", "--config", config(tc.client), "hl-reads-eth"); code != tc.code || !strings.Contains(out, tc.want) {
 			t.Errorf("inspect with %v: exit %d, want %d and %q\n%s", tc.client, code, tc.code, tc.want, out)
+		}
+	}
+	noProxy := []string{"HTTPS_PROXY=", "https_proxy=", "ALL_PROXY=", "all_proxy="}
+	for _, tc := range []struct {
+		client any
+		env    []string
+		want   []string
+	}{
+		{nil, []string{"ALL_PROXY=socks5://127.0.0.1:9"}, []string{"hyperliquid_reads:   python", "hyperliquid_orders:  python", "only ALL_PROXY names a proxy"}},
+		{map[string]any{"reads": "go", "orders": "go"}, []string{"ALL_PROXY=socks5://127.0.0.1:9"}, []string{"hyperliquid_reads:   go; effective go", "hyperliquid_orders:  go; effective go"}},
+		{nil, []string{"HYPERLIQUID_ACCOUNT_ADDRESS="}, []string{"hyperliquid_orders:  go; effective python"}},
+		{nil, []string{"HYPERLIQUID_ACCOUNT_ADDRESS=" + hlReadsAccount[2:]}, []string{"hyperliquid_orders:  go; effective python"}},
+	} {
+		extraEnv = append(slices.Clone(noProxy), tc.env...)
+		out, code := run("inspect", "--config", config(tc.client), "hl-reads-eth")
+		for _, want := range tc.want {
+			if code != 0 || !strings.Contains(out, want) {
+				t.Errorf("inspect with %v and %v: exit %d, want %q\n%s", tc.client, tc.env, code, want, out)
+			}
 		}
 	}
 	if n := v.count("", ""); n != sent {

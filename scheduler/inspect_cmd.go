@@ -554,7 +554,7 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 		fmt.Fprintf(&b, "  hyperliquid_orders:  %s\n", line)
 	}
 	if binanceUSReadingStrategy(sc) {
-		fmt.Fprintf(&b, "  binanceus_reads:     %s\n", binanceUSClientReads(cfg))
+		fmt.Fprintf(&b, "  binanceus_reads:     %s\n", hlHeldText(binanceUSClientReads(cfg), binanceUSClientDefaultHold(cfg)))
 	}
 	if sc.RestingTPTradeThrough {
 		fmt.Fprintf(&b, "  resting_tp_trade_through: true (paper tier take-profits fill only after a completed bar trades %d tick past the rounded limit)\n", restingTPTradeThroughTicks)
@@ -616,6 +616,9 @@ func formatStrategySummaryLine(sc StrategyConfig, explicit map[string]bool, cfg 
 		}
 	}
 	if tag := edgeStatusSummaryTag(sc); tag != "" {
+		parts = append(parts, tag)
+	}
+	if tag := strategyEngineSummaryTag(sc, cfg); tag != "" {
 		parts = append(parts, tag)
 	}
 	if line := hedgeStatusLine(sc, nil); line != "" {
@@ -801,6 +804,7 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	hlReadsInspectJSON(sc, cfg, out)
 	if binanceUSReadingStrategy(sc) {
 		out["binanceus_client_reads"] = binanceUSClientReads(cfg)
+		out["binanceus_client_default_hold_reason"] = binanceUSClientDefaultHold(cfg)
 	}
 	if sc.RiskPerTradePct != nil {
 		out["risk_per_trade_pct"] = *sc.RiskPerTradePct

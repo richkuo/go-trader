@@ -739,7 +739,7 @@ func TestRobinhoodAccountBindingOwnerActions(t *testing.T) {
 			if res == nil {
 				t.Fatalf("prepare refused: %q", prompt)
 			}
-			publishBinanceUSReadSelection(&Config{})
+			publishBinanceUSReadSelection(&Config{BinanceUSClient: &BinanceUSClientConfig{Reads: binanceUSReadsPython}})
 			before, cash := *e.position("rh-btc", "BTC"), e.state.Strategies["rh-btc"].Cash
 			if msg := applyRobinhoodAccountResolution(d, "owner-1", *res, time.Now()); !strings.Contains(msg, tc.want) {
 				t.Fatalf("apply = %q, want %q", msg, tc.want)

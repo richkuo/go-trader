@@ -268,7 +268,7 @@ func bnCaseReadFaults(t *testing.T) {
 				t.Fatalf("the limited batch gave %v after %d request(s), want none after 1", got, len(v.goRequests())-sent)
 			}
 			clock.advance(tc.pause - time.Second)
-			publishBinanceUSReadSelection(&Config{})
+			publishBinanceUSReadSelection(&Config{BinanceUSClient: &BinanceUSClientConfig{Reads: binanceUSReadsPython}})
 			publishBinanceUSReadSelection(&Config{BinanceUSClient: &BinanceUSClientConfig{Reads: binanceUSReadsGo}})
 			if got := read(t, venueRequestTrading, batch...); len(got) != 0 || len(v.goRequests()) != sent+1 {
 				t.Fatalf("a request left %s after a %s pause began", tc.pause-time.Second, tc.pause)
@@ -408,7 +408,7 @@ func (f *bnDaemonFixture) write(client any) {
 	strategies := []any{}
 	for _, base := range []string{"A", "B"} {
 		strategies = append(strategies, map[string]any{"id": "bn-" + strings.ToLower(base), "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py",
-			"args": []any{"hold", base + "/USDT", "1h", "--mode=paper"}, "capital": 1000, "max_drawdown_pct": 90})
+			"args": []any{"hold", base + "/USDT", "1h", "--mode=paper"}, "capital": 1000, "max_drawdown_pct": 90, "strategy_engine": "python"})
 	}
 	doc := map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 5, "db_file": filepath.Join(f.dir, "state.db"),
 		"log_dir": filepath.Join(f.dir, "logs"), "log_level": "debug", "auto_update": "off", "status_token": "fixture-status-token", "strategies": strategies}
@@ -723,8 +723,8 @@ func bnCaseReadCompare(t *testing.T) {
 		code   int
 		want   string
 	}{
-		{nil, 0, "binanceus_reads:     python"},
-		{map[string]any{}, 0, "binanceus_reads:     python"},
+		{nil, 0, "binanceus_reads:     go"},
+		{map[string]any{}, 0, "binanceus_reads:     go"},
 		{map[string]any{"reads": "python"}, 0, "binanceus_reads:     python"},
 		{map[string]any{"reads": "go"}, 0, "binanceus_reads:     go"},
 		{map[string]any{"reads": "rust"}, 1, "binanceus_client.reads must be"},
@@ -740,6 +740,22 @@ func bnCaseReadCompare(t *testing.T) {
 		if tc.code != 0 {
 			if out, code := f.command("--config", f.cfgPath, "--once", "--status-port", strconv.Itoa(htfITFreePort(t))); code != 1 || !strings.Contains(out, tc.want) {
 				t.Errorf("startup with %v: exit %d\n%s", tc.client, code, out)
+			}
+		}
+	}
+	f.env = append(f.env, binanceUSTestURLEnv+"=https://bn.invalid")
+	for _, tc := range []struct {
+		client any
+		want   []string
+	}{
+		{nil, []string{"binanceus_reads:     python", "HTTPS_PROXY is set"}},
+		{map[string]any{"reads": "go"}, []string{"binanceus_reads:     go"}},
+	} {
+		f.write(tc.client)
+		out, code := f.command("inspect", "--config", f.cfgPath, "bn-a")
+		for _, want := range tc.want {
+			if code != 0 || !strings.Contains(out, want) {
+				t.Errorf("inspect behind a proxy with %v: exit %d, want %q\n%s", tc.client, code, want, out)
 			}
 		}
 	}

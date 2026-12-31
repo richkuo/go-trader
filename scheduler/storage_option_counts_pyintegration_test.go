@@ -44,7 +44,7 @@ func TestOrphanOptionPositionsCLIAndStartupIntegration(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.json")
 	blob, err := json.MarshalIndent(map[string]any{
 		"config_version": CurrentConfigVersion, "interval_seconds": 60,
-		"db_file": dbPath, "log_dir": filepath.Join(dir, "logs"),
+		"db_file": dbPath, "log_dir": filepath.Join(dir, "logs"), "binanceus_client": map[string]any{"reads": "python"},
 		"strategies": []any{map[string]any{
 			"id": "active-offline", "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py",
 			"args": []string{"breakout", "BTC/USDT", "1h", "--mode=paper"}, "capital": 1000,

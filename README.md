@@ -221,15 +221,17 @@ Generate via `./go-trader init` or `--json`. Skeleton:
 
 `config_version` migrates on startup (current **19**: v19 renames the per-regime stop fields to `stop_loss_atr_mult_regime` / `trailing_stop_atr_mult_regime`, after v18's `trail_stop_atr_regime` rename). Configs older than **13** are rejected at load — start the pre-upgrade binary once to migrate first.
 
-`"hyperliquid_client": {"reads": "go"}` runs the separate Hyperliquid order, fill, position and candle reads in the scheduler process. The default `"python"` starts one Python process for each read. Run `./go-trader hl-read-compare --symbol <coin> --since-ms <unix ms>` before you switch; it sends no order. See [SKILL.md](SKILL.md), "Hyperliquid order and fill reads in Go".
+Go is the default for each part that has a Go version, so these parts start no Python process:
 
-`"hyperliquid_client": {"reads": "go", "orders": "go"}` also signs and sends orders, stops, cancels and closes in the scheduler process. The default of `orders` is `"python"`. Use it on testnet first, and give each process its own API wallet. See [SKILL.md](SKILL.md), "Hyperliquid orders in Go".
+- Hyperliquid checks, reads, orders, stops, cancels and closes, live and paper
+- Binance US prices and paper spot checks
+- IBKR paper options checks, marks and settlement reads
 
-`"binanceus_client": {"reads": "go"}` reads Binance US prices in the scheduler process. The default `"python"` starts one Python process for each price batch. Run `./go-trader binanceus-read-compare` before you switch; it sends no order. See [SKILL.md](SKILL.md), "Binance US price reads in Go".
+Go had not sent a real Hyperliquid order when it became the default. Watch the first live order, and give each process its own API wallet.
 
-With that reader, one Binance US paper spot strategy with `"strategy_engine": "go"` also gets its candles, check and regime label in the scheduler process. Run `./go-trader binanceus-read-compare --checks` first.
+To use Python again, set one of these values and send SIGHUP: `"hyperliquid_client": {"reads": "python"}` for reads and orders, `"hyperliquid_client": {"orders": "python"}` for orders only, `"binanceus_client": {"reads": "python"}`, or `"strategy_engine": "python"` at the root or on one strategy. A setup that Go cannot serve keeps Python and gives the reason at startup. See [SKILL.md](SKILL.md), "Go defaults".
 
-One IBKR paper options strategy with `"strategy_engine": "go"` gets its check, marks, settlement reads and regime label in the same way. The same comparison covers it. See [SKILL.md](SKILL.md), "IBKR options in Go".
+`./go-trader hl-read-compare --symbol <coin> --since-ms <unix ms>` and `./go-trader binanceus-read-compare [--checks]` compare the two engines and send no order.
 
 ### Split live, paper and paper-source state files
 
@@ -336,7 +338,7 @@ Values: `every` / `per_check` / `always`, `hourly`, `daily`, Go durations (`30m`
 | `regime_override_allowed` | Opt-in. Lets an operator set a temporary regime label for this strategy with `./go-trader regime-override set\|clear\|show <id>` (set and clear need a running daemon and a Discord `confirm`). Needs `regime.enabled` and a decision that reads the regime label. The measured regime keeps recording; the override only changes this strategy's decisions and can expire after a time limit | false |
 | `interval_seconds` | Check interval (0 → global) | 0 |
 | `htf_filter` | Higher-timeframe trend filter (50-EMA on the default higher timeframe). Missing, short or unusable higher-timeframe candles hold new entries and additions while closes and protection continue, and repeated failures alert; restart-required | false |
-| `strategy_engine` | HL perps and `manual`: `"go"` (no Python child) or `"python"`. The root key of the same name is the default of the paper ones. A live strategy reads only its own value, runs Python with no value, and also takes `"shadow"`: Python decides and Go is compared in the background. Needs `market_feed` `websocket` or `shared`; a check that Go does not support runs Python. A Binance US paper spot strategy and an IBKR options strategy run Python with no value; their own `"go"` needs `binanceus_client.reads` `"go"`, and they do not need `market_feed`; see SKILL.md Go Strategy Engine | paper `"go"`, live `"python"` |
+| `strategy_engine` | HL perps and `manual`: `"go"` (no Python child) or `"python"`. The root key of the same name is the default of each one, live and paper. A live strategy also takes `"shadow"`: Python decides and Go is compared in the background. Needs `market_feed` `websocket` or `shared`; a check that Go does not support runs Python. A Binance US paper spot strategy and an IBKR options strategy use the same key, need `binanceus_client.reads` `"go"` and do not need `market_feed`; see SKILL.md Go Strategy Engine | `"go"` |
 | `closed_bar_decisions` | Binance.US spot, OKX spot/perps, HL perps — signal, entry ATR and entry sizing use the last closed bar (as the backtester does); protection keeps current prices; restart-required | false |
 | `resting_tp_trade_through` | HL perps paper only — a tier take-profit books only after a completed bar since entry traded one tick past the venue-rounded limit (the backtester models the same rule with `--resting-tp-trade-through`); live is unchanged; JSON `true`/`false` only; restart-required | false |
 | `open_strategy` | Co-located ref `{name, params}` overriding entry; falls back to `args[0]` | null |

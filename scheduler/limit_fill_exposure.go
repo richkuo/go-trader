@@ -159,7 +159,7 @@ var fetchHyperliquidStateFn = fetchHyperliquidState
 func (r *hlLiveExposureReader) fetch() ([]HLPosition, error) {
 	r.held = true
 	r.fetchedAt = time.Now()
-	if sel := currentHLReadSelection(); sel.Mode == hlReadsGo {
+	if sel, use := selectHLBuiltinRead(hyperliquidCheckScript, true); use {
 		r.positions, r.err = goHyperliquidExposure(sel)
 		return r.positions, r.err
 	}
