@@ -2312,7 +2312,7 @@ func TestLifetimeTradeStatsAll(t *testing.T) {
 				Action:        "buy",
 				OptionType:    "call",
 				Strike:        65000,
-				Expiry:        "2026-12-31",
+				Expiry:        "2099-12-31",
 				DTE:           30,
 				PremiumUSD:    300,
 				Quantity:      1,
@@ -2333,7 +2333,7 @@ func TestLifetimeTradeStatsAll(t *testing.T) {
 				PremiumUSD: 400,
 			}},
 		}
-		posKey := "BTC-call-buy-65000-2026-12-31"
+		posKey := "BTC-call-buy-65000-2099-12-31"
 
 		if _, err := ExecuteOptionsSignal(s, openResult, logger); err != nil {
 			t.Fatalf("first open: %v", err)
