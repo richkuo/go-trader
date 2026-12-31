@@ -507,12 +507,6 @@ func egressStartupTargets(cfg *Config, feedRole bool) []string {
 		if cfg.marketFeedWebsocketEnabled() {
 			set[hlHost] = true
 		}
-		if binanceUSClientSetting(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
-			set[urlHost(binanceUSAPIURL)] = true
-		}
-		if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return robinhoodDecidesInGo(sc, cfg.Regime) }) {
-			set[urlHost(yahooAPIURL)] = true
-		}
 	}
 	if cfg != nil && !processEgress.directNotifications() {
 		if cfg.Discord.Enabled {
@@ -529,6 +523,28 @@ func egressStartupTargets(cfg *Config, feedRole bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func egressDataTargets(cfg *Config, feedRole bool) []string {
+	var hosts []string
+	if cfg == nil || feedRole {
+		return hosts
+	}
+	if binanceUSClientSetting(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
+		hosts = append(hosts, urlHost(binanceUSAPIURL))
+	}
+	if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return robinhoodDecidesInGo(sc, cfg.Regime) }) {
+		hosts = append(hosts, urlHost(yahooAPIURL))
+	}
+	return hosts
+}
+
+func warnEgressDataTargets(ctx context.Context, hosts []string) {
+	for _, host := range hosts {
+		if err := egressStartupCheck(ctx, []string{host}); err != nil {
+			fmt.Fprintf(os.Stderr, "[egress] WARN: %v; the start continues, and only the reads of %s fail until it answers through the proxy\n", err, host)
+		}
+	}
 }
 
 func egressStartupCheck(ctx context.Context, hosts []string) error {

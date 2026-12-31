@@ -211,7 +211,8 @@ cat > "$WORK/config.json" <<EOF
   "hyperliquid_client": {"reads": "python", "orders": "python"},
   "strategy_engine": "python",
   "strategies": [
-    {"id": "hl-momentum-btc", "type": "perps", "script": "shared_scripts/check_hyperliquid.py", "args": ["momentum", "BTC", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true}
+    {"id": "hl-momentum-btc", "type": "perps", "script": "shared_scripts/check_hyperliquid.py", "args": ["momentum", "BTC", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true},
+    {"id": "rh-sma-btc", "type": "spot", "platform": "robinhood", "script": "shared_scripts/check_robinhood.py", "args": ["sma_crossover", "BTC", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true}
   ]
 }
 EOF
@@ -386,6 +387,7 @@ expect_rc 0 "one-cycle daemon in the namespace completes" as_worker env "GO_TRAD
 echo "$LAST_OUT" > "$WORK/once.log"
 expect_out '\[egress\] proxy mode: on \(http://proxy.egress.test:3128' "startup line names the redacted proxy"
 expect_out 'startup check: api.hyperliquid.xyz reachable' "Go startup check reached the venue through the proxy"
+expect_out 'WARN: startup check query1.finance.yahoo.com through the proxy: TLS handshake: .*the start continues' "an unusable Yahoo host gives a warning and the start continues"
 expect_out 'python client policy check passed' "Python client policy check passed at startup"
 hl_connects=$(grep -c '"target":"api.hyperliquid.xyz:443"' "$WORK/proxy-a.log" || true)
 if [[ "$hl_connects" -ge 2 ]]; then pass "the Go startup check and the Python check script both reached Hyperliquid through the proxy ($hl_connects tunnels)"; else bad "expected at least 2 Hyperliquid tunnels, saw $hl_connects"; fi

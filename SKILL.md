@@ -541,6 +541,7 @@ With the mode off (the default) nothing changes: no new environment variable is 
 - `quote-replay` is offline (`egressOfflineSubcommands`): with no proxy variable it sets nothing up, and with the variable it records proxy mode with no configuration and no attestation, so it never reads `scheduler/config.json` or any deployed file. `strategy-eval` (§ Go Strategy Engine) is offline in the same way.
 - After attestation the daemon checks each Go client host it uses (Hyperliquid, OKX, Deribit, and Discord and Telegram when they go through the proxy) with a tunnel and a verified TLS handshake (no HTTP request, so no venue rate budget is spent), then runs `shared_tools/egress_bootstrap.py --check-policy <families>` for the Python client families of its strategies.
   The feed checks Hyperliquid in Go only.
+  The hosts that only give market data, Binance US and Yahoo, get the same check after the others. A failure there gives `[egress] WARN: startup check <host> ...`, and the start continues. The reads of that host then fail with their usual errors and alerts until it answers, and they never leave the proxy.
   A failure is an ordinary exit 1, so the service retries; exits 78, 79 and 80 keep their meanings.
 
 **Go clients.** Every venue client gets an explicit policy transport (`egressHTTPClient`), the feed websocket and Discord use the policy dialer (`egressWebsocketDialer`, `pinDiscordSession`), and `http.DefaultTransport`, `http.DefaultClient` and `websocket.DefaultDialer` are replaced in the mode.

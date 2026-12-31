@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -549,17 +548,6 @@ func TestEgressRouting(t *testing.T) {
 					t.Fatalf("status after failure: %s", data)
 				}
 			})
-		}
-	})
-	t.Run("StartupTargetsNameYahooOnlyForGoChecks", func(t *testing.T) {
-		for _, tc := range []struct {
-			mode, script string
-			want         bool
-		}{{"--mode=paper", robinhoodCheckScript, true}, {"--mode=live", robinhoodCheckScript, false}, {"--mode=paper", "custom/check_robinhood.py", false}} {
-			cfg := &Config{Strategies: []StrategyConfig{{ID: "rh", Type: "spot", Platform: "robinhood", Script: tc.script, Args: []string{"rsi", "BTC", "1h", tc.mode}}}}
-			if got := slices.Contains(egressStartupTargets(cfg, false), "query1.finance.yahoo.com"); got != tc.want {
-				t.Errorf("%s %s: Yahoo is a startup target: %v, want %v", tc.script, tc.mode, got, tc.want)
-			}
 		}
 	})
 	t.Run("ProxyHandshakeHonorsCancellation", func(t *testing.T) {

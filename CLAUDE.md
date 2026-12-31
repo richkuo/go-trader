@@ -23,7 +23,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
-- Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,config `/var/lib/go-trader[/<instance>]/config.json`
+- Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill

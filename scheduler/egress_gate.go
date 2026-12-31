@@ -151,6 +151,7 @@ func startEgress(cfg *Config, configPath string, feedRole bool) int {
 		return 1
 	}
 	_ = os.Remove(dmPath)
+	warnEgressDataTargets(ctx, egressDataTargets(cfg, feedRole))
 	return 0
 }
 

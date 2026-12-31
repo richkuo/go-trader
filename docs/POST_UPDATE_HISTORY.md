@@ -12,6 +12,7 @@ Price: with `ROBINHOOD_USERNAME` set, the Python check logged in and used the Ro
 Order: these checks wait for Yahoo after all other strategies of a cycle, so another paper strategy can reach a shared paper limit first. A slow Yahoo reply holds only the checks that read it.
 Refused data: a missing price inside the used rows, a late newest row and a daily, weekly or monthly reply that is not in UTC now fail the check with the cause. Python accepted them.
 Config: a config that loaded before still loads. An own `strategy_engine` `"python"` has no effect and gives one startup warning. An own `"go"` or `"shadow"` stays refused.
+Egress proxy mode: Yahoo and Binance US only give market data, so a failed startup check of one of them now gives a warning and the start continues. Before this change a failed Binance US check stopped the start. The reads never leave the proxy.
 Why no opt-out: Go is the target engine, a paper check places no real order, and a second engine setting for one platform adds a state that must be tested.
 Rollback: install the older release. Positions, history and config need no change. A config with only Robinhood coins still runs no check, because a bare coin has no cycle price (issue 2329).
 

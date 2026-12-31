@@ -15,4 +15,4 @@ paths:
 ## Robinhood
 
 - Session:owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
-- `robinhood_yahoo*.go`:`User-Agent` set;1 read/raw series/cycle;rows=pinned `yfinance`;429=pause
+- `robinhood_yahoo*.go`:1 read/raw series/cycle;rows=pinned `yfinance`;429=pause
