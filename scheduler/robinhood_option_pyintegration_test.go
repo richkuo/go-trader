@@ -308,6 +308,11 @@ func rsOptionsMatchPython(t *testing.T) {
 								s.OptionPositions[fmt.Sprint(i)] = rsLeg(ticker, []string{"put", "call"}[i/2], []string{"buy", "sell"}[i%2], []string{near, far}[i%2], at(share))
 							}
 						}
+						if scene.name == "split" {
+							for _, leg := range s.OptionPositions {
+								leg.OpenedAt = rsOpening(sessions, time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC))
+							}
+						}
 						if scene.name == "split" && strategy == "wheel" && book == "one" {
 							s.OptionPositions["split"] = rsLeg(ticker, "put", "sell", "2026-12-24", at(1))
 						}

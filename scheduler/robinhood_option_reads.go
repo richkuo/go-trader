@@ -24,6 +24,7 @@ const (
 var (
 	errStockReadUnplanned  = errors.New("the read is outside the read plan of this cycle")
 	errStockSessionRefused = errors.New("the Robinhood session of this cycle was refused; no login is started")
+	errStockSessionMissing = errors.New("no Robinhood session is open, and this config prices options from Robinhood quotes; no model price is used and no login is started")
 )
 
 type stockOptionRead struct {
@@ -47,6 +48,7 @@ type stockOptionPlan struct {
 	at      time.Time
 	readers []*stockOptionReader
 	venue   *rhReader
+	token   func() *rhToken
 	yahoo   *yahooStockCandles
 	candles *candleCycle
 	cycle   *engineCycle
@@ -62,11 +64,29 @@ type stockOptionPlan struct {
 	failed []string
 }
 
-func newStockOptionPlan(at time.Time, session *rhSession) *stockOptionPlan {
+func robinhoodSessionExpected(strategies []StrategyConfig) bool {
+	return robinhoodCredentials().complete() && slices.ContainsFunc(strategies, func(sc StrategyConfig) bool {
+		return sc.Platform == regimePlatformRobinhood && (sc.CapitalPct > 0 || robinhoodCandleCheckStrategy(sc) && robinhoodIsLive(sc.Args))
+	})
+}
+
+func newStockOptionPlan(at time.Time, session *rhSession, expected bool, quotes *rhQuotes) *stockOptionPlan {
 	p := &stockOptionPlan{at: at.UTC(), reads: map[string]*stockOptionRead{}, slots: make(chan struct{}, stockOptionQuoteReads)}
-	if token := session.current(); token != nil {
-		p.venue = &rhReader{session: session, client: session.client, token: *token, renewed: true}
+	token := session.current()
+	if token == nil && !expected {
+		return p
 	}
+	p.venue = &rhReader{session: session, client: session.client, renewed: true}
+	p.token = sync.OnceValue(func() *rhToken {
+		if token == nil && quotes != nil {
+			select {
+			case <-quotes.opened:
+			case <-p.ctx.Done():
+			}
+			return session.current()
+		}
+		return token
+	})
 	return p
 }
 
@@ -143,7 +163,7 @@ func (c *marketFeedContext) startStockOptionReads(due []StrategyConfig, cfg *Con
 	if len(strategies) == 0 {
 		return
 	}
-	plan := newStockOptionPlan(tradingNow(), robinhoodSession)
+	plan := newStockOptionPlan(tradingNow(), robinhoodSession, robinhoodSessionExpected(cfg.Strategies), c.robinhood)
 	mu.RLock()
 	for _, sc := range strategies {
 		if err := plan.add(sc, state.Strategies[sc.ID]); err != nil {
@@ -269,6 +289,11 @@ func (p *stockOptionPlan) ask(what string, read func(r *rhReader) error) error {
 		}
 		defer func() { <-p.slots }()
 		own := *p.venue
+		opened := p.token()
+		if opened == nil {
+			return errStockSessionMissing
+		}
+		own.token = *opened
 		if token := own.session.current(); token == nil || token.Access != own.token.Access {
 			return errStockSessionRefused
 		}
@@ -398,18 +423,52 @@ func (v stockOptionView) quote(want rhOptionContract) (rhOptionQuote, error) {
 	})
 }
 
-type stockSettlement struct {
-	price   float64
-	pending string
+func (v stockOptionView) settlement(ticker string, session, opened time.Time) (price float64, pending string, err error) {
+	p := v.plan
+	date, from := session.Format(time.DateOnly), session.AddDate(0, 0, -robinhoodSettlementDays)
+	if day := civilDate(opened.In(p.yahoo.zone)); !opened.IsZero() && day.Before(from) {
+		from = day
+	}
+	what := ticker + " settlement close " + date
+	settled, err := stockOptionValue(v, what+" from "+from.Format(time.DateOnly), func() (stockSettlement, error) {
+		out, err := p.yahoo.settlementClose(p.ctx, ticker, session, from, p.at)
+		if err == nil {
+			out.closeErr = p.finished(what, out.closeErr)
+			return out, nil
+		}
+		return out, p.finished(what, err)
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	if split, err := p.yahoo.splitReason(ticker, settled.events, opened, session); split != "" || err != nil {
+		return 0, split, err
+	}
+	return settled.price, settled.pending, settled.closeErr
 }
 
-func (v stockOptionView) settlement(ticker string, session time.Time) (stockSettlement, error) {
+func (v stockOptionView) entrySplit(ticker string, opened, cutoff time.Time) (string, error) {
+	if opened.IsZero() {
+		return "", nil
+	}
+	if _, err := v.closes(ticker, optionDailyTF, robinhoodStockDailyRows); err != nil {
+		return "", err
+	}
 	p := v.plan
-	date := session.Format(time.DateOnly)
-	return stockOptionValue(v, "settlement "+ticker+" "+date, func() (stockSettlement, error) {
-		price, pending, err := p.yahoo.settlementClose(p.ctx, ticker, session, p.at)
-		return stockSettlement{price, pending}, p.finished(ticker+" settlement close "+date, err)
-	})
+	span := p.yahoo.dailyEvents(ticker)
+	if span.from > opened.Unix() {
+		day := civilDate(opened.In(p.yahoo.zone))
+		what := ticker + " splits since " + day.Format(time.DateOnly)
+		events, err := stockOptionValue(v, what, func() ([]yahooEvent, error) {
+			events, err := p.yahoo.splitsSince(p.ctx, ticker, day, p.at)
+			return events, p.finished(what, err)
+		})
+		if err != nil {
+			return "", err
+		}
+		span.events = events
+	}
+	return p.yahoo.splitReason(ticker, span.events, opened, civilDate(cutoff.In(p.yahoo.zone)))
 }
 
 func (v stockOptionView) closes(ticker, timeframe string, rows int) ([]float64, error) {

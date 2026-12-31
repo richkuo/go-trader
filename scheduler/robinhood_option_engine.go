@@ -22,6 +22,7 @@ const (
 	robinhoodSettlementSource = "yahoo_daily_raw_close"
 
 	optionVenueReadFailure  = "option quote unavailable"
+	optionSplitReadFailure  = "split check unavailable: daily history read failed"
 	optionSettleReadFailure = "settlement close unavailable: daily history read failed"
 )
 
@@ -283,14 +284,14 @@ func (v stockOptionView) markLeg(req optionLegRequest, refreshAt time.Time) rhMa
 	case held != "":
 		out.Status, out.Reason = "pending", held
 	default:
-		settled, err := v.settlement(underlying, session.Day)
+		price, pending, err := v.settlement(underlying, session.Day, req.OpenedAt)
 		switch {
 		case err != nil:
 			return fail(withCause(optionSettleReadFailure+upstreamStatusText(err), err.Error()))
-		case settled.pending != "":
-			out.Status, out.Reason = "pending", settled.pending
+		case pending != "":
+			out.Status, out.Reason = "pending", pending
 		default:
-			out.Status, out.Settlement = "settled", &ibkrSettlement{Price: settled.price, Basis: optionSettlementBasisRawClose, Date: out.SessionDate, Source: robinhoodSettlementSource}
+			out.Status, out.Settlement = "settled", &ibkrSettlement{Price: price, Basis: optionSettlementBasisRawClose, Date: out.SessionDate, Source: robinhoodSettlementSource}
 		}
 	}
 	return out
@@ -301,6 +302,13 @@ func (v stockOptionView) mark(req optionLegRequest, underlying string, cutoff, r
 	spot, err := market.spot(fmt.Sprintf("spot unavailable: %s spot price is not positive", underlying))
 	if err != nil {
 		return nil, v.redacted(err)
+	}
+	split, err := v.entrySplit(underlying, req.OpenedAt, cutoff)
+	if err != nil {
+		return nil, errors.New(withCause(optionSplitReadFailure+upstreamStatusText(err), err.Error()))
+	}
+	if split != "" {
+		return nil, errors.New(split)
 	}
 	if v.quoted() {
 		q, err := v.quote(rhOptionContract{underlying, req.OptionType, req.Expiry, req.Strike})

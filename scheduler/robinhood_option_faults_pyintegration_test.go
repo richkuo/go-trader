@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ type rsCycle struct {
 	at      time.Time
 	scene   *rsScene
 	marks   bool
+	live    *StrategyConfig
 	during  func(plan *stockOptionPlan)
 	ok      bool
 	result  *OptionsResult
@@ -64,6 +66,9 @@ func (b *rsBook) run(c *rsCycle) *rsCycle {
 	}
 	defer unbindTradingClock(b.name)
 	feed := &marketFeedContext{}
+	if c.live != nil {
+		feed.robinhood = startRHQuotes(b.session, []StrategyConfig{*c.live})
+	}
 	feed.startStockOptionReads([]StrategyConfig{b.sc}, b.env.cfg, b.env.state, &b.env.mu)
 	if c.during != nil {
 		c.during(feed.stocks)
@@ -173,7 +178,7 @@ func rsOptionsReadFaults(t *testing.T) {
 			day.events, day.rows = []rsEvent{{day.rows[len(day.rows)-1].at, 0}}, day.rows[:len(day.rows)-1]
 		}, fails, "volatility unavailable: model pricing needs measured volatility", "volatility unavailable: model pricing needs measured volatility", ""},
 		{"yahoo_newest_row_blank", model, func(s *rsScene) { s.series[yahooSeries{"SPY", "1d"}].rows[89].missing = true }, fails, "volatility unavailable: model pricing needs measured volatility", "volatility unavailable: model pricing needs measured volatility", ""},
-		{"yahoo_down_with_a_session", quote, fault(rsReply("chart", "", 503, "down")), runs, "IV rank=unavailable (volatility unavailable: daily history read failed (upstream status 503)", "", "status 503"},
+		{"yahoo_down_with_a_session", quote, fault(rsReply("chart", "", 503, "down")), runs, "IV rank=unavailable (volatility unavailable: daily history read failed (upstream status 503)", "split check unavailable: daily history read failed (upstream status 503)", "status 503"},
 		{"venue_down", quote, fault(func(h rsHit, w http.ResponseWriter, _ *http.Request) bool {
 			if h.Kind != "chart" {
 				w.WriteHeader(http.StatusBadGateway)
@@ -247,6 +252,8 @@ func rsOptionsReadFaults(t *testing.T) {
 		t.Errorf("an options read sent a login: %v", logins)
 	}
 	t.Run("pause_session_and_wait", func(t *testing.T) { rsPauseSessionAndWait(t, v, good, at) })
+	t.Run("split_since_the_entry", func(t *testing.T) { rsSplitSinceTheEntry(t, v, good) })
+	t.Run("a_configured_session_that_is_lost", func(t *testing.T) { rsConfiguredSession(t, v, good, at) })
 	t.Run("settlement", func(t *testing.T) { rsSettlementFaults(t, v, good) })
 }
 
@@ -429,5 +436,136 @@ func rsSettlementFaults(t *testing.T, v *rsVenue, good func(time.Time) *rsScene)
 				t.Errorf("%s at %s: %s, want %s", b.name, st.at, got, st.want)
 			}
 		}
+	}
+}
+
+func rsSplitSinceTheEntry(t *testing.T, v *rsVenue, good func(time.Time) *rsScene) {
+	sessions, err := robinhoodOptionSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := func(text string) time.Time {
+		d, err := time.Parse(time.DateOnly, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rsOpening(sessions, d)
+	}
+	const expiry, id = "2026-12-04", "SPY-put-sell-460-2026-12-04"
+	settleAt := time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, event string
+		ratio       float64
+		opened      time.Time
+		want        string
+	}{
+		{"three_sessions_before_the_expiry", "2026-12-01", 2, day("2026-11-02"), "split since entry: SPY split 2 on 2026-12-01"},
+		{"twenty_days_before_the_expiry", "2026-11-16", 2, day("2026-11-02"), "split since entry: SPY split 2 on 2026-11-16"},
+		{"entry_before_the_daily_rows", "2026-06-02", 2, day("2026-06-01"), "split since entry: SPY split 2 on 2026-06-02"},
+		{"split_before_the_entry", "2026-11-02", 2, day("2026-11-02").Add(time.Hour), ""},
+		{"dividend_only", "2026-11-16", 0, day("2026-11-02"), ""},
+	} {
+		for _, quoted := range []bool{false, true} {
+			name := fmt.Sprintf("since-%s-%v", tc.name, quoted)
+			leg := rsLeg("SPY", "put", "sell", expiry, 460)
+			leg.OpenedAt = tc.opened
+			b := v.book(t, rsStrategy(name, "wheel", "SPY"), quoted, leg)
+			scene := func(at time.Time) *rsScene {
+				s := good(at)
+				s.series[yahooSeries{"SPY", "1d"}].events = []rsEvent{{day(tc.event).Unix(), tc.ratio}}
+				return s
+			}
+			before := b.legText(id)
+			markAt := day("2026-12-02").Add(time.Hour)
+			c := b.run(&rsCycle{at: markAt, scene: scene(markAt), marks: true})
+			held := b.state().OptionPositions[id]
+			if tc.want == "" {
+				if held == nil || held.MarkError != "" || c.refresh.Marked != 1 {
+					t.Errorf("%s: want a mark: %+v\n%s", name, held, c.report)
+				}
+			} else {
+				b.unchanged("a mark after a split", id, before, 100000)
+				if held == nil || !strings.HasPrefix(held.MarkError, tc.want) || c.refresh.Marked != 0 {
+					t.Errorf("%s: mark %+v, want %q\n%s", name, held, tc.want, c.report)
+				}
+			}
+			before = b.legText(id)
+			last := scene(settleAt)
+			c = b.run(&rsCycle{at: settleAt, scene: last, marks: true})
+			if tc.want != "" {
+				b.unchanged("a settlement after a split", id, before, 100000)
+				if leg := b.state().OptionPositions[id]; leg == nil || !strings.HasPrefix(leg.MarkError, "settlement pending: "+tc.want) || c.refresh.Settled != 0 || c.paged != 1 {
+					t.Errorf("%s: %+v %+v, %d owner alerts\n%s", name, leg, c.refresh, c.paged, c.report)
+				}
+				continue
+			}
+			rows := last.series[yahooSeries{"SPY", "1d"}].rows
+			raw := rows[slices.IndexFunc(rows, func(r rsRow) bool { return r.at == day(expiry).Unix() })].close
+			if s := b.state(); c.refresh.Settled != 1 || len(s.OptionPositions) != 0 || !slices.ContainsFunc(esTrades(t, b.env, b.sc.ID), func(tr esTrade) bool { return strings.Contains(tr.details, fmt.Sprintf("%.2f", raw)) }) {
+				t.Errorf("%s: want a settlement at %v: %+v %+v\n%s", name, raw, c.refresh, esTrades(t, b.env, b.sc.ID), c.report)
+			}
+		}
+	}
+}
+
+func rsConfiguredSession(t *testing.T, v *rsVenue, good func(time.Time) *rsScene, at time.Time) {
+	const id = "SPY-put-sell-425-2026-12-18"
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"ROBINHOOD_USERNAME": "fixture-user", "ROBINHOOD_PASSWORD": "fixture-pass", "ROBINHOOD_TOTP_SECRET": "JBSWY3DPEHPK3PXP", robinhoodSessionDirEnv: filepath.Join(folder, robinhoodSessionDirName)} {
+		t.Setenv(key, value)
+	}
+	live := StrategyConfig{ID: "live-coin", Type: "spot", Platform: "robinhood", Script: robinhoodCheckScript, Args: []string{"momentum", "BTC", "1h", "--mode=live"}}
+	for _, source := range []string{"capital_pct", "live"} {
+		sc := rsStrategy("configured-"+source, "wheel", "SPY")
+		if source == "capital_pct" {
+			sc.CapitalPct = 0.5
+		}
+		b := v.book(t, sc, true, rsLeg("SPY", "put", "sell", "2026-12-18", 425))
+		if source == "live" {
+			b.env.cfg.Strategies = append(b.env.cfg.Strategies, live)
+		}
+		b.run(&rsCycle{at: at, scene: good(at), marks: true})
+		before := b.legText(id)
+		if !strings.Contains(before, "source="+robinhoodMarkSourceQuote) {
+			t.Errorf("%s: the first mark: %s", source, before)
+		}
+		b.session.refuse(*b.session.current())
+		c := b.run(&rsCycle{at: at.Add(time.Hour), scene: good(at), marks: true})
+		b.unchanged("a cycle with no session", id, before, 100000)
+		empty := sc
+		empty.ID += "-entry"
+		entry := v.book(t, empty, false)
+		entry.env.cfg.Strategies = append(entry.env.cfg.Strategies, b.env.cfg.Strategies[1:]...)
+		if e := entry.run(&rsCycle{at: at.Add(time.Hour), scene: good(at)}); e.ok || len(entry.state().OptionPositions) != 0 || !strings.Contains(e.log, errStockSessionMissing.Error()) {
+			t.Errorf("%s: an entry with no session: ok=%v %+v\n%s", source, e.ok, entry.state().OptionPositions, e.log)
+		}
+		if !strings.Contains(c.report, "basis=quote") || !strings.Contains(c.report, errStockSessionMissing.Error()) || !strings.Contains(b.state().OptionPositions[id].MarkError, "option quote unavailable") {
+			t.Errorf("%s: a cycle with no session: %+v\n%s", source, b.state().OptionPositions[id], c.report)
+		}
+		if source == "live" {
+			scene := good(at)
+			scene.logins = true
+			c = b.run(&rsCycle{at: at.Add(2 * time.Hour), scene: scene, live: &live, marks: true})
+		} else {
+			b.session.adopt(&rhToken{Type: "Bearer", Access: rsToken, Device: "stock-option-device"})
+			c = b.run(&rsCycle{at: at.Add(2 * time.Hour), scene: good(at), marks: true})
+		}
+		if leg := b.state().OptionPositions[id]; leg.MarkError != "" || leg.MarkSource != robinhoodMarkSourceQuote || !leg.MarkUpdatedAt.Equal(at.Add(2*time.Hour)) {
+			t.Errorf("%s: the cycle with a new session: %+v\n%s", source, leg, c.report)
+		}
+		if logins := len(v.seen(func(h rsHit) bool { return h.Case == b.name && h.Login })); logins != map[string]int{"capital_pct": 0, "live": 1}[source] {
+			t.Errorf("%s: %d logins", source, logins)
+		}
+	}
+
+	t.Setenv("ROBINHOOD_PASSWORD", "")
+	sc := rsStrategy("configured-no-credentials", "wheel", "SPY")
+	sc.CapitalPct = 0.5
+	b := v.book(t, sc, false, rsLeg("SPY", "put", "sell", "2026-12-18", 425))
+	if c := b.run(&rsCycle{at: at, scene: good(at)}); !c.ok || !strings.Contains(b.legText(id), "source="+robinhoodMarkSourceModel) {
+		t.Errorf("no credentials: ok=%v %s\n%s", c.ok, b.legText(id), c.report)
 	}
 }

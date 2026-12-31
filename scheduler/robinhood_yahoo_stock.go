@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,12 +35,19 @@ var robinhoodStockEngineMarket = &engineMarket{
 
 type yahooStockCandles struct {
 	yahooLane
-	zone *time.Location
+	zone  *time.Location
+	mu    sync.Mutex
+	daily map[string]yahooEventSpan
+}
+
+type yahooEventSpan struct {
+	from   int64
+	events []yahooEvent
 }
 
 func newYahooStockCandles(client *yahooClient) (*yahooStockCandles, error) {
 	zone, err := time.LoadLocation(robinhoodStockZone)
-	return &yahooStockCandles{newYahooLane(client), zone}, err
+	return &yahooStockCandles{yahooLane: newYahooLane(client), zone: zone, daily: map[string]yahooEventSpan{}}, err
 }
 
 func (s *yahooStockCandles) Prepare(context.Context) error { return nil }
@@ -81,6 +89,9 @@ func (s *yahooStockCandles) Fetch(ctx context.Context, key marketFeedKey, _ int)
 	if chart.EventsErr != nil {
 		return nil, fmt.Errorf("%s: %w", ask.path(), chart.EventsErr)
 	}
+	s.mu.Lock()
+	s.daily[key.Symbol] = yahooEventSpan{rows[0].At, chart.Events}
+	s.mu.Unlock()
 	dated := []int64{rows[len(rows)-1].At}
 	for _, event := range chart.Events {
 		if event.At < chart.ReceivedAt.Unix() {
@@ -114,46 +125,81 @@ func (s *yahooStockCandles) series(ctx context.Context, ask yahooAsk) (*yahooCha
 	return chart, rows, err
 }
 
-func (s *yahooStockCandles) settlementAsk(ticker string, session, at time.Time) yahooAsk {
+func (s *yahooStockCandles) dailyEvents(ticker string) yahooEventSpan {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.daily[ticker]
+}
+
+func (s *yahooStockCandles) window(from, to time.Time) yahooAsk {
+	return yahooAsk{Interval: yahooIntervalDay, From: midnightIn(from, s.zone).Unix(), To: midnightIn(to.AddDate(0, 0, 1), s.zone).Unix()}
+}
+
+func (s *yahooStockCandles) splitsSince(ctx context.Context, ticker string, from, at time.Time) ([]yahooEvent, error) {
+	ask := s.window(from, civilDate(at.UTC()))
+	ask.Ticker = ticker
+	chart, _, err := s.series(ctx, ask)
+	if err != nil {
+		return nil, err
+	}
+	return chart.Events, chart.EventsErr
+}
+
+func (s *yahooStockCandles) splitReason(ticker string, events []yahooEvent, opened, session time.Time) (string, error) {
+	for _, event := range events {
+		day := s.day(event.At)
+		expired, held := day.After(session), !opened.IsZero() && event.At > opened.Unix()
+		switch {
+		case !event.Split || !expired && !held:
+		case !finiteAmount(event.Ratio):
+			return "", errors.New("malformed split field")
+		case event.Ratio != 0 && event.Ratio != 1:
+			split := fmt.Sprintf("%s split %s on %s", ticker, strconv.FormatFloat(event.Ratio, 'g', 6, 64), day.Format(time.DateOnly))
+			if expired {
+				return "split after expiry: " + split + " changes the close basis", nil
+			}
+			return "split since entry: " + split + " changes the price basis, and the leg keeps its old strike", nil
+		}
+	}
+	return "", nil
+}
+
+type stockSettlement struct {
+	events   []yahooEvent
+	price    float64
+	pending  string
+	closeErr error
+}
+
+func (s *yahooStockCandles) settlementClose(ctx context.Context, ticker string, session, from, at time.Time) (stockSettlement, error) {
 	end := civilDate(at.UTC())
 	if session.After(end) {
 		end = session
 	}
-	return yahooAsk{Ticker: ticker, Interval: yahooIntervalDay, From: midnightIn(session.AddDate(0, 0, -robinhoodSettlementDays), s.zone).Unix(),
-		To: midnightIn(end.AddDate(0, 0, 1), s.zone).Unix()}
-}
-
-func (s *yahooStockCandles) settlementClose(ctx context.Context, ticker string, session, at time.Time) (price float64, pending string, err error) {
-	ask := s.settlementAsk(ticker, session, at)
+	ask := s.window(from, end)
+	ask.Ticker = ticker
 	chart, rows, err := s.series(ctx, ask)
 	if err == nil {
 		err = chart.EventsErr
 	}
 	if err != nil {
-		return 0, "", err
+		return stockSettlement{}, err
 	}
+	out := stockSettlement{events: chart.Events}
 	date := session.Format(time.DateOnly)
-	for _, event := range chart.Events {
-		day := s.day(event.At)
-		switch {
-		case !event.Split || !day.After(session):
-		case !finiteAmount(event.Ratio):
-			return 0, "", errors.New("malformed split field")
-		case event.Ratio != 0 && event.Ratio != 1:
-			return 0, fmt.Sprintf("split after expiry: %s split %s on %s changes the close basis", ticker, strconv.FormatFloat(event.Ratio, 'g', 6, 64), day.Format(time.DateOnly)), nil
-		}
-	}
 	for _, row := range rows {
 		if !s.day(row.At).Equal(session) {
 			continue
 		}
 		if !finitePositive(row.Close) {
-			return 0, "", fmt.Errorf("close %v on %s is not positive", row.Close, date)
+			out.closeErr = fmt.Errorf("close %v on %s is not positive", row.Close, date)
 		}
-		return row.Close, "", nil
+		out.price = row.Close
+		return out, nil
 	}
+	out.pending = fmt.Sprintf("no daily bar for %s on expected session %s", ticker, date)
 	if len(rows) == 0 {
-		return 0, fmt.Sprintf("no daily bar for %s on expected session %s (no rows in %s..%s)", ticker, date, s.day(ask.From).Format(time.DateOnly), s.day(ask.To).Format(time.DateOnly)), nil
+		out.pending += fmt.Sprintf(" (no rows in %s..%s)", s.day(ask.From).Format(time.DateOnly), s.day(ask.To).Format(time.DateOnly))
 	}
-	return 0, fmt.Sprintf("no daily bar for %s on expected session %s", ticker, date), nil
+	return out, nil
 }
