@@ -14,7 +14,8 @@ Lost connection: an order whose request got a connection is never sent again. Th
 Credentials: no Python child receives `ROBINHOOD_PASSWORD` or `ROBINHOOD_TOTP_SECRET`. The options check and the charts run on public data. A custom script can no longer log in, and the start prints a warning for each live one. A live strategy that Go cannot run, for example with an extra flag in `args`, keeps its Python check without a login, and Go sends its orders.
 Proxy: Go does not use `ALL_PROXY`. Set `HTTPS_PROXY`, or use egress proxy mode, where the two Robinhood hosts must be reachable for a live strategy.
 Why no opt-out: it is not known if a second login ends the first session, so only one program may log in, and two order paths double the state that must be proven.
-Operator action: run `./go-trader inspect` for each live Robinhood strategy. Watch one cycle for `Robinhood login failed`, then watch the first live order until it settles.
+Not proven at release: the Go login, account reads and order were tested against a simulated Robinhood only, never against the real service. If Robinhood refuses them, live checks, exits and emergency closes of Robinhood strategies fail, and the positions stay open.
+Operator action: directly after the update run `robinhood-login` once and expect `Account and holdings read: ok`; it sends no order. If it fails, install the older release. Then run `./go-trader inspect` for each live Robinhood strategy. Watch one cycle for `Robinhood login failed`, then watch the first live order until it settles.
 Rollback: install the older release. It uses its own stored session, which this release does not change. A verification stop that Go wrote does not block it.
 
 ### Issue 2321: Robinhood paper crypto checks run in Go
