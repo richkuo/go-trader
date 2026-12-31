@@ -367,12 +367,43 @@ func startEgressFakeVenue(t *testing.T, ca *egressTestCA) *egressFakeVenue {
 		v.mu.Unlock()
 		_, _ = io.WriteString(w, `{"chart":{"error":null,"result":[{"meta":{"exchangeTimezoneName":"UTC"},"timestamp":[1767225600],"indicators":{"quote":[{"open":[1],"high":[2],"low":[1],"close":[65000.5],"volume":[3]}]}}]}}`)
 	})
+	for route, reply := range map[string]string{
+		"api.robinhood.com/oauth2/token/":                     `{"access_token":"fixture-access","token_type":"Bearer","refresh_token":"fixture-refresh"}`,
+		"api.robinhood.com/accounts/":                         `{"results":[{"crypto_buying_power":"12.5"}]}`,
+		"api.robinhood.com/marketdata/forex/quotes/pair-btc/": `{"ask_price":"100","bid_price":"99","mark_price":"99.5"}`,
+		"nummus.robinhood.com/accounts/":                      `{"next":null,"results":[{"id":"acct-1"}]}`,
+		"nummus.robinhood.com/holdings/":                      `{"next":null,"results":[]}`,
+		"nummus.robinhood.com/currency_pairs/":                `{"next":null,"results":[{"id":"pair-btc","asset_currency":{"code":"BTC"},"min_order_size":"0.000001","min_order_quantity_increment":"0.00000001","max_order_size":"20","min_order_price_increment":"0.01"}]}`,
+		"nummus.robinhood.com/orders/":                        `{"id":"ord-1","state":"filled","side":"buy","cumulative_quantity":"0.05","average_price":"100"}`,
+	} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			v.mu.Lock()
+			v.hits = append(v.hits, r.Method+" "+r.Host+r.URL.Path)
+			v.mu.Unlock()
+			_, _ = io.WriteString(w, reply)
+		})
+	}
 	srv := httptest.NewUnstartedServer(mux)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz", "discord.com", "api.binance.us", "query1.finance.yahoo.com")}}
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz", "discord.com", "api.binance.us", "query1.finance.yahoo.com", robinhoodAPIHost, robinhoodNummusHost)}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	v.addr = srv.Listener.Addr().String()
 	return v
+}
+
+func useEgressRobinhood(t *testing.T) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(robinhoodSessionDirEnv, filepath.Join(dir, robinhoodSessionDirName))
+	t.Setenv("ROBINHOOD_USERNAME", "fixture-user")
+	t.Setenv("ROBINHOOD_PASSWORD", "fixture-pass")
+	t.Setenv("ROBINHOOD_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+	previous := robinhoodSession
+	robinhoodSession = newRHSession(newRHClient("https://"+robinhoodAPIHost, "https://"+robinhoodNummusHost))
+	t.Cleanup(func() { robinhoodSession = previous })
 }
 
 func TestEgressRouting(t *testing.T) {
@@ -477,6 +508,28 @@ func TestEgressRouting(t *testing.T) {
 			})
 		}
 	})
+	t.Run("RobinhoodLoginReadsAndOrdersUseTheProxy", func(t *testing.T) {
+		ca := newEgressTestCA(t)
+		venue := startEgressFakeVenue(t, ca)
+		proxy := startEgressTestProxy(t, "http", egressTestUser, egressSentinel(t), venue.addr, nil)
+		installTestEgress(t, proxy.url("localhost"), ca.pool, ca.pool)
+		useEgressRobinhood(t)
+		balance, balanceErr := FetchPlatformBalance("robinhood")
+		holdings, holdingsErr := defaultRobinhoodPositionsFetcher()
+		order, _, orderErr := executeRobinhoodOrder("", "BTC", "buy", 10, 0, "11111111-1111-4111-8111-111111111111", RobinhoodSellArgs{})
+		if balanceErr != nil || balance != 12.5 || holdingsErr != nil || holdings.AccountID != "acct-1" || orderErr != nil || order.OrderOutcome != robinhoodOutcomeFilled {
+			t.Fatalf("balance %v %v, holdings %+v %v, order %+v %v", balance, balanceErr, holdings, holdingsErr, order, orderErr)
+		}
+		hits := venue.seen()
+		for _, want := range []string{"POST api.robinhood.com/oauth2/token/", "GET nummus.robinhood.com/holdings/", "POST nummus.robinhood.com/orders/"} {
+			if n := strings.Count(strings.Join(hits, "\n")+"\n", want+"\n"); n != 1 {
+				t.Errorf("%s: %d requests of %v", want, n, hits)
+			}
+		}
+		if tunnels := len(proxy.records()); tunnels != len(hits) {
+			t.Errorf("%d requests through %d tunnels", len(hits), tunnels)
+		}
+	})
 	t.Run("ProxyFailuresNeverFallBackAndStayRedacted", func(t *testing.T) {
 		ca := newEgressTestCA(t)
 		venue := startEgressFakeVenue(t, ca)
@@ -538,6 +591,12 @@ func TestEgressRouting(t *testing.T) {
 				}
 				if _, err := newYahooClient(yahooAPIURL).chart(t.Context(), yahooAsk{Ticker: "BTC-USD", Interval: "1h", Range: "1mo"}); err == nil || !strings.Contains(err.Error(), tc.expect) || strings.Contains(err.Error(), sentinel) {
 					t.Fatalf("Yahoo candles through a failing proxy: %v", err)
+				}
+				useEgressRobinhood(t)
+				robinhoodSession.adopt(&rhToken{Type: "Bearer", Access: "fixture-access"})
+				order, _, err := executeRobinhoodOrder("", "BTC", "buy", 10, 0, "11111111-1111-4111-8111-111111111111", RobinhoodSellArgs{})
+				if err == nil || order == nil || order.OrderOutcome != robinhoodOutcomeNotSent || strings.Contains(order.Error, sentinel) {
+					t.Fatalf("a Robinhood order through a failing proxy: %+v %v", order, err)
 				}
 				if got := len(venue.seen()) - before; got != 0 {
 					t.Fatalf("the venue was reached %d times despite the proxy failure", got)

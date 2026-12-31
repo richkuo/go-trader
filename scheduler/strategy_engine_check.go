@@ -442,7 +442,7 @@ func (e *engineCheck) sideFrame(timeframe string, spot *candleNeed) (*engineFram
 
 func (e *engineCheck) applyVenueCloseGate(fields *StrategyDecisionFields, signal int, price float64) int {
 	fraction := fields.CloseFraction
-	if e.slot.Mode != string(ScopeLive) || fraction <= 0 || fraction >= 1 {
+	if e.cycle.market != hyperliquidEngineMarket || e.slot.Mode != string(ScopeLive) || fraction <= 0 || fraction >= 1 {
 		return signal
 	}
 	fields.CloseGateInput = &venueCloseGateInput{}

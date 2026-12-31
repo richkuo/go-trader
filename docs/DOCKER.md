@@ -116,7 +116,7 @@ Write one value per line as `NAME=value`, with no quotes and no spaces around `=
 | `STATUS_AUTH_TOKEN` | Required. The dashboard and every status request need it. |
 | `DISCORD_BOT_TOKEN`, `DISCORD_OWNER_ID` | Discord notifications and owner commands. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID` | Telegram notifications. |
-| `HYPERLIQUID_SECRET_KEY`, `HYPERLIQUID_ACCOUNT_ADDRESS`, `OKX_*`, `TOPSTEP_*`, `ROBINHOOD_*` | Exchange keys for live trading only. Paper trading needs none. When the `ROBINHOOD_*` credentials are set, paper Robinhood checks and the options check also log in for authenticated data (option expiry, strikes, premiums, Greeks). Options run as paper only on every platform. |
+| `HYPERLIQUID_SECRET_KEY`, `HYPERLIQUID_ACCOUNT_ADDRESS`, `OKX_*`, `TOPSTEP_*`, `ROBINHOOD_*` | Exchange keys for live trading only. Paper trading needs none. The `ROBINHOOD_*` credentials log in only for live crypto strategies; paper checks and options run logged out. Options run as paper only on every platform. |
 | `LUNO_API_KEY`, `LUNO_API_SECRET` | Optional. The Luno adapter reads them for data access only. Luno is unmaintained, and the generated Luno spot strategy has no Luno order route. |
 | `ANTHROPIC_API_KEY` | The optional LLM entry analysis. |
 
@@ -507,7 +507,8 @@ When the log shows `Robinhood asks to verify this device`, Robinhood logins stop
 docker compose run --rm cli robinhood-login --config /data/config.json
 ```
 
-It runs the Robinhood verification (app approval, or an SMS or email code that you type), stores the session and clears the stop.
+It runs the Robinhood verification (app approval, or an SMS or email code that you type), stores the session, clears the stop and reads the account.
+Success prints `Robinhood session stored` (or `reused`) and `Account and holdings read: ok`. Any other end prints the reason and exits with a status other than 0.
 It can run while the bot runs; bot logins during it wait for the next cycle.
 See [SKILL.md](../SKILL.md) § Secrets, Robinhood session.
 

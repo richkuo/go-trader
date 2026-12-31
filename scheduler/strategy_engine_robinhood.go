@@ -1,8 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"trading-scheduler/strategyengine"
@@ -11,7 +14,6 @@ import (
 const (
 	regimePlatformRobinhood    = "robinhood"
 	yahooClosedSettleMs        = 20_000
-	robinhoodLiveEngineReason  = "live Robinhood checks run in Python until Part 2 of #2321"
 	robinhoodNoEngineSetting   = "no engine setting for Robinhood"
 	robinhoodOptionsEngineText = "Robinhood options have no Go check yet"
 )
@@ -59,8 +61,6 @@ func strategyEngineRobinhoodUnsupported(sc StrategyConfig, rc *RegimeConfig) str
 	switch {
 	case sc.Type != "spot":
 		return robinhoodOptionsEngineText
-	case portfolioScopeFor(sc) != ScopePaper:
-		return robinhoodLiveEngineReason
 	case !robinhoodCandleCheckStrategy(sc):
 		return fmt.Sprintf("script %q is not the built-in check", sc.Script)
 	case !ok || args.pair != "" || edgeGateModeForStrategy(sc).Kind == edgeGateModeInvalid:
@@ -83,6 +83,9 @@ func strategyEngineRobinhoodStartupLines(cfg *Config) []string {
 			continue
 		}
 		readers = true
+		if isRobinhoodLiveSpot(sc) && !robinhoodCandleCheckStrategy(sc) {
+			out = append(out, fmt.Sprintf("[robinhood] WARN: %s: go-trader gives its script %q no Robinhood password and no TOTP secret, so a login by that script fails; go-trader itself logs in, reads the account and sends the orders", sc.ID, sc.Script))
+		}
 		if normalizeStrategyEngine(sc.StrategyEngine) != "" {
 			out = append(out, fmt.Sprintf("[strategy-engine] WARN: %s: strategy_engine %q has no effect, because Robinhood has no engine setting; remove it", sc.ID, sc.StrategyEngine))
 		}
@@ -94,6 +97,7 @@ func strategyEngineRobinhoodStartupLines(cfg *Config) []string {
 }
 
 func (c *marketFeedContext) startYahooCandles(due []StrategyConfig, cfg *Config) {
+	c.robinhood = startRHQuotes(robinhoodSession, due)
 	var needs []candleNeed
 	plans := map[string][]candleNeed{}
 	for _, sc := range due {
@@ -113,15 +117,25 @@ func (c *marketFeedContext) startYahooCandles(due []StrategyConfig, cfg *Config)
 	c.readYahooCandles(needs)
 	candles := c.yahoo.candles
 	source := candles.source.(*yahooCandles)
-	for _, sc := range due {
+	readers := slices.Clone(due)
+	slices.SortStableFunc(readers, func(a, b StrategyConfig) int {
+		return cmp.Compare(portfolioScopeFor(a), portfolioScopeFor(b))
+	})
+	quotes := c.robinhood
+	for _, sc := range readers {
 		plan, ok := plans[sc.ID]
 		if !ok {
 			continue
 		}
-		reader := tailReader{id: sc.ID, stop: func() { candles.stop(errYahooWaitEnded) }, wait: func() {
+		stop := func() {
+			candles.stop(errYahooWaitEnded)
+			quotes.stop()
+		}
+		reader := tailReader{id: sc.ID, stop: stop, wait: func() {
 			for _, need := range plan {
 				candles.wait(need.Symbol, need.Timeframe)
 			}
+			quotes.wait(robinhoodSymbol(sc.Args))
 		}}
 		if req, ok := strategyRegimeBundleRequest(sc, cfg.Regime); ok {
 			reader.bundle = req.Key
@@ -151,10 +165,20 @@ func runRobinhoodEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeCo
 	if feed == nil || feed.yahoo == nil {
 		return nil, "", fmt.Errorf("no candle was read for this check")
 	}
+	live := isRobinhoodLiveSpot(sc)
+	if live {
+		if err := feed.robinhood.session(); err != nil {
+			return nil, "", err
+		}
+	}
 	candles := feed.yahoo.candles
 	candles.wait(in.symbol, in.tf)
-	in.mark = candles.source.(*yahooCandles).price(in.symbol, in.tf)
+	mark, warning := feed.robinhood.checkPrice(live, in.symbol, candles.source.(*yahooCandles).price(in.symbol, in.tf))
+	in.mark = mark
 	result, notes, err := in.decide(feed.yahoo, hlLotLookup{}, nil)
+	if warning != "" {
+		notes = strings.TrimSpace(warning + "\n" + notes)
+	}
 	if err != nil {
 		return nil, notes, err
 	}
@@ -164,6 +188,9 @@ func runRobinhoodEngineCheck(sc StrategyConfig, posCtx PositionCtx, rc *RegimeCo
 
 func runRobinhoodDecision(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger, feed *marketFeedContext) (*RobinhoodResult, string, float64, bool) {
 	if observeStrategyEngine(sc, regime, feed, logger).Engine != strategyEngineGo {
+		if isRobinhoodLiveSpot(sc) && robinhoodCandleCheckStrategy(sc) {
+			return runRobinhoodLoggedOutCheck(sc, prices, posCtx, regime, atrMethod, notifier, logger, feed)
+		}
 		return runRobinhoodCheck(sc, prices, posCtx, regime, atrMethod, notifier, logger)
 	}
 	decided, notes, err := runRobinhoodEngineCheck(sc, posCtx, regime, atrMethod, feed)
@@ -176,4 +203,36 @@ func runRobinhoodDecision(sc StrategyConfig, prices map[string]float64, posCtx P
 			Price: decided.Price, Indicators: decided.Indicators, Mode: decided.Mode, Platform: decided.Platform, Timestamp: decided.Timestamp}
 	}
 	return finishRobinhoodCheck(sc, prices, notifier, logger, result, notes, func() {})
+}
+
+func runRobinhoodLoggedOutCheck(sc StrategyConfig, prices map[string]float64, posCtx PositionCtx, regime *RegimeConfig, atrMethod string, notifier *MultiNotifier, logger *StrategyLogger, feed *marketFeedContext) (*RobinhoodResult, string, float64, bool) {
+	refuse := func(text string) (*RobinhoodResult, string, float64, bool) {
+		return finishRobinhoodCheck(sc, prices, notifier, logger, &RobinhoodResult{Error: text}, "", func() {})
+	}
+	if why := noEdgeAdmissionErrors([]StrategyConfig{sc}); len(why) > 0 {
+		return refuse(strings.Join(why, "; "))
+	}
+	var quotes *rhQuotes
+	if feed != nil {
+		quotes = feed.robinhood
+	}
+	if err := quotes.session(); err != nil {
+		return refuse(err.Error())
+	}
+	args, err := robinhoodCheckScriptArgs(sc, posCtx, regime, atrMethod)
+	if err != nil {
+		logger.Warn("Failed to marshal strategy refs: %v", err)
+	}
+	result, stderr, ok := launchRobinhoodCheck(sc, robinhoodLoggedOutArgs(args), notifier, logger)
+	if !ok {
+		return nil, "", 0, false
+	}
+	if result.Error == "" {
+		var warning string
+		result.Mode = string(ScopeLive)
+		if result.Price, warning = quotes.checkPrice(true, robinhoodSymbol(sc.Args), result.Price); warning != "" {
+			logger.Warn("%s", warning)
+		}
+	}
+	return finishRobinhoodCheck(sc, prices, notifier, logger, result, stderr, func() { logger.RunningOnFailure(sc.Script, args) })
 }

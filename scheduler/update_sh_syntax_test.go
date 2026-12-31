@@ -305,6 +305,7 @@ const (
 	ciLaneClock     = `date +%s >"$RUNNER_TEMP/ci-job-started"`
 	ciPyBuildLine   = "go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./..."
 	ciPyBinaryLine  = "go -C scheduler build -tags pyintegration -o /dev/null ."
+	ciPyFixtureLine = `go -C scheduler build -tags pyintegration -o "$RUNNER_TEMP/go-trader-robinhood-fixture" .`
 	ciRaceBuildLine = "go -C scheduler test -race -run '^$' ."
 	ciGoOnlyCopy    = `cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/go-only"`
 	ciReplayExec    = `go -C "$ROOT/scheduler" test -exec "$ROOT/scripts/go_test_without_python.sh" -run `
@@ -966,7 +967,7 @@ func readPyIntegrationShard(t *testing.T, name string, job *ciWorkflowJob) []ciP
 	}
 	for _, step := range job.logical {
 		for _, line := range step {
-			if !strings.Contains(line, "pyintegration") || line == ciPyBuildLine || line == ciPyBinaryLine {
+			if !strings.Contains(line, "pyintegration") || line == ciPyBuildLine || line == ciPyBinaryLine || line == ciPyFixtureLine {
 				continue
 			}
 			if !strings.HasPrefix(line, "bash "+ciLaneScript+" start ") {

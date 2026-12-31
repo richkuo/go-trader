@@ -455,7 +455,7 @@ func TestRobinhoodAccountBindingScripts(t *testing.T) {
 	t.Run("emergency_close_refuses_another_account_before_already_flat", func(t *testing.T) {
 		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 		e.setRoutes(rhHoldingsPhase())
-		res, _, err := RunRobinhoodClose(robinhoodLiveCloseScript, "BTC", "44444444-4444-4444-8444-444444444444", 0.5, rhOtherVenue)
+		res, _, err := robinhoodCloseFn(robinhoodLiveCloseScript, "BTC", "44444444-4444-4444-8444-444444444444", 0.5, rhOtherVenue)
 		if err == nil || res == nil || res.OrderOutcome != robinhoodOutcomeNotSent || (res.Close != nil && res.Close.AlreadyFlat) {
 			t.Fatalf("result = %+v err = %v, want not_sent and never already_flat", res, err)
 		}
@@ -468,7 +468,7 @@ func TestRobinhoodAccountBindingScripts(t *testing.T) {
 	t.Run("execute_sell_without_an_expected_account_sends_nothing", func(t *testing.T) {
 		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
 		e.setRoutes(rhWith(rhPrepRoutes(), rhSellHolding("0.5", "0.5")))
-		res, _, err := RunRobinhoodExecute("shared_scripts/check_robinhood.py", "BTC", "sell", 0, 0.5, "55555555-5555-4555-8555-555555555555", RobinhoodSellArgs{CloseKind: robinhoodCloseKindWhole})
+		res, _, err := robinhoodExecuteFn(robinhoodCheckScript, "BTC", "sell", 0, 0.5, "55555555-5555-4555-8555-555555555555", RobinhoodSellArgs{CloseKind: robinhoodCloseKindWhole})
 		if err == nil || res == nil || res.OrderOutcome != robinhoodOutcomeNotSent {
 			t.Fatalf("result = %+v err = %v, want not_sent", res, err)
 		}

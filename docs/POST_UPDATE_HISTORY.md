@@ -2,6 +2,21 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2321: Robinhood logins, live checks and orders run in Go
+
+Runtime default with no opt-out. No config key, SQLite, ledger export or comparison input change. The format of `robinhood_order_attempts` does not change, and Go resolves a row that the previous release saved.
+Before this change Python did each Robinhood login, account read, balance read, live check, order, recovery and close.
+Now the scheduler does them itself. Affected strategies: each live `spot` strategy with platform `robinhood`, real money included.
+First login: Go does not read the session file of the Python release, so the first start sends one login with the stored device token. If Robinhood asks to verify the device, live Robinhood work stops until `robinhood-login` runs once. The text `Robinhood asks to verify this device` is in the log, in the failed check and in the alert.
+Live order in a cycle: live Robinhood checks run after the other strategies of a cycle and before paper Robinhood checks.
+Paper price: in a process with an open Robinhood session a paper check uses the Robinhood mark price. In a paper-only process it uses the Yahoo quote.
+Lost connection: an order whose request got a connection is never sent again. The coin is held until recovery finds the order by its `ref_id`. A TLS or proxy failure before the connection is now a sure `not_sent`; Python called it `unknown`.
+Credentials: no Python child receives `ROBINHOOD_PASSWORD` or `ROBINHOOD_TOTP_SECRET`. The options check and the charts run on public data. A custom script can no longer log in, and the start prints a warning for each live one. A live strategy that Go cannot run, for example with an extra flag in `args`, keeps its Python check without a login, and Go sends its orders.
+Proxy: Go does not use `ALL_PROXY`. Set `HTTPS_PROXY`, or use egress proxy mode, where the two Robinhood hosts must be reachable for a live strategy.
+Why no opt-out: it is not known if a second login ends the first session, so only one program may log in, and two order paths double the state that must be proven.
+Operator action: run `./go-trader inspect` for each live Robinhood strategy. Watch one cycle for `Robinhood login failed`, then watch the first live order until it settles.
+Rollback: install the older release. It uses its own stored session, which this release does not change. A verification stop that Go wrote does not block it.
+
 ### Issue 2321: Robinhood paper crypto checks run in Go
 
 Runtime default with no opt-out. No config key, SQLite, ledger export or comparison input change.

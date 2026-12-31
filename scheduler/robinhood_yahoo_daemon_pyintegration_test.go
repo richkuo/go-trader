@@ -252,7 +252,7 @@ func rhYahooProcessTrace(t *testing.T) {
 		t.Logf("Python children at startup for probes and the catalog: %d, other Python children: %d", len(startup), len(others))
 	})
 
-	t.Run("a_live_reader_keeps_one_python_bundle", func(t *testing.T) {
+	t.Run("a_custom_script_reader_keeps_one_python_bundle", func(t *testing.T) {
 		root, dir := htfITRoot(t), t.TempDir()
 		now := htfITNow()
 		log := filepath.Join(dir, "yahoo.log")
@@ -277,8 +277,8 @@ func rhYahooProcessTrace(t *testing.T) {
 		yahooVenue, globalRegimeStore = newYahooClient(server.scene("mixed", rhYahooScene{fixture: rhYahooBuyRows})), &RegimeStore{}
 		t.Cleanup(func() { yahooVenue, globalRegimeStore = previousVenue, previousStore })
 		paper := rhYahooStrategy("rsi", "BTC", "1h")
-		live := rhYahooStrategy("rsi", "BTC", "1h", func(sc *StrategyConfig) { sc.ID, sc.Args = "rh-live", []string{"rsi", "BTC", "1h", "--mode=live"} })
-		cfg := &Config{Strategies: []StrategyConfig{live, paper}, Regime: &RegimeConfig{Enabled: true, Timeframe: "4h", Period: 14, ADXThreshold: 20}}
+		custom := rhYahooStrategy("rsi", "BTC", "1h", func(sc *StrategyConfig) { sc.ID, sc.Script = "rh-custom", "shared_scripts/custom_robinhood_check.py" })
+		cfg := &Config{Strategies: []StrategyConfig{custom, paper}, Regime: &RegimeConfig{Enabled: true, Timeframe: "4h", Period: 14, ADXThreshold: 20}}
 		for _, tc := range []struct {
 			due   []StrategyConfig
 			reads int
@@ -383,7 +383,7 @@ func rhYahooSelectionAndReporting(t *testing.T) {
 	clean := slices.Clone(f.env)
 	f.env = append(f.env, "ROBINHOOD_USERNAME=fixture", "ROBINHOOD_PASSWORD=fixture", "ROBINHOOD_TOTP_SECRET=fixture")
 	args := func(words ...any) map[string]any { return map[string]any{"args": words, "allow_no_edge": true} }
-	const live, setting = "live Robinhood checks run in Python until Part 2 of #2321", "Robinhood has no engine setting"
+	const setting = "Robinhood has no engine setting"
 	for _, tc := range []struct {
 		name, root     string
 		extra          map[string]any
@@ -395,7 +395,7 @@ func rhYahooSelectionAndReporting(t *testing.T) {
 		{"own python", "", map[string]any{"strategy_engine": "python"}, "go", "", ""},
 		{"root python", "python", nil, "go", "", ""},
 		{"root go", "go", nil, "go", "", ""},
-		{"live", "", args("rsi", "BTC", "1h", "--mode=live"), "python", live, ""},
+		{"live", "", args("rsi", "BTC", "1h", "--mode=live"), "go", "", ""},
 		{"options", "", map[string]any{"type": "options", "script": optionsCheckScript, "args": []any{"vol_mean_reversion", "SPY", "--platform=robinhood", "--mode=paper"}}, "python", robinhoodOptionsEngineText, ""},
 		{"custom script", "", map[string]any{"script": "shared_scripts/check_price.py"}, "python", `script "shared_scripts/check_price.py" is not the built-in check`, ""},
 		{"fourth word", "", args("rsi", "BTC", "1h", "ETH", "--mode=paper"), "python", "args must be a strategy, a coin, a timeframe and an optional --mode", ""},

@@ -45,7 +45,11 @@ func FetchUICandles(req UICandleRequest) ([]UICandle, string, error) {
 		"--timeframe", timeframe,
 		"--limit", fmt.Sprintf("%d", limit),
 	}
-	args = append(args, "--mode", string(portfolioScopeFor(sc)))
+	mode := portfolioScopeFor(sc)
+	if sc.Platform == "robinhood" {
+		mode = ScopePaper
+	}
+	args = append(args, "--mode", string(mode))
 	if !req.From.IsZero() {
 		args = append(args, "--from", req.From.UTC().Format(time.RFC3339))
 	}

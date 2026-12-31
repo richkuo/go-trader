@@ -19,8 +19,6 @@ type RobinhoodPosition struct {
 
 var robinhoodLiveCloseScript = "shared_scripts/close_robinhood_position.py"
 
-var robinhoodFetchPositionsScript = "shared_scripts/fetch_robinhood_positions.py"
-
 type RobinhoodCloseRequest struct {
 	Symbol            string
 	Quantity          float64
@@ -29,7 +27,7 @@ type RobinhoodCloseRequest struct {
 
 type RobinhoodLiveCloser func(req RobinhoodCloseRequest) (*RobinhoodCloseResult, error)
 
-var robinhoodCloseFn = RunRobinhoodClose
+var robinhoodCloseFn = closeRobinhoodPosition
 
 type RobinhoodHoldings struct {
 	AccountID string
@@ -39,10 +37,7 @@ type RobinhoodHoldings struct {
 type RobinhoodPositionsFetcher func() (RobinhoodHoldings, error)
 
 func defaultRobinhoodPositionsFetcher() (RobinhoodHoldings, error) {
-	result, stderr, err := RunRobinhoodFetchPositions(robinhoodFetchPositionsScript)
-	if stderr != "" {
-		fmt.Fprintf(os.Stderr, "[rh-close] fetch_positions stderr: %s\n", stderr)
-	}
+	result, err := fetchRobinhoodPositions(robinhoodSession)
 	if err != nil {
 		return RobinhoodHoldings{}, err
 	}

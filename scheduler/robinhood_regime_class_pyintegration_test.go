@@ -59,7 +59,7 @@ func TestRobinhoodRegimeClassesStaySeparateThroughTheRealWorker(t *testing.T) {
 	t.Setenv("ROBINHOOD_USERNAME", "")
 
 	rc := &RegimeConfig{Enabled: true, Timeframe: optionsRegimeTimeframe, Period: 14, ADXThreshold: 20}
-	spot := StrategyConfig{ID: "rh-ltc-spot", Type: "spot", Platform: "robinhood", Script: robinhoodCheckScript, Args: []string{"atr_breakout", "LTC", "1h", "--mode=live"}}
+	spot := StrategyConfig{ID: "rh-ltc-spot", Type: "spot", Platform: "robinhood", Script: "shared_scripts/custom_robinhood_check.py", Args: []string{"atr_breakout", "LTC", "1h", "--mode=live"}}
 	opts := StrategyConfig{ID: "rh-ltc-opts", Type: "options", Platform: "robinhood", Script: "shared_scripts/check_options.py", Args: []string{"vol_mean_reversion", "LTC", "--platform=robinhood", "--mode=paper"}}
 	spotReq, ok := strategyRegimeBundleRequest(spot, rc)
 	if !ok {

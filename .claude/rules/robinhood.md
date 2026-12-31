@@ -8,11 +8,11 @@ paths:
   - "scripts/*robinhood*"
   - "scripts/update_helpers.sh"
   - "scripts/migrate-service-layout.py"
-  - "scripts/test_migrate_service_layout_fixture.sh"
   - "systemd/**"
 ---
 
 ## Robinhood
 
-- Session:owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
+- Session:Go ONLY,owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
+- Python child:no password/TOTP
 - `robinhood_yahoo*.go`:1 read/raw series/cycle;rows=pinned `yfinance`;429=pause

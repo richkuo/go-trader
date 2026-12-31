@@ -311,6 +311,7 @@ jobs:
       - name: Build
         run: |
           go -C scheduler build -o "$RUNNER_TEMP/go-trader" .
+          go -C scheduler build -tags pyintegration -o "$RUNNER_TEMP/go-trader-robinhood-fixture" .
           go -C scheduler build -o "$RUNNER_TEMP/go-trader-egress-controller" ./cmd/egress-controller
           go -C scheduler build -o "$RUNNER_TEMP/egress-fixture" ./cmd/egress-fixture
 
@@ -407,7 +408,7 @@ jobs:
         run: |
           bash scripts/run_ci_shell_suite.sh \
             --marker 'OK: robinhood session service fixture passed (state-directory session, owner-only modes, no home writes, reuse on second start)' \
-            -- sudo env GO_TRADER_BIN="$RUNNER_TEMP/go-trader" FIXTURE_UV="$(command -v uv)" ROBINHOOD_SESSION_SERVICE_FIXTURE_REQUIRE_RUN=1 bash scripts/test_robinhood_session_service_fixture.sh
+            -- sudo env GO_TRADER_BIN="$RUNNER_TEMP/go-trader-robinhood-fixture" FIXTURE_UV="$(command -v uv)" ROBINHOOD_SESSION_SERVICE_FIXTURE_REQUIRE_RUN=1 bash scripts/test_robinhood_session_service_fixture.sh
 
       - name: Egress enforcement suite (root, systemd)
         run: |

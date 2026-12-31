@@ -28,7 +28,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
 
 ## Repo (`scheduler/*.go`=`main`)
-- Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
+- Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`,RH:`rhOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
 - Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
 - `planHLCloseOrder`=SOLE size+mode for SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
 - UI:lock `mu>strategiesMu`,loopback only(container wildcard+token)
@@ -59,7 +59,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
-- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,paper BinanceUS|RH spot|IBKR options ONLY;own>root>`go`(RH:no setting);unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
+- `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,RH spot,paper BinanceUS|IBKR options ONLY;own>root>`go`(RH:no setting);unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
@@ -214,10 +214,11 @@ Source .claude/rules/merge-paper.md. Scope: scripts/*paper*, scheduler/*inspect*
 
 ## Robinhood
 
-Source .claude/rules/robinhood.md. Scope: scheduler/*robinhood*.go, platforms/robinhood/**, shared_scripts/*robinhood*, shared_scripts/testdata/robinhood_*/**, scheduler/agent_info.go, scripts/*robinhood*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/test_migrate_service_layout_fixture.sh, systemd/**
+Source .claude/rules/robinhood.md. Scope: scheduler/*robinhood*.go, platforms/robinhood/**, shared_scripts/*robinhood*, shared_scripts/testdata/robinhood_*/**, scheduler/agent_info.go, scripts/*robinhood*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, systemd/**
 
 
-- Session:owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
+- Session:Go ONLY,owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
+- Python child:no password/TOTP
 - `robinhood_yahoo*.go`:1 read/raw series/cycle;rows=pinned `yfinance`;429=pause
 
 ## UI

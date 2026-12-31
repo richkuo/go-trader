@@ -34,6 +34,7 @@ func robinhoodStdoutOfflineEnv(t *testing.T, root, mode string) {
 	t.Setenv("ROBINHOOD_USERNAME", "offline-user")
 	t.Setenv("ROBINHOOD_PASSWORD", "offline-pass")
 	t.Setenv("ROBINHOOD_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+	newRHVenue(t).set(rhVenueModeRoutes(mode))
 }
 
 func robinhoodStdoutResolvedTempDir(t *testing.T) string {
@@ -49,6 +50,7 @@ func robinhoodStdoutFreshHome(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(robinhoodSessionDirEnv, filepath.Join(robinhoodStdoutResolvedTempDir(t), robinhoodSessionDirName))
+	robinhoodSession = newRHSession(robinhoodSession.client)
 }
 
 func robinhoodStdoutBrokenSessionFolder(t *testing.T) {
@@ -59,6 +61,7 @@ func robinhoodStdoutBrokenSessionFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(robinhoodSessionDirEnv, filepath.Join(blocker, robinhoodSessionDirName))
+	robinhoodSession = newRHSession(robinhoodSession.client)
 }
 
 func robinhoodStdoutRequireStubbedLogin(t *testing.T, call, mode, stderr string) {
@@ -71,6 +74,7 @@ func robinhoodStdoutRequireStubbedLogin(t *testing.T, call, mode, stderr string)
 }
 
 func TestRobinhoodScriptStdoutContract(t *testing.T) {
+	t.Run("GoReadsMatchTheReference", rhGoReadsMatchTheReference)
 	t.Run("ParsesInGo", func(t *testing.T) {
 		root := robinhoodStdoutPyRoot(t)
 		t.Chdir(root)
@@ -81,11 +85,12 @@ func TestRobinhoodScriptStdoutContract(t *testing.T) {
 
 		for _, checkMode := range []string{"--mode=paper", "--mode=live"} {
 			robinhoodStdoutFreshHome(t)
-			result, stderr, err := RunRobinhoodCheck(checkChildPriority(StrategyConfig{Args: []string{"momentum_pro", "BTC", "1h", checkMode}}), checkScript, []string{"momentum_pro", "BTC", "1h", checkMode})
-			if err != nil || result == nil {
-				t.Errorf("RunRobinhoodCheck %s (%s): result=%v err=%v stderr:\n%s", checkMode, mode, result, err, stderr)
+			var result RobinhoodResult
+			stderr, err := runRobinhoodReferenceJSON(&result, checkScript, []string{"momentum_pro", "BTC", "1h", checkMode}, nil)
+			if err != nil || result.Error != "" || result.Price <= 0 {
+				t.Errorf("check %s (%s): result=%+v err=%v stderr:\n%s", checkMode, mode, result, err, stderr)
 			}
-			robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodCheck "+checkMode, mode, stderr)
+			robinhoodStdoutRequireStubbedLogin(t, "check "+checkMode, mode, stderr)
 		}
 
 		robinhoodStdoutFreshHome(t)
@@ -105,7 +110,7 @@ func TestRobinhoodScriptStdoutContract(t *testing.T) {
 		robinhoodStdoutRequireStubbedLogin(t, "RunRobinhoodClose", mode, stderr)
 
 		robinhoodStdoutFreshHome(t)
-		positions, stderr, posErr := RunRobinhoodFetchPositions(robinhoodFetchPositionsScript)
+		positions, stderr, posErr := RunRobinhoodFetchPositions(robinhoodReferencePositionsScript)
 		if positions == nil {
 			t.Errorf("RunRobinhoodFetchPositions (%s): stdout did not parse: err=%v stderr:\n%s", mode, posErr, stderr)
 		} else if posErr == nil || positions.Error == "" {
@@ -118,10 +123,12 @@ func TestRobinhoodScriptStdoutContract(t *testing.T) {
 		if err != nil || options == nil {
 			t.Errorf("RunOptionsCheckWithStdin (%s): result=%v err=%v stderr:\n%s", mode, options, err, stderr)
 		}
-		robinhoodStdoutRequireStubbedLogin(t, "RunOptionsCheckWithStdin", mode, stderr)
+		if strings.Contains(stderr, "Starting login process...") {
+			t.Errorf("RunOptionsCheckWithStdin (%s): the scheduler started a Python login:\n%s", mode, stderr)
+		}
 
 		robinhoodStdoutFreshHome(t)
-		balanceStdout, balanceStderr, _ := RunPythonScript("shared_scripts/check_balance.py", []string{"--platform=robinhood"})
+		balanceStdout, balanceStderr, _ := runRobinhoodReference("shared_scripts/check_balance.py", []string{"--platform=robinhood"}, nil)
 		var balance balanceResult
 		if err := json.Unmarshal(balanceStdout, &balance); err != nil {
 			t.Errorf("check_balance.py (%s): stdout is not one JSON document: %v\nstdout:\n%s\nstderr:\n%s", mode, err, balanceStdout, balanceStderr)
@@ -231,7 +238,7 @@ func TestRobinhoodScriptStdoutContract(t *testing.T) {
 const robinhoodStdoutAccount = "offline-account"
 
 func robinhoodStdoutCloser(req RobinhoodCloseRequest) (*RobinhoodCloseResult, error) {
-	result, _, err := RunRobinhoodClose(robinhoodLiveCloseScript, req.Symbol, "", req.Quantity, req.ExpectedAccountID)
+	result, _, err := robinhoodCloseFn(robinhoodLiveCloseScript, req.Symbol, "", req.Quantity, req.ExpectedAccountID)
 	return result, err
 }
 
@@ -279,6 +286,7 @@ func robinhoodStdoutTradeRows(t *testing.T, store *StateStore) int {
 }
 
 func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
+	t.Run("GoLoginMatchesTheReference", rhGoLoginMatchesTheReference)
 	t.Run("FailedLoginRefusesLiveWork", func(t *testing.T) {
 		root := robinhoodStdoutPyRoot(t)
 		t.Chdir(root)
@@ -313,16 +321,18 @@ func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
 				keep := func(parts ...string) { texts = append(texts, parts...) }
 
 				freshHome(t)
-				live, stderr, err := RunRobinhoodCheck(checkChildPriority(StrategyConfig{Args: []string{"momentum_pro", "BTC", "1h", "--mode=live"}}), checkScript, []string{"momentum_pro", "BTC", "1h", "--mode=live"})
+				live := &RobinhoodResult{}
+				stderr, err := runRobinhoodReferenceJSON(live, checkScript, []string{"momentum_pro", "BTC", "1h", "--mode=live"}, nil)
 				keep(stderr)
-				if err != nil || live == nil || !strings.HasPrefix(live.Error, loginFailed) || live.Signal != 0 {
+				if err != nil || !strings.HasPrefix(live.Error, loginFailed) || live.Signal != 0 {
 					t.Errorf("live check: got result=%+v err=%v, want an %q envelope with signal 0", live, err, loginFailed)
 				}
 
 				freshHome(t)
-				paper, stderr, err := RunRobinhoodCheck(checkChildPriority(StrategyConfig{Args: []string{"momentum_pro", "BTC", "1h", "--mode=paper"}}), checkScript, []string{"momentum_pro", "BTC", "1h", "--mode=paper"})
+				paper := &RobinhoodResult{}
+				stderr, err = runRobinhoodReferenceJSON(paper, checkScript, []string{"momentum_pro", "BTC", "1h", "--mode=paper"}, nil)
 				keep(stderr)
-				if err != nil || paper == nil || paper.Error != "" || paper.Price <= 0 || strings.Contains(stderr, "can only be called when logged in") {
+				if err != nil || paper.Error != "" || paper.Price <= 0 || strings.Contains(stderr, "can only be called when logged in") {
 					t.Errorf("paper check: got result=%+v err=%v, want a logged-out paper result on public data; stderr:\n%s", paper, err, stderr)
 				}
 
@@ -393,7 +403,7 @@ func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
 				}
 
 				freshHome(t)
-				positions, stderr, posErr := RunRobinhoodFetchPositions(robinhoodFetchPositionsScript)
+				positions, stderr, posErr := RunRobinhoodFetchPositions(robinhoodReferencePositionsScript)
 				keep(stderr)
 				if posErr == nil || positions == nil || !strings.HasPrefix(positions.Error, loginFailed) || len(positions.Positions) != 0 {
 					t.Errorf("positions: got result=%+v err=%v, want an %q error and no positions", positions, posErr, loginFailed)
@@ -402,10 +412,7 @@ func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
 				freshHome(t)
 				_, _, liveCandlesErr := FetchUICandles(UICandleRequest{Strategy: sc, Limit: 50})
 				if liveCandlesErr != nil {
-					keep(liveCandlesErr.Error())
-				}
-				if liveCandlesErr == nil || !strings.Contains(liveCandlesErr.Error(), loginFailed) {
-					t.Errorf("live candles: got err=%v, want an %q error", liveCandlesErr, loginFailed)
+					t.Errorf("live candles: got err=%v, want the public candles without a login", liveCandlesErr)
 				}
 
 				freshHome(t)
@@ -467,8 +474,9 @@ func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
 					os.Unsetenv(robinhoodSessionDirEnv)
 				}
 
-				live, stderr, err := RunRobinhoodCheck(checkChildPriority(StrategyConfig{Args: []string{"momentum_pro", "BTC", "1h", "--mode=live"}}), checkScript, []string{"momentum_pro", "BTC", "1h", "--mode=live"})
-				if err != nil || live == nil || !strings.HasPrefix(live.Error, loginFailed) || !strings.Contains(live.Error, robinhoodSessionDirEnv) || live.Signal != 0 {
+				live := &RobinhoodResult{}
+				stderr, err := runRobinhoodReferenceJSON(live, checkScript, []string{"momentum_pro", "BTC", "1h", "--mode=live"}, nil)
+				if err != nil || !strings.HasPrefix(live.Error, loginFailed) || !strings.Contains(live.Error, robinhoodSessionDirEnv) || live.Signal != 0 {
 					t.Errorf("live check: got result=%+v err=%v, want an %q envelope naming %s with signal 0; stderr:\n%s", live, err, loginFailed, robinhoodSessionDirEnv, stderr)
 				}
 

@@ -436,4 +436,6 @@ func (r *Result) sealedHold(e evidence, reason string, codes map[string]float64)
 	return r.sealed(e, reasonSeries(len(r.Signal), func(int) string { return reason }), codes)
 }
 
+func PythonRepr(v any) string { return repr(v) }
+
 func PythonJSON(v any) []byte { return appendPythonJSON(nil, v) }

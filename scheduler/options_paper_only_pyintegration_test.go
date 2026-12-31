@@ -121,6 +121,8 @@ func TestOptionsLiveModeRealCheckScriptGate(t *testing.T) {
 		if result.Error == optionsLiveModeConfigError("robinhood") {
 			t.Fatalf("paper control was refused as live")
 		}
-		robinhoodStdoutRequireStubbedLogin(t, "RunOptionsCheckWithStdin --mode=paper", "login_ok", stderr)
+		if result.Error != "" || !strings.Contains(stderr, "robinhood offline stub active: login_ok") || strings.Contains(stderr, "Starting login process...") {
+			t.Fatalf("paper control: error=%q, want a result from the logged-out adapter; stderr:\n%s", result.Error, stderr)
+		}
 	})
 }

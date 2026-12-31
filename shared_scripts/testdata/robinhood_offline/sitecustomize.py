@@ -21,6 +21,7 @@ _MODES = (
     "transport_error_secret",
     "login_verification_required",
     "routes",
+    "forward",
 )
 _TOKEN_OK_MODES = ("login_ok",)
 _OFFLINE_TOKEN = "offline-access-token"
@@ -246,6 +247,39 @@ def _install():
         resp.encoding = "utf-8"
         return resp
 
+    def forward_answer(request):
+        import http.client
+        from urllib.parse import urlsplit
+
+        venue = urlsplit(os.environ["RH_OFFLINE_STUB_FORWARD"])
+        target = urlsplit(request.url)
+        connection = http.client.HTTPConnection(venue.hostname, venue.port, timeout=30)
+        connection.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        real_connect(connection.sock, (venue.hostname, venue.port))
+        path = "/" + target.netloc + target.path + ("?" + target.query if target.query else "")
+        connection.request(request.method, path, body=request.body, headers=dict(request.headers, **{"X-Offline-Stub": "1"}))
+        reply = connection.getresponse()
+        body = reply.read()
+        connection.close()
+        failure = reply.headers.get("X-Offline-Raise", "")
+        if failure in ("new_connection", "close_unread"):
+            from urllib3.exceptions import NewConnectionError
+            raise requests.exceptions.ConnectionError(NewConnectionError(None, "robinhood offline stub: connection refused"))
+        if failure == "read_timeout":
+            raise requests.exceptions.ReadTimeout("robinhood offline stub: read timeout for %s" % request.url)
+        if failure:
+            raise requests.exceptions.ConnectionError("robinhood offline stub: connection reset for %s" % request.url)
+        resp = requests.models.Response()
+        resp.status_code = reply.status
+        resp._content = body
+        for name, value in reply.headers.items():
+            resp.headers[name] = value
+        resp.url = request.url
+        resp.request = request
+        resp.reason = reply.reason
+        resp.encoding = "utf-8"
+        return resp
+
     def log_request(request):
         if not route_log:
             return
@@ -292,6 +326,8 @@ def _install():
     def stub_send(self, request, *args, **kwargs):
         if _MODE == "routes":
             return route_answer(request, kwargs.get("timeout"))
+        if _MODE == "forward":
+            return forward_answer(request)
         log_request(request)
         if _MODE == "transport_error":
             raise requests.exceptions.ConnectionError("robinhood offline stub: transport down for %s" % request.url)

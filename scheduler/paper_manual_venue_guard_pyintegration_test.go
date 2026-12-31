@@ -81,6 +81,13 @@ func TestPaperManualVenueGuardRunnersRefuseBeforeLaunch(t *testing.T) {
 
 func TestPaperManualVenueGuardPaperOnlyPolicy(t *testing.T) {
 	launches := paperManualGuardStandInInterpreter(t)
+	venue := newRHVenue(t)
+	robinhoodStdoutFreshHome(t)
+	t.Setenv("ROBINHOOD_USERNAME", "offline-user")
+	t.Setenv("ROBINHOOD_PASSWORD", "offline-pass")
+	t.Setenv("ROBINHOOD_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+	stamp := time.Now().Add(-time.Hour).UnixMilli()
+	venue.set(rhRoutes{"GET " + rhTestSession: {rhHoldings()}, "GET " + rhTestAccounts: {rhAccountRoute(rhTestAccount)}, "GET " + rhTestPairs: rhPrepRoutes()["GET "+rhTestPairs], "GET " + rhTestOrders: {rhHoldings()}})
 	prev := processPaperOnlyWrites.Load()
 	applyProcessVenueWritePolicy(&Config{PaperOnly: true})
 	t.Cleanup(func() { processPaperOnlyWrites.Store(prev) })
@@ -97,9 +104,9 @@ func TestPaperManualVenueGuardPaperOnlyPolicy(t *testing.T) {
 	_, _, writes["okx close"] = RunOKXClose("shared_scripts/close_okx_position.py", "BTC-USDT-SWAP", nil)
 	_, _, writes["topstep execute"] = RunTopStepExecute("shared_scripts/check_topstep.py", "ES", "buy", 1)
 	_, _, writes["topstep close"] = RunTopStepClose("shared_scripts/close_topstep_position.py", "ES")
-	_, _, writes["robinhood execute"] = RunRobinhoodExecute("shared_scripts/check_robinhood.py", "BTC", "buy", 10, 0, "ref", RobinhoodSellArgs{})
-	_, _, writes["robinhood close"] = RunRobinhoodClose("shared_scripts/close_robinhood_position.py", "BTC", "ref", 1, "acct")
-	_, _, writes["robinhood resolve with cancel"] = RunRobinhoodResolveOrder("shared_scripts/check_robinhood.py", RobinhoodResolveRequest{Symbol: "BTC", Side: "buy", RefID: "ref", CancelOpen: true})
+	_, _, writes["robinhood execute"] = robinhoodExecuteFn(robinhoodCheckScript, "BTC", "buy", 10, 0, "11111111-1111-4111-8111-111111111111", RobinhoodSellArgs{})
+	_, _, writes["robinhood close"] = robinhoodCloseFn(robinhoodLiveCloseScript, "BTC", "11111111-1111-4111-8111-111111111111", 1, "acct")
+	_, _, writes["robinhood resolve with cancel"] = robinhoodResolveFn(robinhoodCheckScript, RobinhoodResolveRequest{Symbol: "BTC", Side: "buy", RefID: "11111111-1111-4111-8111-111111111111", CancelOpen: true})
 	_, _, writes["side effect with no mode"] = runPythonSideEffect("shared_scripts/check_hyperliquid.py", []string{"--execute", "--symbol=BTC", "--side=buy", "--size=1"})
 	quote, quoteErr := newQuoteLiveVenue("hyperliquid:test:0xquote", "").sideEffect([]string{"--quote-place", "--symbol=BTC"})
 	if quoteErr != nil || quote.Status != quoteOutcomeRejected || !strings.Contains(quote.Detail, "no order was sent") {
@@ -112,6 +119,19 @@ func TestPaperManualVenueGuardPaperOnlyPolicy(t *testing.T) {
 	}
 	if got := launches(); len(got) != 0 {
 		t.Fatalf("paper_only reached the interpreter for a write: %v", got)
+	}
+	if hits := venue.seen(); len(hits) != 0 {
+		t.Fatalf("paper_only reached Robinhood for a write: %+v", hits)
+	}
+	resolved, _, _ := robinhoodResolveFn(robinhoodCheckScript, RobinhoodResolveRequest{Symbol: "BTC", Side: "buy", RefID: "11111111-1111-4111-8111-111111111111", ExpectedAccountID: rhTestAccount, SubmittedAfterMs: stamp - 60_000, SubmittedBeforeMs: stamp})
+	hits := venue.seen()
+	if resolved == nil || resolved.OrderOutcome != robinhoodOutcomeNotFound || len(hits) == 0 {
+		t.Fatalf("a resolution without a cancel must keep reading under paper_only: %+v, requests %+v", resolved, hits)
+	}
+	for _, hit := range hits {
+		if hit.Method != "GET" && hit.URL != rhVenueTokenURL {
+			t.Fatalf("a resolution without a cancel sent %s %s", hit.Method, hit.URL)
+		}
 	}
 	for _, args := range [][]string{{"hold", "BTC", "1h", "--mode=paper", "--execute"}, {"hold", "BTC", "1h", "--cancel-order", "--oid=1"}, {"hold", "BTC", "1h", "--sync-protection"}} {
 		if _, _, err := runPythonReadOnlyPriority(pythonPriorityDefault, "shared_scripts/check_hyperliquid.py", args, nil); !isVenueWriteRefused(err) {
@@ -126,10 +146,9 @@ func TestPaperManualVenueGuardPaperOnlyPolicy(t *testing.T) {
 	}
 	_, _ = runHyperliquidListAllOpenOrdersFn("shared_scripts/check_hyperliquid.py")
 	_, _, _ = RunHyperliquidLimitStatus("shared_scripts/check_hyperliquid.py", "BTC", []int64{1}, 0)
-	_, _, _ = RunRobinhoodResolveOrder("shared_scripts/check_robinhood.py", RobinhoodResolveRequest{Symbol: "BTC", Side: "buy", RefID: "ref"})
 	_, _, _ = RunHyperliquidCheck(pythonPriorityDefault, "shared_scripts/check_hyperliquid.py", []string{"hold", "BTC", "1h", "--mode=paper"})
 	got := launches()
-	if len(got) != 4 || !strings.Contains(got[0], "--list-open-order-oids") || !strings.Contains(got[1], "--limit-status") || !strings.Contains(got[2], "--resolve-order") || strings.Contains(got[2], "--cancel-open") || !strings.Contains(got[3], "--mode=paper") {
+	if len(got) != 3 || !strings.Contains(got[0], "--list-open-order-oids") || !strings.Contains(got[1], "--limit-status") || !strings.Contains(got[2], "--mode=paper") {
 		t.Fatalf("reads and checks must keep reaching the interpreter under paper_only: %v", got)
 	}
 }

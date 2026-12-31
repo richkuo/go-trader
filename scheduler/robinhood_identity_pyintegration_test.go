@@ -293,27 +293,18 @@ func TestRobinhoodLiveOrderCoinIdentity(t *testing.T) {
 		if _, err := defaultRobinhoodPositionsFetcher(); err == nil || !strings.Contains(err.Error(), "duplicate holding for BTC") {
 			t.Fatalf("venue duplicate: err = %v, want the strict read refused", err)
 		}
-		stub := filepath.Join(t.TempDir(), "rh_positions_stub.py")
-		if err := os.WriteFile(stub, []byte(htfITStubScript), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		prev := robinhoodFetchPositionsScript
-		robinhoodFetchPositionsScript = stub
-		t.Cleanup(func() { robinhoodFetchPositionsScript = prev })
-		t.Setenv("HTF_IT_STUB_EXIT", "0")
+		refusals := map[string]string{"empty": "held row has no currency code", "duplicate": "duplicate holding for BTC"}
 		for name, rows := range map[string][]interface{}{
-			"empty":     {map[string]interface{}{"coin": "  ", "size": 0.5, "avg_price": 1}},
-			"duplicate": {map[string]interface{}{"coin": "BTC", "size": 0.25, "avg_price": 1}, map[string]interface{}{"coin": " btc", "size": 0.25, "avg_price": 1}},
+			"empty":     {rhHeld("  ", "0.5")},
+			"duplicate": {rhHeld("BTC", "0.25"), rhHeld(" btc", "0.25")},
 		} {
-			blob, _ := json.Marshal(map[string]interface{}{"positions": rows, "platform": "robinhood"})
-			t.Setenv("HTF_IT_STUB_JSON", string(blob))
-			if _, err := defaultRobinhoodPositionsFetcher(); err == nil || !strings.Contains(err.Error(), "refusing the whole read") {
+			routes := rhRoutes{"GET " + rhTestHoldings: {rhHoldings(rows...)}}
+			e.setRoutes(routes)
+			if _, err := defaultRobinhoodPositionsFetcher(); err == nil || !strings.Contains(err.Error(), refusals[name]) {
 				t.Fatalf("%s: err = %v, want the whole read refused", name, err)
 			}
 			e.resetSent()
-			in := e.killSwitchInputs()
-			in.RHFetcher = defaultRobinhoodPositionsFetcher
-			plan := planKillSwitchClose(in)
+			plan := planKillSwitchClose(e.killSwitchInputs(routes, routes))
 			if plan.OnChainConfirmedFlat || len(plan.RHCloseReport.ClosedCoins) != 0 || len(plan.RHCloseReport.AlreadyFlat) != 0 {
 				t.Fatalf("%s: plan = %+v, want no flat proof", name, plan.RHCloseReport)
 			}
