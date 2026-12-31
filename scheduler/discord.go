@@ -348,24 +348,15 @@ func buildRegimeByBaseAsset(strategies []StrategyConfig, state *AppState, regime
 	return out
 }
 
-func priceForAsset(prices map[string]float64, asset string) (float64, string, bool) {
-	asset = strings.ToUpper(strings.TrimSpace(asset))
-	if asset == "" || len(prices) == 0 {
-		return 0, "", false
-	}
-	if p, ok := prices[asset+"/USDT"]; ok {
-		return p, asset, true
-	}
-	if p, ok := prices[asset]; ok {
-		return p, asset, true
-	}
-	for k, p := range prices {
-		base := strings.TrimSuffix(strings.ToUpper(k), "/USDT")
-		if base == asset {
-			return p, asset, true
+func pricesForAsset(prices map[string]float64, asset string) []string {
+	var keys []string
+	for key := range prices {
+		if base := priceKeyBase(key); base != "" && (base == asset || key == asset) {
+			keys = append(keys, key)
 		}
 	}
-	return 0, "", false
+	sort.Strings(keys)
+	return keys
 }
 
 func FormatCategorySummary(
@@ -374,7 +365,7 @@ func FormatCategorySummary(
 	strategiesRun int,
 	totalTrades int,
 	totalValue float64,
-	prices map[string]float64,
+	book *markBook,
 	tradeDetails []string,
 	channelStrategies []StrategyConfig,
 	state *AppState,
@@ -453,16 +444,7 @@ func FormatCategorySummary(
 		sb.WriteString("✅ **Trading active**\n")
 	}
 
-	displayPrices := prices
-	if asset != "" {
-		displayPrices = make(map[string]float64)
-		for sym, price := range prices {
-			base := strings.ToUpper(strings.SplitN(sym, "/", 2)[0])
-			if base == asset {
-				displayPrices[sym] = price
-			}
-		}
-	}
+	displayPrices := book.shownFor(strategies, asset)
 	if len(displayPrices) > 0 {
 		syms := make([]string, 0, len(displayPrices))
 		for s := range displayPrices {
@@ -485,7 +467,7 @@ func FormatCategorySummary(
 				part = fmt.Sprintf("%s: $%s", short, priceStr)
 			}
 			if regimeByBase != nil {
-				base := strings.ToUpper(short)
+				base := priceKeyBase(sym)
 				if rl := regimeByBase[base]; rl != "" {
 					part += " | " + rl
 				}
@@ -521,12 +503,18 @@ func FormatCategorySummary(
 
 	var tableBots []botInfo
 	var totalInitCap, filteredValue float64
+	var unpriced []string
 	for _, sc := range strategies {
 		ss := state.Strategies[sc.ID]
 		if ss == nil {
 			continue
 		}
-		pv := displayStrategyValue(ss, prices)
+		pv := displayStrategyValue(ss, book.view(sc.ID))
+		gap := displayGaps(ss, book)
+		if gap != "" {
+			unpriced = append(unpriced, gap)
+			pv = math.NaN()
+		}
 		walletPct := 0.0
 
 		if sc.CapitalPct > 0 && walletCount[sc.Platform] > 1 {
@@ -577,7 +565,7 @@ func FormatCategorySummary(
 	}
 
 	totalRowValue := filteredValue
-	if totalValue >= 0 {
+	if totalValue >= 0 && len(unpriced) == 0 {
 		totalRowValue = totalValue
 	}
 	totalPnl := totalRowValue - totalInitCap
@@ -599,6 +587,10 @@ func FormatCategorySummary(
 	tableChunks := writeCatTableChunks(tableBots, totalRowValue, totalPnl, totalPnlPct, hasSharedWallet, hasPoolBudget)
 	if len(tableChunks) > 0 {
 		sb.WriteString(tableChunks[0])
+	}
+
+	if len(unpriced) > 0 {
+		sb.WriteString("Value unavailable: " + strings.Join(unpriced, "; ") + "\n")
 	}
 
 	if categorySharpe != 0 {
@@ -629,7 +621,7 @@ func FormatCategorySummary(
 			if ss == nil {
 				continue
 			}
-			posLines = append(posLines, collectPositions(sc, ss, prices)...)
+			posLines = append(posLines, collectPositions(sc, ss, book.view(sc.ID))...)
 		}
 	}
 
@@ -838,6 +830,9 @@ func insertCommas(intStr string) string {
 }
 
 func fmtComma(v float64) string {
+	if math.IsNaN(v) {
+		return "n/a"
+	}
 	n := int(v)
 	if n < 0 {
 		return "-" + insertCommas(fmt.Sprintf("%d", -n))
@@ -1105,10 +1100,7 @@ func closeStrategySummaryName(sc StrategyConfig) string {
 func collectPositions(sc StrategyConfig, ss *StrategyState, prices map[string]float64) []string {
 	var lines []string
 	for sym, pos := range ss.Positions {
-		currentPrice := prices[sym]
-		if currentPrice == 0 {
-			currentPrice = pos.AvgCost
-		}
+		currentPrice, priced := prices[sym]
 		pnl := pos.Quantity * (currentPrice - pos.AvgCost)
 		if pos.Side != "long" {
 			pnl = pos.Quantity * (pos.AvgCost - currentPrice)
@@ -1118,6 +1110,10 @@ func collectPositions(sc StrategyConfig, ss *StrategyState, prices map[string]fl
 		if pnl < 0 {
 			sign = "-"
 			absPnl = -pnl
+		}
+		pnlText := sign + "$" + fmtComma2(absPnl)
+		if !priced {
+			pnlText = "PnL unavailable: no current price"
 		}
 		dateStr := ""
 		if !pos.OpenedAt.IsZero() {
@@ -1186,7 +1182,7 @@ func collectPositions(sc StrategyConfig, ss *StrategyState, prices map[string]fl
 			margin := positionMargin(pos.Quantity, pos.AvgCost, pos.Leverage)
 			extras += fmt.Sprintf(" | %gx ($%s margin)", pos.Leverage, fmtComma(math.Round(margin)))
 		}
-		lines = append(lines, fmt.Sprintf("%s %s %s x%.3f @ $%s (%s$%s)%s%s", sc.ID, strings.ToUpper(pos.Side), sym, pos.Quantity, fmtComma2(pos.AvgCost), sign, fmtComma2(absPnl), extras, dateStr))
+		lines = append(lines, fmt.Sprintf("%s %s %s x%.3f @ $%s (%s)%s%s", sc.ID, strings.ToUpper(pos.Side), sym, pos.Quantity, fmtComma2(pos.AvgCost), pnlText, extras, dateStr))
 	}
 	now := time.Now().UTC()
 	for _, key := range sortedOptionLegKeys(ss.OptionPositions) {

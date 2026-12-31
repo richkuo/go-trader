@@ -670,7 +670,7 @@ func TestPortfolioNotional(t *testing.T) {
 			frozen: 860000.0,
 		},
 		{
-			name: "futures mark miss falls back to entry",
+			name: "futures mark miss leaves the leg out",
 			strategies: map[string]*StrategyState{
 				"ts-trend-cl": {
 					Type:            "futures",
@@ -679,7 +679,7 @@ func TestPortfolioNotional(t *testing.T) {
 				},
 			},
 			prices: map[string]float64{},
-			want:   80000.0,
+			want:   0,
 		},
 		{
 			name: "includes perps short at live mark",
@@ -696,7 +696,7 @@ func TestPortfolioNotional(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			notional := portfolioNotional(tc.strategies, tc.prices)
+			notional, _ := portfolioNotional(tc.strategies, samePrices(tc.prices))
 			if math.Abs(notional-tc.want) > 0.01 {
 				t.Errorf("expected notional=%.2f; got %.2f", tc.want, notional)
 			}
@@ -1102,20 +1102,20 @@ func TestPerpsMarginInputs(t *testing.T) {
 				wantLoss: 300, wantMargin: 745,
 			},
 			{
-				name: "missing price falls back to avg cost",
+				name: "missing price leaves the leg out",
 				positions: map[string]*Position{
 					"HYPE": {Symbol: "HYPE", Quantity: 100, AvgCost: 20, Side: "long", Multiplier: 1, Leverage: 10},
 				},
 				leverage: 10, prices: map[string]float64{},
-				wantLoss: 0, wantMargin: 200,
+				wantLoss: 0, wantMargin: 0,
 			},
 			{
-				name: "zero price falls back to avg cost",
+				name: "zero price leaves the leg out",
 				positions: map[string]*Position{
 					"HYPE": {Symbol: "HYPE", Quantity: 100, AvgCost: 20, Side: "long", Multiplier: 1, Leverage: 10},
 				},
 				leverage: 10, prices: map[string]float64{"HYPE": 0},
-				wantLoss: 0, wantMargin: 200,
+				wantLoss: 0, wantMargin: 0,
 			},
 			{
 				name:      "no positions",
@@ -1210,7 +1210,7 @@ func TestPerpsMarginInputs(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				loss, margin := aggregatePerpsMarginInputs(tc.strategies, tc.configs, tc.prices)
+				loss, margin, _ := aggregatePerpsMarginInputs(tc.strategies, tc.configs, samePrices(tc.prices))
 				if math.Abs(margin-tc.wantMargin) > 1e-6 {
 					t.Errorf("margin = %.4f; want %.4f", margin, tc.wantMargin)
 				}

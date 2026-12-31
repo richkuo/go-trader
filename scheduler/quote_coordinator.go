@@ -802,6 +802,7 @@ func (a *quoteAdmission) quoteRequestFor(role string, side *quoteSideRequest, no
 
 func (a *quoteAdmission) coordinateGeneration(ctx context.Context, req quoteDeadlineRequest, q *quoteOwnerState, s *StrategyState, bid, ask *quoteSideRequest, mark float64, markOK bool, pos *quotePositionRead) (int64, []string) {
 	var holds []string
+	a.capPeers = nil
 	nowMs := a.Now().UnixMilli()
 	if g := q.generationForDeadline(req.DeadlineMs); g != nil {
 		a.submitReserved(ctx, q, g.Generation, s, mark, pos)
@@ -1018,6 +1019,26 @@ func (a *quoteAdmission) submitReserved(ctx context.Context, q *quoteOwnerState,
 	a.refreshOwner()
 }
 
+func (a *quoteAdmission) capMarksWait() time.Duration {
+	if a.sc.Quote == nil {
+		return priceViewWait
+	}
+	return min(priceViewWait, time.Duration(a.sc.Quote.RequestExpiryMs)*time.Millisecond/4)
+}
+
+func (a *quoteAdmission) capMarks(px float64) marksWithOwn {
+	if a.capPeers == nil {
+		a.mu.RLock()
+		plan := capGatePricePlan(a.cfg, a.state, []RiskPartition{a.partition}, a.sc.ID)
+		a.mu.RUnlock()
+		a.capPeers = &markBook{}
+		if plan != nil {
+			a.capPeers = readPriceViewsWithin(plan, a.capMarksWait())
+		}
+	}
+	return marksWithOwn{strategyMarks: a.capPeers, id: a.sc.ID, prices: map[string]float64{a.coin(): px}}
+}
+
 func (a *quoteAdmission) envelope(q *quoteOwnerState, s *StrategyState, proposed []*quoteOrderRow, mark float64, pos *quotePositionRead) *quoteEnvelope {
 	env := &quoteEnvelope{Mark: mark}
 	settled := quoteRatFloat(mustQuoteRat(q.Contract.Book.Qty))
@@ -1078,15 +1099,19 @@ func (a *quoteAdmission) envelope(q *quoteOwnerState, s *StrategyState, proposed
 		}
 	}
 	pr := partitionRiskConfig(a.cfg, a.partition)
+	marks := a.capMarks(px)
 	a.mu.RLock()
 	states := filterStatesByPartition(a.state.Strategies, a.cfg.Strategies, a.partition)
 	cfgs := strategiesInPartition(a.cfg.Strategies, a.partition)
 	var pv float64
-	for _, st := range states {
-		pv += displayStrategyValue(st, nil)
+	var valueGaps []string
+	for _, id := range sortedStringKeys(states) {
+		pv += displayStrategyValue(states[id], marks.view(id))
+		if !states[id].SharedWalletValueSet {
+			valueGaps = append(valueGaps, strategyPriceGaps(id, states[id], marks)...)
+		}
 	}
 	a.mu.RUnlock()
-	prices := map[string]float64{a.coin(): px}
 	for _, extreme := range []float64{env.MinQty, env.MaxQty} {
 		notional := math.Abs(extreme) * px
 		if a.sc.Quote != nil && notional > a.sc.Quote.MaxInventoryUSD {
@@ -1111,12 +1136,15 @@ func (a *quoteAdmission) envelope(q *quoteOwnerState, s *StrategyState, proposed
 		}
 		hyp[s.ID] = &clone
 		if pr != nil && pr.MaxNotionalUSD > 0 {
-			if held, detail := evaluateNotionalCapHold(pr, hyp, prices); held {
+			if held, detail := evaluateNotionalCapHold(pr, hyp, marks); held {
 				env.Refusals = append(env.Refusals, "notional cap: "+detail)
 			}
 		}
 		if exposureCapConfigured(pr) {
-			st := evaluateExposureCap(pr, hyp, cfgs, prices, pv)
+			st := evaluateExposureCap(pr, hyp, cfgs, marks, pv, valueGaps...)
+			if len(st.Gaps) > 0 {
+				env.Refusals = append(env.Refusals, exposureCapGapDetail(st))
+			}
 			if extreme > 0 && st.LongBlocked {
 				env.Refusals = append(env.Refusals, fmt.Sprintf("the long extreme would breach the same-direction exposure cap ($%.2f, cap $%.2f)", st.LongUSD, st.CapUSD))
 			}

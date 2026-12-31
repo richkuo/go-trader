@@ -189,5 +189,5 @@ func binanceUSReadsStatus() *binanceUSReadStatusView {
 }
 
 func binanceUSReadingStrategy(sc StrategyConfig) bool {
-	return len(collectPriceSymbols([]StrategyConfig{sc})) > 0 || strategyEngineIBKROptions(sc) && strategyEngineVenueInGo(sc, nil)
+	return sc.Type == "spot" && sc.Platform == markVenueRobinhood || len(configuredPriceSymbols([]StrategyConfig{sc}, laneBinanceUS)) > 0 || strategyEngineIBKROptions(sc) && strategyEngineVenueInGo(sc, nil)
 }

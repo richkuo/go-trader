@@ -36,12 +36,12 @@ func leaderboardTopN(cfg *Config) int {
 	return 5
 }
 
-func BuildLeaderboardMessages(cfg *Config, state *AppState, prices map[string]float64, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) map[string]string {
+func BuildLeaderboardMessages(cfg *Config, state *AppState, book *markBook, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) map[string]string {
 	configByID := make(map[string]StrategyConfig, len(cfg.Strategies))
 	for _, sc := range cfg.Strategies {
 		configByID[sc.ID] = sc
 	}
-	allEntries := buildLeaderboardEntries(cfg.Strategies, state, prices, sharpeByStrategy, lifetimeStats, cfg.IntervalSeconds)
+	allEntries := buildLeaderboardEntries(cfg.Strategies, state, book, sharpeByStrategy, lifetimeStats, cfg.IntervalSeconds)
 
 	if len(allEntries) == 0 {
 		return nil
@@ -49,26 +49,28 @@ func BuildLeaderboardMessages(cfg *Config, state *AppState, prices map[string]fl
 
 	topN := leaderboardTopN(cfg)
 	return map[string]string{
-		"top":    formatAllTimeMessage("🏆", "Top All-Time Performers", allEntries, true, topN, prices, cfg.Regime, state, cfg, configByID, walletBalances, accountShared),
-		"bottom": formatAllTimeMessage("💀", "Bottom All-Time Performers", allEntries, false, topN, prices, cfg.Regime, state, cfg, configByID, walletBalances, accountShared),
+		"top":    formatAllTimeMessage("🏆", "Top All-Time Performers", allEntries, true, topN, book, cfg.Regime, state, cfg, configByID, walletBalances, accountShared),
+		"bottom": formatAllTimeMessage("💀", "Bottom All-Time Performers", allEntries, false, topN, book, cfg.Regime, state, cfg, configByID, walletBalances, accountShared),
 	}
 }
 
-func buildLeaderboardEntries(strategies []StrategyConfig, state *AppState, prices map[string]float64, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, globalIntervalSeconds int) []LeaderboardEntry {
+func buildLeaderboardEntries(strategies []StrategyConfig, state *AppState, book *markBook, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, globalIntervalSeconds int) []LeaderboardEntry {
 	var entries []LeaderboardEntry
 	for _, sc := range strategies {
 		ss := state.Strategies[sc.ID]
 		if ss == nil {
 			continue
 		}
-		pv := displayStrategyValue(ss, prices)
+		pv := displayStrategyValue(ss, book.view(sc.ID))
 		initCap := EffectiveInitialCapital(sc, ss)
 		pnl := pv - initCap
 		pnlPct := 0.0
 		if initCap > 0 {
 			pnlPct = (pnl / initCap) * 100
 		}
-		entries = append(entries, newLeaderboardEntry(sc, ss, pv, initCap, pnl, pnlPct, sharpeByStrategy, lifetimeStats, globalIntervalSeconds))
+		entry := newLeaderboardEntry(sc, ss, pv, initCap, pnl, pnlPct, sharpeByStrategy, lifetimeStats, globalIntervalSeconds)
+		entry.Incomplete = displayGaps(ss, book)
+		entries = append(entries, entry)
 	}
 	return entries
 }
@@ -138,10 +140,15 @@ func leaderboardAssetUsesFuturesName(entries []LeaderboardEntry, asset string) b
 	return false
 }
 
-func writeLeaderboardHeaderPrices(sb *strings.Builder, entries []LeaderboardEntry, prices map[string]float64, regime *RegimeConfig, state *AppState, cfg *Config) {
-	if len(prices) == 0 || len(entries) == 0 {
+func writeLeaderboardHeaderPrices(sb *strings.Builder, entries []LeaderboardEntry, book *markBook, regime *RegimeConfig, state *AppState, cfg *Config) {
+	if len(entries) == 0 {
 		return
 	}
+	ids := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		ids[e.ID] = true
+	}
+	shown := [2]map[string]float64{book.shownPrices(ids), book.shownPrices(nil)}
 	seen := make(map[string]struct{})
 	var assets []string
 	for _, e := range entries {
@@ -167,27 +174,22 @@ func writeLeaderboardHeaderPrices(sb *strings.Builder, entries []LeaderboardEntr
 	}
 	parts := make([]string, 0, len(assets))
 	for _, asset := range assets {
-		price, short, ok := priceForAsset(prices, asset)
-		if !ok {
-			continue
+		keys, prices := pricesForAsset(shown[0], asset), shown[0]
+		if len(keys) == 0 {
+			keys, prices = pricesForAsset(shown[1], asset), shown[1]
 		}
-		priceStr := fmtComma2(price)
-		var part string
-		if leaderboardAssetUsesFuturesName(entries, asset) {
-			if fullName, ok := futuresFullNames[strings.ToUpper(short)]; ok {
-				part = fmt.Sprintf("%s (%s): $%s", short, fullName, priceStr)
-			} else {
-				part = fmt.Sprintf("%s: $%s", short, priceStr)
+		for _, short := range keys {
+			priceStr := fmtComma2(prices[short])
+			label := strings.TrimSuffix(short, "/USDT")
+			part := fmt.Sprintf("%s: $%s", label, priceStr)
+			if fullName, ok := futuresFullNames[strings.ToUpper(label)]; ok && leaderboardAssetUsesFuturesName(entries, asset) {
+				part = fmt.Sprintf("%s (%s): $%s", label, fullName, priceStr)
 			}
-		} else {
-			part = fmt.Sprintf("%s: $%s", short, priceStr)
-		}
-		if regimeByBase != nil {
 			if rl := regimeByBase[strings.ToUpper(asset)]; rl != "" {
 				part += " | " + rl
 			}
+			parts = append(parts, part)
 		}
-		parts = append(parts, part)
 	}
 	if len(parts) == 0 {
 		return
@@ -200,7 +202,7 @@ func leaderboardAdjustedTotal(
 	entries []LeaderboardEntry,
 	configByID map[string]StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	book *markBook,
 	walletBalances map[SharedWalletKey]float64,
 	accountShared map[SharedWalletKey][]string,
 ) float64 {
@@ -219,11 +221,11 @@ func leaderboardAdjustedTotal(
 	if len(subset) == 0 {
 		return -1
 	}
-	adj, _ := computeSubsetDisplayValue(subset, state, prices, walletBalances, accountShared)
+	adj, _ := computeSubsetDisplayValue(subset, state, book, walletBalances, accountShared)
 	return adj
 }
 
-func formatLeaderboardMessage(icon, title string, entries []LeaderboardEntry, showType bool, topN int, prices map[string]float64, regime *RegimeConfig, state *AppState, cfg *Config, adjustedTotal float64) string {
+func formatLeaderboardMessage(icon, title string, entries []LeaderboardEntry, showType bool, topN int, book *markBook, regime *RegimeConfig, state *AppState, cfg *Config, adjustedTotal float64) string {
 	sort.Slice(entries, func(i, j int) bool {
 		return leaderboardEntryBefore(entries[i], entries[j], true)
 	})
@@ -233,7 +235,7 @@ func formatLeaderboardMessage(icon, title string, entries []LeaderboardEntry, sh
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("%s **%s**\n", icon, title))
 	sb.WriteString(fmt.Sprintf("Daily Report | %s\n", dateStr))
-	writeLeaderboardHeaderPrices(&sb, entries, prices, regime, state, cfg)
+	writeLeaderboardHeaderPrices(&sb, entries, book, regime, state, cfg)
 
 	var totalValue, totalCapital float64
 	totalPositionsOpened, totalWins, totalLosses := 0, 0, 0
@@ -316,6 +318,9 @@ func formatLeaderboardMessage(icon, title string, entries []LeaderboardEntry, sh
 		valStr := "$" + fmtComma(e.Value)
 		pnlStr := fmtSignedDollar(e.PnL)
 		pctStr := fmtSignedPct(e.PnLPct)
+		if e.Incomplete != "" {
+			valStr, pnlStr = "n/a", "n/a"
+		}
 		if e.PoolBudget {
 			label += "*"
 			pctStr = "—"
@@ -355,14 +360,14 @@ func formatLeaderboardMessage(icon, title string, entries []LeaderboardEntry, sh
 	}
 	if len(incomplete) > 0 {
 		sort.Strings(incomplete)
-		sb.WriteString("? row is unranked and outside TOTAL: " + strings.Join(incomplete, "; ") + "\n")
+		sb.WriteString("? value unavailable; the row is unranked and outside TOTAL: " + strings.Join(incomplete, "; ") + "\n")
 	}
 	sb.WriteString(fmt.Sprintf("🟢 %d winning · 🔴 %d losing · ⚪ %d flat\n", winning, losing, flat))
 
 	return sb.String()
 }
 
-func formatAllTimeMessage(icon, title string, entries []LeaderboardEntry, isTop bool, topN int, prices map[string]float64, regime *RegimeConfig, state *AppState, cfg *Config, configByID map[string]StrategyConfig, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) string {
+func formatAllTimeMessage(icon, title string, entries []LeaderboardEntry, isTop bool, topN int, book *markBook, regime *RegimeConfig, state *AppState, cfg *Config, configByID map[string]StrategyConfig, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) string {
 	sorted := make([]LeaderboardEntry, len(entries))
 	copy(sorted, entries)
 	if isTop {
@@ -381,14 +386,14 @@ func formatAllTimeMessage(icon, title string, entries []LeaderboardEntry, isTop 
 	}
 	top := sorted[:n]
 
-	adj := leaderboardAdjustedTotal(top, configByID, state, prices, walletBalances, accountShared)
-	return formatLeaderboardMessage(icon, title, top, true, n, prices, regime, state, cfg, adj)
+	adj := leaderboardAdjustedTotal(top, configByID, state, book, walletBalances, accountShared)
+	return formatLeaderboardMessage(icon, title, top, true, n, book, regime, state, cfg, adj)
 }
 
-func PostLeaderboard(cfg *Config, state *AppState, prices map[string]float64, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, notifier *MultiNotifier) error {
+func PostLeaderboard(cfg *Config, state *AppState, book *markBook, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, notifier *MultiNotifier) error {
 	walletBalances, _ := fetchSharedWalletBalances(cfg.Strategies, nil)
 	accountShared := detectSharedWallets(cfg.Strategies)
-	return postLeaderboardMessages(BuildLeaderboardMessages(cfg, state, prices, sharpeByStrategy, lifetimeStats, walletBalances, accountShared), notifier)
+	return postLeaderboardMessages(BuildLeaderboardMessages(cfg, state, book, sharpeByStrategy, lifetimeStats, walletBalances, accountShared), notifier)
 }
 
 func postLeaderboardMessages(messages map[string]string, notifier *MultiNotifier) error {
@@ -440,7 +445,7 @@ func platformIcon(platform string) string {
 	}
 }
 
-func BuildLeaderboardSummary(lc LeaderboardSummaryConfig, cfg *Config, state *AppState, prices map[string]float64, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) string {
+func BuildLeaderboardSummary(lc LeaderboardSummaryConfig, cfg *Config, state *AppState, book *markBook, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) string {
 	topN := lc.TopN
 	if topN <= 0 {
 		topN = 5
@@ -460,14 +465,16 @@ func BuildLeaderboardSummary(lc LeaderboardSummaryConfig, cfg *Config, state *Ap
 		if ss == nil {
 			continue
 		}
-		pv := displayStrategyValue(ss, prices)
+		pv := displayStrategyValue(ss, book.view(sc.ID))
 		initCap := EffectiveInitialCapital(sc, ss)
 		pnl := pv - initCap
 		pnlPct := 0.0
 		if initCap > 0 {
 			pnlPct = (pnl / initCap) * 100
 		}
-		entries = append(entries, newLeaderboardEntry(sc, ss, pv, initCap, pnl, pnlPct, sharpeByStrategy, lifetimeStats, cfg.IntervalSeconds))
+		entry := newLeaderboardEntry(sc, ss, pv, initCap, pnl, pnlPct, sharpeByStrategy, lifetimeStats, cfg.IntervalSeconds)
+		entry.Incomplete = displayGaps(ss, book)
+		entries = append(entries, entry)
 		configByID[sc.ID] = sc
 	}
 
@@ -483,14 +490,14 @@ func BuildLeaderboardSummary(lc LeaderboardSummaryConfig, cfg *Config, state *Ap
 		n = len(entries)
 	}
 
-	adj := leaderboardAdjustedTotal(entries[:n], configByID, state, prices, walletBalances, accountShared)
+	adj := leaderboardAdjustedTotal(entries[:n], configByID, state, book, walletBalances, accountShared)
 
 	platformTitle := titleCase(lc.Platform)
 	title := fmt.Sprintf("%s Top %d", platformTitle, n)
 	if tickerFilter != "" {
 		title = fmt.Sprintf("%s %s Top %d", platformTitle, tickerFilter, n)
 	}
-	return formatLeaderboardMessage(platformIcon(lc.Platform), title, entries[:n], false, n, prices, cfg.Regime, state, cfg, adj)
+	return formatLeaderboardMessage(platformIcon(lc.Platform), title, entries[:n], false, n, book, cfg.Regime, state, cfg, adj)
 }
 
 func truncateRunes(s string, max int) string {

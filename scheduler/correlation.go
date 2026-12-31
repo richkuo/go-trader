@@ -28,9 +28,10 @@ type CorrelationSnapshot struct {
 	Assets            map[string]*AssetExposure `json:"assets"`
 	PortfolioGrossUSD float64                   `json:"portfolio_gross_usd"`
 	Warnings          []string                  `json:"warnings,omitempty"`
+	Incomplete        string                    `json:"incomplete,omitempty"`
 }
 
-func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []StrategyConfig, prices map[string]float64) (map[string]*AssetExposure, []string) {
+func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []StrategyConfig, marks strategyMarks) (assets map[string]*AssetExposure, skipped, gaps []string) {
 	cfgMap := make(map[string]StrategyConfig)
 	for _, sc := range cfgStrategies {
 		cfgMap[sc.ID] = sc
@@ -41,8 +42,8 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 	}
 	sort.Strings(ids)
 
-	assets := make(map[string]*AssetExposure)
-	var skipped []string
+	assets = make(map[string]*AssetExposure)
+	now := tradingNow().UTC()
 
 	for _, id := range ids {
 		ss := strategies[id]
@@ -58,8 +59,7 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 			continue
 		}
 
-		spotPrice := findSpotPrice(asset, prices)
-
+		prices := marksFor(marks, id)
 		var deltaUSD float64
 
 		switch sc.Type {
@@ -82,12 +82,9 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 					skipped = append(skipped, fmt.Sprintf("%s/%s: non-positive quantity", id, pos.Symbol))
 					continue
 				}
-				px := spotPrice
-				if px <= 0 {
-					px = pos.AvgCost
-				}
-				if px <= 0 {
-					skipped = append(skipped, fmt.Sprintf("%s/%s: no usable price", id, pos.Symbol))
+				px := prices[sym]
+				if !finitePositive(px) {
+					gaps = append(gaps, fmt.Sprintf("%s %s has no current mark (%s)", id, sym, missingMarkReason(marks, id, sym)))
 					continue
 				}
 				legUSD := pos.Quantity * positionMultiplier(pos) * px
@@ -98,12 +95,6 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 				}
 			}
 		case "options":
-			if spotPrice <= 0 {
-				if len(ss.OptionPositions) > 0 {
-					skipped = append(skipped, fmt.Sprintf("%s: no usable spot price for options delta", id))
-				}
-				continue
-			}
 			optIDs := make([]string, 0, len(ss.OptionPositions))
 			for oid := range ss.OptionPositions {
 				optIDs = append(optIDs, oid)
@@ -116,6 +107,19 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 				}
 				optAsset := strings.ToUpper(opt.Underlying)
 				if optAsset != asset {
+					continue
+				}
+				if optionLegAwaitingSettlement(ss.Platform, opt, now) {
+					skipped = append(skipped, fmt.Sprintf("%s/%s: expired, awaits settlement", id, oid))
+					continue
+				}
+				spotPrice := opt.markSpot
+				if !finitePositive(spotPrice) {
+					gap := fmt.Sprintf("%s option %s has no verified underlying price", id, oid)
+					if opt.MarkError != "" {
+						gap += " (" + priceReason(opt.MarkError) + ")"
+					}
+					gaps = append(gaps, gap)
 					continue
 				}
 				sign := 1.0
@@ -154,14 +158,16 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 	}
 
 	sort.Strings(skipped)
-	return assets, skipped
+	return assets, skipped, gaps
 }
 
-func ComputeCorrelation(strategies map[string]*StrategyState, cfgStrategies []StrategyConfig, prices map[string]float64, corrCfg *CorrelationConfig) *CorrelationSnapshot {
+func ComputeCorrelation(strategies map[string]*StrategyState, cfgStrategies []StrategyConfig, marks strategyMarks, corrCfg *CorrelationConfig) *CorrelationSnapshot {
 	snap := &CorrelationSnapshot{
 		Timestamp: time.Now().UTC(),
 	}
-	snap.Assets, _ = computeAssetDeltas(strategies, cfgStrategies, prices)
+	var gaps []string
+	snap.Assets, _, gaps = computeAssetDeltas(strategies, cfgStrategies, marks)
+	snap.Incomplete = strings.Join(gaps, "; ")
 
 	for _, ae := range snap.Assets {
 		snap.PortfolioGrossUSD += ae.GrossDeltaUSD
@@ -181,6 +187,11 @@ func ComputeCorrelation(strategies map[string]*StrategyState, cfgStrategies []St
 						ae.Asset, ae.ConcentrationPct, direction, math.Abs(ae.NetDeltaUSD), corrCfg.MaxConcentrationPct))
 			}
 		}
+	}
+
+	if snap.Incomplete != "" {
+		snap.Warnings = nil
+		return snap
 	}
 
 	if corrCfg != nil {
@@ -212,20 +223,4 @@ func ComputeCorrelation(strategies map[string]*StrategyState, cfgStrategies []St
 	}
 
 	return snap
-}
-
-func findSpotPrice(asset string, prices map[string]float64) float64 {
-	if p, ok := prices[asset+"/USDT"]; ok {
-		return p
-	}
-	if p, ok := prices[asset]; ok {
-		return p
-	}
-	for sym, p := range prices {
-		base := strings.ToUpper(strings.SplitN(sym, "/", 2)[0])
-		if base == asset {
-			return p
-		}
-	}
-	return 0
 }

@@ -798,7 +798,7 @@ func TestPaperHLMetadataOutageHoldsEntriesAndPartialsButNotFullCloses(t *testing
 					t.Fatalf("stop close during the outage left %+v", stopped.Positions["ETH"])
 				}
 				state, flattened := newState(legacy("short"))
-				if closed := forceClosePaperScopePositions(state, fx.cfg, fx.part, map[string]float64{"ETH": 2100}); len(closed) != 1 || flattened.Positions["ETH"] != nil || lastTrade(t, flattened).Quantity != legacyQty {
+				if closed := forceClosePaperScopePositions(state, fx.cfg, fx.part, samePrices{"ETH": 2100}); len(closed) != 1 || flattened.Positions["ETH"] != nil || lastTrade(t, flattened).Quantity != legacyQty {
 					t.Fatalf("kill-switch flatten during the outage closed %v, left %+v", closed, flattened.Positions["ETH"])
 				}
 			})

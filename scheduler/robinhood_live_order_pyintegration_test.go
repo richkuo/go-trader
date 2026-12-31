@@ -1093,7 +1093,7 @@ func (e *rhLiveEnv) applyKillSwitch(plan KillSwitchClosePlan, prices map[string]
 			}
 		}
 	} else {
-		applyKillSwitchSettledLegsWhileLatched(e.state.Strategies, strategiesInScope(e.cfg.Strategies, ScopeLive), &plan, nil, hlVirtualQuantitySnapshot{}, prices, nil)
+		applyKillSwitchSettledLegsWhileLatched(e.state.Strategies, strategiesInScope(e.cfg.Strategies, ScopeLive), &plan, nil, hlVirtualQuantitySnapshot{}, samePrices(prices), nil)
 	}
 	if err := SaveStateWithStore(e.state, e.store); err != nil {
 		e.t.Fatalf("save: %v", err)
@@ -1460,7 +1460,7 @@ func (e *rhLiveEnv) latchCB(id string) {
 func (e *rhLiveEnv) runCB(fetcher RobinhoodPositionsFetcher) {
 	runPendingRobinhoodCircuitCloses(context.Background(), e.state, e.cfg.Strategies, RobinhoodHoldings{}, false, fetcher,
 		newRobinhoodEmergencyCloser(e.deps(), robinhoodOriginCircuitBreaker), nil, 2*time.Minute, &e.mu,
-		robinhoodCircuitCloseDeps{store: e.store, prices: map[string]float64{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil)})
+		robinhoodCircuitCloseDeps{store: e.store, prices: samePrices{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil)})
 }
 
 func (e *rhLiveEnv) phasedFetcher(phases ...rhRoutes) RobinhoodPositionsFetcher {
@@ -1584,7 +1584,7 @@ func TestRobinhoodLiveOrderCircuitBreaker(t *testing.T) {
 			closePhase := rhWith(rhSellFilled("0.5", "97"), rhRoutes{"GET " + rhTestHoldings: {rhHoldings(rhAvailable("BTC", "0.5", "0.5"))}})
 			closer := e.phaseCloser(closePhase, newRobinhoodEmergencyCloser(e.deps(), robinhoodOriginCircuitBreaker))
 			runPendingRobinhoodCircuitCloses(context.Background(), e.state, e.cfg.Strategies, RobinhoodHoldings{AccountID: rhTestAccount, Positions: []RobinhoodPosition{{Coin: "BTC", Size: 0.5}}}, true, nil,
-				closer, nil, 2*time.Minute, &e.mu, robinhoodCircuitCloseDeps{store: e.store, prices: map[string]float64{"BTC": 50}})
+				closer, nil, 2*time.Minute, &e.mu, robinhoodCircuitCloseDeps{store: e.store, prices: samePrices{"BTC": 50}})
 			if e.state.Strategies["rh-btc"].RiskState.getPendingCircuitClose(PlatformPendingCloseRobinhood) == nil {
 				t.Fatal("pending close must be kept with no post-close fetcher")
 			}
@@ -2031,7 +2031,7 @@ func runPendingRobinhoodCircuitClosesWithCloser(e *rhLiveEnv, fetcher RobinhoodP
 	closer := e.phaseCloser(closePhase, newRobinhoodEmergencyCloser(e.deps(), robinhoodOriginCircuitBreaker))
 	runPendingRobinhoodCircuitCloses(context.Background(), e.state, e.cfg.Strategies, RobinhoodHoldings{}, false, fetcher,
 		closer, nil, 2*time.Minute, &e.mu,
-		robinhoodCircuitCloseDeps{store: e.store, prices: map[string]float64{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil)})
+		robinhoodCircuitCloseDeps{store: e.store, prices: samePrices{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil)})
 }
 
 const rhOrderPageCap = 20
@@ -2205,7 +2205,7 @@ func (e *rhLiveEnv) runCBPhases(closePhase rhRoutes, fetchPhases ...rhRoutes) {
 	closer := e.phaseCloser(closePhase, newRobinhoodEmergencyCloser(e.deps(), robinhoodOriginCircuitBreaker))
 	runPendingRobinhoodCircuitCloses(context.Background(), e.state, e.cfg.Strategies, RobinhoodHoldings{}, false, e.phasedFetcher(fetchPhases...),
 		closer, e.notifier.SendOwnerDM, 2*time.Minute, &e.mu,
-		robinhoodCircuitCloseDeps{store: e.store, prices: map[string]float64{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil), settle: robinhoodDurableSettler(e.deps(), e.cfg, nil)})
+		robinhoodCircuitCloseDeps{store: e.store, prices: samePrices{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil), settle: robinhoodDurableSettler(e.deps(), e.cfg, nil)})
 }
 
 func (e *rhLiveEnv) pendingRH(id string) *PendingCircuitClose {
@@ -2258,7 +2258,11 @@ func (e *rhLiveEnv) tripCB(id string) {
 	s := e.state.Strategies[id]
 	s.RiskState.PeakValue = 2000
 	s.RiskState.MaxDrawdownPct = 10
-	allowed, _ := CheckRisk(&sc, s, 500, map[string]float64{"BTC": 50}, nil, nil)
+	prices := map[string]float64{}
+	for key := range s.Positions {
+		prices[key] = 50
+	}
+	allowed, _ := CheckRisk(&sc, s, 500, prices, nil, nil)
 	err := e.store.SaveStrategyBook(s)
 	e.mu.Unlock()
 	if allowed || !s.RiskState.CircuitBreaker {
@@ -2300,7 +2304,7 @@ func (e *rhLiveEnv) runCBSharedCycle(holdings rhRoutes) {
 	}
 	runPendingRobinhoodCircuitCloses(context.Background(), e.state, e.cfg.Strategies, RobinhoodHoldings{}, false, e.phasedFetcher(holdings),
 		closer, dm, 2*time.Minute, &e.mu,
-		robinhoodCircuitCloseDeps{store: e.store, prices: map[string]float64{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil), settle: robinhoodDurableSettler(e.deps(), e.cfg, nil)})
+		robinhoodCircuitCloseDeps{store: e.store, prices: samePrices{"BTC": 50}, resolve: robinhoodEmergencyResolver(e.deps(), e.cfg, nil), settle: robinhoodDurableSettler(e.deps(), e.cfg, nil)})
 }
 
 func (e *rhLiveEnv) sharedCloseDMs(id string) int {

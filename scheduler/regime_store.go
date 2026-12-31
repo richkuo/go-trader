@@ -634,7 +634,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 	deferred := feed.deferredRegimes()
 	var first, later []int
 	for i, req := range reqs {
-		if deferred != nil && regimeReadsInTail(req.Key) && engines[i] == strategyEngineGo {
+		if deferred != nil && feed.regimeReadsInTail(req.Key, due, rc) && engines[i] == strategyEngineGo {
 			deferred[req.Key] = make(chan struct{})
 			later = append(later, i)
 		} else {

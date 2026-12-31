@@ -78,10 +78,18 @@ func (ss *StatusServer) daemonManualCoreDeps(cfg *Config) manualCoreDeps {
 		}
 		return ss.stateDB.persistenceHoldReason(part)
 	}
+	if capGateConfigured(cfg) {
+		d.gateMarks = &entryGateMarks{cfg: cfg, readState: func(read func(state *AppState)) error {
+			ss.mu.RLock()
+			defer ss.mu.RUnlock()
+			read(ss.state)
+			return nil
+		}}
+	}
 	d.loadState = func(strategyID, symbol string) (manualStateView, error) {
 		ss.mu.RLock()
 		defer ss.mu.RUnlock()
-		return manualStateViewFromStateWithStore(cfg, ss.state, ss.stateDB, strategyID, symbol), nil
+		return manualStateViewFromStateWithStore(cfg, ss.state, ss.stateDB, d.gateMarks.marks(), strategyID, symbol), nil
 	}
 	d.reconcileCanceledProtection = func(strategyID, symbol string, cancelOIDs []int64) error {
 		if len(cancelOIDs) == 0 {

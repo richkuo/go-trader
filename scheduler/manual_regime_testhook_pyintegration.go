@@ -29,6 +29,9 @@ const (
 	binanceUSTestURLEnv         = "GO_TRADER_TEST_BINANCEUS_URL"
 	yahooTestURLEnv             = "GO_TRADER_TEST_YAHOO_URL"
 	robinhoodTestURLEnv         = "GO_TRADER_TEST_ROBINHOOD_URL"
+	okxTestURLEnv               = "GO_TRADER_TEST_OKX_URL"
+	deribitTestURLEnv           = "GO_TRADER_TEST_DERIBIT_URL"
+	stockQuoteTestClockEnv      = "GO_TRADER_TEST_STOCK_QUOTE_CLOCK"
 
 	manualEntryTestLimitOrigSize    = 0.01
 	manualEntryTestLimitLotDecimals = 5
@@ -154,6 +157,20 @@ func init() {
 	}
 	if u := os.Getenv(yahooTestURLEnv); u != "" {
 		yahooVenue = newYahooClient(u)
+	}
+	if u := os.Getenv(okxTestURLEnv); u != "" {
+		okxMainnetURL = u
+	}
+	if u := os.Getenv(deribitTestURLEnv); u != "" {
+		deribitAPIBase = u
+	}
+	if raw := os.Getenv(stockQuoteTestClockEnv); raw != "" {
+		at, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", stockQuoteTestClockEnv, err)
+			os.Exit(1)
+		}
+		stockQuoteClock = func() time.Time { return at }
 	}
 	robinhoodVenue := os.Getenv(robinhoodTestURLEnv)
 	if robinhoodVenue == "" {

@@ -45,6 +45,8 @@ type rsSeries struct {
 	periods []yahooSpan
 	events  []rsEvent
 	zone    string
+	quoted  time.Time
+	current *yahooSpan
 }
 
 type rsContract struct {
@@ -209,6 +211,23 @@ func (s *rsScene) chart(w http.ResponseWriter, ticker, interval, span string, fr
 	}
 	meta := map[string]any{"symbol": ticker, "currency": "USD", "instrumentType": "EQUITY", "exchangeTimezoneName": zone, "dataGranularity": interval,
 		"validRanges": []string{"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}}
+	if n := len(series.rows); n > 0 {
+		at, opens := series.quoted, series.rows[n-1].at
+		sessions, _ := robinhoodOptionSessions()
+		last := sessions.closing(civilDate(time.Unix(opens, 0).In(sessions.zone)))
+		if at.IsZero() {
+			at = s.now
+			if last.Before(at) {
+				at = last
+			}
+		}
+		current := yahooSpan{opens, last.Unix()}
+		if series.current != nil {
+			current = *series.current
+		}
+		meta["currentTradingPeriod"] = map[string]any{"regular": map[string]any{"start": current.Start, "end": current.End, "timezone": "EST", "gmtoffset": -18000}}
+		meta["regularMarketPrice"], meta["regularMarketTime"] = series.rows[n-1].close, at.Unix()
+	}
 	quote := map[string]any{"quote": []any{columns}}
 	if interval == yahooIntervalDay {
 		quote["adjclose"] = []any{map[string]any{"adjclose": adjusted}}

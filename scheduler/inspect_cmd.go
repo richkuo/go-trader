@@ -554,7 +554,15 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 		fmt.Fprintf(&b, "  hyperliquid_orders:  %s\n", line)
 	}
 	if binanceUSReadingStrategy(sc) {
-		fmt.Fprintf(&b, "  binanceus_reads:     %s\n", hlHeldText(binanceUSClientReads(cfg), binanceUSClientDefaultHold(cfg)))
+		use := ""
+		if sc.Platform == markVenueRobinhood {
+			use = " (paper close and account release only)"
+		}
+		fmt.Fprintf(&b, "  binanceus_reads:     %s%s\n", hlHeldText(binanceUSClientReads(cfg), binanceUSClientDefaultHold(cfg)), use)
+	}
+	sources := strategyMarkSources(sc)
+	for _, instrument := range sortedStringKeys(sources) {
+		fmt.Fprintf(&b, "  mark_source:         %s: %s\n", instrument, sources[instrument])
 	}
 	if sc.RestingTPTradeThrough {
 		fmt.Fprintf(&b, "  resting_tp_trade_through: true (paper tier take-profits fill only after a completed bar trades %d tick past the rounded limit)\n", restingTPTradeThroughTicks)
@@ -802,6 +810,7 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	}
 	strategyEngineInspectJSON(sc, cfg, out)
 	hlReadsInspectJSON(sc, cfg, out)
+	out["mark_sources"] = strategyMarkSources(sc)
 	if binanceUSReadingStrategy(sc) {
 		out["binanceus_client_reads"] = binanceUSClientReads(cfg)
 		out["binanceus_client_default_hold_reason"] = binanceUSClientDefaultHold(cfg)

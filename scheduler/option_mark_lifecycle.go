@@ -104,6 +104,25 @@ func optionHarvestEligibility(pos *OptionPosition, clock optionHarvestClock) (fl
 	return pos.ExpiryCutoffAt.Sub(clock.Now).Hours() / 24, ""
 }
 
+func optionValueGap(pos *OptionPosition, clock optionHarvestClock) string {
+	verified := pos.markVerifiedAt
+	if pos.openMarkAt.After(verified) {
+		verified = pos.openMarkAt
+	}
+	age := clock.Now.Sub(verified)
+	switch {
+	case math.IsNaN(pos.CurrentValueUSD) || math.IsInf(pos.CurrentValueUSD, 0):
+		return "the value is not finite"
+	case pos.MarkError != "":
+		return "the last mark refresh failed: " + pos.MarkError
+	case verified.IsZero():
+		return "no verified mark in this process yet"
+	case clock.MaxMarkAge > 0 && age > clock.MaxMarkAge:
+		return fmt.Sprintf("the last verified mark is older than the %s limit", clock.MaxMarkAge)
+	}
+	return ""
+}
+
 func optionGoExpirySchedule(platform, expiry string) (time.Time, time.Time, bool, error) {
 	day, err := time.Parse("2006-01-02", expiry)
 	if err != nil {
@@ -364,7 +383,7 @@ func applyOptionLegReplies(s *StrategyState, platform string, reqs []optionLegRe
 		}
 		fail := func(reason string) {
 			pos.MarkError = reason
-			pos.markVerifiedAt = time.Time{}
+			pos.markVerifiedAt, pos.markSpot, pos.openMarkAt = time.Time{}, 0, time.Time{}
 			res.Failures = append(res.Failures, req.Key+": "+reason)
 			logger.Warn("Option mark %s: %s (value $%.2f kept, DTE=%.2f)", req.Key, reason, pos.CurrentValueUSD, pos.DTE)
 		}
@@ -395,7 +414,7 @@ func applyOptionLegReplies(s *StrategyState, platform string, reqs []optionLegRe
 			}
 			reason := optionSettlementPendingPrefix + firstNonEmpty(r.Err, r.Pending, "no settlement price in the reply")
 			pos.MarkError = reason
-			pos.markVerifiedAt = time.Time{}
+			pos.markVerifiedAt, pos.markSpot, pos.openMarkAt = time.Time{}, 0, time.Time{}
 			pos.DTE = 0
 			if refreshAt.Before(ready) {
 				res.Waiting++
@@ -432,7 +451,7 @@ func applyOptionLegReplies(s *StrategyState, platform string, reqs []optionLegRe
 		pos.MarkUpdatedAt = refreshAt
 		pos.MarkSource = r.Mark.Source
 		pos.MarkError = ""
-		pos.markVerifiedAt = refreshAt
+		pos.markVerifiedAt, pos.markSpot = refreshAt, r.Mark.Spot
 		res.Marked++
 	}
 	return res

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -133,6 +134,16 @@ type scopeCycleRisk struct {
 	Reason                  string
 	CloseApplied            bool
 
+	Pending      string
+	EquityGaps   []string
+	MarginGaps   []string
+	NotionalGaps []string
+	OwnGaps      map[string][]string
+	markValued   []string
+
+	heldByPending     []string
+	reversedByPending []string
+
 	ValuationComplete    bool
 	ValuationGap         string
 	InputsFrom           time.Time
@@ -164,7 +175,7 @@ func measureScopeCycleRisk(
 	pr *PortfolioRiskConfig,
 	cfgStrategies []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	marks strategyMarks,
 	riskWalletBalances map[SharedWalletKey]float64,
 	sharedWallets map[SharedWalletKey][]string,
 	pooledEquityComplete bool,
@@ -175,21 +186,75 @@ func measureScopeCycleRisk(
 	scopedCfgs := strategiesInPartition(cfgStrategies, part)
 	scopedStates := filterStatesByPartition(state.Strategies, cfgStrategies, part)
 	if part.IsLive() {
-		sr.TotalPV, sr.UsedPVFallback = computeSubsetPortfolioValue(scopedCfgs, state, prices, riskWalletBalances, sharedWallets)
+		sr.TotalPV, sr.UsedPVFallback, sr.markValued = computeSubsetPortfolioValuation(scopedCfgs, state, marks, riskWalletBalances, sharedWallets)
 		sr.EquityAvailable = pooledEquityComplete
 		sr.EquityTrusted = pooledEquityComplete && !sr.UsedPVFallback && !usedStaleRiskBalance
 		sr.PeakRebaselineAvailable = portfolioPeakRebaselineAvailable(sr.UsedPVFallback, usedStaleRiskBalance, pooledEquityComplete)
 	} else {
-		sr.TotalPV, _ = computeSubsetPortfolioValue(scopedCfgs, state, prices, nil, sharedWallets)
+		sr.TotalPV, _, sr.markValued = computeSubsetPortfolioValuation(scopedCfgs, state, marks, nil, sharedWallets)
 		sr.EquityAvailable = true
 		sr.EquityTrusted = true
 		sr.PeakRebaselineAvailable = true
 	}
-	sr.TotalNotional = portfolioNotional(scopedStates, prices)
-	sr.PerpsLoss, sr.PerpsMargin = aggregatePerpsMarginInputs(scopedStates, scopedCfgs, prices)
+	sr.EquityGaps = stateMarkGaps(sr.markValued, state.Strategies, marks)
+	sr.OwnGaps = map[string][]string{}
+	for id, s := range scopedStates {
+		if gaps := strategyPriceGaps(id, s, marks); len(gaps) > 0 {
+			sr.OwnGaps[id] = gaps
+		}
+	}
+	sr.TotalNotional, sr.NotionalGaps = portfolioNotional(scopedStates, marks)
+	sr.PerpsLoss, sr.PerpsMargin, sr.MarginGaps = aggregatePerpsMarginInputs(scopedStates, scopedCfgs, marks)
 	sr.DailyLossStatus = evaluateDailyLossLimit(pr, scopedStates, scopedCfgs, now)
-	sr.ExposureCapStatus = evaluateExposureCap(pr, scopedStates, scopedCfgs, prices, sr.TotalPV)
+	sr.ExposureCapStatus = evaluateExposureCap(pr, scopedStates, scopedCfgs, marks, sr.TotalPV, sr.EquityGaps...)
 	return sr
+}
+
+func (sr *scopeCycleRisk) measureOptionGaps(cfgStrategies []StrategyConfig, state *AppState, intervalSeconds int, now time.Time) {
+	for _, sc := range strategiesInPartition(cfgStrategies, sr.Partition) {
+		if !slices.Contains(sr.markValued, sc.ID) {
+			continue
+		}
+		gaps := optionPriceGaps(sc, state.Strategies[sc.ID], intervalSeconds, now)
+		sr.EquityGaps = append(sr.EquityGaps, gaps...)
+		if sr.ExposureCapStatus.ConcentrationPct > 0 {
+			sr.ExposureCapStatus.Gaps = append(sr.ExposureCapStatus.Gaps, gaps...)
+			if len(gaps) > 0 {
+				sr.ExposureCapStatus.OverConcentrated = nil
+			}
+		}
+	}
+}
+
+func (sr *scopeCycleRisk) entryHoldFor(id string) string {
+	if sr == nil {
+		return ""
+	}
+	if sr.Pending != "" {
+		return "the risk decision of this partition waits for prices from " + sr.Pending
+	}
+	drawdownGuard := sr.Config != nil && sr.Config.MaxDrawdownPct > 0
+	switch {
+	case drawdownGuard && sr.EquityAvailable && len(sr.EquityGaps) > 0:
+		return "the portfolio value is incomplete: " + strings.Join(sr.EquityGaps, "; ")
+	case drawdownGuard && !sr.EquityGuardArmed && len(sr.MarginGaps) > 0:
+		return "the portfolio margin reading is incomplete: " + strings.Join(sr.MarginGaps, "; ")
+	case sr.Config != nil && sr.Config.MaxNotionalUSD > 0 && len(sr.NotionalGaps) > 0:
+		return notionalCapGapDetail(sr.NotionalGaps)
+	case len(sr.OwnGaps[id]) > 0:
+		return "the strategy value is incomplete: " + strings.Join(sr.OwnGaps[id], "; ")
+	}
+	return ""
+}
+
+func (sr *scopeCycleRisk) partitionHold() string {
+	if why := sr.entryHoldFor(""); why != "" {
+		return why
+	}
+	if len(sr.ExposureCapStatus.Gaps) > 0 {
+		return exposureCapGapDetail(sr.ExposureCapStatus)
+	}
+	return ""
 }
 
 func scopePeakRebaselineEligible(sr *scopeCycleRisk, prs *PortfolioRiskState) bool {
@@ -232,8 +297,9 @@ func applyScopeCycleRisk(sr *scopeCycleRisk, prs *PortfolioRiskState) {
 	}
 	origPeak := prs.PeakValue
 	prevWarningSent := prs.WarningSent
-	allowed, notionalBlocked, warning, reason := checkPortfolioRiskWithEquityAvailability(
-		prs, sr.Config, sr.TotalPV, sr.TotalNotional, sr.PerpsLoss, sr.PerpsMargin, sr.EquityAvailable, sr.EquityTrusted)
+	allowed, notionalBlocked, warning, reason := checkPortfolioRiskWithCompleteness(
+		prs, sr.Config, sr.TotalPV, sr.TotalNotional, sr.PerpsLoss, sr.PerpsMargin, sr.EquityAvailable, sr.EquityTrusted,
+		len(sr.EquityGaps) == 0, len(sr.MarginGaps) == 0)
 	sr.Warning = warning
 	sr.WarnBandEntered = warning && !prevWarningSent
 	sr.Reason = reason
@@ -268,85 +334,18 @@ func applyScopeCycleRiskCommitted(sr *scopeCycleRisk, prs *PortfolioRiskState, s
 	sr.RebaselineSaveErr = err
 }
 
-type cyclePriceSources map[string]string
-
-const (
-	priceSourceSpot            = "spot"
-	priceSourceHyperliquid     = "hyperliquid"
-	priceSourceOKX             = "okx"
-	priceSourceFutures         = "futures"
-	priceSourceFuturesDegraded = "futures_degraded"
-)
-
-func (ps cyclePriceSources) label(prices map[string]float64, source string) {
-	if ps == nil {
-		return
-	}
-	for sym := range prices {
-		if _, ok := ps[sym]; !ok {
-			ps[sym] = source
-		}
-	}
-}
-
-func expectedPriceSource(platform, stratType string) string {
-	switch stratType {
-	case "perps":
-		switch platform {
-		case "hyperliquid":
-			return priceSourceHyperliquid
-		case "okx":
-			return priceSourceOKX
-		}
-	case "manual":
-		if platform == "hyperliquid" {
-			return priceSourceHyperliquid
-		}
-	case "futures":
-		return priceSourceFutures
-	case "spot":
-		return priceSourceSpot
-	}
-	return ""
-}
-
 func finiteNumber(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func bookValuationGaps(sc StrategyConfig, s *StrategyState, prices map[string]float64, sources cyclePriceSources, intervalSeconds int, armedAt, now time.Time) []string {
+func rebaselineInputGaps(sc StrategyConfig, s *StrategyState, intervalSeconds int, armedAt, now time.Time) []string {
 	var gaps []string
 	if !finiteNumber(s.Cash) {
 		gaps = append(gaps, fmt.Sprintf("%s cash is not finite", sc.ID))
 	}
-	want := expectedPriceSource(s.Platform, s.Type)
-	syms := make([]string, 0, len(s.Positions))
-	for sym := range s.Positions {
-		syms = append(syms, sym)
-	}
-	sort.Strings(syms)
-	for _, sym := range syms {
-		pos := s.Positions[sym]
-		if pos == nil {
-			continue
-		}
-		if !finitePositive(pos.Quantity) || !finitePositive(pos.AvgCost) || !finiteNumber(pos.Multiplier) {
+	for _, sym := range sortedPositionKeys(s.Positions) {
+		if pos := s.Positions[sym]; pos != nil && (!finitePositive(pos.Quantity) || !finitePositive(pos.AvgCost) || !finiteNumber(pos.Multiplier)) {
 			gaps = append(gaps, fmt.Sprintf("%s %s position inputs are not valid", sc.ID, sym))
-			continue
-		}
-		px, ok := prices[sym]
-		if !ok || !finitePositive(px) {
-			gaps = append(gaps, fmt.Sprintf("%s %s has no current mark", sc.ID, sym))
-			continue
-		}
-		src := sources[sym]
-		switch {
-		case src == "":
-			gaps = append(gaps, fmt.Sprintf("%s %s mark has no source this cycle", sc.ID, sym))
-		case src == priceSourceFuturesDegraded:
-			gaps = append(gaps, fmt.Sprintf("%s %s mark came from the degraded futures fallback", sc.ID, sym))
-		case want != "" && src != want:
-			gaps = append(gaps, fmt.Sprintf("%s %s mark came from the %s source, not %s", sc.ID, sym, src, want))
 		}
 	}
 	clock := newOptionHarvestClock(sc, intervalSeconds, now)
@@ -378,8 +377,7 @@ func measureScopeRebaselineValuation(
 	prs *PortfolioRiskState,
 	cfgStrategies []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
-	sources cyclePriceSources,
+	marks strategyMarks,
 	walletBalances map[SharedWalletKey]float64,
 	sharedWallets map[SharedWalletKey][]string,
 	intervalSeconds int,
@@ -399,7 +397,7 @@ func measureScopeRebaselineValuation(
 	if !sr.Partition.IsLive() {
 		walletBalances = nil
 	}
-	_, _, markValued := computeSubsetPortfolioValuation(scopedCfgs, state, prices, walletBalances, sharedWallets)
+	markValued := planSubsetValuation(scopedCfgs, state, walletBalances, sharedWallets).markValuedIDs(state)
 	byID := make(map[string]StrategyConfig, len(scopedCfgs))
 	for _, sc := range scopedCfgs {
 		byID[sc.ID] = sc
@@ -410,7 +408,8 @@ func measureScopeRebaselineValuation(
 		if s == nil {
 			continue
 		}
-		gaps = append(gaps, bookValuationGaps(byID[id], s, prices, sources, intervalSeconds, prs.peakRebaselineArmedAt, now)...)
+		gaps = append(gaps, strategyPriceGaps(id, s, marks)...)
+		gaps = append(gaps, rebaselineInputGaps(byID[id], s, intervalSeconds, prs.peakRebaselineArmedAt, now)...)
 	}
 	if len(gaps) > 0 {
 		sr.ValuationGap = strings.Join(gaps, "; ")

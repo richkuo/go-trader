@@ -93,8 +93,8 @@ func TestPerScopeRiskIsolation(t *testing.T) {
 				legacyStates[id] = s
 			}
 			legacyPV, _ := computeSubsetPortfolioValue(cfg.Strategies, state, nil, nil, nil)
-			legacyNotional := portfolioNotional(legacyStates, nil)
-			legacyLoss, legacyMargin := aggregatePerpsMarginInputs(legacyStates, cfg.Strategies, nil)
+			legacyNotional, _ := portfolioNotional(legacyStates, nil)
+			legacyLoss, legacyMargin, _ := aggregatePerpsMarginInputs(legacyStates, cfg.Strategies, nil)
 			allowed, nb, warning, reason := checkPortfolioRiskWithEquityAvailability(
 				legacyPrs, cfg.PortfolioRisk, legacyPV, legacyNotional, legacyLoss, legacyMargin, true, true)
 
@@ -143,7 +143,7 @@ func TestPerScopeRiskIsolation(t *testing.T) {
 		state.Strategies["live-a"] = scopeLongPosState("live-a", 0.2)
 		state.Strategies["paper-a"] = scopeLongPosState("paper-a", 0.4)
 
-		closed := forceClosePaperScopePositions(state, cfg, defaultPaperPartition, map[string]float64{"BTC": 50000})
+		closed := forceClosePaperScopePositions(state, cfg, defaultPaperPartition, samePrices{"BTC": 50000})
 		if len(closed) != 1 || closed[0] != "paper-a" {
 			t.Fatalf("closed = %v, want the paper strategy only", closed)
 		}

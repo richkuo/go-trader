@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const rhQuoteReads = 4
@@ -12,6 +13,7 @@ const rhQuoteReads = 4
 type rhCoinPrice struct {
 	done  chan struct{}
 	price float64
+	proof mark
 	err   error
 }
 
@@ -22,9 +24,12 @@ type rhQuotes struct {
 	cancel context.CancelFunc
 }
 
-func startRHQuotes(session *rhSession, due []StrategyConfig) *rhQuotes {
+func startRHQuotes(session *rhSession, due []StrategyConfig, marked ...string) *rhQuotes {
 	live := false
 	marks := map[string]*rhCoinPrice{}
+	for _, coin := range marked {
+		marks[coin] = &rhCoinPrice{done: make(chan struct{})}
+	}
 	for _, sc := range due {
 		if robinhoodCandleCheckStrategy(sc) {
 			live = live || robinhoodIsLive(sc.Args)
@@ -64,7 +69,7 @@ func (q *rhQuotes) read(ctx context.Context, session *rhSession, live bool) {
 			free <- struct{}{}
 			defer func() { <-free }()
 			defer close(mark.done)
-			if mark.price, mark.err = own.markPrice(ctx, rows, coin); mark.err != nil {
+			if mark.price, mark.proof, mark.err = own.markPrice(ctx, rows, coin); mark.err != nil {
 				mark.err = errors.New(session.redact(mark.err.Error()))
 			}
 		}()
@@ -85,23 +90,55 @@ func (q *rhQuotes) open(ctx context.Context, session *rhSession, live bool) (*rh
 	return newRHReader(ctx, session)
 }
 
-func (r *rhReader) markPrice(ctx context.Context, rows []map[string]any, coin string) (float64, error) {
+func (r *rhReader) markPrice(ctx context.Context, rows []map[string]any, coin string) (float64, mark, error) {
 	if err := r.client.paused(); err != nil {
-		return 0, err
+		return 0, mark{}, err
 	}
 	pairID, _, err := rhPairFor(rows, coin)
 	if err != nil {
-		return 0, err
+		return 0, mark{}, err
 	}
 	body, err := r.quote(ctx, pairID)
 	if err != nil {
-		return 0, err
+		return 0, mark{}, err
 	}
 	price, ok := parseRHFloat(body["mark_price"])
 	if !ok || price <= 0 {
-		return 0, errors.New("crypto quote: mark_price is not a finite positive number")
+		return 0, mark{}, errors.New("crypto quote: mark_price is not a finite positive number")
 	}
-	return price, nil
+	return price, rhQuoteMark(body, pairID, coin, price, time.Now().UTC()), nil
+}
+
+func rhQuoteMark(body map[string]any, pairID, coin string, price float64, now time.Time) mark {
+	m := mark{Price: price, Source: "robinhood quote", ReceivedAt: now}
+	id, symbol := strings.TrimSpace(rhText(body, "id")), strings.ToUpper(strings.TrimSpace(rhText(body, "symbol")))
+	if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rhText(body, "updated_at"))); err == nil {
+		m.AsOf = at.UTC()
+	}
+	switch {
+	case id != pairID:
+		m.Reason = fmt.Sprintf("the quote names the pair id %q, and %q was requested", id, pairID)
+	case symbol != strings.ToUpper(coin)+"USD":
+		m.Reason = fmt.Sprintf("the quote names the pair %q, and %sUSD was requested", symbol, coin)
+	default:
+		m.Reason = markTimeProblem(m, now)
+	}
+	return m
+}
+
+func (q *rhQuotes) riskMark(coin string) mark {
+	if q == nil {
+		return failedMark("robinhood quote", "no Robinhood session is open")
+	}
+	read := q.marks[coin]
+	if read == nil {
+		return failedMark("robinhood quote", "the quote read of this cycle does not cover %s", coin)
+	}
+	<-read.done
+	if read.err != nil {
+		return failedMark("robinhood quote", "%v", read.err)
+	}
+	return read.proof
 }
 
 func (q *rhQuotes) session() error {

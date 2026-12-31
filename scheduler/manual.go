@@ -108,10 +108,16 @@ func runManualOpen(args []string) int {
 		}
 
 		if !*dryRun {
-			state, _, loadErr := LoadStateWithStore(cfg, stateDB)
+			gate := newCLIEntryGateMarks(cfg, stateDB)
+			loadErr := gate.collect(strategyID)
+			var state *AppState
+			if loadErr == nil {
+				state, _, loadErr = LoadStateWithStore(cfg, stateDB)
+			}
 			if loadErr != nil {
 				fmt.Fprintf(os.Stderr, "warning: could not load state for safety check: %v\n", loadErr)
 			} else {
+				gate.applyLegSpots(state)
 				part := partitionFor(sc)
 				if state.partitionLatched(part) {
 					fmt.Fprintf(os.Stderr, "error: portfolio kill switch is active for the %s scope — manual-open blocked (use manual-close to flatten)\n", partitionLabel(part))
@@ -130,11 +136,11 @@ func runManualOpen(args []string) int {
 					fmt.Fprintf(os.Stderr, "error: %s — manual-open blocked until UTC rollover (closes and SL edits are unaffected)\n", dailyLossHoldDetail(st))
 					return 1
 				}
-				if held, detail := evaluateNotionalCapHold(scopedPR, scopedStates, nil); held {
+				if held, detail := evaluateNotionalCapHold(scopedPR, scopedStates, gate.marks()); held {
 					fmt.Fprintf(os.Stderr, "error: %s — manual-open blocked (closes and SL edits are unaffected)\n", detail)
 					return 1
 				}
-				capSt := manualExposureCapStatus(cfg, state, part)
+				capSt := manualExposureCapStatus(cfg, state, part, gate.marks())
 				if blocked, why := exposureCapManualEntryBlock(capSt, extractAsset(sc), resolvedSide); blocked {
 					fmt.Fprintf(os.Stderr, "error: %s — manual limit-open (%s) blocked (closes and SL edits are unaffected)\n", why, resolvedSide)
 					return 1

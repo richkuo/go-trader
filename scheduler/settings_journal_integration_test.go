@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -169,8 +170,8 @@ func (h *sjHarness) observePartitions() {
 	}
 	for _, part := range activePartitions(h.cfg.Strategies) {
 		now := tradingNow().UTC()
-		sr := measureScopeCycleRisk(part, partitionRiskConfig(h.cfg, part), h.cfg.Strategies, h.state, h.prices, nil, nil, true, false, now)
-		measureScopeRebaselineValuation(sr, h.state.partitionRiskIfPresent(part), h.cfg.Strategies, h.state, h.prices, cyclePriceSources{}, nil, nil, h.cfg.IntervalSeconds, now, now)
+		sr := measureScopeCycleRisk(part, partitionRiskConfig(h.cfg, part), h.cfg.Strategies, h.state, samePrices(h.prices), nil, nil, true, false, now)
+		measureScopeRebaselineValuation(sr, h.state.partitionRiskIfPresent(part), h.cfg.Strategies, h.state, samePrices(h.prices), nil, nil, h.cfg.IntervalSeconds, now, now)
 		applyScopeCycleRiskCommitted(sr, h.state.partitionRisk(part), func(p RiskPartition) error { return h.store.SavePartition(h.state, p) })
 		h.j.noteControlPartition(sr)
 	}
@@ -1337,7 +1338,11 @@ func TestSettingsJournalKeepsCredentialsOutOfEvidence(t *testing.T) {
 
 	var mu sync.RWMutex
 	server := NewStatusServer(h.state, &mu, tokenSentinel, h.cfg.Strategies, h.store)
-	server.priceSymbols, server.futuresSymbols, server.hlPerpsCoins, server.okxPerpsCoins = nil, nil, nil, nil
+	mids := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "{}") }))
+	defer mids.Close()
+	savedURL := hlMainnetURL
+	hlMainnetURL = mids.URL
+	defer func() { hlMainnetURL = savedURL }()
 	server.settingsJournal = h.j
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/status", nil)

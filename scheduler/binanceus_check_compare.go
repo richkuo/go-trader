@@ -402,7 +402,7 @@ func compareBinanceUSChecks(w io.Writer, cfg *Config, opts spotCompareOptions) i
 		return 1
 	}
 	feed := &marketFeedContext{}
-	feed.readSpotCandles(needs, len(collectPriceSymbols(cfg.Strategies)))
+	feed.readSpotCandles(needs, len(configuredPriceSymbols(cfg.Strategies, laneBinanceUS)))
 	candles := feed.spot.candles
 	plan.start(shutdownReadOnlyCtx, client, candles)
 	feed.options = plan

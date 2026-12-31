@@ -2,6 +2,26 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2329: each position gets its price from its own venue
+
+Runtime default with no opt-out. No config key, SQLite schema, ledger export or comparison input change.
+Before this change one price list served all strategies. Bare Robinhood coins went to Binance US, which has no such market, so a config with only Robinhood coins skipped each cycle. Coins of two venues with one name shared one key, and the last writer won. A missing price became the entry cost, which hid a loss.
+Now each position has one price source. Affected strategies: each strategy with an open position, and mostly Robinhood coins (Robinhood quote, then Yahoo) and OKX spot (OKX `SPOT` ticker).
+Entries held: while a price is missing, position-increasing signals of its partition wait when a drawdown limit or a notional cap needs it. The peak, the drawdown, the warning state and the latch keep their values. Closes, stops and other partitions continue. A strategy with a missing price holds its own drawdown breaker; its loss-streak breaker continues. A signal that reverses a position closes it, and only the opposite entry waits.
+Notional cap: over `portfolio_risk.max_notional_usd`, a signal that reverses a position now closes it, and only the opposite entry is held. Before this change the cap held the close too.
+Kill switch: the portfolio drawdown limit of a partition cannot fire while its value is not complete. After 3 risk decisions and 15 minutes the owner gets the DM `KILL SWITCH NOT ACTIVE`, for paper partitions too.
+Held underlyings: shares from a Robinhood put assignment use the Yahoo stock price, and an old delivered long on Deribit, OKX or IBKR uses the Deribit index, the OKX spot ticker or the Binance US price. A stock split after the entry makes the share price unusable and names the split. The last trade of the newest New York session is the share price, also when it is older than 5 minutes.
+Options: after each restart, a partition with open option legs holds entries until each leg has one verified mark. The entry of the first check after a restart is therefore dropped, and it can come again at the next check of the strategy.
+Values can move: a Robinhood or OKX spot position that showed its entry cost now shows the market price. A loss that was hidden can fire a circuit breaker or the kill switch on the first cycle. No peak is migrated, because the old peak did not contain the missing price.
+Order in a cycle: in a config with more than one venue, the Hyperliquid strategies run first, and Binance US spot checks in Go run at the end of the cycle, when their prices are ready.
+Skipped cycle: only a config that needs nothing but Binance US prices can skip a cycle.
+Status: `prices` leaves out a key that two instruments share. New fields: `marks`, `valuation_incomplete`, `valuation_incomplete_by_scope` and `notional_incomplete_by_scope`. The debug line `Prices:` comes at the end of the cycle.
+Paper closes: a kill switch or a circuit breaker does not close a paper position with no price at its entry cost. The row stays open with the pending reason `unpriced_book` and closes at the first usable price.
+Manual orders: with a notional or exposure cap, an open or add is refused while a price of its partition is missing. With an exposure cap, a command reads the underlying price of each held option leg first.
+Not proven: the Robinhood quote path was tested against a simulated Robinhood only.
+Operator action: run `./go-trader inspect` for each Robinhood and OKX spot strategy and read `mark_source`. Compare the current loss of these books with their limits before the update. Watch one cycle for `[prices] WARN` and `Price hold`. In egress proxy mode allow `query1.finance.yahoo.com`.
+Rollback: install the older release. It ignores the reason `unpriced_book`, so inspect and resolve each such position first. It also values a missing price at the entry cost again.
+
 ### Issue 2321: Robinhood paper stock options run in Go
 
 Runtime default with no opt-out. No config key, SQLite, ledger export or comparison input change. A leg that the previous release opened keeps its row, its size and its saved cutoff.

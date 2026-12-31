@@ -439,8 +439,15 @@ func rhYahooFixtureBody(ticker, interval string, rows [][]any) []byte {
 	for i, r := range yahooRanges {
 		names[i] = r.name
 	}
+	var last any
+	for _, v := range slices.Backward(columns["close"]) {
+		if v != nil {
+			last = v
+			break
+		}
+	}
 	body, _ := json.Marshal(map[string]any{"chart": map[string]any{"error": nil, "result": []any{map[string]any{
-		"meta":      map[string]any{"symbol": ticker, "exchangeTimezoneName": "UTC", "dataGranularity": interval, "validRanges": names, "tradingPeriods": periods},
+		"meta":      map[string]any{"symbol": ticker, "currency": "USD", "instrumentType": yahooCryptoKind, "regularMarketPrice": last, "regularMarketTime": time.Now().Unix(), "exchangeTimezoneName": "UTC", "dataGranularity": interval, "validRanges": names, "tradingPeriods": periods},
 		"timestamp": stamps, "indicators": map[string]any{"quote": []any{columns}}}}}})
 	return body
 }

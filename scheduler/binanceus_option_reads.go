@@ -62,6 +62,7 @@ type optionBatchQuote struct {
 type optionReadPlan struct {
 	at      time.Time
 	readers []optionReader
+	prices  *binanceUSBatch
 	batch   map[string]optionBatchQuote
 	quotes  map[string]*optionRead
 	windows map[optionWindowKey]*optionRead
@@ -81,7 +82,7 @@ func newOptionReadPlan(at time.Time) *optionReadPlan {
 		finished: make(chan struct{})}
 }
 
-func (c *marketFeedContext) planOptionReads(due []StrategyConfig, state *AppState, mu *sync.RWMutex, prices map[string]float64, missing map[string]*binanceUSReadError) {
+func (c *marketFeedContext) planOptionReads(due []StrategyConfig, state *AppState, mu *sync.RWMutex, prices *binanceUSBatch) {
 	plan := newOptionReadPlan(tradingNow())
 	mu.RLock()
 	for _, sc := range due {
@@ -93,12 +94,7 @@ func (c *marketFeedContext) planOptionReads(due []StrategyConfig, state *AppStat
 	if len(plan.readers) == 0 {
 		return
 	}
-	for symbol, price := range prices {
-		plan.batch[symbol] = optionBatchQuote{price: price}
-	}
-	for symbol, failure := range missing {
-		plan.batch[symbol] = optionBatchQuote{err: failure}
-	}
+	plan.prices = prices
 	c.options = plan
 	for _, r := range plan.readers {
 		c.joinTail(tailReader{id: r.id, bundle: r.bundle, wait: func() { plan.wait(r) }, stop: func() { plan.endWait(errOptionWaitEnded) }})
@@ -161,8 +157,39 @@ func (p *optionReadPlan) needs() []candleNeed {
 func (p *optionReadPlan) start(parent context.Context, client *binanceUSClient, candles *candleCycle) {
 	p.client, p.candles, p.cycle = client, candles, newVenueEngineCycle(ibkrEngineMarket, candles)
 	stoppable, stop := context.WithCancelCause(parent)
-	ctx, cancel := context.WithTimeout(stoppable, client.batchTimeout)
 	p.stop = stop
+	if p.prices == nil {
+		p.read(stoppable)
+		return
+	}
+	select {
+	case <-p.prices.ended:
+		p.useBatch()
+		p.read(stoppable)
+		return
+	default:
+	}
+	go func() {
+		select {
+		case <-p.prices.ended:
+			p.useBatch()
+		case <-stoppable.Done():
+		}
+		p.read(stoppable)
+	}()
+}
+
+func (p *optionReadPlan) useBatch() {
+	for symbol, price := range p.prices.prices {
+		p.batch[symbol] = optionBatchQuote{price: price}
+	}
+	for symbol, failure := range p.prices.missing {
+		p.batch[symbol] = optionBatchQuote{err: failure}
+	}
+}
+
+func (p *optionReadPlan) read(stoppable context.Context) {
+	ctx, cancel := context.WithTimeout(stoppable, p.client.batchTimeout)
 	context.AfterFunc(ctx, func() { p.seal(venueReadStopReason(context.Cause(ctx))) })
 	slots := map[string]chan struct{}{}
 	var jobs sync.WaitGroup
@@ -196,7 +223,7 @@ func (p *optionReadPlan) start(parent context.Context, client *binanceUSClient, 
 			p.seal(venueReadStopReason(cause))
 		}
 		cancel()
-		stop(nil)
+		p.stop(nil)
 	}()
 }
 

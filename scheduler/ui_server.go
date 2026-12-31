@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -47,6 +48,7 @@ type UIStrategyOverview struct {
 	PnL                   float64                `json:"pnl"`
 	PortfolioValue        float64                `json:"portfolio_value"`
 	InitialCapital        float64                `json:"initial_capital"`
+	ValuationIncomplete   string                 `json:"valuation_incomplete,omitempty"`
 	PoolBudget            bool                   `json:"pool_budget,omitempty"`
 	RegimeDivergence      *RegimeDivergenceState `json:"regime_divergence,omitempty"`
 	Paused                bool                   `json:"paused,omitempty"`
@@ -70,6 +72,7 @@ type UIStrategyStatus struct {
 	PortfolioValue        float64                    `json:"portfolio_value"`
 	PnL                   float64                    `json:"pnl"`
 	PnLPct                float64                    `json:"pnl_pct"`
+	ValuationIncomplete   string                     `json:"valuation_incomplete,omitempty"`
 	PoolBudget            bool                       `json:"pool_budget,omitempty"`
 	TradeCount            int                        `json:"trade_count"`
 	WinRate               float64                    `json:"win_rate,omitempty"`
@@ -230,8 +233,16 @@ func (ss *StatusServer) handleAPIStrategiesOverview(w http.ResponseWriter, r *ht
 	}
 	configs := ss.uiStrategiesInPartition(filter)
 	out := make([]UIStrategyOverview, 0, len(configs))
+	ids := make([]string, 0, len(configs))
 	for _, item := range configs {
-		overview, _, found := ss.uiStrategyOverview(item.ID)
+		ids = append(ids, item.ID)
+	}
+	var book *markBook
+	if len(ids) > 0 {
+		book = ss.readMarks(ids...)
+	}
+	for _, item := range configs {
+		overview, _, found := ss.uiStrategyOverview(item.ID, book)
 		if !found {
 			continue
 		}
@@ -571,7 +582,7 @@ func (ss *StatusServer) handleAPIStrategyTrades(w http.ResponseWriter, r *http.R
 	})
 }
 
-func (ss *StatusServer) uiStrategyOverview(id string) (UIStrategyOverview, LifetimeTradeStats, bool) {
+func (ss *StatusServer) uiStrategyOverview(id string, book *markBook) (UIStrategyOverview, LifetimeTradeStats, bool) {
 	sc, ok := ss.strategyConfig(id)
 	if !ok {
 		return UIStrategyOverview{}, LifetimeTradeStats{}, false
@@ -590,8 +601,7 @@ func (ss *StatusServer) uiStrategyOverview(id string) (UIStrategyOverview, Lifet
 		return UIStrategyOverview{}, LifetimeTradeStats{}, false
 	}
 
-	prices := ss.fetchLiveMarkPrices()
-	pv := displayStrategyValue(&snapshot, prices)
+	pv := displayStrategyValue(&snapshot, book.view(id))
 	initCap := EffectiveInitialCapital(sc, &snapshot)
 	pnl := pv - initCap
 	pnlPct := 0.0
@@ -629,6 +639,7 @@ func (ss *StatusServer) uiStrategyOverview(id string) (UIStrategyOverview, Lifet
 		PnL:                   pnl,
 		PortfolioValue:        pv,
 		InitialCapital:        initCap,
+		ValuationIncomplete:   displayGaps(&snapshot, book),
 		PoolBudget:            usesSharedWalletPoolBudget(sc),
 		RegimeDivergence:      snapshot.RegimeDivergence,
 		Paused:                sc.Paused,
@@ -647,7 +658,7 @@ func (ss *StatusServer) handleAPIStrategyStatus(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusNotFound, "strategy not found")
 		return
 	}
-	overview, lifetime, ok := ss.uiStrategyOverview(id)
+	overview, lifetime, ok := ss.uiStrategyOverview(id, ss.readMarks(id))
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "strategy state not found")
 		return
@@ -681,6 +692,7 @@ func (ss *StatusServer) handleAPIStrategyStatus(w http.ResponseWriter, r *http.R
 		PortfolioValue:        overview.PortfolioValue,
 		PnL:                   overview.PnL,
 		PnLPct:                overview.PnLPct,
+		ValuationIncomplete:   overview.ValuationIncomplete,
 		PoolBudget:            overview.PoolBudget,
 		TradeCount:            nonFundingTradeCount(snapshot.TradeHistory),
 		WinRate:               overview.WinRate,
@@ -736,7 +748,14 @@ func (ss *StatusServer) handleAPIStrategyEquity(w http.ResponseWriter, r *http.R
 	}
 
 	initCap := EffectiveInitialCapital(sc, &snapshot)
-	pv := displayStrategyValue(&snapshot, map[string]float64{})
+	var book *markBook
+	if len(snapshot.Positions) > 0 && !snapshot.SharedWalletValueSet {
+		book = ss.readMarks(id)
+	}
+	pv := displayStrategyValue(&snapshot, book.view(id))
+	if len(snapshot.Positions) > 0 && displayGaps(&snapshot, book) != "" {
+		pv = math.NaN()
+	}
 
 	var closed []ClosedPosition
 	if ss.stateDB != nil {
@@ -803,7 +822,7 @@ func buildEquityCurvePoints(initCap float64, closed []ClosedPosition, currentPV 
 
 	now := time.Now().UTC().Unix()
 	last := points[len(points)-1]
-	if last.V != currentPV || last.T != now {
+	if !math.IsNaN(currentPV) && (last.V != currentPV || last.T != now) {
 		points = append(points, UIEquityPoint{T: now, V: currentPV})
 	}
 

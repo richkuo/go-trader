@@ -463,8 +463,7 @@ func deriveFeedRequirements(cfg *Config) (feedRequirements, error) {
 	}
 	resolveMacroPathConflicts(&req)
 	pruneUnusedMacro(&req)
-	hlCoins, _ := collectPerpsMarkSymbols(cfg.Strategies)
-	req.MidCoins = hlCoins
+	req.MidCoins = configuredPriceSymbols(cfg.Strategies, laneHyperliquid)
 	req.AccountingCoins = paperFundingAccountingCoins(cfg.Strategies)
 	req.finalize()
 	return req, nil

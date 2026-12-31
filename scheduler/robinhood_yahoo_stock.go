@@ -43,6 +43,7 @@ type yahooStockCandles struct {
 type yahooEventSpan struct {
 	from   int64
 	events []yahooEvent
+	chart  *yahooChart
 }
 
 func newYahooStockCandles(client *yahooClient) (*yahooStockCandles, error) {
@@ -90,7 +91,7 @@ func (s *yahooStockCandles) Fetch(ctx context.Context, key marketFeedKey, _ int)
 		return nil, fmt.Errorf("%s: %w", ask.path(), chart.EventsErr)
 	}
 	s.mu.Lock()
-	s.daily[key.Symbol] = yahooEventSpan{rows[0].At, chart.Events}
+	s.daily[key.Symbol] = yahooEventSpan{rows[0].At, chart.Events, chart}
 	s.mu.Unlock()
 	dated := []int64{rows[len(rows)-1].At}
 	for _, event := range chart.Events {
@@ -149,11 +150,14 @@ func (s *yahooStockCandles) splitReason(ticker string, events []yahooEvent, open
 	for _, event := range events {
 		day := s.day(event.At)
 		expired, held := day.After(session), !opened.IsZero() && event.At > opened.Unix()
-		switch {
-		case !event.Split || !expired && !held:
-		case !finiteAmount(event.Ratio):
-			return "", errors.New("malformed split field")
-		case event.Ratio != 0 && event.Ratio != 1:
+		if !expired && !held {
+			continue
+		}
+		changes, err := event.changesBasis()
+		if err != nil {
+			return "", err
+		}
+		if changes {
 			split := fmt.Sprintf("%s split %s on %s", ticker, strconv.FormatFloat(event.Ratio, 'g', 6, 64), day.Format(time.DateOnly))
 			if expired {
 				return "split after expiry: " + split + " changes the close basis", nil

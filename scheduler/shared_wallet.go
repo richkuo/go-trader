@@ -230,7 +230,7 @@ func sharedWalletPoolAvailableMargin(
 	sc StrategyConfig,
 	strategies []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	marks strategyMarks,
 	sharedWallets map[SharedWalletKey][]string,
 	walletBalances map[SharedWalletKey]float64,
 ) (available float64, pooled bool, balanceKnown bool) {
@@ -263,6 +263,10 @@ func sharedWalletPoolAvailableMargin(
 			continue
 		}
 		memberCfg := byID[id]
+		if len(strategyPriceGaps(id, ss, marks)) > 0 {
+			return 0, true, false
+		}
+		prices := marksFor(marks, id)
 		for sym, pos := range ss.Positions {
 			if pos == nil || pos.Quantity <= 0 {
 				continue
@@ -333,85 +337,102 @@ func fetchSharedWalletBalances(
 func computeSubsetPortfolioValue(
 	subset []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	marks strategyMarks,
 	walletBalances map[SharedWalletKey]float64,
 	accountShared map[SharedWalletKey][]string,
 ) (float64, bool) {
-	total, usedFallback, _ := computeSubsetPortfolioValuation(subset, state, prices, walletBalances, accountShared)
+	total, usedFallback, _ := computeSubsetPortfolioValuation(subset, state, marks, walletBalances, accountShared)
 	return total, usedFallback
+}
+
+type subsetValuationPlan struct {
+	markValued []string
+	wallets    []SharedWalletKey
+	members    map[SharedWalletKey][]string
+}
+
+func planSubsetValuation(subset []StrategyConfig, state *AppState, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) subsetValuationPlan {
+	if accountShared == nil {
+		accountShared = detectSharedWallets(subset)
+	}
+	plan := subsetValuationPlan{members: map[SharedWalletKey][]string{}}
+	dedupeIDs := make(map[string]bool)
+	for key, subIDs := range detectSharedWallets(subset) {
+		if len(subIDs) != len(accountShared[key]) {
+			continue
+		}
+		plan.wallets = append(plan.wallets, key)
+		for _, id := range riskPathWalletMemberIDs(key, subIDs, subset) {
+			dedupeIDs[id] = true
+			if _, ok := walletBalances[key]; !ok {
+				plan.members[key] = append(plan.members[key], id)
+			}
+		}
+	}
+	for _, sc := range subset {
+		if _, ok := state.Strategies[sc.ID]; ok && !dedupeIDs[sc.ID] {
+			plan.markValued = append(plan.markValued, sc.ID)
+		}
+	}
+	return plan
+}
+
+func (p subsetValuationPlan) markValuedIDs(state *AppState) []string {
+	out := append([]string(nil), p.markValued...)
+	for _, members := range p.members {
+		for _, id := range members {
+			if _, ok := state.Strategies[id]; ok {
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func computeSubsetPortfolioValuation(
 	subset []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	marks strategyMarks,
 	walletBalances map[SharedWalletKey]float64,
 	accountShared map[SharedWalletKey][]string,
 ) (float64, bool, []string) {
-	if accountShared == nil {
-		accountShared = detectSharedWallets(subset)
-	}
-
-	subShared := detectSharedWallets(subset)
-
-	dedupeIDs := make(map[string]bool)
-	var fullyContainedKeys []SharedWalletKey
-	for key, subIDs := range subShared {
-		if len(subIDs) == len(accountShared[key]) {
-			fullyContainedKeys = append(fullyContainedKeys, key)
-			for _, id := range riskPathWalletMemberIDs(key, subIDs, subset) {
-				dedupeIDs[id] = true
-			}
-		}
-	}
-
+	plan := planSubsetValuation(subset, state, walletBalances, accountShared)
 	total := 0.0
-	var markValued []string
-
-	for _, sc := range subset {
-		if dedupeIDs[sc.ID] {
-			continue
-		}
-		if s, ok := state.Strategies[sc.ID]; ok {
-			total += PortfolioValue(s, prices)
-			markValued = append(markValued, sc.ID)
-		}
+	for _, id := range plan.markValued {
+		total += PortfolioValue(state.Strategies[id], marksFor(marks, id))
 	}
-
 	usedFallback := false
-	for _, key := range fullyContainedKeys {
+	for _, key := range plan.wallets {
 		if bal, ok := walletBalances[key]; ok {
 			total += bal
 			continue
 		}
 		usedFallback = true
 		sumPV := 0.0
-		for _, id := range riskPathWalletMemberIDs(key, subShared[key], subset) {
+		for _, id := range plan.members[key] {
 			if s, ok := state.Strategies[id]; ok {
-				sumPV += PortfolioValue(s, prices)
-				markValued = append(markValued, id)
+				sumPV += PortfolioValue(s, marksFor(marks, id))
 			}
 		}
 		fmt.Printf("[WARN] shared-wallet %s/%s: balance fetch missing, falling back to sum(member PV)=$%.2f (peak will NOT be updated this cycle)\n",
 			key.Platform, key.Account, sumPV)
 		total += sumPV
 	}
-
-	sort.Strings(markValued)
-	return total, usedFallback, markValued
+	return total, usedFallback, plan.markValuedIDs(state)
 }
 
 func computeTotalPortfolioValue(
 	strategies []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	marks strategyMarks,
 	walletBalances map[SharedWalletKey]float64,
 	sharedWallets map[SharedWalletKey][]string,
 ) (float64, bool) {
 	if sharedWallets == nil {
 		sharedWallets = detectSharedWallets(strategies)
 	}
-	return computeSubsetPortfolioValue(strategies, state, prices, walletBalances, sharedWallets)
+	return computeSubsetPortfolioValue(strategies, state, marks, walletBalances, sharedWallets)
 }
 
 func computeInitialPortfolioPeak(strategies []StrategyConfig, fetcher WalletBalanceFetcher) float64 {

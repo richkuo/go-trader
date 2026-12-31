@@ -49,7 +49,7 @@ func fetchHyperliquidMidsCtx(ctx context.Context, coins []string) (map[string]fl
 			continue
 		}
 		p, err := strconv.ParseFloat(priceStr, 64)
-		if err != nil || p <= 0 {
+		if err != nil || !finitePositive(p) {
 			continue
 		}
 		marks[coin] = p

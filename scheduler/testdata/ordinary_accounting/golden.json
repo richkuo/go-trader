@@ -3444,7 +3444,7 @@
         "hl-manual LONG ETH x0.400 @ $3,000.00 (+$40.00) | 2x ($600 margin)"
       ],
       "hl-noprice": [
-        "hl-noprice LONG XYZ x30.000 @ $10.00 (+$0.00) | 2x ($150 margin)"
+        "hl-noprice LONG XYZ x30.000 @ $10.00 (PnL unavailable: no current price) | 2x ($150 margin)"
       ],
       "hl-short": [
         "hl-short SHORT ETH x1.500 @ $3,200.00 (+$150.00) | SL: $3,300.00 (-3.1%) | 3x ($1,600 margin)"
@@ -3593,26 +3593,16 @@
         "correlation": {
           "assets": {
             "DOGE": {
-              "concentration_pct": "61.5384615385",
+              "concentration_pct": "100",
               "gross_delta_usd": "480",
               "net_delta_usd": "480",
               "strategies": [
                 "rh-spot|spot|480"
               ]
-            },
-            "XYZ": {
-              "concentration_pct": "38.4615384615",
-              "gross_delta_usd": "300",
-              "net_delta_usd": "300",
-              "strategies": [
-                "hl-noprice|perps|300"
-              ]
             }
           },
-          "portfolio_gross_usd": "780",
-          "warnings": [
-            "DOGE concentration 62% (net long $480) exceeds 50% threshold"
-          ]
+          "portfolio_gross_usd": "480",
+          "warnings": null
         },
         "deltas": {
           "DOGE": {
@@ -3621,14 +3611,6 @@
             "net_delta_usd": "480",
             "strategies": [
               "rh-spot|spot|480"
-            ]
-          },
-          "XYZ": {
-            "concentration_pct": "0",
-            "gross_delta_usd": "300",
-            "net_delta_usd": "300",
-            "strategies": [
-              "hl-noprice|perps|300"
             ]
           }
         },
@@ -3705,7 +3687,7 @@
         "concentration_pct": "40",
         "configured": true,
         "long_blocked": false,
-        "long_usd": "780",
+        "long_usd": "480",
         "over_concentrated": {},
         "portfolio_value": "2080",
         "pv_basis_miss": false,
@@ -3725,8 +3707,8 @@
         "held": true
       },
       "paper:alt": {
-        "detail": "",
-        "held": false
+        "detail": "the portfolio notional cap cannot be checked, because a price is missing: hl-noprice XYZ has no current mark (the test supplies no price)",
+        "held": true
       }
     },
     "portfolio_value": {
@@ -3751,7 +3733,7 @@
       "hl-live-b": "pos: short 10 SOL @ $150 ($50 unrealized)",
       "hl-long": "pos: long 0.05 BTC @ $60000 ($100 unrealized)",
       "hl-manual": "pos: long 0.4 ETH @ $3000 ($40 unrealized)",
-      "hl-noprice": "pos: long 30 XYZ @ $10 ($0 unrealized)",
+      "hl-noprice": "pos: long 30 XYZ @ $10 (no current price)",
       "hl-short": "pos: short 1.5 ETH @ $3200 ($150 unrealized)",
       "ibkr-opt": "(flat)",
       "rh-eth-spot": "pos: long 0.5 ETH @ $3000 ($50 unrealized)",

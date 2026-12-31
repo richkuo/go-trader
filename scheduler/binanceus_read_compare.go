@@ -81,7 +81,7 @@ func runBinanceUSReadCompare(args []string) int {
 	}
 	symbols := splitHLCompareList(*symbolList)
 	if len(symbols) == 0 {
-		symbols = collectPriceSymbols(cfg.Strategies)
+		symbols = configuredPriceSymbols(cfg.Strategies, laneBinanceUS)
 	}
 	slices.Sort(symbols)
 	symbols = slices.Compact(symbols)

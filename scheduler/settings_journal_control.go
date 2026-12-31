@@ -53,6 +53,7 @@ const (
 	controlBreakManual          = "unobserved_lane:manual_action"
 	controlBreakLimitReconcile  = "unobserved_lane:limit_order_reconcile"
 	controlBreakPersistenceHold = "unobserved_lane:persistence_hold"
+	controlBreakPriceHold       = "unobserved_lane:price_hold"
 	controlBreakFeedHold        = "unobserved_lane:market_feed_hold"
 	controlBreakDecisionHold    = "unobserved_lane:closed_bar_decision_hold"
 	controlBreakRegimeReadiness = "unobserved_lane:regime_readiness_hold"
@@ -261,7 +262,7 @@ func controlRiskOutcome(allowed bool, reason string) string {
 		return controlRiskAllowed
 	}
 	switch {
-	case strings.HasPrefix(reason, RiskReasonCircuitBreakerActive):
+	case strings.HasPrefix(reason, RiskReasonCircuitBreakerActive), strings.HasPrefix(reason, RiskReasonUnpricedBook):
 		return controlCBCooldown
 	case strings.HasPrefix(reason, RiskReasonMaxDrawdownExceeded):
 		return controlCBDrawdown
@@ -363,9 +364,9 @@ func (o *controlObserver) notePartition(sr *scopeCycleRisk) {
 		return
 	}
 	note := controlPartNote{measured: true}
-	note.ksUncertain = !sr.EquityAvailable || !sr.EquityTrusted
+	note.ksUncertain = !sr.EquityAvailable || !sr.EquityTrusted || len(sr.EquityGaps) > 0 || len(sr.MarginGaps) > 0
 	note.dailyBasisMiss = sr.DailyLossStatus.PctBasisMiss
-	note.exposureBasisMiss = sr.ExposureCapStatus.PVBasisMiss || len(sr.ExposureCapStatus.SkippedPositions) > 0
+	note.exposureBasisMiss = sr.ExposureCapStatus.PVBasisMiss || len(sr.ExposureCapStatus.SkippedPositions) > 0 || len(sr.ExposureCapStatus.Gaps) > 0
 	o.pass.parts[sr.Partition.String()] = note
 }
 

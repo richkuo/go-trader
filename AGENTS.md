@@ -3,7 +3,7 @@ Generated file. Do not edit it. Edit CLAUDE.md and the .claude/rules files it li
 # go-trader
 
 Mechanism:SKILL.md,docs/POST_UPDATE_HISTORY.md.Never hand-edit `AGENTS.md`
-Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
+Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no guardrail
 
 ## Agent guide contract
 - Generated: `AGENTS.md`
@@ -13,7 +13,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - Command files: `scripts/agent_guide.py`, `scripts/check_pre_pr.sh`
 
 ## Area rules
-- Load per `paths:`;subagent/worktree/post-compaction/new area file:Read first
+- Load per `paths:`;subagent/worktree/compaction/new area file:Read first
 - `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
 - `.claude/rules/deploy.md`:update,layout+feed scripts,units
 - `.claude/rules/discord.md`:commands,config
@@ -31,7 +31,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`,RH:`rhOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
 - Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
 - `planHLCloseOrder`=SOLE size+mode for SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
-- UI:lock `mu>strategiesMu`,loopback only(container wildcard+token)
+- UI:`mu>strategiesMu`,loopback only(container wildcard+token)
 - `config*.go`:`close_strategy` canonical,unknown-key guard
   - On-chain TP gate!=`len(tiers)>0`
   - `CircuitBreaker *bool` via accessors ONLY;`paper_circuit_breakers`=load-stamped paper-only(own `circuit_breaker` wins);`notify_paper_circuit_breakers` gates paper alerts ONLY;both default off
@@ -69,7 +69,7 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - LLM entry analysis:advisory-only;`spawnPythonProcess` NEVER `runPython*`;sole `trade_diagnostics.llm_verdict` writer
 - `di_momentum_*`:advisory,DEFAULT-OFF,HL perps+`manual`(symbol=args coin),no trade/stop/feed/save effect;reserve pre-send,send once
 - Trade marks(`trade_review*.go`,`trade_feedback_analysis*.go`):append-only,no config write;recheck under `configWriteMu`;paid call never retried
-- `paper_close.go`:per-platform marks,never `AvgCost`
+- Marks:own venue,never `AvgCost`;gap=no paper close(`unpriced_book`)
 - `removeStrategyGuarded` refuses with pos rows,unpaused,mirror,queued row;`tradeActionMu`>`configWriteMu`>`mu`
 - `scale_in.go`:geometry frozen via `RiskAnchorPrice`,never blended `AvgCost`
 - `manual*.go`:kill-switch+CB gated;SL edits queue `PendingManualAction`(book written ONLY by re-arm/restore);rejected close never assumes unconfirmed cancel spared trigger;verify-first SL+cancelled-TP restore,NEVER 2nd placement path;unverified=CRITICAL;adopted SL edits never gate;`force-close` live HL perps only
@@ -98,11 +98,11 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`
 
 ## Patterns
-- Git from repo root;`go -C scheduler build .`.SKILL.md:new platform=Custom Platform Integration;per-strategy flag=Implementation Patterns
+- `go -C scheduler build .`.SKILL.md:new platform=Custom Platform Integration;strategy flag=Implementation Patterns
 - Subprocess:stdout JSON,exit 1 on error,Go still parses.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
 - Locking:`mu RWMutex`,6 phases(RLock>Lock(CheckRisk)>no-lock subprocess>Lock(execute)>marks>RLock(status));symbol locks>`mu`
   - OUTSIDE `mu`:HL fill resolver,recon-close alerts,`cashflow_journal.go`
-  - Skip-reason checks pre spawn;Phase 1 captures `posSide`+`posQty`;`liveExecFailed` guards live exec
+  - Skip checks pre spawn;Phase 1 captures `posSide`+`posQty`;`liveExecFailed` guards live exec
   - Dispatch by `s.Platform`,never ID prefix
   - HL live=`RunHyperliquidExecute`;futures=`ExecuteFuturesSignalWithFillFee`
 - Single `CloseStrategy` owns exit;close pre open;partial close keeps `InitialQuantity`,suppresses SL replace
@@ -113,15 +113,15 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - Invert:composer ONLY(`invert_open_signal`+echo);same-side close zeroed
 - Output:`sort.Strings(keys)`
 - Regime:`adx` default,`composite` opt-in;bare `ranging_directional` covers `_up`/`_down` for gating,certs exact-match
-- Registries:every SKILL.md Add Or Change Strategies step;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable suppresses new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
+- Registries:all SKILL.md Add Or Change Strategies steps;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable suppresses new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
 - HL stops(`EffectiveStopLossPct`):7 exclusive owners(none=`DefaultStopLossATRMult=1.0`);scalar-regime swap blocked if open.`risk_per_trade_pct`:unresolvable stop=fail-closed,exclusive vs sizing_leverage/margin/scale_in.Trailing SL replace only past `TrailingStopMinMovePct`;`stop/TP Q=hlOwnStopShare`;snapshot=full protection surface.Peers share `margin_mode`+`leverage`;`update_leverage` if flat
 - SIGHUP `validateHotReloadCompatible` blocks add/remove,script/args/type/platform/HTFFilter,kill-switch identity,`(paper_)db_file`/`paper_source(s)`,effective `storage_strategy_id`,`max_notional_usd`/partition,`market_feed`,`egress`,live `allow_no_edge`
 - `SendToPartitionChannels`:live=`SendToAllChannels`;paper=own roster(`resolveTradeChannel`,rebuilt on `ReloadConfig`),never suffix scan,`SendToAllChannels` only if empty
 
 ## PRs/issues
-- Best solution:cost/time/effort/code never narrow;branch+PR,issue-claim vs code,destructive-action safety win.ETAs:runs only;complexity=scope+risk
+- Best solution:cost/time/code never narrow;branch+PR,issue-claim vs code,destructive safety win.ETAs:runs only;complexity=scope+risk
 - No bare `#N` in lists;verification after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
-- Long-lived PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
+- Old PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
 
 ## Deploy
 - Update ONLY `bash scripts/update.sh --restart`,never Go alone:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)
@@ -131,16 +131,16 @@ Limits:this file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop 
 - SKILL.md Post-Update Agent Protocol;Python-launcher change:smoke `--once`(daemon off).Failed update restores `update_take_snapshot` copy,never `git reset --hard`
 
 ## Backtest
-- Look-ahead:bar N signal fills at N+1 open;regime gate reads N-1;closes use closed-bar ATR
-- HL perps backtests `--funding charge`;incomplete=refuse save,block promotion.Backtester rejects HL-live-only closes(`regime_window_divergence`/`tiered_tp_atr_live_regime_dynamic`);no options regime gating.M1-M6,auto_suggest,regime promotion,`tune_live.py`=SUGGEST-ONLY:never write live defaults/config/PRs
+- Look-ahead:bar N fills at N+1 open;regime gate=N-1;closes=closed-bar ATR
+- HL perps backtests `--funding charge`;incomplete=no save|promotion.Backtester rejects HL-live-only closes(`regime_window_divergence`/`tiered_tp_atr_live_regime_dynamic`);no options regime gating.M1-M6,auto_suggest,regime promotion,`tune_live.py`=SUGGEST-ONLY:never write live defaults/config/PRs
 
 ## Testing
-- Unit tests only if no run proves|silent regression:rare venue states,money math,paper/live parity,DB migrations,large refactors
+- Unit tests only if no run proves|silent regression:rare venue states,money math,paper/live parity,DB migrations,big refactors
   - Deribit/OKX/Luno/TopStep:no venue tests
-  - Else run real binaries/scripts(build/`probe`/`--once`);PR:cmds+log lines/criterion
-  - Kept test edit/removal:checkable Outdated/Wrong/Obsolete ground,else fix code
-- Kept suites+`bash scripts/check_pre_pr.sh` pass:`go -C scheduler test ./...`(`-tags pyintegration`=SOLE Python-spawning),pytest `shared_{strategies,tools}/ backtest/`,`shared_scripts/test_*.py` by path.CI `-n auto`:never bare-`import` ambiguous name
-- Tabbed Go:Python `replace(old,new,1)`.`tiered_tp_atr`/`trailing_stop_atr_mult` need `Position.EntryATR`;`*_live` recompute via `atr_source`;`avwap_stop`=virtual exit only
+  - Else run real binaries(build/`probe`/`--once`);PR:cmds+log lines/criterion
+  - Test edit/removal:checkable Outdated/Wrong/Obsolete ground,else fix code
+- Suites+`bash scripts/check_pre_pr.sh` pass:`go -C scheduler test ./...`(`-tags pyintegration`=SOLE Python-spawning),pytest `shared_{strategies,tools}/ backtest/`,`shared_scripts/test_*.py` by path.CI `-n auto`:never bare-`import` ambiguous name
+- `tiered_tp_atr`/`trailing_stop_atr_mult` need `Position.EntryATR`;`*_live` recompute via `atr_source`;`avwap_stop`=virtual exit only
 
 # Area rules
 
@@ -154,7 +154,7 @@ Source .claude/rules/backtest.md. Scope: backtest/**, shared_strategies/**, shar
 - `funding_fetcher.py`:`merge_asof` backward,DISJOINT `funding_coverage`;gaps in coverage:strict download ONLY;`funding_venue_gaps`=venue absent(charge 0);failed refill=NO write;`regime.py` ATR `simple`
 - `ledger_compare.py`:sim tier close needs winning `resting_fill`;same costs
 - Ledger read:`StateStore.ReadLedgerView` ONLY(own bounded ro txs:journal,then state;fail whole);v5+ derive+rederive;controls,engines verified ONLY by bound spans
-- Harness add/deprecate:row in `docs/backtesting-registry.md`
+- Harness change:row in `docs/backtesting-registry.md`
 - SL/TP race default=`ohlc_walk`
 - HTF key=candle OPEN time:`.shift(1)` MUST precede `reindex` ffill
 
@@ -175,7 +175,7 @@ Source .claude/rules/discord.md. Scope: scheduler/discord*.go, scheduler/config*
 
 ## Hedge
 
-Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_send_intents*.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual*.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_diagnostics.go, scheduler/trade_protection_snapshot.go, scheduler/trade_review.go
+Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_send_intents*.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual*.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/price_plan.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_*.go
 
 
 - `hyperliquidPublicTradeAlertRow`:hedge-leg rows private
@@ -183,23 +183,24 @@ Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go,
 
 ## Market feed
 
-Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_*.go, scheduler/binanceus_*.go, scheduler/venue_*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/*feed*, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/hl_request_ledger/**
+Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_*.go, scheduler/binanceus_*.go, scheduler/venue_*.go, scheduler/price_*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/*feed*, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/hl_request_ledger/**
 
 
 - `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe)
   - Seal bytes immutable;missed/evicted/pre-start key=`unavailable`,no current data;sealer takes no `mu`
-  - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,no private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;backup fills ONLY missing|unready candle key,not by lookback
+  - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,no private fetch;1 deadline/cycle,degraded snapshot non-nil,primary>backup;backup fills ONLY missing|unready candle key,not lookback
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback;must-send exempt),refund ONLY `settle`;candle window<=5000 rows;429=host pause,no retry,`rate_limited` til post-pause fetch,not unhealthy
   - `*_client` unset=`go`,hold=Python+reason,no Python fallback;publish pre-read
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation;unreadable=error,not empty
+  - `price_*.go`:1 plan+book/cycle,1 lane/source;read ONLY `view(id)`;gap=partition entry hold(flip closes),peak|latch kept,15m DM;cycle skip ONLY if all Binance US
   - `binanceus_*.go`:1 reader/price batch,no split,pinned per cycle|command;unpriced=omitted+logged;429|418=no send til `Retry-After`;status+summary stop at half budget,candles leave 2 batches;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
   - IBKR options+RH `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
   - Funding checkpoint:validated pages ONLY,boundary recheck,not sealed;complete records survive scalar/transient failure;conflict|missing anchor invalidates
-  - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(residual room ONLY;deferral!=refusal);workers joined pre-freeze
-  - Weight recovery DM ONLY if each refused required input passed OWN validation;removed=retired
+  - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(leftover ONLY;deferral!=refusal);workers joined pre-freeze
+  - Weight recovery DM ONLY if each refused required input passed OWN check;removed=retired
   - Correction:outside `feedMu`,closed bars only,no `LastRecvAt`/seals/readiness
   - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
 - `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle
@@ -219,6 +220,7 @@ Source .claude/rules/robinhood.md. Scope: scheduler/*robinhood*, platforms/robin
 
 - Session:Go ONLY,0700 dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;auto login never answers verify(`.verification` latch)
 - Python:no password/TOTP
+- `robinhood_marks.go`:session quote,else proven Yahoo quote;never logs in
 - `robinhood_yahoo*.go`:1 read/series/cycle;rows=`yfinance`;429=pause
 - Options:new leg basis=config,quote|model,leg keeps it,lost=hold,no login;`*_option_calendar.json` generated,outside=refuse
 
@@ -229,12 +231,12 @@ Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, sched
 
 - `/tuning` never writes config;`ui_tuning.go`=`spawnPythonProcessWithEnv`,NEVER `runPython*`;`POST /api/tuning/apply`=sole promotion
 - Exit/gate apply(`tuning_activation*.go`):typed v4 payload ONLY;daemon boundary commits ONLY paused+flat(roster+disk+owning store,live=strict venue read);record pre marked rename,ack pre marker clear;start/reload never activate unacked candidate;marker alone restores incumbent;held=paused,writes+unpause refused
-- `uiPartitionParam`=sole `?partition=` resolver:unparseable=400,unowned=404;diagnostics filter `SourceRole` pre paging+total;cash flow `live_owned`;selected correlation/portfolio-risk NEVER untagged legacy
+- `uiPartitionParam`=sole `?partition=` resolver:unparseable=400,unowned=404;diagnostics filter `SourceRole` pre paging+total;cash flow `live_owned`;selected correlation/risk NEVER untagged legacy
 - Candles(`ui_candle_*`):published feed copies|ro archive|display-only trades;read/miss NEVER venue/Python/`mu`/requires feed;review:archive ONLY,recheck gen under `configWriteMu`
-- Attribution(`/api/attribution`,`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/owning file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file err=fail whole;nulls have reasons,`unsplit` balances;net=`diagnosticsNetFor`(ledger|labelled fallback)
-- Edge check(`/api/strategies/edge`,`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads pre compute,fail whole;funding binds ONLY by producer evidence;test unresolved individually;verdict order+BY family/partition
+- Attribution(`ui_attribution.go`):ro,`uiPartitionParam`+drain+auth,1 tx/owning file:`ReadAttributionPartition`(partition ids ONLY);NEVER `mu`;file err=fail whole;nulls have reasons,`unsplit` balances;net=`diagnosticsNetFor`(ledger|labelled fallback)
+- Edge(`ui_edge_check.go`):ro,no pause,`uiPartitionParam`+drain+auth,1 bounded tx/owning file:`ReadEdgePartition`(own ro handle ONLY;deadline/row budget=503),ALL reads pre compute,fail whole;funding binds ONLY by producer evidence;test unresolved individually;verdict order+BY family/partition
 - Improvement(`ui_improvement_*`):suggest-only,1 paid call/req,append-only events:`StateStore`;apply ONLY `POST /api/tuning/apply`
-- Drift(`/api/drift/runs`,`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/`;shared weight+429 lockout
+- Drift(`ui_drift*.go`):ro;`spawnPythonProcessAllowlisted`(no creds/orders);`drift_runs/`;shared weight+429 lockout
 
 ## Workflows
 
@@ -242,6 +244,6 @@ Source .claude/rules/workflows.md. Scope: .github/**
 
 
 - `.github/workflows/claude.yml`:mode routing fail-closed(untrusted/fork=review);no-execution in agent;commit/push implement-only;prompt never holds `"`,`` ` ``,`$`.rk-skills workflow skills=CI-only,no settings pin
-- Root CLAUDE.md `## Agent guide contract`:read from default branch,never edited by a workflow session.`guide_contract_permit` on `implement` ONLY,=exact Regenerate+Verify commands,plain,comma-joined;neither command EVER in any `extra_allowed_tools`.A command change updates block+permit+`Command files` in 1 PR
+- Root CLAUDE.md `## Agent guide contract`:read from default branch,never edited by a workflow.`guide_contract_permit` on `implement` ONLY,=exact Regenerate+Verify commands,plain,comma-joined;neither command EVER in any `extra_allowed_tools`.A command change updates block+permit+`Command files` in 1 PR
 
 End of generated guide: 9 area rule files.

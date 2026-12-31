@@ -23,6 +23,7 @@ const (
 	rhConnectTimeout = 5 * time.Second
 	rhReplyTimeout   = 10 * time.Second
 	rhMaxBody        = 8 << 20
+	rhRequestLimit   = 120
 	rhLimitPause     = time.Minute
 	rhLongestPause   = 72 * time.Hour
 
@@ -51,7 +52,7 @@ func newRHClient(apiBase, nummusBase string) *rhClient {
 	return &rhClient{
 		api:    rhHost{name: robinhoodAPIHost, base: apiBase},
 		nummus: rhHost{name: robinhoodNummusHost, base: nummusBase},
-		budget: newVenueRequestBudget(0),
+		budget: newVenueRequestBudget(rhRequestLimit),
 	}
 }
 

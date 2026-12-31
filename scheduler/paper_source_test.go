@@ -170,7 +170,7 @@ func TestPaperSourceStorageAndRisk(t *testing.T) {
 		for _, sc := range cfg.Strategies {
 			state.Strategies[sc.ID].Positions["ETH"] = &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, OwnerStrategyID: sc.ID}
 		}
-		closed := forceClosePaperScopePositions(state, cfg, btc, map[string]float64{"ETH": 1000})
+		closed := forceClosePaperScopePositions(state, cfg, btc, samePrices{"ETH": 1000})
 		if !reflect.DeepEqual(closed, []string{"hl-btc"}) {
 			t.Fatalf("force-closed = %v, want only hl-btc", closed)
 		}
@@ -330,12 +330,12 @@ func savePaperSourceSeed(t *testing.T, cfg *Config) {
 	}
 }
 
-func rebaselineTestCycle(t *testing.T, cfg *Config, state *AppState, store *StateStore, part RiskPartition, prices map[string]float64, sources cyclePriceSources, trusted bool) *scopeCycleRisk {
+func rebaselineTestCycle(t *testing.T, cfg *Config, state *AppState, store *StateStore, part RiskPartition, marks strategyMarks, trusted bool) *scopeCycleRisk {
 	t.Helper()
 	inputsFrom := tradingNow().UTC()
-	sr := measureScopeCycleRisk(part, partitionRiskConfig(cfg, part), cfg.Strategies, state, prices, nil, nil, true, !trusted, time.Now().UTC())
+	sr := measureScopeCycleRisk(part, partitionRiskConfig(cfg, part), cfg.Strategies, state, marks, nil, nil, true, !trusted, time.Now().UTC())
 	prs := state.partitionRisk(part)
-	measureScopeRebaselineValuation(sr, prs, cfg.Strategies, state, prices, sources, nil, nil, cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
+	measureScopeRebaselineValuation(sr, prs, cfg.Strategies, state, marks, nil, nil, cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
 	applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
 	return sr
 }
@@ -419,7 +419,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		}
 		restarted.partitionRisk(eth).cancelPeakRebaseline()
 
-		sr := rebaselineTestCycle(t, cfg, restarted, store, btc, nil, cyclePriceSources{}, true)
+		sr := rebaselineTestCycle(t, cfg, restarted, store, btc, nil, true)
 		if sr.KillSwitchFired {
 			t.Fatalf("the first eligible reading must not latch on equity: %s", sr.Reason)
 		}
@@ -450,7 +450,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 			t.Fatal("the rebaseline changed another partition's peak")
 		}
 
-		next := rebaselineTestCycle(t, cfg, again, store, btc, nil, cyclePriceSources{}, true)
+		next := rebaselineTestCycle(t, cfg, again, store, btc, nil, true)
 		if next.Rebaselined || countEvents(again.partitionRisk(btc), "reset_rebaseline") != 1 {
 			t.Fatal("a later cycle must not rebaseline again")
 		}
@@ -545,7 +545,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 			}
 		}
 		store.saveExtra = func(tx *sql.Tx, role storageRole) error { return fmt.Errorf("injected rollback") }
-		sr := rebaselineTestCycle(t, cfg, state, store, btc, nil, cyclePriceSources{}, true)
+		sr := rebaselineTestCycle(t, cfg, state, store, btc, nil, true)
 		if sr.Rebaselined || sr.RebaselineSaveErr == nil {
 			t.Fatalf("a failed save must not report a rebaseline: rebaselined=%v err=%v", sr.Rebaselined, sr.RebaselineSaveErr)
 		}
@@ -566,12 +566,12 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		prs2.armPeakRebaseline()
 		state2.Strategies["hl-btc"].Cash = 9000
 		store.saveExtra = func(tx *sql.Tx, role storageRole) error { return fmt.Errorf("injected rollback") }
-		sr2 := rebaselineTestCycle(t, cfg, state2, store, btc, nil, cyclePriceSources{}, true)
+		sr2 := rebaselineTestCycle(t, cfg, state2, store, btc, nil, true)
 		if sr2.Rebaselined || sr2.KillSwitchFired || prs2.PeakValue != 10000 || !prs2.PeakRebaselinePending {
 			t.Fatalf("an in-limit failed save keeps the old peak and the flag: peak=%.2f pending=%v fired=%v", prs2.PeakValue, prs2.PeakRebaselinePending, sr2.KillSwitchFired)
 		}
 		store.saveExtra = nil
-		sr3 := rebaselineTestCycle(t, cfg, state2, store, btc, nil, cyclePriceSources{}, true)
+		sr3 := rebaselineTestCycle(t, cfg, state2, store, btc, nil, true)
 		if !sr3.Rebaselined || prs2.PeakValue != 9000 || countEvents(prs2, "reset_rebaseline") != 1 || store.persistenceHoldsPartition(btc) {
 			t.Fatalf("the retry must commit once: rebaselined=%v peak=%.2f events=%d", sr3.Rebaselined, prs2.PeakValue, countEvents(prs2, "reset_rebaseline"))
 		}
@@ -589,15 +589,14 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		book.Positions["ETH"] = &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, Multiplier: 1, OwnerStrategyID: "hl-btc"}
 
 		for _, tc := range []struct {
-			name    string
-			prices  map[string]float64
-			sources cyclePriceSources
+			name  string
+			marks strategyMarks
 		}{
-			{"missing mark (entry-cost substitution)", nil, cyclePriceSources{}},
-			{"mark from another source", map[string]float64{"ETH": 2100}, cyclePriceSources{"ETH": priceSourceSpot}},
-			{"mark with no source", map[string]float64{"ETH": 2100}, cyclePriceSources{}},
+			{"missing mark", nil},
+			{"mark from another source", &markBook{plan: buildPricePlan(cfg.Strategies, state, binanceUSReadSelection{}), marks: map[markInstrument]mark{{markVenueOKX, markMarketSwap, "ETH", "USDT"}: {Price: 2100, Source: markVenueOKX}}}},
+			{"mark that its source failed to read", &markBook{plan: buildPricePlan(cfg.Strategies, state, binanceUSReadSelection{}), marks: map[markInstrument]mark{{markVenueHyperliquid, markMarketPerps, "ETH", "USDC"}: failedMark(markVenueHyperliquid, "no reply")}}},
 		} {
-			sr := rebaselineTestCycle(t, cfg, state, store, btc, tc.prices, tc.sources, true)
+			sr := rebaselineTestCycle(t, cfg, state, store, btc, tc.marks, true)
 			if sr.Rebaselined || prs.PeakValue != 10000 || !prs.PeakRebaselinePending || sr.ValuationComplete {
 				t.Fatalf("%s: peak=%.2f pending=%v complete=%v", tc.name, prs.PeakValue, prs.PeakRebaselinePending, sr.ValuationComplete)
 			}
@@ -607,7 +606,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		}
 
 		prs.PeakValue = 1000
-		sr := rebaselineTestCycle(t, cfg, state, store, btc, nil, cyclePriceSources{}, true)
+		sr := rebaselineTestCycle(t, cfg, state, store, btc, nil, true)
 		if prs.PeakValue != 1000 || !prs.PeakRebaselinePending {
 			t.Fatalf("an ineligible higher reading must not raise the pending peak: peak=%.2f", prs.PeakValue)
 		}
@@ -616,7 +615,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		}
 		prs.PeakValue = 10000
 
-		sr = rebaselineTestCycle(t, cfg, state, store, btc, map[string]float64{"ETH": 2100}, cyclePriceSources{"ETH": priceSourceHyperliquid}, true)
+		sr = rebaselineTestCycle(t, cfg, state, store, btc, samePrices{"ETH": 2100}, true)
 		if !sr.Rebaselined || prs.PeakValue != 9100 {
 			t.Fatalf("residual exposure with a complete valuation must rebaseline to 9100: rebaselined=%v peak=%.2f gap=%q", sr.Rebaselined, prs.PeakValue, sr.ValuationGap)
 		}
@@ -637,7 +636,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 			t.Fatalf("reset: %v", res.Err)
 		}
 		prs := state.partitionRisk(btc)
-		measureScopeRebaselineValuation(sr, prs, cfg.Strategies, state, nil, cyclePriceSources{}, nil, nil, cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
+		measureScopeRebaselineValuation(sr, prs, cfg.Strategies, state, nil, nil, nil, cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
 		applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
 		if sr.Rebaselined {
 			t.Fatal("inputs acquired before the reset authorized the new peak")
@@ -657,7 +656,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		state.Strategies["hl-live"].Cash = 7400
 		time.Sleep(time.Millisecond)
 
-		sr := rebaselineTestCycle(t, cfg, state, store, livePartition, nil, cyclePriceSources{}, false)
+		sr := rebaselineTestCycle(t, cfg, state, store, livePartition, nil, false)
 		if sr.Rebaselined || sr.KillSwitchFired || prs.PeakValue != 10000 || !prs.PeakRebaselinePending {
 			t.Fatalf("untrusted over-limit: rebaselined=%v fired=%v peak=%.2f pending=%v", sr.Rebaselined, sr.KillSwitchFired, prs.PeakValue, prs.PeakRebaselinePending)
 		}
@@ -668,7 +667,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		inputsFrom := tradingNow().UTC()
 		srU := measureScopeCycleRisk(livePartition, partitionRiskConfig(cfg, livePartition), cfg.Strategies, state, nil, nil, nil, false, false, time.Now().UTC())
 		srU.PerpsLoss, srU.PerpsMargin = 300, 1000
-		measureScopeRebaselineValuation(srU, prs, cfg.Strategies, state, nil, cyclePriceSources{}, nil, nil, cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
+		measureScopeRebaselineValuation(srU, prs, cfg.Strategies, state, nil, nil, nil, cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
 		applyScopeCycleRiskCommitted(srU, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
 		if srU.Rebaselined || !srU.KillSwitchFired || !strings.Contains(srU.Reason, "margin") {
 			t.Fatalf("unavailable equity must keep the margin backstop: rebaselined=%v fired=%v reason=%q", srU.Rebaselined, srU.KillSwitchFired, srU.Reason)
@@ -698,15 +697,23 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		srM := measureScopeCycleRisk(livePartition, partitionRiskConfig(cfg, livePartition), cfg.Strategies, state, nil, nil, nil, true, true, time.Now().UTC())
 		srM.PerpsLoss, srM.PerpsMargin = 300, 1000
 		control := clonePortfolioRiskState(prs)
-		measureScopeRebaselineValuation(srM, &control, cfg.Strategies, state, nil, cyclePriceSources{}, nil, nil, cfg.IntervalSeconds, tradingNow().UTC(), tradingNow().UTC())
+		measureScopeRebaselineValuation(srM, &control, cfg.Strategies, state, nil, nil, nil, cfg.IntervalSeconds, tradingNow().UTC(), tradingNow().UTC())
 		applyScopeCycleRiskCommitted(srM, &control, func(p RiskPartition) error { return store.SavePartition(state, p) })
 		if !srM.KillSwitchFired || !strings.Contains(srM.Reason, "margin") || control.PeakValue != 0 || srM.Rebaselined {
 			t.Fatalf("zero peak with untrusted equity must keep the margin backstop: fired=%v reason=%q peak=%.2f", srM.KillSwitchFired, srM.Reason, control.PeakValue)
 		}
 
-		sr := rebaselineTestCycle(t, cfg, state, store, livePartition, nil, cyclePriceSources{}, true)
+		sr := rebaselineTestCycle(t, cfg, state, store, livePartition, nil, true)
+		if sr.Rebaselined || sr.ValuationComplete || sr.KillSwitchFired || sr.EquityGuardArmed || prs.PeakValue != 0 || !prs.PeakRebaselinePending {
+			t.Fatalf("a reading with a mark gap must seed no peak and stay pending: rebaselined=%v complete=%v armed=%v peak=%.2f pending=%v",
+				sr.Rebaselined, sr.ValuationComplete, sr.EquityGuardArmed, prs.PeakValue, prs.PeakRebaselinePending)
+		}
+
+		complete := samePrices{"ETH": 2000}
+		sr = measureScopeCycleRisk(livePartition, partitionRiskConfig(cfg, livePartition), cfg.Strategies, state, complete, nil, nil, true, false, time.Now().UTC())
+		applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
 		if sr.Rebaselined || sr.ValuationComplete || sr.KillSwitchFired || !sr.EquityGuardArmed || prs.PeakValue != 10000 || !prs.PeakRebaselinePending {
-			t.Fatalf("a trusted reading with a mark gap must seed a zero peak and stay pending: rebaselined=%v complete=%v armed=%v peak=%.2f pending=%v",
+			t.Fatalf("a trusted reading that is not eligible must seed a zero peak and stay pending: rebaselined=%v complete=%v armed=%v peak=%.2f pending=%v",
 				sr.Rebaselined, sr.ValuationComplete, sr.EquityGuardArmed, prs.PeakValue, prs.PeakRebaselinePending)
 		}
 		if err := store.SavePartition(state, livePartition); err != nil {
@@ -722,13 +729,15 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		}
 
 		restarted.Strategies["hl-live"].Cash = 12000
-		sr = rebaselineTestCycle(t, cfg, restarted, store, livePartition, nil, cyclePriceSources{}, true)
+		sr = measureScopeCycleRisk(livePartition, partitionRiskConfig(cfg, livePartition), cfg.Strategies, restarted, complete, nil, nil, true, false, time.Now().UTC())
+		applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(restarted, p) })
 		if sr.Rebaselined || sr.KillSwitchFired || prs.PeakValue != 10000 || !prs.PeakRebaselinePending {
 			t.Fatalf("an ineligible 12000 reading must keep the 10000 peak and the flag: peak=%.2f pending=%v", prs.PeakValue, prs.PeakRebaselinePending)
 		}
 
 		restarted.Strategies["hl-live"].Cash = 7000
-		sr = rebaselineTestCycle(t, cfg, restarted, store, livePartition, nil, cyclePriceSources{}, true)
+		sr = measureScopeCycleRisk(livePartition, partitionRiskConfig(cfg, livePartition), cfg.Strategies, restarted, complete, nil, nil, true, false, time.Now().UTC())
+		applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(restarted, p) })
 		if !sr.KillSwitchFired || !strings.Contains(sr.Reason, "30.0%") || prs.PeakRebaselinePending || prs.PeakValue != 10000 {
 			t.Fatalf("a trusted 7000 total must latch against the seeded 10000 peak: fired=%v reason=%q pending=%v", sr.KillSwitchFired, sr.Reason, prs.PeakRebaselinePending)
 		}
@@ -743,12 +752,12 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		book.Cash = 7000
 		book.Positions["ETH"] = &Position{Symbol: "ETH", Side: "long", Quantity: 1, AvgCost: 2000, Multiplier: 1, OwnerStrategyID: "hl-btc"}
 		prices := map[string]float64{"ETH": 2200}
-		sr := measureScopeCycleRisk(btc, partitionRiskConfig(cfg, btc), cfg.Strategies, state, prices, nil, nil, true, false, time.Now().UTC())
+		sr := measureScopeCycleRisk(btc, partitionRiskConfig(cfg, btc), cfg.Strategies, state, samePrices(prices), nil, nil, true, false, time.Now().UTC())
 		applyScopeCycleRisk(sr, state.partitionRisk(btc))
 		preCloseTotal := sr.TotalPV
 
 		store.saveExtra = func(tx *sql.Tx, role storageRole) error { return fmt.Errorf("injected rollback") }
-		out := applyPaperKillSwitchCycle(state, cfg, map[string]float64{"ETH": 1500}, sr, false)
+		out := applyPaperKillSwitchCycle(state, cfg, samePrices{"ETH": 1500}, sr, false)
 		if !out.AutoReset {
 			t.Fatal("the ownerless paper latch must auto-reset after its close pass")
 		}
@@ -764,9 +773,9 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		}
 
 		store.saveExtra = nil
-		sr = measureScopeCycleRisk(btc, partitionRiskConfig(cfg, btc), cfg.Strategies, state, prices, nil, nil, true, false, time.Now().UTC())
+		sr = measureScopeCycleRisk(btc, partitionRiskConfig(cfg, btc), cfg.Strategies, state, samePrices(prices), nil, nil, true, false, time.Now().UTC())
 		applyScopeCycleRisk(sr, prs)
-		out = applyPaperKillSwitchCycle(state, cfg, prices, sr, false)
+		out = applyPaperKillSwitchCycle(state, cfg, samePrices(prices), sr, false)
 		if err := commitPaperKillSwitchAutoReset(state, btc, &out, func(p RiskPartition) error { return store.SavePartition(state, p) }); err != nil || !out.AutoReset {
 			t.Fatalf("retry commit: err=%v auto=%v", err, out.AutoReset)
 		}
@@ -775,7 +784,7 @@ func TestKillSwitchResetPeakRebaseline(t *testing.T) {
 		}
 
 		time.Sleep(time.Millisecond)
-		next := rebaselineTestCycle(t, cfg, state, store, btc, nil, cyclePriceSources{}, true)
+		next := rebaselineTestCycle(t, cfg, state, store, btc, nil, true)
 		if !next.Rebaselined || prs.PeakValue != book.Cash || prs.PeakValue == preCloseTotal {
 			t.Fatalf("the first eligible reading after the close sets the peak: rebaselined=%v peak=%.2f cash=%.2f pre-close=%.2f", next.Rebaselined, prs.PeakValue, book.Cash, preCloseTotal)
 		}

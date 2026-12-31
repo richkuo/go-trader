@@ -54,7 +54,7 @@ func TestPortfolioWarningMessageLiveLikeSample(t *testing.T) {
 		State:         state,
 		Partition:     livePartition,
 		CfgStrategies: cfgStrategies,
-		Prices:        prices,
+		Prices:        samePrices(prices),
 		TotalValue:    913.7,
 		PerpsMargin:   49.24,
 		PerpsLoss:     15.02,

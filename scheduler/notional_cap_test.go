@@ -11,16 +11,17 @@ func TestEvaluateNotionalCapHold(t *testing.T) {
 			"BTC": {Symbol: "BTC", Quantity: 1, AvgCost: 60000, Side: "long"},
 		}},
 	}
-	if held, _ := evaluateNotionalCapHold(nil, states, nil); held {
+	marks := samePrices{"BTC": 60000}
+	if held, _ := evaluateNotionalCapHold(nil, states, marks); held {
 		t.Fatal("nil portfolio risk must not hold")
 	}
-	if held, _ := evaluateNotionalCapHold(&PortfolioRiskConfig{MaxNotionalUSD: 0}, states, nil); held {
+	if held, _ := evaluateNotionalCapHold(&PortfolioRiskConfig{MaxNotionalUSD: 0}, states, marks); held {
 		t.Fatal("disabled notional cap must not hold")
 	}
-	if held, _ := evaluateNotionalCapHold(&PortfolioRiskConfig{MaxNotionalUSD: 100000}, states, nil); held {
+	if held, _ := evaluateNotionalCapHold(&PortfolioRiskConfig{MaxNotionalUSD: 100000}, states, marks); held {
 		t.Fatal("under-cap book must not hold")
 	}
-	held, detail := evaluateNotionalCapHold(&PortfolioRiskConfig{MaxNotionalUSD: 50000}, states, nil)
+	held, detail := evaluateNotionalCapHold(&PortfolioRiskConfig{MaxNotionalUSD: 50000}, states, marks)
 	if !held {
 		t.Fatal("over-cap book must hold")
 	}

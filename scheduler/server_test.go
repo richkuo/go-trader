@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -203,29 +204,12 @@ func TestStatusAndHealthEndpoints(t *testing.T) {
 
 		ss := NewStatusServer(state, &mu, "", strategies, nil)
 
-		symbolSet := make(map[string]bool)
-		for _, s := range ss.priceSymbols {
-			symbolSet[s] = true
+		plan := planPricesFor(ss.strategies, state)
+		if got := plan.symbols(laneBinanceUS); !slices.Equal(got, []string{"BTC/USDT", "ETH/USDT"}) {
+			t.Errorf("Binance US symbols = %v, want the two spot pairs only (HL perps are venue-native — #263)", got)
 		}
-		if !symbolSet["BTC/USDT"] {
-			t.Error("BTC/USDT should be in priceSymbols")
-		}
-		if !symbolSet["ETH/USDT"] {
-			t.Error("ETH/USDT should be in priceSymbols")
-		}
-		if symbolSet["SOL/USDT"] {
-			t.Error("SOL/USDT must not be in priceSymbols (HL perps now venue-native — #263)")
-		}
-		if len(ss.priceSymbols) != 2 {
-			t.Errorf("priceSymbols len = %d, want 2 (spot only)", len(ss.priceSymbols))
-		}
-
-		hlSet := make(map[string]bool)
-		for _, c := range ss.hlPerpsCoins {
-			hlSet[c] = true
-		}
-		if !hlSet["SOL"] {
-			t.Errorf("hlPerpsCoins missing SOL; got %v", ss.hlPerpsCoins)
+		if got := plan.symbols(laneHyperliquid); !slices.Equal(got, []string{"SOL"}) {
+			t.Errorf("Hyperliquid coins = %v, want SOL", got)
 		}
 	})
 }

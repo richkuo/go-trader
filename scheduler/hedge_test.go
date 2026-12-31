@@ -979,13 +979,13 @@ func TestHedgeLegJoinsForceCloseKillSwitchCircuitBreakerAndMarkScopes(t *testing
 		}
 	})
 	t.Run("CollectPerpsMarkSymbolsIncludesHedgeCoins", func(t *testing.T) {
-		hl, _ := collectPerpsMarkSymbols([]StrategyConfig{hedgeTestConfig()})
+		hl := configuredPriceSymbols([]StrategyConfig{hedgeTestConfig()}, laneHyperliquid)
 		found := map[string]bool{}
 		for _, c := range hl {
 			found[c] = true
 		}
 		if !found["ETH"] || !found["BTC"] {
-			t.Fatalf("hl mark coins = %v, want both ETH and BTC — without a hedge mark the leg is valued at AvgCost and its loss is invisible", hl)
+			t.Fatalf("hl mark coins = %v, want both ETH and BTC — without a hedge mark the leg has no value and its loss is invisible", hl)
 		}
 	})
 }

@@ -527,7 +527,9 @@ func egressDataTargets(cfg *Config, feedRole bool) []string {
 	if binanceUSClientSetting(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
 		hosts = append(hosts, urlHost(binanceUSAPIURL))
 	}
-	if anyRobinhoodOptions(cfg) || slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return robinhoodDecidesInGo(sc, cfg.Regime) }) {
+	if anyRobinhoodOptions(cfg) || slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool {
+		return robinhoodDecidesInGo(sc, cfg.Regime) || sc.Platform == markVenueRobinhood && sc.Type == "spot"
+	}) {
 		hosts = append(hosts, urlHost(yahooAPIURL))
 	}
 	if slices.ContainsFunc(cfg.Strategies, isRobinhoodLiveSpot) {

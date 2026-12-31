@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -997,10 +998,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "No strategies configured; nothing to post")
 			os.Exit(0)
 		}
-		prices := fetchPricesForSummary(cfg)
+		book := readPriceViews(planPricesFor(cfg.Strategies, state))
 		sharpeByStrategy := ComputeSharpeByStrategy(LoadClosedPositionsByStrategy(store, cfg), cfg, state)
 		lifetimeStats := loadLifetimeStatsBestEffort(store, "[leaderboard]")
-		if err := PostLeaderboard(cfg, state, prices, sharpeByStrategy, lifetimeStats, notifier); err != nil {
+		if err := PostLeaderboard(cfg, state, book, sharpeByStrategy, lifetimeStats, notifier); err != nil {
 			fmt.Fprintf(os.Stderr, "Leaderboard post failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -1445,11 +1446,6 @@ func main() {
 			cycle, cycleStart.UTC().Format("2006-01-02 15:04:05 UTC"),
 			len(dueStrategies), len(cfg.Strategies))
 
-		symbols := collectPriceSymbols(cfg.Strategies)
-		priceReads := currentBinanceUSReadSelection()
-		futuresSymbols := collectFuturesMarkSymbols(cfg.Strategies)
-		hlPerpsCoins, okxPerpsCoins := collectPerpsMarkSymbols(cfg.Strategies)
-
 		feedCtx := &marketFeedContext{Enabled: deadlineFeed, Requirements: feedReq, Interval: cfg.IntervalSeconds}
 		var cycleFeedReqs cycleMarketRequirements
 		diMomentumEvaluated := make(map[string]bool)
@@ -1512,126 +1508,32 @@ func main() {
 			}
 		}
 
-		prices := make(map[string]float64)
-		var spotQuotes map[string]float64
-		var spotQuoteFailures map[string]*binanceUSReadError
-		if len(symbols) > 0 {
-			p, missing, err := priceReads.FetchPricesWithReasons(symbols, venueRequestTrading)
-			spotQuotes, spotQuoteFailures = p, missing
-			if err != nil {
-				fmt.Printf("[CRITICAL] Price fetch failed: %v — skipping cycle\n", err)
-				if !afterSkippedCycle() {
-					return
-				}
-				continue
-			}
-			for sym, price := range p {
-				if price > 0 {
-					prices[sym] = price
-				} else {
-					fmt.Printf("[WARN] Skipping zero price for %s\n", sym)
-				}
-			}
-			if len(prices) == 0 {
-				fmt.Printf("[CRITICAL] All prices are zero/missing — skipping cycle\n")
-				if !afterSkippedCycle() {
-					return
-				}
-				continue
-			}
+		mu.RLock()
+		plan := buildPricePlan(cfg.Strategies, state, currentBinanceUSReadSelection())
+		mu.RUnlock()
+		if debugLogging() {
+			fmt.Println(plan.logLine())
 		}
-		priceSources := cyclePriceSources{}
-		priceSources.label(prices, priceSourceSpot)
-		if len(hlPerpsCoins) > 0 && feedCtx.active() {
-			feedMarks := feedCtx.Snapshot.freshMids()
-			mergePerpsMarks(prices, feedMarks)
-			if feedCtx.SharedKey != 0 {
-				feedCtx.SharedPrices = prices
+		reads := newPriceReads(plan, false)
+		feedCtx.prices = reads
+		reads.startBinanceUS()
+		if why := reads.skipReason(cfg.Strategies); why != "" {
+			fmt.Printf("[CRITICAL] %s — skipping cycle\n", why)
+			if !afterSkippedCycle() {
+				return
 			}
-			missing := make([]string, 0, len(hlPerpsCoins))
-			for _, coin := range hlPerpsCoins {
-				if _, ok := prices[coin]; !ok {
-					missing = append(missing, coin)
-				}
-			}
-			if len(missing) > 0 {
-				restMarks, err := fetchHyperliquidMids(missing)
-				if err != nil {
-					fmt.Printf("[WARN] HL perps marks REST fallback failed for %v: %v — portfolio notional will use entry cost for those coins\n", missing, err)
-				} else {
-					mergePerpsMarks(prices, restMarks)
-					if feedCtx.SharedKey != 0 {
-						fmt.Println(sharedFeedMarkFallbackLine(feedCtx.SharedKey, missing, prices))
-					}
-				}
-				for _, coin := range missing {
-					if _, ok := prices[coin]; !ok {
-						fmt.Printf("[WARN] No HL perps mark for %s — PortfolioNotional/Value will fall back to entry cost\n", coin)
-					}
-				}
-			}
-		} else if len(hlPerpsCoins) > 0 {
-			hlMarks, err := fetchHyperliquidMids(hlPerpsCoins)
-			if err != nil {
-				fmt.Printf("[WARN] HL perps marks fetch failed for %v: %v — portfolio notional will use entry cost for open HL perps positions\n", hlPerpsCoins, err)
-			} else {
-				mergePerpsMarks(prices, hlMarks)
-				for _, coin := range hlPerpsCoins {
-					if _, ok := prices[coin]; !ok {
-						fmt.Printf("[WARN] No HL perps mark for %s — PortfolioNotional/Value will fall back to entry cost\n", coin)
-					}
-				}
-			}
+			continue
 		}
-		priceSources.label(prices, priceSourceHyperliquid)
-		paperFundingMarks := make(map[string]float64, len(hlPerpsCoins))
-		for _, coin := range hlPerpsCoins {
-			if px, ok := prices[coin]; ok {
-				paperFundingMarks[coin] = px
-			}
-		}
-		if len(okxPerpsCoins) > 0 {
-			okxMarks, err := fetchOKXPerpsMids(okxPerpsCoins)
-			if err != nil {
-				fmt.Printf("[WARN] OKX perps marks fetch failed for %v: %v — portfolio notional will use entry cost for open OKX perps positions\n", okxPerpsCoins, err)
-			} else {
-				mergePerpsMarks(prices, okxMarks)
-				priceSources.label(prices, priceSourceOKX)
-				for _, coin := range okxPerpsCoins {
-					if _, ok := prices[coin]; !ok {
-						fmt.Printf("[WARN] No OKX perps mark for %s — PortfolioNotional/Value will fall back to entry cost\n", coin)
-					}
-				}
-			}
-		}
-		if len(futuresSymbols) > 0 {
-			marks, mode, err := FetchFuturesMarks(futuresSymbols)
-			if err != nil {
-				fmt.Printf("[WARN] Futures marks fetch failed for %v: %v — portfolio notional will use entry cost for open futures positions\n", futuresSymbols, err)
-			} else {
-				if mode == FuturesMarkModePaperFallback {
-					fmt.Printf("[WARN] fetch_futures_marks: live mode init failed, degraded to paper (yfinance) — check TopStepX creds and network\n")
-				}
-				mergeFuturesMarks(prices, marks)
-				if mode == FuturesMarkModePaperFallback {
-					priceSources.label(prices, priceSourceFuturesDegraded)
-				} else {
-					priceSources.label(prices, priceSourceFutures)
-				}
-				for _, sym := range futuresSymbols {
-					if _, ok := prices[sym]; !ok {
-						fmt.Printf("[WARN] No futures mark for %s — PortfolioNotional/Value will fall back to entry cost\n", sym)
-					}
-				}
-			}
-		}
-		if len(prices) > 0 && debugLogging() {
-			fmt.Println(formatPricesLogLine(prices))
-		}
+		reads.startOKX()
+		reads.startDeribit()
+		reads.startFutures()
+		reads.readHyperliquid(feedCtx)
+		hlPrices := reads.book().lanePrices(laneHyperliquid)
 
-		runPaperFundingCycle(shutdownReadOnlyCtx, state, cfg, store, &mu, websocketFeed || sharedFeed, feedCtx.Snapshot, paperFundingMarks, notifier)
+		runPaperFundingCycle(shutdownReadOnlyCtx, state, cfg, store, &mu, websocketFeed || sharedFeed, feedCtx.Snapshot, hlPrices, notifier)
 
 		var totalPV float64
+		var totalGap string
 		sharedWallets := detectSharedWallets(cfg.Strategies)
 		walletBalances := make(map[SharedWalletKey]float64)
 
@@ -1649,14 +1551,20 @@ func main() {
 			state.LatestSharedWalletBalances = nil
 			state.LatestSharedWalletMembers = nil
 			mu.Unlock()
+			reads.startRobinhood(startRHQuotes(robinhoodSession, nil, plan.symbols(laneRobinhood)...), nil)
+			reads.startRobinhoodStocks(nil)
+			reads.waitWithin(priceViewWait, plan.lanes()...)
 			mu.RLock()
-			totalPV, _ = computeTotalPortfolioValue(cfg.Strategies, state, prices, nil, sharedWallets)
+			totalPV, _ = computeTotalPortfolioValue(cfg.Strategies, state, reads.book(), nil, sharedWallets)
+			totalGap = strings.Join(subsetDisplayGaps(cfg.Strategies, state, reads.book(), nil, sharedWallets), "; ")
 			mu.RUnlock()
 		} else {
-			feedCtx.planOptionReads(dueStrategies, state, &mu, spotQuotes, spotQuoteFailures)
+			feedCtx.planOptionReads(dueStrategies, state, &mu, &reads.binanceUS)
 			feedCtx.startSpotCandles(dueStrategies, cfg)
 			feedCtx.startYahooCandles(dueStrategies, cfg)
+			feedCtx.startRobinhoodMarks()
 			feedCtx.startStockOptionReads(dueStrategies, cfg, state, &mu)
+			reads.startRobinhoodStocks(feedCtx.stocks)
 			regimeStoreReady := startRegimeStorePopulationWithExports(globalRegimeStore, dueStrategies, cfg.Regime, notifier, feedCtx, manualRegimeExportsFor(cfg, store, dueStrategies))
 			cyclePartitions := activePartitions(cfg.Strategies)
 			scopeRisk := make(map[RiskPartition]*scopeCycleRisk, len(cyclePartitions))
@@ -1811,287 +1719,135 @@ func main() {
 			riskWalletBalances, usedStaleRiskBalance, pooledEquityComplete := resolveSharedWalletRiskBalances(
 				cfg.Strategies, state.Strategies, sharedWallets, walletBalances,
 				sharedWalletRiskBalances, sharedWalletRiskGeneration)
-			riskOpenSymbols := snapshotOpenSymbolsByStrategy(state)
-			totalPV = 0
-			for _, part := range cyclePartitions {
-				sr := measureScopeCycleRisk(part, scopeRisk[part].Config, cfg.Strategies, state, prices,
-					riskWalletBalances, sharedWallets, pooledEquityComplete, usedStaleRiskBalance, time.Now().UTC())
-				measureScopeRebaselineValuation(sr, state.partitionRiskIfPresent(part), cfg.Strategies, state, prices, priceSources,
-					riskWalletBalances, sharedWallets, cfg.IntervalSeconds, cycleInputsFrom, tradingNow().UTC())
-				scopeRisk[part] = sr
-				totalPV += sr.TotalPV
-			}
+			latchedAtStart := state.latchedPartitions()
 			mu.RUnlock()
 
-			var manualBasisRebaselineDM string
-			mu.Lock()
-			if liveSR := scopeRisk[livePartition]; liveSR != nil {
-				livePrs := state.partitionRisk(livePartition)
-				liveCfgs := strategiesInScope(cfg.Strategies, ScopeLive)
-				if !livePrs.ManualMarkBasisRebaselined && !livePrs.PeakRebaselinePending {
-					if unmarked := missingManualOnlyMarks(liveCfgs, riskOpenSymbols, prices); len(unmarked) > 0 {
-						fmt.Printf("[INFO] manual mark valuation-basis peak migration deferred: no live mark this cycle for open manual-only coin(s) %s\n", strings.Join(unmarked, ", "))
-					} else {
-						legacyPrices := pricesWithoutSymbols(prices, manualOnlyMarkSymbols(liveCfgs))
-						legacyPV, _ := computeSubsetPortfolioValue(liveCfgs, state, legacyPrices, riskWalletBalances, sharedWallets)
-						priorPeak := livePrs.PeakValue
-						if newPeak, apply := manualMarkBasisPeakAdjustment(priorPeak, liveSR.TotalPV, legacyPV); apply {
-							livePrs.PeakValue = newPeak
-							details := fmt.Sprintf("#1444 manual valuation-basis migration: peak $%.2f -> $%.2f (live total $%.2f vs pre-#1444 basis $%.2f, delta $%.2f); drawdown untouched",
-								priorPeak, newPeak, liveSR.TotalPV, legacyPV, liveSR.TotalPV-legacyPV)
-							addKillSwitchEvent(livePrs, "basis_rebaseline", "equity", livePrs.CurrentDrawdownPct, liveSR.TotalPV, newPeak, details)
-							fmt.Printf("[CRITICAL] %s\n", details)
-							manualBasisRebaselineDM = formatManualMarkBasisRebaselineDM(priorPeak, newPeak, liveSR.TotalPV, legacyPV)
-						} else {
-							fmt.Printf("[INFO] #1444 manual valuation-basis migration: no peak change (peak $%.2f, live total $%.2f, pre-#1444 basis $%.2f)\n",
-								priorPeak, liveSR.TotalPV, legacyPV)
-						}
-						livePrs.ManualMarkBasisRebaselined = true
-					}
-				}
-			}
-
-			quotePrecisionRebaselineDM := runQuotePrecisionPeakRebaseline(cyclePartitions, cfg.Strategies, state, prices, scopeRisk)
-
-			var rebaselineNotices []string
-			for _, part := range cyclePartitions {
-				sr := scopeRisk[part]
-				prs := state.partitionRisk(part)
-				applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
-				settingsJournalRun.noteControlPartition(sr)
-				switch {
-				case sr.Rebaselined:
-					fmt.Printf("[WARN] [%s] kill-switch reset peak rebaseline committed: peak $%.2f -> $%.2f (first eligible equity reading after the reset)\n",
-						partitionLabel(part), sr.RebaselineOldPeak, sr.RebaselineNewPeak)
-					rebaselineNotices = append(rebaselineNotices, formatPeakRebaselineDM(part, sr.RebaselineOldPeak, sr.RebaselineNewPeak))
-				case sr.RebaselineSaveErr != nil:
-					fmt.Printf("[CRITICAL] [%s] kill-switch reset peak rebaseline NOT committed (state save failed: %v); peak $%.2f and the pending flag are kept, entries held until a save succeeds\n",
-						partitionLabel(part), sr.RebaselineSaveErr, prs.PeakValue)
-				default:
-					if wait := scopeRebaselineWaitReason(sr, prs); wait != "" {
-						logOnChangef("peak-rebaseline-wait:"+part.String(), wait, "[INFO] [%s] kill-switch reset peak rebaseline waiting: %s (peak $%.2f kept)\n", partitionLabel(part), wait, prs.PeakValue)
-					}
-				}
-				if sr.KillSwitchFired {
-					fmt.Printf("[CRITICAL] Portfolio kill switch [%s]: %s\n", partitionLabel(part), sr.Reason)
-					for _, id := range stateIDsInPartition(state.Strategies, cfg.Strategies, part) {
-						ss := state.Strategies[id]
-						if ss == nil {
-							continue
-						}
-						ss.RiskState.clearPendingCircuitClosesForKillSwitch()
-					}
-				}
-				if sr.NotionalBlocked {
-					fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), sr.Reason)
-				}
-				if sr.DailyLossEntriesHeld {
-					fmt.Printf("[WARN] [%s] %s — entries held until UTC rollover\n", partitionLabel(part), dailyLossHoldDetail(sr.DailyLossStatus))
-				}
-				if sr.DailyLossStatus.PctBasisMiss {
-					fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), dailyLossPctBasisMissWarning)
-				}
-			}
-			ingestSharedWalletLedgers(storeLiveDB(store), state, cfg.Strategies, sharedWallets, walletLedgerFetches)
-			driftResults := reconcileSharedWalletDisplayValues(cfg.Strategies, state, storeLiveDB(store), sharedWallets, walletBalances, hlPositions, okxPositions, okxStateFetched)
-			mu.Unlock()
-
-			if manualBasisRebaselineDM != "" {
-				notifier.SendOwnerDM(manualBasisRebaselineDM)
-			}
-			for _, msg := range rebaselineNotices {
-				notifier.SendOwnerDM(msg)
-			}
-			if quotePrecisionRebaselineDM != "" {
-				notifier.SendOwnerDM(quotePrecisionRebaselineDM)
-			}
-			for _, part := range cyclePartitions {
-				sr := scopeRisk[part]
-				today := time.Now().UTC().Format("2006-01-02")
-				if sr.DailyLossEntriesHeld {
-					if dailyLossAlertDue(true, dailyLossLastAlertDate[part], today) {
-						dailyLossLastAlertDate[part] = today
-						notifier.SendOwnerDM(partitionPrefixedDM(part, formatDailyLossTripDM(sr.DailyLossStatus, time.Now().UTC())))
-					}
-				}
-				if sr.DailyLossStatus.PctBasisMiss {
-					if dailyLossAlertDue(true, dailyLossPctBasisMissAlertDate[part], today) {
-						dailyLossPctBasisMissAlertDate[part] = today
-						notifier.SendOwnerDM(partitionPrefixedDM(part, formatDailyLossPctBasisMissDM(sr.DailyLossStatus, time.Now().UTC())))
-					}
-				}
-				if warnMsg := exposureCapCycleWarning(sr.ExposureCapStatus); warnMsg != "" {
-					fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), warnMsg)
-				}
-				if skipMsg := exposureCapSkippedWarning(sr.ExposureCapStatus); skipMsg != "" {
-					fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), skipMsg)
-				}
-				if sr.ExposureCapStatus.PVBasisMiss {
-					fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), exposureCapPVBasisMissWarning)
-				}
-				exposureCapDM, exposureCapNextAlerts := exposureCapAlertMessage(sr.ExposureCapStatus, exposureCapAlerts[part], time.Now().UTC())
-				exposureCapAlerts[part] = exposureCapNextAlerts
-				if exposureCapDM != "" {
-					notifier.SendOwnerDM(partitionPrefixedDM(part, exposureCapDM))
-				}
-			}
-
-			if hlShared && hlStateFetched {
-				rec := reconcileCashflowJournal(storeLiveDB(store), hlKey, walletBalances[hlKey], sumHLAccountUPnL(hlPositions), hlSnapshotAt)
-				applyCashflowJournalDriftBasis(driftResults, hlKey, rec, cashflowJournalAlarmEnabled())
-			}
-
-			if okxShared && okxBalanceFetched {
-				okxRec := reconcileOKXCashflowJournal(storeLiveDB(store), okxKey, walletBalances[okxKey], okxSnapshotUPnL, okxSnapshotAt)
-				logOKXCashflowJournalShadow(driftResults, okxKey, okxRec)
-			}
-
-			if tsShared && tsBalanceFetched {
-				tsRec := reconcileTopStepCashflowJournal(storeLiveDB(store), tsKey, tsSnapshotEquity, tsSnapshotUPnL, tsSnapshotAt)
-				logTopStepCashflowJournalShadow(driftResults, tsKey, tsRec)
-			}
-
-			reportSharedWalletDrift(notifier, driftResults)
-
-			liveKillSwitchFired := scopeCycleRiskFired(scopeRisk, livePartition)
-			var liveReason string
-			if liveSR := scopeRisk[livePartition]; liveSR != nil {
-				liveReason = liveSR.Reason
-			}
-
-			var plan KillSwitchClosePlan
+			decisions := newPartitionDecisions(reads, cyclePartitions, cfg.Strategies)
+			var ownerNotices []string
+			var paperBooksUnpriced []RiskPartition
+			var liveKillSwitchFired bool
+			var killPlan KillSwitchClosePlan
 			var hlVirtualQty hlVirtualQuantitySnapshot
 			rhEmergencyDeps := robinhoodEmergencyDeps{store: store, state: state, mu: &mu, cfgs: cfg.Strategies, notifier: notifier}
-			if liveKillSwitchFired {
+
+			measurePartitions := func(parts []RiskPartition, book *markBook) {
 				mu.RLock()
-				hlSLOIDs := collectHLKillSwitchStopOIDs(state.Strategies, hlKillSwitchAll)
-				hlHedgeCoins := map[string]bool{}
-				for _, sc := range hlLiveAll {
-					if ss, ok := state.Strategies[sc.ID]; ok {
-						if coin := heldHedgeCoin(sc, ss); coin != "" {
-							hlHedgeCoins[coin] = true
-						}
-					}
+				defer mu.RUnlock()
+				for _, part := range parts {
+					sr := measureScopeCycleRisk(part, partitionRiskConfig(cfg, part), cfg.Strategies, state, book,
+						riskWalletBalances, sharedWallets, pooledEquityComplete, usedStaleRiskBalance, time.Now().UTC())
+					sr.measureOptionGaps(cfg.Strategies, state, cfg.IntervalSeconds, tradingNow().UTC())
+					measureScopeRebaselineValuation(sr, state.partitionRiskIfPresent(part), cfg.Strategies, state, book,
+						riskWalletBalances, sharedWallets, cfg.IntervalSeconds, cycleInputsFrom, tradingNow().UTC())
+					scopeRisk[part] = sr
 				}
-				hlVirtualQty = snapshotHyperliquidVirtualQuantities(state.Strategies, hlKillSwitchAll)
-				mu.RUnlock()
-
-				var hlCycleStart *hlStrictPositionSnapshot
-				if hlStateFetched {
-					hlCycleStart = &hlStrictPositionSnapshot{Target: hlPositionTarget{Account: hlAddr, Endpoint: hlMainnetURL}, Positions: hlPositions}
+				totalPV = 0
+				var gaps []string
+				for _, part := range cyclePartitions {
+					totalPV += scopeRisk[part].TotalPV
+					gaps = append(gaps, scopeRisk[part].EquityGaps...)
 				}
-				inputs := KillSwitchCloseInputs{
-					HLAddr:            hlAddr,
-					HLCycleStart:      hlCycleStart,
-					HLEndpoint:        hlInfoEndpoint(),
-					HLLiveAll:         hlKillSwitchAll,
-					HLHedgeCoins:      hlHedgeCoins,
-					HLCloser:          defaultHyperliquidLiveCloser,
-					HLReader:          hlKillSwitchPositionReader,
-					HLNoFillRecoverer: defaultHLKillSwitchNoFillRecoverer,
-					HLStopLossOIDs:    hlSLOIDs,
-					HLLimitOrderLoader: func() ([]PendingLimitOrder, error) {
-						if store == nil {
-							return nil, nil
-						}
-						return store.LoadPendingLimitOrders()
-					},
-					QuoteLane: func(budget time.Duration) killSwitchQuoteReport {
-						return killSwitchQuoteLane(store, budget)
-					},
-					HLLimitOrderRoster: killSwitchLimitOrderRoster(cfg.Strategies),
-					HLLimitOrderDeps: killSwitchLimitOrderDeps{
-						Cancel: func(script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
-							return runHyperliquidCancelOrderFn(hlAccountRecoveryWriteAuth(symbol, hlWriteCancel).forOrder(oid), script, symbol, oid)
-						},
-						Status: killSwitchLimitStatus,
-						Delete: func(o PendingLimitOrder) error {
-							if store == nil {
-								return fmt.Errorf("state db unavailable")
-							}
-							unlock, err := store.tryLiveManualActionLock()
-							if err != nil {
-								return fmt.Errorf("a manual command holds the manual-action lock (%w)", err)
-							}
-							defer unlock()
-							if why := recheckLimitRow(store, o); why != "" {
-								return fmt.Errorf("%s", why)
-							}
-							return store.DeletePendingLimitOrderIfUnchanged(o)
-						},
-						MarkCancelRequested: func(strategyID, symbol string) (int64, error) {
-							if store == nil {
-								return 0, fmt.Errorf("state db unavailable")
-							}
-							return store.MarkPendingLimitOrderCancelRequested(strategyID, symbol)
-						},
-					},
-					HLLimitOrderTimeout: 60 * time.Second,
-					OKXLiveAllPerps:     okxLivePerps,
-					OKXLiveAllSpot:      okxLiveSpot,
-					OKXCloser:           protectedOKXCloser(store, state, okxLivePerps, &mu, notifier, false, defaultOKXLiveCloser),
-					OKXAccount:          okxEntryAccountKey("swap"),
-					OKXReader:           defaultOKXStrictPositionReader,
-					RHLiveCrypto:        rhLiveCrypto,
-					RHLiveOptions:       rhLiveOptions,
-					RHCloser:            newRobinhoodEmergencyCloser(rhEmergencyDeps, robinhoodOriginKillSwitch),
-					RHFetcher:           defaultRobinhoodPositionsFetcher,
-					RHResolveUnresolved: robinhoodEmergencyResolver(rhEmergencyDeps, cfg, logMgr),
-					RHFreshLongs:        robinhoodFreshLongsReader(rhEmergencyDeps),
-					RHBookSnapshot:      robinhoodBookSnapshotReader(rhEmergencyDeps),
-					RHSettle:            robinhoodDurableSettler(rhEmergencyDeps, cfg, logMgr),
-					TSLiveAll:           tsLiveAll,
-					TSCloser:            defaultTopStepLiveCloser,
-					TSFetcher:           defaultTopStepPositionsFetcher,
-					PortfolioReason:     liveReason,
-					CloseTimeout:        90 * time.Second,
-					RHCloseTimeout:      150 * time.Second,
-				}
-				plan = planKillSwitchClose(inputs)
-				for _, line := range plan.LogLines {
-					fmt.Println(line)
-				}
-				if len(rhLiveCrypto) > 0 {
-					sendRobinhoodRecoveredTradeAlerts(rhEmergencyDeps, cfg, settleRobinhoodAttempts(rhEmergencyDeps, cfg, logMgr))
-					mu.RLock()
-					demoted := demoteRobinhoodUnresolvedCoins(&plan, state)
-					mu.RUnlock()
-					for _, coin := range demoted {
-						fmt.Printf("[CRITICAL] rh-close: %s stays unconfirmed: a Robinhood order attempt for it is still unresolved after settlement (kill switch will retry next cycle)\n", coin)
-					}
-					if len(demoted) > 0 {
-						plan.DiscordMessage = formatKillSwitchMessage(hlAddr, plan, liveReason)
-					}
-				}
+				totalGap = strings.Join(gaps, "; ")
 			}
 
-			if liveKillSwitchFired && !plan.OnChainConfirmedFlat {
+			decidePartitions := func(parts []RiskPartition, book *markBook) {
+				measurePartitions(parts, book)
 				mu.Lock()
-				applyKillSwitchSettledLegsWhileLatched(state.Strategies, strategiesInScope(cfg.Strategies, ScopeLive), &plan, hlKillSwitchAll, hlVirtualQty, prices, nil)
-				mu.Unlock()
+				defer mu.Unlock()
+				if liveSR := scopeRisk[livePartition]; liveSR != nil && slices.Contains(parts, livePartition) {
+					livePrs := state.partitionRisk(livePartition)
+					liveCfgs := strategiesInScope(cfg.Strategies, ScopeLive)
+					if !livePrs.ManualMarkBasisRebaselined && !livePrs.PeakRebaselinePending && len(liveSR.EquityGaps) == 0 {
+						if unmarked := missingManualOnlyMarks(liveCfgs, snapshotOpenSymbolsByStrategy(state), book.lanePrices(laneHyperliquid)); len(unmarked) > 0 {
+							fmt.Printf("[INFO] manual mark valuation-basis peak migration deferred: no live mark this cycle for open manual-only coin(s) %s\n", strings.Join(unmarked, ", "))
+						} else {
+							legacyPrices := marksWithout{book, manualOnlyMarkSymbols(liveCfgs)}
+							legacyPV, _ := computeSubsetPortfolioValue(liveCfgs, state, legacyPrices, riskWalletBalances, sharedWallets)
+							priorPeak := livePrs.PeakValue
+							if newPeak, apply := manualMarkBasisPeakAdjustment(priorPeak, liveSR.TotalPV, legacyPV); apply {
+								livePrs.PeakValue = newPeak
+								details := fmt.Sprintf("#1444 manual valuation-basis migration: peak $%.2f -> $%.2f (live total $%.2f vs pre-#1444 basis $%.2f, delta $%.2f); drawdown untouched",
+									priorPeak, newPeak, liveSR.TotalPV, legacyPV, liveSR.TotalPV-legacyPV)
+								addKillSwitchEvent(livePrs, "basis_rebaseline", "equity", livePrs.CurrentDrawdownPct, liveSR.TotalPV, newPeak, details)
+								fmt.Printf("[CRITICAL] %s\n", details)
+								ownerNotices = append(ownerNotices, formatManualMarkBasisRebaselineDM(priorPeak, newPeak, liveSR.TotalPV, legacyPV))
+							} else {
+								fmt.Printf("[INFO] #1444 manual valuation-basis migration: no peak change (peak $%.2f, live total $%.2f, pre-#1444 basis $%.2f)\n",
+									priorPeak, liveSR.TotalPV, legacyPV)
+							}
+							livePrs.ManualMarkBasisRebaselined = true
+						}
+					}
+				}
+
+				if msg := runQuotePrecisionPeakRebaseline(parts, cfg.Strategies, state, book, scopeRisk); msg != "" {
+					ownerNotices = append(ownerNotices, msg)
+				}
+				for _, part := range parts {
+					sr := scopeRisk[part]
+					prs := state.partitionRisk(part)
+					applyScopeCycleRiskCommitted(sr, prs, func(p RiskPartition) error { return store.SavePartition(state, p) })
+					if gap := sr.partitionHold(); gap != "" {
+						logOnChangef("price-gap|"+part.String(), gap, "[WARN] [%s] new entries of this partition are held, and closes and stops continue: %s\n", partitionLabel(part), gap)
+					} else {
+						logChanges.changed("price-gap|"+part.String(), "")
+					}
+					settingsJournalRun.noteControlPartition(sr)
+					switch {
+					case sr.Rebaselined:
+						fmt.Printf("[WARN] [%s] kill-switch reset peak rebaseline committed: peak $%.2f -> $%.2f (first eligible equity reading after the reset)\n",
+							partitionLabel(part), sr.RebaselineOldPeak, sr.RebaselineNewPeak)
+						ownerNotices = append(ownerNotices, formatPeakRebaselineDM(part, sr.RebaselineOldPeak, sr.RebaselineNewPeak))
+					case sr.RebaselineSaveErr != nil:
+						fmt.Printf("[CRITICAL] [%s] kill-switch reset peak rebaseline NOT committed (state save failed: %v); peak $%.2f and the pending flag are kept, entries held until a save succeeds\n",
+							partitionLabel(part), sr.RebaselineSaveErr, prs.PeakValue)
+					default:
+						if wait := scopeRebaselineWaitReason(sr, prs); wait != "" {
+							logOnChangef("peak-rebaseline-wait:"+part.String(), wait, "[INFO] [%s] kill-switch reset peak rebaseline waiting: %s (peak $%.2f kept)\n", partitionLabel(part), wait, prs.PeakValue)
+						}
+					}
+					if sr.KillSwitchFired {
+						fmt.Printf("[CRITICAL] Portfolio kill switch [%s]: %s\n", partitionLabel(part), sr.Reason)
+						for _, id := range stateIDsInPartition(state.Strategies, cfg.Strategies, part) {
+							ss := state.Strategies[id]
+							if ss == nil {
+								continue
+							}
+							ss.RiskState.clearPendingCircuitClosesForKillSwitch()
+						}
+					}
+					if sr.NotionalBlocked {
+						fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), sr.Reason)
+					}
+					if sr.DailyLossEntriesHeld {
+						fmt.Printf("[WARN] [%s] %s — entries held until UTC rollover\n", partitionLabel(part), dailyLossHoldDetail(sr.DailyLossStatus))
+					}
+					if sr.DailyLossStatus.PctBasisMiss {
+						fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), dailyLossPctBasisMissWarning)
+					}
+				}
 			}
 
-			killSwitchAutoReset := false
-			if liveKillSwitchFired && plan.OnChainConfirmedFlat {
+			closeLiveKillSwitchBooks := func(book *markBook, fills map[string]HyperliquidCloseFill) (killSwitchAutoReset bool) {
 				liveSR := scopeRisk[livePartition]
 				mu.Lock()
-				rhFlatProofs := plan.RHCloseReport.VerifiedFlatCoins()
+				rhFlatProofs := killPlan.RHCloseReport.VerifiedFlatCoins()
 				var venueBooksKept []string
 				for _, sc := range strategiesInScope(cfg.Strategies, ScopeLive) {
 					if s, ok := state.Strategies[sc.ID]; ok {
-						for _, coin := range forceCloseKillSwitchPositions(s, sc, prices, plan.CloseReport.Fills, hlKillSwitchAll, hlVirtualQty, rhFlatProofs, nil) {
+						for _, coin := range forceCloseKillSwitchPositions(s, sc, book.view(sc.ID), fills, hlKillSwitchAll, hlVirtualQty, rhFlatProofs, nil) {
 							venueBooksKept = append(venueBooksKept, sc.ID+" "+coin)
 						}
 					}
 				}
 				if len(venueBooksKept) > 0 {
 					sort.Strings(venueBooksKept)
-					fmt.Printf("[CRITICAL] Portfolio kill switch: Venue books %v await verified settlement; the latch cannot auto-reset this cycle\n", venueBooksKept)
+					fmt.Printf("[CRITICAL] Portfolio kill switch: books %v await verified settlement or a current price; the latch cannot auto-reset this cycle\n", venueBooksKept)
 				}
 				if !notifier.HasOwner() {
 					if len(venueBooksKept) > 0 {
-						fmt.Println("[CRITICAL] Portfolio kill switch auto-reset suppressed: venue books await verified settlement")
-					} else if plan.CanAutoResetWithoutOwner() {
+						fmt.Println("[CRITICAL] Portfolio kill switch auto-reset suppressed: books await verified settlement or a current price")
+					} else if killPlan.CanAutoResetWithoutOwner() {
 						livePrs := state.partitionRisk(livePartition)
 						before := clonePortfolioRiskState(livePrs)
 						killSwitchAutoReset = AutoResetConfirmedFlatKillSwitch(livePrs, liveSR.TotalPV,
@@ -2110,28 +1866,21 @@ func main() {
 					}
 				}
 				mu.Unlock()
-			}
-
-			if liveKillSwitchFired && notifier.HasBackends() && plan.DiscordMessage != "" {
-				killSwitchMsg := plan.DiscordMessage
-				if killSwitchAutoReset {
-					killSwitchMsg = formatKillSwitchAutoResetMessage(killSwitchMsg)
+				if len(venueBooksKept) > 0 {
+					decisions.keepBooks(livePartition)
 				}
-				notifier.SendToAllChannels(killSwitchMsg)
+				return killSwitchAutoReset
 			}
 
 			// One pass per paper partition: a latch in one folded source closes
 			// only that source's books and alerts only that source's channels.
-			for _, part := range cyclePartitions {
-				if part.IsLive() {
-					continue
-				}
+			closePaperKillSwitchBooks := func(part RiskPartition, book *markBook) {
 				paperSR := scopeRisk[part]
-				if paperSR == nil || !paperSR.KillSwitchFired {
-					continue
+				if part.IsLive() || paperSR == nil || !paperSR.KillSwitchFired {
+					return
 				}
 				mu.Lock()
-				paperKillSwitch := applyPaperKillSwitchCycle(state, cfg, prices, paperSR, notifier.HasOwner())
+				paperKillSwitch := applyPaperKillSwitchCycle(state, cfg, book, paperSR, notifier.HasOwner())
 				if err := commitPaperKillSwitchAutoReset(state, part, &paperKillSwitch, func(p RiskPartition) error { return store.SavePartition(state, p) }); err != nil {
 					fmt.Printf("[CRITICAL] Portfolio kill switch [%s] auto-reset NOT applied: state save failed (%v); the latch stays in force and retries next cycle\n", partitionLabel(part), err)
 				}
@@ -2143,6 +1892,11 @@ func main() {
 				if len(paperKillSwitch.Kept) > 0 {
 					fmt.Printf("[CRITICAL] Portfolio kill switch [%s]: %d option leg(s) at or past their expiry cutoff stay open until settlement books them: %s\n", partitionLabel(part), len(paperKillSwitch.Kept), strings.Join(paperKillSwitch.Kept, ", "))
 				}
+				paperBooksUnpriced = slices.DeleteFunc(paperBooksUnpriced, func(p RiskPartition) bool { return p == part })
+				if len(paperKillSwitch.Unpriced) > 0 {
+					paperBooksUnpriced = append(paperBooksUnpriced, part)
+					decisions.keepBooks(part)
+				}
 				if paperKillSwitch.AutoReset {
 					fmt.Printf("[CRITICAL] Portfolio kill switch [%s] auto-reset after the virtual close (no owner configured); peak $%.2f kept until the first eligible valuation after this close\n", partitionLabel(part), paperPeak)
 				}
@@ -2151,148 +1905,371 @@ func main() {
 				}
 			}
 
-			for _, moAlert := range drainModelOnlyCloseAlerts() {
-				if notifier.HasOwner() {
-					notifier.SendOwnerDM(formatModelOnlyCloseDM(moAlert))
+			actOnPartitions := func(parts []RiskPartition, book *markBook, late bool) {
+				for _, msg := range ownerNotices {
+					notifier.SendOwnerDM(msg)
 				}
-			}
-
-			for _, part := range cyclePartitions {
-				sr := scopeRisk[part]
-				if !sr.Warning {
-					portfolioWarningAlertsReset(part)
-					continue
-				}
-				if !notifier.HasBackends() {
-					continue
-				}
-				warnNow := time.Now().UTC()
-				mu.RLock()
-				prs := state.partitionRiskIfPresent(part)
-				if prs == nil {
-					mu.RUnlock()
-					continue
-				}
-				warnEquityInBand, warnMarginInBand := portfolioWarnBandSignals(sr.Config, prs, sr.EquityAvailable)
-				warnEquityDD := prs.CurrentDrawdownPct
-				warnMarginDD := prs.CurrentMarginDrawdownPct
-				warnLatchDeferredSince := prs.UntrustedOverLimitSince
-				mu.RUnlock()
-				notifyWarn, nextWarnAlerts := portfolioWarningShouldNotify(
-					portfolioWarningAlerts[part], warnEquityInBand, warnMarginInBand, warnEquityDD, warnMarginDD, warnNow)
-				portfolioWarningAlerts[part] = nextWarnAlerts
-				if !warnLatchDeferredSince.IsZero() {
-					notifyWarn = true
-				}
-
-				var recentTrades []Trade
-				if notifyWarn && store != nil {
-					if rows, err := store.RecentTrades(warnNow.Add(-portfolioWarningRecentWindow), portfolioWarningMaxRows); err != nil {
-						fmt.Printf("[WARN] portfolio warning recent-trade lookup failed: %v\n", err)
-					} else {
-						recentTrades = rows
+				ownerNotices = nil
+				for _, part := range parts {
+					sr := scopeRisk[part]
+					today := time.Now().UTC().Format("2006-01-02")
+					if sr.DailyLossEntriesHeld {
+						if dailyLossAlertDue(true, dailyLossLastAlertDate[part], today) {
+							dailyLossLastAlertDate[part] = today
+							notifier.SendOwnerDM(partitionPrefixedDM(part, formatDailyLossTripDM(sr.DailyLossStatus, time.Now().UTC())))
+						}
+					}
+					if sr.DailyLossStatus.PctBasisMiss {
+						if dailyLossAlertDue(true, dailyLossPctBasisMissAlertDate[part], today) {
+							dailyLossPctBasisMissAlertDate[part] = today
+							notifier.SendOwnerDM(partitionPrefixedDM(part, formatDailyLossPctBasisMissDM(sr.DailyLossStatus, time.Now().UTC())))
+						}
+					}
+					if warnMsg := exposureCapCycleWarning(sr.ExposureCapStatus); warnMsg != "" {
+						fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), warnMsg)
+					}
+					if skipMsg := exposureCapSkippedWarning(sr.ExposureCapStatus); skipMsg != "" {
+						fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), skipMsg)
+					}
+					if sr.ExposureCapStatus.PVBasisMiss {
+						fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), exposureCapPVBasisMissWarning)
+					}
+					exposureCapDM, exposureCapNextAlerts := exposureCapAlertMessage(sr.ExposureCapStatus, exposureCapAlerts[part], time.Now().UTC())
+					exposureCapAlerts[part] = exposureCapNextAlerts
+					if exposureCapDM != "" {
+						notifier.SendOwnerDM(partitionPrefixedDM(part, exposureCapDM))
+					}
+					gapDM, gapNext := riskCheckGapMessage(sr, cfg.Strategies, riskCheckGaps[part], tradingNow().UTC())
+					riskCheckGaps[part] = gapNext
+					if gapDM != "" {
+						level := "[CRITICAL]"
+						if gapNext.AlertedAt.IsZero() {
+							level = "[INFO]"
+						}
+						fmt.Printf("%s [%s] %s\n", level, partitionLabel(part), strings.ReplaceAll(gapDM, "\n", " | "))
+						notifier.SendOwnerDM(partitionPrefixedDM(part, gapDM))
 					}
 				}
-				var warnMsg string
-				mu.Lock()
-				source := "equity"
-				warnDD := prs.CurrentDrawdownPct
-				if prs.CurrentMarginDrawdownPct >= warnDD {
-					source = "margin"
-					warnDD = prs.CurrentMarginDrawdownPct
-				}
-				if sr.WarnBandEntered {
-					addKillSwitchEvent(prs, "warning", source, warnDD, sr.TotalPV, prs.PeakValue, sr.Reason)
-					prs.Events[len(prs.Events)-1].Partition = part
-				}
-				if notifyWarn {
-					warnMsg = BuildPortfolioWarningMessage(PortfolioWarningMessageInputs{
-						Reason:           sr.Reason,
-						Config:           sr.Config,
-						State:            state,
-						Partition:        part,
-						CfgStrategies:    cfg.Strategies,
-						Prices:           prices,
-						TotalValue:       sr.TotalPV,
-						PerpsLoss:        sr.PerpsLoss,
-						PerpsMargin:      sr.PerpsMargin,
-						Recent:           recentTrades,
-						Now:              warnNow,
-						EquityGuardArmed: sr.EquityAvailable && prs.PeakValue > 0,
-					})
-				}
-				mu.Unlock()
-				if notifyWarn {
-					notifier.SendToPartitionChannels(part, warnMsg)
-					notifier.SendOwnerDM(warnMsg)
-				}
-				if warnLatchDeferredSince.IsZero() {
-					fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), sr.Reason)
-				} else {
-					fmt.Printf("[CRITICAL] [%s] %s\n", partitionLabel(part), sr.Reason)
-				}
-			}
 
-			if cfg.Correlation != nil && cfg.Correlation.Enabled {
-				for _, part := range cyclePartitions {
+				if slices.Contains(parts, livePartition) {
+					liveKillSwitchFired = scopeCycleRiskFired(scopeRisk, livePartition)
+					var liveReason string
+					if liveSR := scopeRisk[livePartition]; liveSR != nil {
+						liveReason = liveSR.Reason
+					}
+
+					if liveKillSwitchFired {
+						mu.RLock()
+						hlSLOIDs := collectHLKillSwitchStopOIDs(state.Strategies, hlKillSwitchAll)
+						hlHedgeCoins := map[string]bool{}
+						for _, sc := range hlLiveAll {
+							if ss, ok := state.Strategies[sc.ID]; ok {
+								if coin := heldHedgeCoin(sc, ss); coin != "" {
+									hlHedgeCoins[coin] = true
+								}
+							}
+						}
+						hlVirtualQty = snapshotHyperliquidVirtualQuantities(state.Strategies, hlKillSwitchAll)
+						mu.RUnlock()
+
+						var hlCycleStart *hlStrictPositionSnapshot
+						if hlStateFetched && !late {
+							hlCycleStart = &hlStrictPositionSnapshot{Target: hlPositionTarget{Account: hlAddr, Endpoint: hlMainnetURL}, Positions: hlPositions}
+						}
+						inputs := KillSwitchCloseInputs{
+							HLAddr:            hlAddr,
+							HLCycleStart:      hlCycleStart,
+							HLEndpoint:        hlInfoEndpoint(),
+							HLLiveAll:         hlKillSwitchAll,
+							HLHedgeCoins:      hlHedgeCoins,
+							HLCloser:          defaultHyperliquidLiveCloser,
+							HLReader:          hlKillSwitchPositionReader,
+							HLNoFillRecoverer: defaultHLKillSwitchNoFillRecoverer,
+							HLStopLossOIDs:    hlSLOIDs,
+							HLLimitOrderLoader: func() ([]PendingLimitOrder, error) {
+								if store == nil {
+									return nil, nil
+								}
+								return store.LoadPendingLimitOrders()
+							},
+							QuoteLane: func(budget time.Duration) killSwitchQuoteReport {
+								return killSwitchQuoteLane(store, budget)
+							},
+							HLLimitOrderRoster: killSwitchLimitOrderRoster(cfg.Strategies),
+							HLLimitOrderDeps: killSwitchLimitOrderDeps{
+								Cancel: func(script, symbol string, oid int64) (*HyperliquidCancelOrderResult, string, error) {
+									return runHyperliquidCancelOrderFn(hlAccountRecoveryWriteAuth(symbol, hlWriteCancel).forOrder(oid), script, symbol, oid)
+								},
+								Status: killSwitchLimitStatus,
+								Delete: func(o PendingLimitOrder) error {
+									if store == nil {
+										return fmt.Errorf("state db unavailable")
+									}
+									unlock, err := store.tryLiveManualActionLock()
+									if err != nil {
+										return fmt.Errorf("a manual command holds the manual-action lock (%w)", err)
+									}
+									defer unlock()
+									if why := recheckLimitRow(store, o); why != "" {
+										return fmt.Errorf("%s", why)
+									}
+									return store.DeletePendingLimitOrderIfUnchanged(o)
+								},
+								MarkCancelRequested: func(strategyID, symbol string) (int64, error) {
+									if store == nil {
+										return 0, fmt.Errorf("state db unavailable")
+									}
+									return store.MarkPendingLimitOrderCancelRequested(strategyID, symbol)
+								},
+							},
+							HLLimitOrderTimeout: 60 * time.Second,
+							OKXLiveAllPerps:     okxLivePerps,
+							OKXLiveAllSpot:      okxLiveSpot,
+							OKXCloser:           protectedOKXCloser(store, state, okxLivePerps, &mu, notifier, false, defaultOKXLiveCloser),
+							OKXAccount:          okxEntryAccountKey("swap"),
+							OKXReader:           defaultOKXStrictPositionReader,
+							RHLiveCrypto:        rhLiveCrypto,
+							RHLiveOptions:       rhLiveOptions,
+							RHCloser:            newRobinhoodEmergencyCloser(rhEmergencyDeps, robinhoodOriginKillSwitch),
+							RHFetcher:           defaultRobinhoodPositionsFetcher,
+							RHResolveUnresolved: robinhoodEmergencyResolver(rhEmergencyDeps, cfg, logMgr),
+							RHFreshLongs:        robinhoodFreshLongsReader(rhEmergencyDeps),
+							RHBookSnapshot:      robinhoodBookSnapshotReader(rhEmergencyDeps),
+							RHSettle:            robinhoodDurableSettler(rhEmergencyDeps, cfg, logMgr),
+							TSLiveAll:           tsLiveAll,
+							TSCloser:            defaultTopStepLiveCloser,
+							TSFetcher:           defaultTopStepPositionsFetcher,
+							PortfolioReason:     liveReason,
+							CloseTimeout:        90 * time.Second,
+							RHCloseTimeout:      150 * time.Second,
+						}
+						killPlan = planKillSwitchClose(inputs)
+						for _, line := range killPlan.LogLines {
+							fmt.Println(line)
+						}
+						if len(rhLiveCrypto) > 0 {
+							sendRobinhoodRecoveredTradeAlerts(rhEmergencyDeps, cfg, settleRobinhoodAttempts(rhEmergencyDeps, cfg, logMgr))
+							mu.RLock()
+							demoted := demoteRobinhoodUnresolvedCoins(&killPlan, state)
+							mu.RUnlock()
+							for _, coin := range demoted {
+								fmt.Printf("[CRITICAL] rh-close: %s stays unconfirmed: a Robinhood order attempt for it is still unresolved after settlement (kill switch will retry next cycle)\n", coin)
+							}
+							if len(demoted) > 0 {
+								killPlan.DiscordMessage = formatKillSwitchMessage(hlAddr, killPlan, liveReason)
+							}
+						}
+					}
+
+					if liveKillSwitchFired && !killPlan.OnChainConfirmedFlat {
+						mu.Lock()
+						applyKillSwitchSettledLegsWhileLatched(state.Strategies, strategiesInScope(cfg.Strategies, ScopeLive), &killPlan, hlKillSwitchAll, hlVirtualQty, book, nil)
+						mu.Unlock()
+					}
+
+					killSwitchAutoReset := false
+					if liveKillSwitchFired && killPlan.OnChainConfirmedFlat {
+						killSwitchAutoReset = closeLiveKillSwitchBooks(book, killPlan.CloseReport.Fills)
+					}
+
+					if liveKillSwitchFired && notifier.HasBackends() && killPlan.DiscordMessage != "" {
+						killSwitchMsg := killPlan.DiscordMessage
+						if killSwitchAutoReset {
+							killSwitchMsg = formatKillSwitchAutoResetMessage(killSwitchMsg)
+						}
+						notifier.SendToAllChannels(killSwitchMsg)
+					}
+
+				}
+				for _, part := range parts {
+					closePaperKillSwitchBooks(part, book)
+				}
+
+				for _, moAlert := range drainModelOnlyCloseAlerts() {
+					if notifier.HasOwner() {
+						notifier.SendOwnerDM(formatModelOnlyCloseDM(moAlert))
+					}
+				}
+
+				for _, part := range parts {
+					sr := scopeRisk[part]
+					if !sr.Warning && len(sr.EquityGaps)+len(sr.MarginGaps) > 0 {
+						continue
+					}
+					if !sr.Warning {
+						portfolioWarningAlertsReset(part)
+						continue
+					}
+					if !notifier.HasBackends() {
+						continue
+					}
+					warnNow := time.Now().UTC()
 					mu.RLock()
-					corrSnap := ComputeCorrelation(
-						filterStatesByPartition(state.Strategies, cfg.Strategies, part),
-						strategiesInPartition(cfg.Strategies, part),
-						prices, cfg.Correlation)
+					prs := state.partitionRiskIfPresent(part)
+					if prs == nil {
+						mu.RUnlock()
+						continue
+					}
+					warnEquityInBand, warnMarginInBand := portfolioWarnBandSignals(sr.Config, prs, sr.EquityAvailable)
+					warnEquityDD := prs.CurrentDrawdownPct
+					warnMarginDD := prs.CurrentMarginDrawdownPct
+					warnLatchDeferredSince := prs.UntrustedOverLimitSince
 					mu.RUnlock()
+					notifyWarn, nextWarnAlerts := portfolioWarningShouldNotify(
+						portfolioWarningAlerts[part], warnEquityInBand, warnMarginInBand, warnEquityDD, warnMarginDD, warnNow)
+					portfolioWarningAlerts[part] = nextWarnAlerts
+					if !warnLatchDeferredSince.IsZero() {
+						notifyWarn = true
+					}
 
+					var recentTrades []Trade
+					if notifyWarn && store != nil {
+						if rows, err := store.RecentTrades(warnNow.Add(-portfolioWarningRecentWindow), portfolioWarningMaxRows); err != nil {
+							fmt.Printf("[WARN] portfolio warning recent-trade lookup failed: %v\n", err)
+						} else {
+							recentTrades = rows
+						}
+					}
+					var warnMsg string
 					mu.Lock()
-					state.setPartitionCorrelation(part, corrSnap)
+					source := "equity"
+					warnDD := prs.CurrentDrawdownPct
+					if prs.CurrentMarginDrawdownPct >= warnDD {
+						source = "margin"
+						warnDD = prs.CurrentMarginDrawdownPct
+					}
+					if sr.WarnBandEntered {
+						addKillSwitchEvent(prs, "warning", source, warnDD, sr.TotalPV, prs.PeakValue, sr.Reason)
+						prs.Events[len(prs.Events)-1].Partition = part
+					}
+					if notifyWarn {
+						warnMsg = BuildPortfolioWarningMessage(PortfolioWarningMessageInputs{
+							Reason:           sr.Reason,
+							Config:           sr.Config,
+							State:            state,
+							Partition:        part,
+							CfgStrategies:    cfg.Strategies,
+							Prices:           book,
+							TotalValue:       sr.TotalPV,
+							PerpsLoss:        sr.PerpsLoss,
+							PerpsMargin:      sr.PerpsMargin,
+							Recent:           recentTrades,
+							Now:              warnNow,
+							EquityGuardArmed: sr.EquityAvailable && prs.PeakValue > 0,
+						})
+					}
 					mu.Unlock()
-
-					if len(corrSnap.Warnings) > 0 && notifier.HasBackends() {
-						msg := fmt.Sprintf("**CORRELATION WARNING [%s]**\n%s", partitionLabel(part), strings.Join(corrSnap.Warnings, "\n"))
-						notifier.SendToPartitionChannels(part, msg)
-						notifier.SendOwnerDM(msg)
+					if notifyWarn {
+						notifier.SendToPartitionChannels(part, warnMsg)
+						notifier.SendOwnerDM(warnMsg)
+					}
+					if warnLatchDeferredSince.IsZero() {
+						fmt.Printf("[WARN] [%s] %s\n", partitionLabel(part), sr.Reason)
+					} else {
+						fmt.Printf("[CRITICAL] [%s] %s\n", partitionLabel(part), sr.Reason)
 					}
 				}
-			}
 
-			mu.RLock()
-			latchedNow := state.latchedPartitions()
-			mu.RUnlock()
-			var promptScopes []RiskPartition
-			promptPlans := map[RiskPartition]KillSwitchClosePlan{}
-			for _, part := range cyclePartitions {
-				sr := scopeRisk[part]
-				if !sr.KillSwitchFired || !partitionInList(part, latchedNow) {
-					continue
+				if cfg.Correlation != nil && cfg.Correlation.Enabled {
+					for _, part := range parts {
+						mu.RLock()
+						corrSnap := ComputeCorrelation(
+							filterStatesByPartition(state.Strategies, cfg.Strategies, part),
+							strategiesInPartition(cfg.Strategies, part),
+							book, cfg.Correlation)
+						mu.RUnlock()
+
+						mu.Lock()
+						state.setPartitionCorrelation(part, corrSnap)
+						mu.Unlock()
+
+						if len(corrSnap.Warnings) > 0 && notifier.HasBackends() {
+							msg := fmt.Sprintf("**CORRELATION WARNING [%s]**\n%s", partitionLabel(part), strings.Join(corrSnap.Warnings, "\n"))
+							notifier.SendToPartitionChannels(part, msg)
+							notifier.SendOwnerDM(msg)
+						}
+					}
 				}
-				promptScopes = append(promptScopes, part)
-				if part.IsLive() {
-					promptPlans[part] = plan
-				} else {
-					promptPlans[part] = KillSwitchClosePlan{OnChainConfirmedFlat: true, DiscordMessage: formatPaperKillSwitchPromptMessage(part, sr.Reason)}
-				}
-			}
-			if len(promptScopes) > 0 && notifier.HasOwner() && tryClaimKillSwitchResetPrompt(&resetGoroutineRunning) {
-				resetCode := newKillSwitchResetCode()
+
 				mu.RLock()
-				promptedLatches := captureKillSwitchLatchInstances(state, latchedNow)
+				latchedNow := state.latchedPartitions()
 				mu.RUnlock()
-				resetPrompt := formatKillSwitchResetPromptForScopes(killSwitchInstanceLabel(*configPath), hlAddr, resetCode, promptPlans, promptScopes, latchedNow)
-				resetDMTimeout := effectiveKillSwitchResetDMTimeout()
-				go func() {
-					resp, err := notifier.AskOwnerDM(resetPrompt, resetDMTimeout)
-					if err != nil {
-						fmt.Printf("[update] Kill switch reset DM timed out or failed: %v\n", err)
-						releaseKillSwitchResetPrompt(&resetGoroutineRunning)
-						return
+				var promptScopes []RiskPartition
+				promptPlans := map[RiskPartition]KillSwitchClosePlan{}
+				for _, part := range parts {
+					sr := scopeRisk[part]
+					if !sr.KillSwitchFired || !partitionInList(part, latchedNow) {
+						continue
 					}
-					resetReplies <- killSwitchResetRequest{Code: resetCode, Prompted: promptedLatches, Reply: resp}
-					select {
-					case resetReplyWake <- struct{}{}:
-					default:
+					promptScopes = append(promptScopes, part)
+					if part.IsLive() {
+						promptPlans[part] = killPlan
+					} else {
+						message := formatPaperKillSwitchPromptMessage(part, sr.Reason)
+						if slices.Contains(paperBooksUnpriced, part) {
+							message += " Some books stay open until a current price exists."
+						}
+						promptPlans[part] = KillSwitchClosePlan{OnChainConfirmedFlat: true, DiscordMessage: message}
 					}
-					fmt.Printf("[update] Kill switch reset DM reply queued; it applies at the next cycle boundary\n")
-				}()
+				}
+				if len(promptScopes) > 0 && notifier.HasOwner() && tryClaimKillSwitchResetPrompt(&resetGoroutineRunning) {
+					resetCode := newKillSwitchResetCode()
+					mu.RLock()
+					promptedLatches := captureKillSwitchLatchInstances(state, latchedNow)
+					mu.RUnlock()
+					resetPrompt := formatKillSwitchResetPromptForScopes(killSwitchInstanceLabel(*configPath), hlAddr, resetCode, promptPlans, promptScopes, latchedNow)
+					resetDMTimeout := effectiveKillSwitchResetDMTimeout()
+					go func() {
+						resp, err := notifier.AskOwnerDM(resetPrompt, resetDMTimeout)
+						if err != nil {
+							fmt.Printf("[update] Kill switch reset DM timed out or failed: %v\n", err)
+							releaseKillSwitchResetPrompt(&resetGoroutineRunning)
+							return
+						}
+						resetReplies <- killSwitchResetRequest{Code: resetCode, Prompted: promptedLatches, Reply: resp}
+						select {
+						case resetReplyWake <- struct{}{}:
+						default:
+						}
+						fmt.Printf("[update] Kill switch reset DM reply queued; it applies at the next cycle boundary\n")
+					}()
+				}
+
 			}
+
+			readyParts := decisions.take(func(part RiskPartition) bool { return partitionInList(part, latchedAtStart) })
+			cycleBook := reads.book()
+			measurePartitions(decisions.waiting, cycleBook)
+			for _, part := range decisions.waiting {
+				sr := scopeRisk[part]
+				sr.Pending = decisions.pendingText(part)
+				sr.DailyLossEntriesHeld = sr.DailyLossStatus.Tripped
+				fmt.Printf("[INFO] [%s] the portfolio risk decision waits for %s; new entries of this partition are held until then\n", partitionLabel(part), sr.Pending)
+			}
+			decidePartitions(readyParts, cycleBook)
+			mu.Lock()
+			ingestSharedWalletLedgers(storeLiveDB(store), state, cfg.Strategies, sharedWallets, walletLedgerFetches)
+			driftResults := reconcileSharedWalletDisplayValues(cfg.Strategies, state, storeLiveDB(store), sharedWallets, walletBalances, hlPositions, okxPositions, okxStateFetched)
+			mu.Unlock()
+
+			if hlShared && hlStateFetched {
+				rec := reconcileCashflowJournal(storeLiveDB(store), hlKey, walletBalances[hlKey], sumHLAccountUPnL(hlPositions), hlSnapshotAt)
+				applyCashflowJournalDriftBasis(driftResults, hlKey, rec, cashflowJournalAlarmEnabled())
+			}
+
+			if okxShared && okxBalanceFetched {
+				okxRec := reconcileOKXCashflowJournal(storeLiveDB(store), okxKey, walletBalances[okxKey], okxSnapshotUPnL, okxSnapshotAt)
+				logOKXCashflowJournalShadow(driftResults, okxKey, okxRec)
+			}
+
+			if tsShared && tsBalanceFetched {
+				tsRec := reconcileTopStepCashflowJournal(storeLiveDB(store), tsKey, tsSnapshotEquity, tsSnapshotUPnL, tsSnapshotAt)
+				logTopStepCashflowJournalShadow(driftResults, tsKey, tsRec)
+			}
+
+			reportSharedWalletDrift(notifier, driftResults)
+
+			actOnPartitions(readyParts, cycleBook, false)
 
 			var hlReconcileFillHintsJSON []byte
 			hlOnChainAbsQty, hlLiquidationPx, hlNetSideByCoin := buildHLLiquidationMaps(hlPositions)
@@ -2306,6 +2283,70 @@ func main() {
 					notifier,
 				)
 				setHLActiveCycleShare(hlCycle)
+			}
+
+			rhCloseWaitsForPrice := false
+			closeRobinhoodCircuitBooks := func(book *markBook) {
+				rhCloseWaitsForPrice = false
+				if len(rhLiveCrypto) > 0 {
+					runPendingRobinhoodCircuitCloses(
+						shutdownSideEffectCtx,
+						state,
+						cfg.Strategies,
+						RobinhoodHoldings{},
+						false,
+						defaultRobinhoodPositionsFetcher,
+						newRobinhoodEmergencyCloser(rhEmergencyDeps, robinhoodOriginCircuitBreaker),
+						notifier.SendOwnerDM,
+						150*time.Second,
+						&mu,
+						robinhoodCircuitCloseDeps{
+							store:    store,
+							prices:   book,
+							unpriced: &rhCloseWaitsForPrice,
+							resolve:  robinhoodEmergencyResolver(rhEmergencyDeps, cfg, logMgr),
+							settle:   robinhoodDurableSettler(rhEmergencyDeps, cfg, logMgr),
+						},
+					)
+				}
+			}
+			resolvePartitions := func(due []StrategyConfig) (rerun []StrategyConfig) {
+				parts, kept := decisions.take(nil), decisions.takeKept()
+				if len(parts)+len(kept) == 0 {
+					return nil
+				}
+				cycleBook = reads.book()
+				var held []StrategyConfig
+				mu.RLock()
+				for _, part := range parts {
+					for _, sc := range due {
+						if scopeRisk[part].runsAgain(sc, state.Strategies[sc.ID]) {
+							held = append(held, sc)
+						}
+					}
+				}
+				mu.RUnlock()
+				decidePartitions(parts, cycleBook)
+				actOnPartitions(parts, cycleBook, true)
+				for _, part := range kept {
+					if !part.IsLive() {
+						closePaperKillSwitchBooks(part, cycleBook)
+					} else if closeLiveKillSwitchBooks(cycleBook, nil) && notifier.HasBackends() && killPlan.DiscordMessage != "" {
+						notifier.SendToAllChannels(formatKillSwitchAutoResetMessage(killPlan.DiscordMessage))
+					}
+				}
+				if liveKillSwitchFired {
+					setHLActiveCycleShare(nil)
+				} else if rhCloseWaitsForPrice {
+					closeRobinhoodCircuitBooks(cycleBook)
+				}
+				for _, sc := range held {
+					if sr := scopeRisk[partitionFor(sc)]; !sr.KillSwitchFired && sr.entryHoldFor(sc.ID) == "" {
+						fmt.Printf("[INFO] %s: the portfolio risk decision is made; this strategy runs again for the entry that it held\n", sc.ID)
+						rerun = append(rerun, sc)
+					}
+				}
+				return rerun
 			}
 
 			if !liveKillSwitchFired {
@@ -2354,29 +2395,10 @@ func main() {
 						notifier.SendOwnerDM,
 					)
 				}
-				if len(rhLiveCrypto) > 0 {
-					runPendingRobinhoodCircuitCloses(
-						shutdownSideEffectCtx,
-						state,
-						cfg.Strategies,
-						RobinhoodHoldings{},
-						false,
-						defaultRobinhoodPositionsFetcher,
-						newRobinhoodEmergencyCloser(rhEmergencyDeps, robinhoodOriginCircuitBreaker),
-						notifier.SendOwnerDM,
-						150*time.Second,
-						&mu,
-						robinhoodCircuitCloseDeps{
-							store:   store,
-							prices:  prices,
-							resolve: robinhoodEmergencyResolver(rhEmergencyDeps, cfg, logMgr),
-							settle:  robinhoodDurableSettler(rhEmergencyDeps, cfg, logMgr),
-						},
-					)
-				}
+				closeRobinhoodCircuitBooks(cycleBook)
 				drainOperatorRequiredPendingCloses(state, notifier, &mu, store)
 				if len(hlReconcileAll) > 0 && hlStateFetched {
-					_, fillHints, orphanCloseJobs := reconcileHyperliquidAccountPositions(hlReconcileDue, hlReconcileAll, state, &mu, logMgr, cfg.Regime, hlPositions, prices, os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS"), notifier, cfg.NotifyTPSLFillsEnabled())
+					_, fillHints, orphanCloseJobs := reconcileHyperliquidAccountPositions(hlReconcileDue, hlReconcileAll, state, &mu, logMgr, cfg.Regime, hlPositions, hlPrices, os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS"), notifier, cfg.NotifyTPSLFillsEnabled())
 					hlCycle.markReconciled(hlReconcileDue)
 					if len(orphanCloseJobs) > 0 {
 						runRegimeDirectionOrphanCloses(
@@ -2420,7 +2442,7 @@ func main() {
 						listFailed = listErr != nil || listed.ReadErr != ""
 					}
 					runHyperliquidShareResize(cfg.Strategies, state, hlCycle, listed, listFailed, store, &mu, notifier)
-					runHyperliquidShareRearm(cfg.Strategies, state, hlCycle, prices, hlLiquidationPx, hlNetSideByCoin, hlReconcileFillHintsJSON, store, &mu, notifier)
+					runHyperliquidShareRearm(cfg.Strategies, state, hlCycle, hlPrices, hlLiquidationPx, hlNetSideByCoin, hlReconcileFillHintsJSON, store, &mu, notifier)
 				}
 				if auditRes.ImmediateFills > 0 {
 					fmt.Printf("[WARN] #1450 liquidation audit: %d position(s) exited on a clamped stop this cycle\n", auditRes.ImmediateFills)
@@ -2432,7 +2454,7 @@ func main() {
 					}
 					sendAuditCloseAlerts(auditRes.CloseDetails, state.Strategies, &mu, notifier, cfg.Regime)
 					totalTrades += len(auditRes.CloseDetails)
-					if n := convergeHedgesAfterAuditClose(auditRes.CloseDetails, state.Strategies, &mu, store, prices, notifier, logMgr.GetStrategyLogger); n > 0 {
+					if n := convergeHedgesAfterAuditClose(auditRes.CloseDetails, state.Strategies, &mu, store, hlPrices, notifier, logMgr.GetStrategyLogger); n > 0 {
 						fmt.Printf("[WARN] #1450 liquidation audit: converged %d hedge leg(s) post-close\n", n)
 					}
 				}
@@ -2467,10 +2489,22 @@ func main() {
 				}
 				return lg
 			})
-			dueUnlatched := dueStrategiesPersistable(store, dueStrategiesNotLatched(dueStrategies, scopeRisk))
-			hlBatchResults := runHyperliquidBatchPrePass(dueUnlatched, state, &mu, cfg, prices, notifier, func(format string, a ...any) {
+			dueUnlatched := hyperliquidFirst(dueStrategiesPersistable(store, dueStrategiesNotLatched(dueStrategies, scopeRisk)), plan, cfg.Strategies)
+			hlBatchResults := runHyperliquidBatchPrePass(dueUnlatched, state, &mu, cfg, hlPrices, notifier, func(format string, a ...any) {
 				fmt.Printf(format+"\n", a...)
 			}, feedCtx)
+			markEvaluated := func(sc StrategyConfig) {
+				first := lastRun[sc.ID]
+				markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
+				if _, timed := lastRun[sc.ID]; !timed {
+					return
+				}
+				if !first.Before(cycleStart) {
+					lastRun[sc.ID] = first
+				} else if feedCtx.waitsForPrices(sc.ID) {
+					lastRun[sc.ID] = cycleStart
+				}
+			}
 			tailReadsEnd := func(waiting func(id string) bool) time.Time {
 				if *once {
 					return time.Time{}
@@ -2485,12 +2519,14 @@ func main() {
 					}
 					return left
 				})
-				if othersNextPass.IsZero() || !next.IsZero() && next.Before(othersNextPass) {
-					othersNextPass = next
-				}
-				return until
+				priceNext, priceUntil := feedCtx.priceReadersNextPass(waiting, cycleStart, current)
+				othersNextPass = earliest(othersNextPass, next, priceNext)
+				return earliest(until, priceUntil)
 			}
-			syncTailRegime := func(id string) {
+			mu.RLock()
+			feedCtx.joinPriceTail(dueUnlatched, cfg.Regime, state, decisions)
+			mu.RUnlock()
+			syncTailRegime := func(id string) []StrategyConfig {
 				for _, sc := range dueStrategies {
 					if sc.ID == id {
 						mu.Lock()
@@ -2498,6 +2534,7 @@ func main() {
 						mu.Unlock()
 					}
 				}
+				return resolvePartitions(dueUnlatched)
 			}
 			for sc := range feedCtx.strategiesInReadOrder(dueUnlatched, tailReadsEnd, syncTailRegime) {
 				stratState := state.Strategies[sc.ID]
@@ -2516,6 +2553,11 @@ func main() {
 				if sr == nil {
 					sr = &scopeCycleRisk{Partition: stratPartition, Config: partitionRiskConfig(cfg, stratPartition)}
 				}
+				if sr.KillSwitchFired {
+					continue
+				}
+				cycleBook = reads.book()
+				prices := cycleBook.view(sc.ID)
 
 				logger, err := logMgr.GetStrategyLogger(sc.ID)
 				if err != nil {
@@ -2530,6 +2572,7 @@ func main() {
 
 				mu.RLock()
 				pv := PortfolioValue(stratState, prices)
+				valueGap := strings.Join(strategyPriceGaps(sc.ID, stratState, cycleBook), "; ")
 				var posJSON string
 				var posJSONErr error
 				if sc.Type == "options" {
@@ -2568,7 +2611,7 @@ func main() {
 				var hlProfileState *RegimeProfileState
 				if sc.Type == "perps" && sc.Platform == "hyperliquid" {
 					if hlLiveStrategy {
-						if poolCash, pooled, balanceKnown := sharedWalletPoolAvailableMargin(sc, cfg.Strategies, state, prices, sharedWallets, walletBalances); pooled {
+						if poolCash, pooled, balanceKnown := sharedWalletPoolAvailableMargin(sc, cfg.Strategies, state, cycleBook, sharedWallets, walletBalances); pooled {
 							hlCash = poolCash
 							hlPoolBalanceKnown = balanceKnown
 						} else {
@@ -2581,7 +2624,7 @@ func main() {
 					}
 					hlScaleInCash = stratState.Cash
 					if hlLiveStrategy {
-						if poolCash, pooled, _ := sharedWalletPoolAvailableMargin(sc, cfg.Strategies, state, prices, sharedWallets, walletBalances); pooled {
+						if poolCash, pooled, _ := sharedWalletPoolAvailableMargin(sc, cfg.Strategies, state, cycleBook, sharedWallets, walletBalances); pooled {
 							hlScaleInCash = poolCash
 						}
 					}
@@ -2615,7 +2658,7 @@ func main() {
 				if sc.Platform == "okx" {
 					if okxLiveStrategy {
 						if sc.Type == "perps" {
-							if poolCash, pooled, balanceKnown := sharedWalletPoolAvailableMargin(sc, cfg.Strategies, state, prices, sharedWallets, walletBalances); pooled {
+							if poolCash, pooled, balanceKnown := sharedWalletPoolAvailableMargin(sc, cfg.Strategies, state, cycleBook, sharedWallets, walletBalances); pooled {
 								okxCash = poolCash
 								okxPoolBalanceKnown = balanceKnown
 							} else {
@@ -2714,16 +2757,22 @@ func main() {
 				cbManageOnly := false
 				if !allowed {
 					if perStrategyCircuitBreakerAlertEnabled(cfg, sc) {
+						cbSnapshot.ValueGap = valueGap
+						cbSnapshot.TotalUnavailable = sr.Pending != "" || len(sr.EquityGaps) > 0
 						notifyPerStrategyCircuitBreakerWithSnapshot(sc, cbSnapshot, reason, pv, sr.TotalPV, stratDB, notifier, sr.KillSwitchFired)
 					}
-					logger.Warn("Risk block: %s (portfolio=$%.2f)", reason, pv)
+					if valueGap != "" {
+						logger.Warn("Risk block: %s (portfolio value unavailable: %s)", reason, valueGap)
+					} else {
+						logger.Warn("Risk block: %s (portfolio=$%.2f)", reason, pv)
+					}
 					if circuitBreakerPermitsManagement(reason, sc.Platform, sc.Type, hlPosQty) {
 						cbManageOnly = true
 						logger.Info("Circuit breaker latched — suppressing new entries but continuing trailing-SL/TP management for open position (#1046)")
 					} else {
 						logger.Close()
 						diMomentumEvaluated[sc.ID] = true
-						markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
+						markEvaluated(sc)
 						continue
 					}
 				}
@@ -2732,7 +2781,7 @@ func main() {
 					logger.Warn("Notional cap exceeded — skipping strategy cycle")
 					logger.Close()
 					diMomentumEvaluated[sc.ID] = true
-					markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
+					markEvaluated(sc)
 					continue
 				}
 
@@ -2785,9 +2834,11 @@ func main() {
 								logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 								result.Signal = 0
 							}
-							if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, rhPosQty, rhPosSide, true, false) {
-								logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-								result.Signal = 0
+							if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, rhPosQty, rhPosSide, true, false); held {
+								logNotionalHold(logger, signalStr, closes)
+							}
+							if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, rhPosQty, rhPosSide, true, false); why != "" {
+								logPriceHold(logger, signalStr, why, closes)
 							}
 							if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, rhPosQty, rhPosSide, true, false) {
 								logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -2857,9 +2908,11 @@ func main() {
 							logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 							result.Signal = 0
 						}
-						if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false) {
-							logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-							result.Signal = 0
+						if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false); held {
+							logNotionalHold(logger, signalStr, closes)
+						}
+						if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false); why != "" {
+							logPriceHold(logger, signalStr, why, closes)
 						}
 						if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false) {
 							logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -3006,9 +3059,11 @@ func main() {
 							logger.Info("Daily loss limit: %s signal suppressed — entries held until UTC rollover (#1269)", signalStr)
 							result.Signal = 0
 						}
-						if sr.NotionalBlocked && pausedBlocksSignal(result.Signal, result.CloseFraction, tsContracts, tsPosSide, true, true) {
-							logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
-							result.Signal = 0
+						if held, closes := sr.holdNotional(&result.Signal, &result.CloseFraction, tsContracts, tsPosSide, true, true); held {
+							logNotionalHold(logger, signalStr, closes)
+						}
+						if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, tsContracts, tsPosSide, true, true); why != "" {
+							logPriceHold(logger, signalStr, why, closes)
 						}
 						if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, tsContracts, tsPosSide, true, true) {
 							logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -3255,6 +3310,10 @@ func main() {
 
 				mu.RLock()
 				pv = displayStrategyValue(stratState, prices)
+				valueGap = ""
+				if !stratState.SharedWalletValueSet {
+					valueGap = strings.Join(positionPriceGaps(sc.ID, stratState, prices, func(key string) string { return cycleBook.why(sc.ID, key) }), "; ")
+				}
 				posCount := len(stratState.Positions) + len(stratState.OptionPositions)
 				cash := stratState.Cash
 				regimeLabel := strategyDisplayRegimeLabel(stratState, sc, cfg.Regime)
@@ -3263,7 +3322,7 @@ func main() {
 				}
 				mu.RUnlock()
 
-				statusLine := formatStatusLine(cash, posCount, pv, trades, regimeLabel)
+				statusLine := formatStatusLine(cash, posCount, pv, trades, regimeLabel, valueGap)
 				mu.RLock()
 				cashReconcile := stratState.CashReconcileRequired
 				mu.RUnlock()
@@ -3279,7 +3338,7 @@ func main() {
 
 				logger.Close()
 				diMomentumEvaluated[sc.ID] = true
-				markStrategyEvaluated(sc, deadlineFeed, evaluationMarks, lastRun, lastEvaluated, time.Now())
+				markEvaluated(sc)
 			}
 			if deferred := feedCtx.deferredRegimes(); len(deferred) > 0 {
 				printRegimeStoreLine(globalRegimeStore, deferred, true)
@@ -3297,7 +3356,11 @@ func main() {
 		mu.RLock()
 		openSymbolsByStrategy := snapshotOpenSymbolsByStrategy(state)
 		mu.RUnlock()
-		misses := collectMissingMarkPositions(cfg.Strategies, openSymbolsByStrategy, prices)
+		finalBook := reads.book()
+		if debugLogging() {
+			fmt.Println(formatPricesLogLine(finalBook.shownPrices(nil)))
+		}
+		misses := collectMissingMarkPositions(cfg.Strategies, openSymbolsByStrategy, finalBook)
 		missingMarkAlerts.Retain(misses)
 		alertNow := time.Now().UTC()
 		var missingMarkDMs []string
@@ -3307,13 +3370,13 @@ func main() {
 				if len(miss.DisabledManagers) > 0 {
 					disabled = strings.Join(miss.DisabledManagers, ", ") + " cannot run this cycle"
 				}
-				fmt.Printf("[WARN] No live mark for %s/%s while a LIVE %s position on %s is open — portfolio value falls back to entry cost and %s\n", miss.StrategyID, miss.Symbol, miss.Type, miss.Platform, disabled)
+				logOnChangef("missing-mark|"+miss.StrategyID+"|"+miss.Symbol, miss.Reason, "[WARN] No current price for %s/%s while a LIVE %s position on %s is open (%s) — its value is unavailable, new entries that need it are held, and %s\n", miss.StrategyID, miss.Symbol, miss.Type, miss.Platform, miss.Reason, disabled)
 				if missingMarkAlerts.Record(miss, alertNow) {
 					missingMarkDMs = append(missingMarkDMs, formatMissingMarkDM(miss))
 				}
 				continue
 			}
-			fmt.Printf("[WARN] No live mark for %s/%s while a record-only position is open — its value falls back to entry cost inside the portfolio drawdown input (no management path is affected)\n", miss.StrategyID, miss.Symbol)
+			logOnChangef("missing-mark|"+miss.StrategyID+"|"+miss.Symbol, miss.Reason, "[WARN] No current price for %s/%s while a paper position is open (%s) — its value is unavailable and new entries that need it are held\n", miss.StrategyID, miss.Symbol, miss.Reason)
 		}
 		for _, dm := range missingMarkDMs {
 			notifier.SendOwnerDM(dm)
@@ -3353,7 +3416,7 @@ func main() {
 		pendingDrainReports = nil
 
 		elapsed := time.Since(cycleStart)
-		logMgr.LogSummary(cycle, elapsed, len(dueStrategies), totalTrades, totalPV)
+		logMgr.LogSummary(cycle, elapsed, len(dueStrategies), totalTrades, totalPV, totalGap)
 
 		closedByStrategy := LoadClosedPositionsByStrategy(store, cfg)
 		rfr := RiskFreeRateOrDefault(cfg)
@@ -3379,9 +3442,9 @@ func main() {
 						detailKey = chKey + "|" + assetKeys[0]
 					}
 					chDetails := channelTradeDetails[detailKey]
-					chAdj, _ := computeSubsetDisplayValue(chStrats, state, prices, walletBalances, sharedWallets)
+					chAdj, _ := computeSubsetDisplayValue(chStrats, state, finalBook, walletBalances, sharedWallets)
 					chSharpe := aggregateSharpe(closedByStrategy, chStrats, state, rfr)
-					msgs := FormatCategorySummary(cycle, elapsed, len(dueStrategies), chTrades, chAdj, prices, chDetails, chStrats, state, chKey, "", cfg.IntervalSeconds, chSharpe, lifetimeStats, cfg.Regime)
+					msgs := FormatCategorySummary(cycle, elapsed, len(dueStrategies), chTrades, chAdj, finalBook, chDetails, chStrats, state, chKey, "", cfg.IntervalSeconds, chSharpe, lifetimeStats, cfg.Regime)
 					for _, msg := range msgs {
 						notifier.SendToChannel(chKey, chKey, msg)
 					}
@@ -3389,10 +3452,10 @@ func main() {
 					for _, asset := range assetKeys {
 						assetStrats := assetGroups[asset]
 						assetDetails := channelTradeDetails[chKey+"|"+asset]
-						assetAdj, _ := computeSubsetDisplayValue(assetStrats, state, prices, walletBalances, sharedWallets)
+						assetAdj, _ := computeSubsetDisplayValue(assetStrats, state, finalBook, walletBalances, sharedWallets)
 						assetTrades := len(assetDetails)
 						assetSharpe := aggregateSharpe(closedByStrategy, assetStrats, state, rfr)
-						msgs := FormatCategorySummary(cycle, elapsed, len(dueStrategies), assetTrades, assetAdj, prices, assetDetails, assetStrats, state, chKey, asset, cfg.IntervalSeconds, assetSharpe, lifetimeStats, cfg.Regime)
+						msgs := FormatCategorySummary(cycle, elapsed, len(dueStrategies), assetTrades, assetAdj, finalBook, assetDetails, assetStrats, state, chKey, asset, cfg.IntervalSeconds, assetSharpe, lifetimeStats, cfg.Regime)
 						for _, msg := range msgs {
 							notifier.SendToChannel(chKey, chKey, msg)
 						}
@@ -3409,12 +3472,12 @@ func main() {
 
 		var duePending []pendingLeaderboardSummary
 		if notifier.HasBackends() {
-			duePending = collectDueLeaderboardSummaries(cfg, state, prices, ComputeSharpeByStrategy(closedByStrategy, cfg, state), lifetimeStats, walletBalances, sharedWallets)
+			duePending = collectDueLeaderboardSummaries(cfg, state, finalBook, ComputeSharpeByStrategy(closedByStrategy, cfg, state), lifetimeStats, walletBalances, sharedWallets)
 		}
 
 		journalPlan := settingsJournalRun.prepareCycle(cfg, dueStrategies, state, int64(cycle))
 		saveOutcomes := store.SaveAllCycle(state, journalPlan.probe)
-		diMomentumItems := diMomentum.captureLocked(cfg, state, diMomentumEvaluated, prices, saveOutcomes)
+		diMomentumItems := diMomentum.captureLocked(cfg, state, diMomentumEvaluated, hlPrices, saveOutcomes)
 		savedAll := true
 		for _, out := range sortedPartitionErrors(saveOutcomes) {
 			if out.err == nil {
@@ -3470,7 +3533,7 @@ func main() {
 			} else {
 				sharpeByStrategy := ComputeSharpeByStrategy(closedByStrategy, cfg, state)
 				mu.RLock()
-				lbMessages := BuildLeaderboardMessages(cfg, state, prices, sharpeByStrategy, lifetimeStats, walletBalances, sharedWallets)
+				lbMessages := BuildLeaderboardMessages(cfg, state, finalBook, sharpeByStrategy, lifetimeStats, walletBalances, sharedWallets)
 				mu.RUnlock()
 				if len(lbMessages) == 0 {
 					fmt.Println("[leaderboard] Auto-post skipped: no strategy state to leaderboard yet")
@@ -3542,22 +3605,22 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 		os.Exit(1)
 	}
 
-	symbols := collectPriceSymbols(cfg.Strategies)
-
-	prices := make(map[string]float64)
-	if len(symbols) > 0 {
-		p, err := currentBinanceUSReadSelection().FetchPrices(symbols, venueRequestView)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Price fetch failed: %v\n", err)
-			os.Exit(1)
-		}
-		for sym, price := range p {
-			if price > 0 {
-				prices[sym] = price
-			}
+	channelStates := &AppState{Strategies: map[string]*StrategyState{}}
+	for _, sc := range chStrats {
+		if ss := state.Strategies[sc.ID]; ss != nil {
+			channelStates.Strategies[sc.ID] = ss
 		}
 	}
-	augmentMarksBestEffort(cfg, prices)
+	plan := planPricesFor(chStrats, channelStates)
+	reads := startPriceViews(plan)
+	if plan.binanceUSOnly(chStrats) {
+		if why := reads.binanceUSFailure(); why != "" {
+			fmt.Fprintln(os.Stderr, why)
+			os.Exit(1)
+		}
+	}
+	reads.waitWithin(priceViewWait, plan.lanes()...)
+	book := reads.book()
 
 	summaryWalletBalances, _ := fetchSharedWalletBalances(cfg.Strategies, nil)
 	summaryAccountShared := detectSharedWallets(cfg.Strategies)
@@ -3567,9 +3630,9 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 	lifetimeStats := loadLifetimeStatsBestEffort(sdb, "[summary]")
 	assetGroups, assetKeys := groupByAsset(chStrats)
 	if len(assetKeys) <= 1 {
-		chAdj, _ := computeSubsetDisplayValue(chStrats, state, prices, summaryWalletBalances, summaryAccountShared)
+		chAdj, _ := computeSubsetDisplayValue(chStrats, state, book, summaryWalletBalances, summaryAccountShared)
 		chSharpe := aggregateSharpe(closedByStrategy, chStrats, state, rfr)
-		msgs := FormatCategorySummary(state.CycleCount, 0, 0, 0, chAdj, prices, nil, chStrats, state, channelKey, "", cfg.IntervalSeconds, chSharpe, lifetimeStats, cfg.Regime)
+		msgs := FormatCategorySummary(state.CycleCount, 0, 0, 0, chAdj, book, nil, chStrats, state, channelKey, "", cfg.IntervalSeconds, chSharpe, lifetimeStats, cfg.Regime)
 		for _, msg := range msgs {
 			notifier.SendToChannel(channelKey, channelKey, msg)
 			fmt.Println(msg)
@@ -3577,9 +3640,9 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 	} else {
 		for _, asset := range assetKeys {
 			assetStrats := assetGroups[asset]
-			assetAdj, _ := computeSubsetDisplayValue(assetStrats, state, prices, summaryWalletBalances, summaryAccountShared)
+			assetAdj, _ := computeSubsetDisplayValue(assetStrats, state, book, summaryWalletBalances, summaryAccountShared)
 			assetSharpe := aggregateSharpe(closedByStrategy, assetStrats, state, rfr)
-			msgs := FormatCategorySummary(state.CycleCount, 0, 0, 0, assetAdj, prices, nil, assetStrats, state, channelKey, asset, cfg.IntervalSeconds, assetSharpe, lifetimeStats, cfg.Regime)
+			msgs := FormatCategorySummary(state.CycleCount, 0, 0, 0, assetAdj, book, nil, assetStrats, state, channelKey, asset, cfg.IntervalSeconds, assetSharpe, lifetimeStats, cfg.Regime)
 			for _, msg := range msgs {
 				notifier.SendToChannel(channelKey, channelKey, msg)
 				fmt.Println(msg)
@@ -4814,7 +4877,7 @@ func runTopStepExecuteOrder(sc StrategyConfig, result *TopStepResult, price, cas
 	}
 	isBuy := result.Signal == 1
 	var contracts int
-	if isBuy {
+	if isBuy && !(posSide == "short" && result.CloseFraction > 0) {
 		budget := cash
 		margin := result.ContractSpec.Margin
 		if margin <= 0 {
@@ -5682,64 +5745,15 @@ func findLeaderboardSummariesByChannel(cfg *Config, channelID string) []Leaderbo
 	return out
 }
 
-func augmentMarksBestEffort(cfg *Config, prices map[string]float64) {
-	hlPerpsCoins, okxPerpsCoins := collectPerpsMarkSymbols(cfg.Strategies)
-	futuresSymbols := collectFuturesMarkSymbols(cfg.Strategies)
-
-	if len(hlPerpsCoins) > 0 {
-		if marks, err := fetchHyperliquidMids(hlPerpsCoins); err != nil {
-			fmt.Fprintf(os.Stderr, "[WARN] HL perps marks fetch failed for %v: %v — summary will use entry cost\n", hlPerpsCoins, err)
-		} else {
-			mergePerpsMarks(prices, marks)
-		}
-	}
-	if len(okxPerpsCoins) > 0 {
-		if marks, err := fetchOKXPerpsMids(okxPerpsCoins); err != nil {
-			fmt.Fprintf(os.Stderr, "[WARN] OKX perps marks fetch failed for %v: %v — summary will use entry cost\n", okxPerpsCoins, err)
-		} else {
-			mergePerpsMarks(prices, marks)
-		}
-	}
-	if len(futuresSymbols) > 0 {
-		if marks, mode, err := FetchFuturesMarks(futuresSymbols); err != nil {
-			fmt.Fprintf(os.Stderr, "[WARN] Futures marks fetch failed for %v: %v — summary will use entry cost\n", futuresSymbols, err)
-		} else {
-			if mode == FuturesMarkModePaperFallback {
-				fmt.Fprintf(os.Stderr, "[WARN] fetch_futures_marks: live mode init failed, degraded to paper (yfinance) — check TopStepX creds and network\n")
-			}
-			mergeFuturesMarks(prices, marks)
-		}
-	}
-}
-
-func fetchPricesForSummary(cfg *Config) map[string]float64 {
-	prices := make(map[string]float64)
-	symbols := collectPriceSymbols(cfg.Strategies)
-
-	if len(symbols) > 0 {
-		if p, err := currentBinanceUSReadSelection().FetchPrices(symbols, venueRequestView); err == nil {
-			for sym, price := range p {
-				if price > 0 {
-					prices[sym] = price
-				}
-			}
-		} else {
-			fmt.Fprintf(os.Stderr, "[WARN] Price fetch failed: %v — summary will use entry cost\n", err)
-		}
-	}
-	augmentMarksBestEffort(cfg, prices)
-	return prices
-}
-
 func runLeaderboardSummariesAndExit(lcs []LeaderboardSummaryConfig, cfg *Config, state *AppState, sdb *StateStore, notifier *MultiNotifier) {
-	prices := fetchPricesForSummary(cfg)
+	book := readPriceViews(planPricesFor(cfg.Strategies, state))
 	sharpeByStrategy := ComputeSharpeByStrategy(LoadClosedPositionsByStrategy(sdb, cfg), cfg, state)
 	lifetimeStats := loadLifetimeStatsBestEffort(sdb, "[leaderboard]")
 	walletBalances, _ := fetchSharedWalletBalances(cfg.Strategies, nil)
 	accountShared := detectSharedWallets(cfg.Strategies)
 	posted := 0
 	for _, lc := range lcs {
-		msg := BuildLeaderboardSummary(lc, cfg, state, prices, sharpeByStrategy, lifetimeStats, walletBalances, accountShared)
+		msg := BuildLeaderboardSummary(lc, cfg, state, book, sharpeByStrategy, lifetimeStats, walletBalances, accountShared)
 		if msg == "" {
 			fmt.Fprintf(os.Stderr, "No strategies match leaderboard summary platform=%s ticker=%s\n", lc.Platform, lc.Ticker)
 			continue
@@ -5785,7 +5799,7 @@ type pendingLeaderboardSummary struct {
 	topN    int
 }
 
-func collectDueLeaderboardSummaries(cfg *Config, state *AppState, prices map[string]float64, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) []pendingLeaderboardSummary {
+func collectDueLeaderboardSummaries(cfg *Config, state *AppState, book *markBook, sharpeByStrategy map[string]float64, lifetimeStats map[string]LifetimeTradeStats, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) []pendingLeaderboardSummary {
 	if len(cfg.LeaderboardSummaries) == 0 {
 		return nil
 	}
@@ -5804,7 +5818,7 @@ func collectDueLeaderboardSummaries(cfg *Config, state *AppState, prices map[str
 		if !last.IsZero() && now.Sub(last) < freq {
 			continue
 		}
-		msg := BuildLeaderboardSummary(lc, cfg, state, prices, sharpeByStrategy, lifetimeStats, walletBalances, accountShared)
+		msg := BuildLeaderboardSummary(lc, cfg, state, book, sharpeByStrategy, lifetimeStats, walletBalances, accountShared)
 		if msg == "" {
 			continue
 		}

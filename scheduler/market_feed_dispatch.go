@@ -27,6 +27,7 @@ type marketFeedContext struct {
 	options     *optionReadPlan
 	yahoo       *engineCycle
 	robinhood   *rhQuotes
+	prices      *priceReads
 	yahooReport chan struct{}
 	stocks      *stockOptionPlan
 	stockReport chan struct{}

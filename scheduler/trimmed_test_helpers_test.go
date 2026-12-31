@@ -136,3 +136,9 @@ func tieredTPCloseStrategy() *StrategyRef {
 		},
 	}}
 }
+
+type samePrices map[string]float64
+
+func (p samePrices) view(string) map[string]float64 { return p }
+
+func (p samePrices) why(string, string) string { return "the test supplies no price" }

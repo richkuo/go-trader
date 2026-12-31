@@ -214,7 +214,7 @@ func TestSharedWalletPoolSizingMargin(t *testing.T) {
 		key := SharedWalletKey{Platform: "hyperliquid", Account: "0xpool"}
 		available, pooled, balanceKnown := sharedWalletPoolAvailableMargin(
 			strategies[0], strategies, state,
-			map[string]float64{"BTC": 100, "ETH": 200, "SOL": 50},
+			samePrices{"BTC": 100, "ETH": 200, "SOL": 50},
 			shared, map[SharedWalletKey]float64{key: 1000},
 		)
 		if !pooled || !balanceKnown || available != 915 {
@@ -222,7 +222,7 @@ func TestSharedWalletPoolSizingMargin(t *testing.T) {
 		}
 
 		available, pooled, balanceKnown = sharedWalletPoolAvailableMargin(
-			strategies[0], strategies, state, nil, shared,
+			strategies[0], strategies, state, samePrices{"BTC": 100, "ETH": 200, "SOL": 50}, shared,
 			map[SharedWalletKey]float64{key: 85},
 		)
 		if !pooled || !balanceKnown || available != 0 {
@@ -255,7 +255,7 @@ func TestSharedWalletPoolSizingMargin(t *testing.T) {
 		key := SharedWalletKey{Platform: "hyperliquid", Account: "0xpool"}
 		available, pooled, balanceKnown := sharedWalletPoolAvailableMargin(
 			strategies[0], strategies, state,
-			map[string]float64{"BTC": 70, "ETH": 250},
+			samePrices{"BTC": 70, "ETH": 250},
 			shared, map[SharedWalletKey]float64{key: 1000},
 		)
 		if !pooled || !balanceKnown || available != 930 {
@@ -303,7 +303,7 @@ func TestSharedWalletPoolSizingMargin(t *testing.T) {
 		shared := detectSharedWallets(strategies)
 		key := SharedWalletKey{Platform: "hyperliquid", Account: "0xpool"}
 		available, pooled, known := sharedWalletPoolAvailableMargin(
-			sc, strategies, state, map[string]float64{"BTC": 100}, shared,
+			sc, strategies, state, samePrices{"BTC": 100}, shared,
 			map[SharedWalletKey]float64{key: 1000},
 		)
 		if !pooled || !known || available != 990 {
@@ -368,7 +368,7 @@ func TestSharedWalletPoolSizingMargin(t *testing.T) {
 				}
 				prices := map[string]float64{"BTC": 10, "ETH": 10}
 				available, pooled, known := sharedWalletPoolAvailableMargin(
-					sc, strategies, state, prices, shared,
+					sc, strategies, state, samePrices(prices), shared,
 					map[SharedWalletKey]float64{key: 100},
 				)
 				if !pooled || !known || available != tt.wantAvailable {

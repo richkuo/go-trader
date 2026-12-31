@@ -346,6 +346,7 @@ func rhYahooSlowReadHoldsOnlyItsReaders(t *testing.T) {
 			return false
 		}})
 		f.writeChecks("go", map[string]any{"enabled": true, "timeframe": "1h", "period": 14, "adx_threshold": 20}, rhYahooEntry("rh-slow", "hold", "BTC", "1h", bnTakeProfit(nil)), rhYahooEntry("rh-fast", "sma_crossover", "ETH", "1h", nil), bnStrategy("bn-hold", "hold", "A/USDT", nil))
+		f.peerPartition("rh-fast")
 		cfg := f.seedLongs(map[string]string{"rh-slow": "BTC"})
 		d := f.start()
 		d.waitLog("five cycles", 120*time.Second, func(out string) bool { return strings.Count(out, "=== Cycle ") >= 5 })

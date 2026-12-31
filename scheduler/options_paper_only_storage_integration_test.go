@@ -113,7 +113,7 @@ func optionsMigrationCount(t *testing.T, path, query string, args ...interface{}
 
 func optionsMigrationLiveValue(t *testing.T, cfg *Config, state *AppState) float64 {
 	t.Helper()
-	v, fallback := computeSubsetPortfolioValue(strategiesInPartition(cfg.Strategies, livePartition), state, map[string]float64{}, nil, nil)
+	v, fallback := computeSubsetPortfolioValue(strategiesInPartition(cfg.Strategies, livePartition), state, samePrices{}, nil, nil)
 	if fallback {
 		t.Fatalf("live value used a shared-wallet fallback")
 	}

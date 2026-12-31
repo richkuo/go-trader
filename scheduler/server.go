@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,10 +20,6 @@ type StatusServer struct {
 	state            *AppState
 	mu               *sync.RWMutex
 	statusToken      string
-	priceSymbols     []string
-	futuresSymbols   []string
-	hlPerpsCoins     []string
-	okxPerpsCoins    []string
 	stateDB          *StateStore
 	now              func() time.Time
 	candles          *candleService
@@ -81,15 +78,7 @@ type StatusServer struct {
 	paperCloseMarks func(StrategyConfig, *paperClosePlan) (map[string]paperCloseMark, error)
 
 	tradeFeedbackPreWriteHook func()
-
-	perpsErrMu              sync.Mutex
-	lastFuturesErrLoggedAt  time.Time
-	lastFuturesModeLoggedAt time.Time
-	lastHLPerpsErrLoggedAt  time.Time
-	lastOKXPerpsErrLoggedAt time.Time
 }
-
-const perpsErrLogInterval = 5 * time.Minute
 
 const DefaultStatusPort = 8099
 
@@ -117,20 +106,13 @@ func mainLoopOverdue(now time.Time) bool {
 }
 
 func NewStatusServer(state *AppState, mu *sync.RWMutex, statusToken string, strategies []StrategyConfig, stateDB *StateStore) *StatusServer {
-	symbols := collectPriceSymbols(strategies)
-	futuresSymbols := collectFuturesMarkSymbols(strategies)
-	hlCoins, okxCoins := collectPerpsMarkSymbols(strategies)
 	ss := &StatusServer{
-		state:          state,
-		mu:             mu,
-		statusToken:    statusToken,
-		priceSymbols:   symbols,
-		futuresSymbols: futuresSymbols,
-		hlPerpsCoins:   hlCoins,
-		okxPerpsCoins:  okxCoins,
-		strategies:     strategies,
-		stateDB:        stateDB,
-		reloadConfig:   requestSIGHUPReload,
+		state:        state,
+		mu:           mu,
+		statusToken:  statusToken,
+		strategies:   strategies,
+		stateDB:      stateDB,
+		reloadConfig: requestSIGHUPReload,
 	}
 	ss.candles = newCandleService(newPublishedCandleStore(), newCandleArchiveLoader(nil), stateDB, ss.strategyConfig)
 	ss.candles.now = ss.currentTime
@@ -216,54 +198,6 @@ func (ss *StatusServer) paperSourceLabel(id string) string {
 		return label
 	}
 	return id
-}
-
-func (ss *StatusServer) logFuturesErrThrottled(err error) {
-	ss.perpsErrMu.Lock()
-	defer ss.perpsErrMu.Unlock()
-	now := time.Now()
-	if !ss.lastFuturesErrLoggedAt.IsZero() && now.Sub(ss.lastFuturesErrLoggedAt) < perpsErrLogInterval {
-		return
-	}
-	ss.lastFuturesErrLoggedAt = now
-	fmt.Printf("[WARN] /status futures marks fetch failed for %v: %v — PortfolioNotional/Value will fall back to entry cost (throttled, next log in %s)\n",
-		ss.futuresSymbols, err, perpsErrLogInterval)
-}
-
-func (ss *StatusServer) logFuturesModeThrottled() {
-	ss.perpsErrMu.Lock()
-	defer ss.perpsErrMu.Unlock()
-	now := time.Now()
-	if !ss.lastFuturesModeLoggedAt.IsZero() && now.Sub(ss.lastFuturesModeLoggedAt) < perpsErrLogInterval {
-		return
-	}
-	ss.lastFuturesModeLoggedAt = now
-	fmt.Printf("[WARN] /status fetch_futures_marks: live mode init failed, degraded to paper (yfinance) — check TopStepX creds and network (throttled, next log in %s)\n",
-		perpsErrLogInterval)
-}
-
-func (ss *StatusServer) logHLPerpsErrThrottled(err error) {
-	ss.perpsErrMu.Lock()
-	defer ss.perpsErrMu.Unlock()
-	now := time.Now()
-	if !ss.lastHLPerpsErrLoggedAt.IsZero() && now.Sub(ss.lastHLPerpsErrLoggedAt) < perpsErrLogInterval {
-		return
-	}
-	ss.lastHLPerpsErrLoggedAt = now
-	fmt.Printf("[WARN] /status HL perps marks fetch failed for %v: %v — PortfolioNotional/Value will fall back to entry cost (throttled, next log in %s)\n",
-		ss.hlPerpsCoins, err, perpsErrLogInterval)
-}
-
-func (ss *StatusServer) logOKXPerpsErrThrottled(err error) {
-	ss.perpsErrMu.Lock()
-	defer ss.perpsErrMu.Unlock()
-	now := time.Now()
-	if !ss.lastOKXPerpsErrLoggedAt.IsZero() && now.Sub(ss.lastOKXPerpsErrLoggedAt) < perpsErrLogInterval {
-		return
-	}
-	ss.lastOKXPerpsErrLoggedAt = now
-	fmt.Printf("[WARN] /status OKX perps marks fetch failed for %v: %v — PortfolioNotional/Value will fall back to entry cost (throttled, next log in %s)\n",
-		ss.okxPerpsCoins, err, perpsErrLogInterval)
 }
 
 func resolveStatusPort(cliFlag, cfgPort int) int {
@@ -441,7 +375,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prices := ss.fetchLiveMarkPrices()
+	book := ss.readMarks()
 	var backtestDrift map[string]any
 	if ss.drift != nil {
 		backtestDrift = ss.drift.statusSnapshot()
@@ -462,6 +396,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		PnL                            float64                      `json:"pnl"`
 		PnLPct                         float64                      `json:"pnl_pct"`
 		PoolBudget                     bool                         `json:"pool_budget,omitempty"`
+		ValuationIncomplete            string                       `json:"valuation_incomplete,omitempty"`
 		RiskState                      RiskState                    `json:"risk_state"`
 		Regime                         string                       `json:"regime,omitempty"`
 		RegimeSnapshots                map[string]RegimeSnapshot    `json:"regime_snapshots,omitempty"`
@@ -517,6 +452,9 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		TotalValueByScope    map[string]float64              `json:"total_value_by_scope,omitempty"`
 		TotalNotional        float64                         `json:"total_notional"`
 		TotalNotionalByScope map[string]float64              `json:"total_notional_by_scope,omitempty"`
+		Marks                []markStatusView                `json:"marks"`
+		ValueIncomplete      map[string]string               `json:"valuation_incomplete_by_scope,omitempty"`
+		NotionalIncomplete   map[string]string               `json:"notional_incomplete_by_scope,omitempty"`
 		Correlation          *CorrelationSnapshot            `json:"correlation,omitempty"`
 		CorrelationByScope   map[string]*CorrelationSnapshot `json:"correlation_by_scope,omitempty"`
 		ReconciliationGaps   map[string]*ReconciliationGap   `json:"reconciliation_gaps,omitempty"`
@@ -541,8 +479,8 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		cfgByID[sc.ID] = sc
 	}
 
-	totalValue := latestDisplayTotal(ss.state, prices)
-	totalNotional := portfolioNotional(ss.state.Strategies, prices)
+	totalValue := latestDisplayTotal(ss.state, book)
+	totalNotional, _ := portfolioNotional(ss.state.Strategies, book)
 
 	// Every by-scope map is keyed by partition text, so a folded source's own
 	// risk, value, notional and correlation are distinct from every other's.
@@ -551,6 +489,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	valueByScope := make(map[string]float64, len(parts))
 	notionalByScope := make(map[string]float64, len(parts))
 	corrByScope := make(map[string]*CorrelationSnapshot, len(parts))
+	incompleteByScope, notionalIncompleteByScope := map[string]string{}, map[string]string{}
 	for _, part := range parts {
 		key := part.String()
 		if prs := ss.state.partitionRiskIfPresent(part); prs != nil {
@@ -558,8 +497,16 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		} else {
 			riskByScope[key] = PortfolioRiskState{}
 		}
-		valueByScope[key] = latestDisplayTotalForPartition(ss.state, cfgStrategies, part, prices)
-		notionalByScope[key] = portfolioNotional(filterStatesByPartition(ss.state.Strategies, cfgStrategies, part), prices)
+		scoped := filterStatesByPartition(ss.state.Strategies, cfgStrategies, part)
+		valueByScope[key] = latestDisplayTotalForPartition(ss.state, cfgStrategies, part, book)
+		notional, notionalGaps := portfolioNotional(scoped, book)
+		notionalByScope[key] = notional
+		if gaps := latestDisplayGaps(ss.state, scoped, book); len(gaps) > 0 {
+			incompleteByScope[key] = strings.Join(gaps, "; ")
+		}
+		if len(notionalGaps) > 0 {
+			notionalIncompleteByScope[key] = strings.Join(notionalGaps, "; ")
+		}
 		if snap := ss.state.partitionCorrelation(part); snap != nil {
 			corrByScope[key] = snap
 		}
@@ -572,7 +519,10 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	resp := StatusResp{
 		CycleCount:           ss.state.CycleCount,
-		Prices:               prices,
+		Prices:               book.legacyPrices(),
+		Marks:                book.statusViews(),
+		ValueIncomplete:      incompleteByScope,
+		NotionalIncomplete:   notionalIncompleteByScope,
 		Strategies:           make(map[string]StratStatus),
 		PortfolioRiskByScope: riskByScope,
 		TotalValue:           totalValue,
@@ -624,7 +574,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp.StrategyEngine = strategyEngineStatus.summary(cfgStrategies)
 
 	for id, s := range ss.state.Strategies {
-		pv := displayStrategyValue(s, prices)
+		pv := displayStrategyValue(s, book.view(id))
 		sc, configured := cfgByID[id]
 		// A state row the roster no longer configures has no owning partition,
 		// and naming one would file its alerts under a deployment it may not
@@ -653,6 +603,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			PnL:                            pnl,
 			PnLPct:                         pnlPct,
 			PoolBudget:                     usesSharedWalletPoolBudget(sc),
+			ValuationIncomplete:            displayGaps(s, book),
 			RiskState:                      s.RiskState,
 			Regime:                         strategyDisplayRegimeLabel(s, sc, ss.regime),
 			RegimeSnapshots:                cloneRegimeSnapshots(s.RegimeSnapshots),
@@ -690,58 +641,24 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-func (ss *StatusServer) fetchLiveMarkPrices() map[string]float64 {
-	reads := currentBinanceUSReadSelection()
-	symbolSet := make(map[string]bool)
-	for _, sym := range ss.priceSymbols {
-		symbolSet[sym] = true
-	}
+func (ss *StatusServer) readMarks(ids ...string) *markBook {
+	ss.strategiesMu.RLock()
+	strategies := append([]StrategyConfig(nil), ss.strategies...)
+	ss.strategiesMu.RUnlock()
 	ss.mu.RLock()
-	for _, s := range ss.state.Strategies {
-		for sym := range s.Positions {
-			if strings.Contains(sym, "/") {
-				symbolSet[sym] = true
+	state := ss.state
+	if len(ids) > 0 {
+		state = &AppState{Strategies: map[string]*StrategyState{}}
+		for _, id := range ids {
+			if s := ss.state.Strategies[id]; s != nil {
+				state.Strategies[id] = s
 			}
 		}
+		strategies = slices.DeleteFunc(strategies, func(sc StrategyConfig) bool { return !slices.Contains(ids, sc.ID) })
 	}
+	plan := planPricesFor(strategies, state)
 	ss.mu.RUnlock()
-
-	symbols := make([]string, 0, len(symbolSet))
-	for s := range symbolSet {
-		symbols = append(symbols, s)
-	}
-
-	prices := make(map[string]float64)
-	if len(symbols) > 0 {
-		if p, err := reads.FetchPrices(symbols, venueRequestView); err == nil {
-			prices = p
-		}
-	}
-	if len(ss.hlPerpsCoins) > 0 {
-		if hlMarks, err := fetchHyperliquidMids(ss.hlPerpsCoins); err == nil {
-			mergePerpsMarks(prices, hlMarks)
-		} else {
-			ss.logHLPerpsErrThrottled(err)
-		}
-	}
-	if len(ss.okxPerpsCoins) > 0 {
-		if okxMarks, err := fetchOKXPerpsMids(ss.okxPerpsCoins); err == nil {
-			mergePerpsMarks(prices, okxMarks)
-		} else {
-			ss.logOKXPerpsErrThrottled(err)
-		}
-	}
-	if len(ss.futuresSymbols) > 0 {
-		if marks, mode, err := FetchFuturesMarks(ss.futuresSymbols); err == nil {
-			if mode == FuturesMarkModePaperFallback {
-				ss.logFuturesModeThrottled()
-			}
-			mergeFuturesMarks(prices, marks)
-		} else {
-			ss.logFuturesErrThrottled(err)
-		}
-	}
-	return prices
+	return readPriceViews(plan)
 }
 
 type directionalStatusView struct {
