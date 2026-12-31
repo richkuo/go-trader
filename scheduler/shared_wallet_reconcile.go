@@ -492,7 +492,7 @@ func displayStrategyValue(s *StrategyState, prices map[string]float64) float64 {
 	return PortfolioValue(s, prices)
 }
 
-func latestDisplayTotal(state *AppState, prices map[string]float64) float64 {
+func latestDisplayTotal(state *AppState, marks strategyMarks) float64 {
 	if state == nil {
 		return 0
 	}
@@ -506,13 +506,13 @@ func latestDisplayTotal(state *AppState, prices map[string]float64) float64 {
 	}
 	for id, ss := range state.Strategies {
 		if !deduped[id] {
-			total += displayStrategyValue(ss, prices)
+			total += displayStrategyValue(ss, marksFor(marks, id))
 		}
 	}
 	return total
 }
 
-func latestDisplayTotalForPartition(state *AppState, cfgs []StrategyConfig, part RiskPartition, prices map[string]float64) float64 {
+func latestDisplayTotalForPartition(state *AppState, cfgs []StrategyConfig, part RiskPartition, marks strategyMarks) float64 {
 	if state == nil {
 		return 0
 	}
@@ -528,7 +528,7 @@ func latestDisplayTotalForPartition(state *AppState, cfgs []StrategyConfig, part
 	}
 	for id, ss := range filterStatesByPartition(state.Strategies, cfgs, part) {
 		if !deduped[id] {
-			total += displayStrategyValue(ss, prices)
+			total += displayStrategyValue(ss, marksFor(marks, id))
 		}
 	}
 	return total
@@ -537,7 +537,7 @@ func latestDisplayTotalForPartition(state *AppState, cfgs []StrategyConfig, part
 func computeSubsetDisplayValue(
 	subset []StrategyConfig,
 	state *AppState,
-	prices map[string]float64,
+	marks strategyMarks,
 	walletBalances map[SharedWalletKey]float64,
 	accountShared map[SharedWalletKey][]string,
 ) (float64, bool) {
@@ -553,8 +553,37 @@ func computeSubsetDisplayValue(
 	if len(rest) == 0 {
 		return gated, false
 	}
-	restVal, usedFallback := computeSubsetPortfolioValue(rest, state, prices, walletBalances, accountShared)
+	restVal, usedFallback := computeSubsetPortfolioValue(rest, state, marks, walletBalances, accountShared)
 	return gated + restVal, usedFallback
+}
+
+func subsetDisplayGaps(subset []StrategyConfig, state *AppState, marks strategyMarks, walletBalances map[SharedWalletKey]float64, accountShared map[SharedWalletKey][]string) []string {
+	var rest []StrategyConfig
+	for _, sc := range subset {
+		if s := state.Strategies[sc.ID]; s != nil && (!s.SharedWalletValueSet || s.SharedWalletPerformanceOnly) {
+			rest = append(rest, sc)
+		}
+	}
+	return stateMarkGaps(planSubsetValuation(rest, state, walletBalances, accountShared).markValuedIDs(state), state.Strategies, marks)
+}
+
+func latestDisplayGaps(state *AppState, states map[string]*StrategyState, marks strategyMarks) []string {
+	if state == nil {
+		return nil
+	}
+	deduped := map[string]bool{}
+	for key := range state.LatestSharedWalletBalances {
+		for _, id := range state.LatestSharedWalletMembers[key] {
+			deduped[id] = true
+		}
+	}
+	var ids []string
+	for id, s := range states {
+		if s != nil && !deduped[id] && !s.SharedWalletValueSet {
+			ids = append(ids, id)
+		}
+	}
+	return stateMarkGaps(ids, states, marks)
 }
 
 func dedupedSameAccountLiveManualIDs(strategies []StrategyConfig) map[string]bool {

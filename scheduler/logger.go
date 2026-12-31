@@ -225,10 +225,14 @@ func (sl *StrategyLogger) RunningOnFailure(script string, args []string) {
 	sl.Info("Running: python3 %s %v", script, elideLongArgs(args))
 }
 
-func (lm *LogManager) LogSummary(cycle int, elapsed time.Duration, stratCount int, trades int, totalValue float64) {
+func (lm *LogManager) LogSummary(cycle int, elapsed time.Duration, stratCount int, trades int, totalValue float64, valueGap string) {
 	now := time.Now().UTC().Format("2006-01-02 15:04 UTC")
-	fmt.Printf("[%s] Cycle %d complete (%.1fs) | %d strategies checked | %d trades | Total value: $%.2f\n",
-		now, cycle, elapsed.Seconds(), stratCount, trades, totalValue)
+	shown := fmt.Sprintf("$%.2f", totalValue)
+	if valueGap != "" {
+		shown = "unavailable (" + valueGap + ")"
+	}
+	fmt.Printf("[%s] Cycle %d complete (%.1fs) | %d strategies checked | %d trades | Total value: %s\n",
+		now, cycle, elapsed.Seconds(), stratCount, trades, shown)
 }
 
 func logLevelStartupLine() string {

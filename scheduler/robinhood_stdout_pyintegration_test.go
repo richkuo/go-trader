@@ -396,7 +396,7 @@ func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
 				robinhoodStdoutSeedBook(state, sc.ID, "BTC", 0.5)
 				state.Strategies[sc.ID].RiskState.setPendingCircuitClose(PlatformPendingCloseRobinhood, &PendingCircuitClose{Symbols: []PendingCircuitCloseSymbol{{Symbol: "BTC", Size: 0.5, PositionID: sc.ID + ":BTC:seed"}}, SizeBasis: robinhoodPendingSizeBasisBook})
 				cbDeps := robinhoodEmergencyDeps{store: cbStore, state: state, mu: &mu, cfgs: liveStrategies}
-				runPendingRobinhoodCircuitCloses(context.Background(), state, liveStrategies, RobinhoodHoldings{AccountID: rhTestAccount, Positions: []RobinhoodPosition{{Coin: "BTC", Size: 0.5}}}, true, nil, newRobinhoodEmergencyCloser(cbDeps, robinhoodOriginCircuitBreaker), nil, 60*time.Second, &mu, robinhoodCircuitCloseDeps{store: cbStore, prices: map[string]float64{"BTC": 50}})
+				runPendingRobinhoodCircuitCloses(context.Background(), state, liveStrategies, RobinhoodHoldings{AccountID: rhTestAccount, Positions: []RobinhoodPosition{{Coin: "BTC", Size: 0.5}}}, true, nil, newRobinhoodEmergencyCloser(cbDeps, robinhoodOriginCircuitBreaker), nil, 60*time.Second, &mu, robinhoodCircuitCloseDeps{store: cbStore, prices: samePrices{"BTC": 50}})
 				pending := state.Strategies[sc.ID].RiskState.getPendingCircuitClose(PlatformPendingCloseRobinhood)
 				if pending == nil || len(pending.Symbols) != 1 || pending.Symbols[0].Symbol != "BTC" {
 					t.Errorf("circuit-breaker pending close: got %+v, want the BTC pending close kept", pending)

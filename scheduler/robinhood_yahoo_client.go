@@ -31,6 +31,7 @@ const (
 	yahooMaxBody        = 8 << 20
 	yahooErrorMaxBody   = 64 << 10
 	yahooErrorMaxText   = 200
+	yahooRequestLimit   = 120
 )
 
 type yahooClient struct {
@@ -41,7 +42,7 @@ type yahooClient struct {
 }
 
 func newYahooClient(base string) *yahooClient {
-	return &yahooClient{base: base, budget: newVenueRequestBudget(0), requestTimeout: yahooRequestTimeout, batchTimeout: yahooBatchTimeout}
+	return &yahooClient{base: base, budget: newVenueRequestBudget(yahooRequestLimit), requestTimeout: yahooRequestTimeout, batchTimeout: yahooBatchTimeout}
 }
 
 var yahooVenue = newYahooClient(yahooAPIURL)
@@ -85,6 +86,13 @@ type yahooChart struct {
 	Periods     []yahooSpan
 	ValidRanges []string
 	ReceivedAt  time.Time
+	Market      yahooMarketQuote
+}
+
+type yahooMarketQuote struct {
+	Symbol, Currency, Kind string
+	Price                  float64
+	At                     time.Time
 }
 
 func (c *yahooClient) chart(ctx context.Context, ask yahooAsk) (*yahooChart, error) {
@@ -190,6 +198,11 @@ type yahooReply struct {
 				Zone        string          `json:"exchangeTimezoneName"`
 				Periods     json.RawMessage `json:"tradingPeriods"`
 				ValidRanges []string        `json:"validRanges"`
+				Symbol      any             `json:"symbol"`
+				Currency    any             `json:"currency"`
+				Kind        any             `json:"instrumentType"`
+				MarketPrice any             `json:"regularMarketPrice"`
+				MarketTime  any             `json:"regularMarketTime"`
 			} `json:"meta"`
 			Timestamp  []int64         `json:"timestamp"`
 			Events     json.RawMessage `json:"events"`
@@ -225,6 +238,13 @@ func parseYahooChart(body []byte) (*yahooChart, error) {
 	}
 	result := reply.Chart.Result[0]
 	chart := &yahooChart{Zone: result.Meta.Zone, ValidRanges: result.Meta.ValidRanges}
+	chart.Market.Symbol, _ = result.Meta.Symbol.(string)
+	chart.Market.Currency, _ = result.Meta.Currency.(string)
+	chart.Market.Kind, _ = result.Meta.Kind.(string)
+	chart.Market.Price, _ = result.Meta.MarketPrice.(float64)
+	if at, _ := result.Meta.MarketTime.(float64); at > 0 && at <= 1<<40 {
+		chart.Market.At = time.Unix(int64(at), 0).UTC()
+	}
 	if chart.Zone == "" {
 		return nil, malformed("no exchange time zone")
 	}

@@ -126,7 +126,7 @@ func formatHealthResponse(lastCycle time.Time, cycleCount int, version string, n
 	return sb.String()
 }
 
-func formatStatusResponse(state *AppState, prices map[string]float64) string {
+func formatStatusResponse(state *AppState, book *markBook) string {
 	var cash float64
 	posCount, trades := 0, 0
 	regime := ""
@@ -150,8 +150,9 @@ func formatStatusResponse(state *AppState, prices map[string]float64) string {
 			reconcileIDs = append(reconcileIDs, id)
 		}
 	}
-	value := latestDisplayTotal(state, prices)
-	line := formatStatusLine(cash, posCount, value, trades, regime)
+	value := latestDisplayTotal(state, book)
+	gaps := latestDisplayGaps(state, state.Strategies, book)
+	line := formatStatusLine(cash, posCount, value, trades, regime, strings.Join(gaps, "; "))
 	if len(state.LatestSharedWalletBalances) > 0 {
 		line += "\nℹ️ shared-wallet equity is counted once in value; cash remains the virtual strategy-book sum."
 	}
@@ -161,11 +162,12 @@ func formatStatusResponse(state *AppState, prices map[string]float64) string {
 	return line + "\n**CASH RECONCILE REQUIRED:** " + strings.Join(reconcileIDs, ", ")
 }
 
-func formatPositionsResponse(state *AppState, prices map[string]float64) string {
+func formatPositionsResponse(state *AppState, book *markBook) string {
 	lines := map[string][]string{}
 	platforms := []string{}
 	for _, id := range sortedAppStateIDs(state) {
 		s := state.Strategies[id]
+		prices := book.view(id)
 		syms := make([]string, 0, len(s.Positions))
 		for sym := range s.Positions {
 			syms = append(syms, sym)
@@ -176,17 +178,16 @@ func formatPositionsResponse(state *AppState, prices map[string]float64) string 
 			if p.Quantity == 0 {
 				continue
 			}
-			price := prices[sym]
-			if price == 0 {
-				price = p.AvgCost
+			value := "mv unavailable: " + missingMarkReason(book, id, sym)
+			if price, ok := prices[sym]; ok {
+				value = fmt.Sprintf("mv $%.2f", price*p.Quantity*positionMultiplier(p))
 			}
-			mv := price * p.Quantity * positionMultiplier(p)
 			plat := strategyPlatformLabel(s)
 			if _, ok := lines[plat]; !ok {
 				platforms = append(platforms, plat)
 			}
 			lines[plat] = append(lines[plat], fmt.Sprintf(
-				"  %s %s %.4f @ $%.2f (mv $%.2f) [%s]", sym, p.Side, p.Quantity, p.AvgCost, mv, id))
+				"  %s %s %.4f @ $%.2f (%s) [%s]", sym, p.Side, p.Quantity, p.AvgCost, value, id))
 		}
 	}
 	if len(platforms) == 0 {
@@ -203,11 +204,19 @@ func formatPositionsResponse(state *AppState, prices map[string]float64) string 
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func formatPnLResponse(state *AppState, prices map[string]float64) string {
+func formatPnLResponse(state *AppState, book *markBook) string {
 	type agg struct {
 		pnl, capital float64
 		includesPool bool
+		unavailable  int
 	}
+	unavailableNote := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return fmt.Sprintf(" (without %d strategies whose value is unavailable)", n)
+	}
+	unavailable := 0
 	byPlatform := map[string]*agg{}
 	platforms := []string{}
 	var totPnL, totCap float64
@@ -215,7 +224,18 @@ func formatPnLResponse(state *AppState, prices map[string]float64) string {
 	var perStrat []string
 	for _, id := range sortedAppStateIDs(state) {
 		s := state.Strategies[id]
-		pv := displayStrategyValue(s, prices)
+		plat := strategyPlatformLabel(s)
+		if byPlatform[plat] == nil {
+			byPlatform[plat] = &agg{}
+			platforms = append(platforms, plat)
+		}
+		if gap := displayGaps(s, book); gap != "" {
+			byPlatform[plat].unavailable++
+			unavailable++
+			perStrat = append(perStrat, fmt.Sprintf("  %s: unavailable (%s)", id, gap))
+			continue
+		}
+		pv := displayStrategyValue(s, book.view(id))
 		cap := s.InitialCapital
 		poolBudget := s.SharedWalletPoolBudget || s.SharedWalletPerformanceOnly
 		if poolBudget {
@@ -225,11 +245,6 @@ func formatPnLResponse(state *AppState, prices map[string]float64) string {
 		totPnL += pnl
 		totCap += cap
 		totalIncludesPool = totalIncludesPool || poolBudget
-		plat := strategyPlatformLabel(s)
-		if byPlatform[plat] == nil {
-			byPlatform[plat] = &agg{}
-			platforms = append(platforms, plat)
-		}
 		byPlatform[plat].pnl += pnl
 		byPlatform[plat].capital += cap
 		byPlatform[plat].includesPool = byPlatform[plat].includesPool || poolBudget
@@ -238,17 +253,20 @@ func formatPnLResponse(state *AppState, prices map[string]float64) string {
 	sort.Strings(platforms)
 	var sb strings.Builder
 	sb.WriteString("**P&L**\n")
-	totalDisplayValue := latestDisplayTotal(state, prices)
+	totalDisplayValue := fmt.Sprintf("$%.2f", latestDisplayTotal(state, book))
+	if len(latestDisplayGaps(state, state.Strategies, book)) > 0 {
+		totalDisplayValue = "unavailable"
+	}
 	sb.WriteString(fmt.Sprintf(
-		"Total: $%+.2f (%s) — value $%.2f / capital $%.2f\n",
-		totPnL, formatPnLPercent(totPnL, totCap, totalIncludesPool), totalDisplayValue, totCap,
+		"Total: $%+.2f (%s) — value %s / capital $%.2f%s\n",
+		totPnL, formatPnLPercent(totPnL, totCap, totalIncludesPool), totalDisplayValue, totCap, unavailableNote(unavailable),
 	))
 	sb.WriteString("__By platform__\n")
 	for _, plat := range platforms {
 		a := byPlatform[plat]
 		sb.WriteString(fmt.Sprintf(
-			"  %s: $%+.2f (%s)\n",
-			plat, a.pnl, formatPnLPercent(a.pnl, a.capital, a.includesPool),
+			"  %s: $%+.2f (%s)%s\n",
+			plat, a.pnl, formatPnLPercent(a.pnl, a.capital, a.includesPool), unavailableNote(a.unavailable),
 		))
 	}
 	sb.WriteString("__By strategy__\n")
@@ -282,8 +300,13 @@ func formatCircuitBreakersResponse(state *AppState, now time.Time) string {
 			}
 			lines = append(lines, fmt.Sprintf("  %s: OPEN (%s)", id, until))
 		}
-		if len(rs.PendingCircuitCloses) > 0 {
-			lines = append(lines, fmt.Sprintf("  %s: pending circuit close (%d venue(s))", id, len(rs.PendingCircuitCloses)))
+		venues := len(rs.PendingCircuitCloses)
+		if waiting := rs.getPendingCircuitClose(pendingCloseUnpricedBook); waiting != nil {
+			venues--
+			lines = append(lines, fmt.Sprintf("  %s: %d book position(s) wait for a current price to close; the strategy stays blocked", id, len(waiting.Symbols)))
+		}
+		if venues > 0 {
+			lines = append(lines, fmt.Sprintf("  %s: pending circuit close (%d venue(s))", id, venues))
 		}
 	}
 	var sb strings.Builder
@@ -380,11 +403,11 @@ func formatCorrelationScopeBlock(part RiskPartition, snap *CorrelationSnapshot, 
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func formatLeaderboardResponse(cfg *Config, state *AppState, prices map[string]float64, lifetime map[string]LifetimeTradeStats, topN int) string {
+func formatLeaderboardResponse(cfg *Config, state *AppState, book *markBook, lifetime map[string]LifetimeTradeStats, topN int) string {
 	if topN <= 0 {
 		topN = 5
 	}
-	entries := buildLeaderboardEntries(cfg.Strategies, state, prices, nil, lifetime, cfg.IntervalSeconds)
+	entries := buildLeaderboardEntries(cfg.Strategies, state, book, nil, lifetime, cfg.IntervalSeconds)
 	if len(entries) == 0 {
 		return "No strategies to rank."
 	}
@@ -398,7 +421,7 @@ func formatLeaderboardResponse(cfg *Config, state *AppState, prices map[string]f
 	for i := 0; i < topN; i++ {
 		e := entries[i]
 		if e.Incomplete != "" {
-			sb.WriteString(fmt.Sprintf("  — %s — unranked (%s)\n", e.ID, e.Incomplete))
+			sb.WriteString(fmt.Sprintf("  — %s — unranked, value unavailable (%s)\n", e.ID, e.Incomplete))
 			continue
 		}
 		if e.PoolBudget {
@@ -724,28 +747,28 @@ func (d *DiscordNotifier) respondReadOnlyDeferred(s discordTransport, i *discord
 	})
 }
 
-func (d *DiscordNotifier) buildReadOnly(fn func(*AppState, map[string]float64) string) string {
+func (d *DiscordNotifier) buildReadOnly(fn func(*AppState, *markBook) string) string {
 	if d.ss == nil {
 		return "status server not wired"
 	}
-	prices := d.ss.fetchLiveMarkPrices()
+	book := d.ss.readMarks()
 	d.ss.mu.RLock()
 	defer d.ss.mu.RUnlock()
-	return fn(d.ss.state, prices)
+	return fn(d.ss.state, book)
 }
 
 func (d *DiscordNotifier) buildDiscordStatus() string {
 	if d.ss == nil || d.cfg == nil {
 		return "status server not wired"
 	}
-	prices := d.ss.fetchLiveMarkPrices()
+	book := d.ss.readMarks()
 	d.ss.mu.RLock()
 	defer d.ss.mu.RUnlock()
-	base := formatStatusResponse(d.ss.state, prices)
+	base := formatStatusResponse(d.ss.state, book)
 	base += pausedStrategiesNote(d.cfg.Strategies)
 	base += hedgeStatusNote(d.cfg.Strategies, d.ss.state)
 	base += dailyLossStatusNote(d.cfg, d.ss.state.Strategies, time.Now())
-	base += exposureCapStatusNote(d.cfg, d.ss.state, prices)
+	base += exposureCapStatusNote(d.cfg, d.ss.state, book)
 	base += recentRegimeTransitionsNote(d.ss.stateDB, d.cfg.Regime, time.Now())
 	if note := directionalCertOperatorNotes(d.cfg.Strategies, d.cfg.Regime); note != "" {
 		return base + note
@@ -811,10 +834,10 @@ func (d *DiscordNotifier) buildPnL() string {
 	if d.ss == nil {
 		return "status server not wired"
 	}
-	prices := d.ss.fetchLiveMarkPrices()
+	book := d.ss.readMarks()
 	d.ss.mu.RLock()
 	defer d.ss.mu.RUnlock()
-	return formatPnLResponse(d.ss.state, prices)
+	return formatPnLResponse(d.ss.state, book)
 }
 
 func (d *DiscordNotifier) buildLeaderboard(topN int) string {
@@ -822,10 +845,10 @@ func (d *DiscordNotifier) buildLeaderboard(topN int) string {
 		return "status server not wired"
 	}
 	lifetime := d.lifetimeStats()
-	prices := d.ss.fetchLiveMarkPrices()
+	book := d.ss.readMarks()
 	d.ss.mu.RLock()
 	defer d.ss.mu.RUnlock()
-	return formatLeaderboardResponse(d.cfg, d.ss.state, prices, lifetime, topN)
+	return formatLeaderboardResponse(d.cfg, d.ss.state, book, lifetime, topN)
 }
 
 func (d *DiscordNotifier) buildCircuitBreakers() string {

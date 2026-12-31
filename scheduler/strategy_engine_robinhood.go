@@ -96,7 +96,11 @@ func strategyEngineRobinhoodStartupLines(cfg *Config) []string {
 }
 
 func (c *marketFeedContext) startYahooCandles(due []StrategyConfig, cfg *Config) {
-	c.robinhood = startRHQuotes(robinhoodSession, due)
+	var marked []string
+	if c.prices != nil {
+		marked = c.prices.plan.symbols(laneRobinhood)
+	}
+	c.robinhood = startRHQuotes(robinhoodSession, due, marked...)
 	var needs []candleNeed
 	plans := map[string][]candleNeed{}
 	for _, sc := range due {
@@ -149,6 +153,14 @@ func (c *marketFeedContext) startYahooCandles(due []StrategyConfig, cfg *Config)
 		text := yahooCandleReport(candles, source, time.Since(candles.started))
 		fmt.Fprint(os.Stdout, text)
 	}()
+}
+
+func (c *marketFeedContext) startRobinhoodMarks() {
+	var candles *candleCycle
+	if c.yahoo != nil {
+		candles = c.yahoo.candles
+	}
+	c.prices.startRobinhood(c.robinhood, candles)
 }
 
 func (c *marketFeedContext) readYahooCandles(needs []candleNeed) {

@@ -632,7 +632,7 @@ func settledKillSwitchSymbols(plan *KillSwitchClosePlan) map[string]map[string]b
 	return out
 }
 
-func applyKillSwitchSettledLegsWhileLatched(strategies map[string]*StrategyState, cfgs []StrategyConfig, plan *KillSwitchClosePlan, hlRoster []StrategyConfig, virtualQty hlVirtualQuantitySnapshot, prices map[string]float64, logger *StrategyLogger) {
+func applyKillSwitchSettledLegsWhileLatched(strategies map[string]*StrategyState, cfgs []StrategyConfig, plan *KillSwitchClosePlan, hlRoster []StrategyConfig, virtualQty hlVirtualQuantitySnapshot, marks strategyMarks, logger *StrategyLogger) {
 	if plan == nil || len(cfgs) == 0 {
 		return
 	}
@@ -647,7 +647,7 @@ func applyKillSwitchSettledLegsWhileLatched(strategies map[string]*StrategyState
 			applyHyperliquidKillSwitchCloseFill(s, sc, plan.CloseReport.Fills, hlRoster, virtualQty)
 			applyHyperliquidKillSwitchHedgeFill(s, sc, plan.CloseReport.Fills)
 		}
-		forceCloseSettledPositions(s, sc, prices, settled, plan.RHCloseReport.ClosedCoinProofs(), logger)
+		forceCloseSettledPositions(s, sc, marksFor(marks, sc.ID), settled, plan.RHCloseReport.ClosedCoinProofs(), logger)
 	}
 }
 

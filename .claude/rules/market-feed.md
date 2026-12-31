@@ -4,6 +4,7 @@ paths:
   - "scheduler/hyperliquid_*.go"
   - "scheduler/binanceus_*.go"
   - "scheduler/venue_*.go"
+  - "scheduler/price_*.go"
   - "scheduler/tuning_activation_guard.go"
   - "scheduler/main.go"
   - "scheduler/agent_info.go"
@@ -24,18 +25,19 @@ paths:
 
 - `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe)
   - Seal bytes immutable;missed/evicted/pre-start key=`unavailable`,no current data;sealer takes no `mu`
-  - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,no private fetch;1 deadline/cycle,non-nil degraded snapshot,primary>backup;backup fills ONLY missing|unready candle key,not by lookback
+  - Consumer(`websocket|shared`):1 sealed stdin `marketSnapshot`,paper funding=seal;missing frame=error,no private fetch;1 deadline/cycle,degraded snapshot non-nil,primary>backup;backup fills ONLY missing|unready candle key,not lookback
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback;must-send exempt),refund ONLY `settle`;candle window<=5000 rows;429=host pause,no retry,`rate_limited` til post-pause fetch,not unhealthy
   - `*_client` unset=`go`,hold=Python+reason,no Python fallback;publish pre-read
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation;unreadable=error,not empty
+  - `price_*.go`:1 plan+book/cycle,1 lane/source;read ONLY `view(id)`;gap=partition entry hold,peak|latch kept;cycle skip ONLY if all Binance US
   - `binanceus_*.go`:1 reader/price batch,no split,pinned per cycle|command;unpriced=omitted+logged;429|418=no send til `Retry-After`;status+summary stop at half budget,candles leave 2 batches;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
   - IBKR options+RH `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
   - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
   - Funding checkpoint:validated pages ONLY,boundary recheck,not sealed;complete records survive scalar/transient failure;conflict|missing anchor invalidates
-  - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(residual room ONLY;deferral!=refusal);workers joined pre-freeze
-  - Weight recovery DM ONLY if each refused required input passed OWN validation;removed=retired
+  - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(leftover ONLY;deferral!=refusal);workers joined pre-freeze
+  - Weight recovery DM ONLY if each refused required input passed OWN check;removed=retired
   - Correction:outside `feedMu`,closed bars only,no `LastRecvAt`/seals/readiness
   - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
 - `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle

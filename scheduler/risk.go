@@ -19,86 +19,6 @@ func markSchedulerStarted() {
 	schedulerStarted.Store(true)
 }
 
-func collectPriceSymbols(strategies []StrategyConfig) []string {
-	set := make(map[string]bool)
-	for _, sc := range strategies {
-		if sc.Type != "spot" {
-			continue
-		}
-		if len(sc.Args) < 2 {
-			continue
-		}
-		sym := sc.Args[1]
-		if sym == "" {
-			continue
-		}
-		set[sym] = true
-	}
-	symbols := make([]string, 0, len(set))
-	for s := range set {
-		symbols = append(symbols, s)
-	}
-	return symbols
-}
-
-func collectPerpsMarkSymbols(strategies []StrategyConfig) (hlCoins, okxCoins []string) {
-	hlSet := make(map[string]bool)
-	okxSet := make(map[string]bool)
-	for _, sc := range strategies {
-		var coin string
-		switch sc.Type {
-		case "perps":
-			if len(sc.Args) < 2 {
-				continue
-			}
-			coin = sc.Args[1]
-		case "manual":
-			if sc.Platform != "hyperliquid" {
-				continue
-			}
-			coin = sc.Symbol
-		default:
-			continue
-		}
-		if coin == "" {
-			continue
-		}
-		switch sc.Platform {
-		case "hyperliquid":
-			hlSet[coin] = true
-		case "okx":
-			okxSet[coin] = true
-		}
-	}
-	for _, coin := range hedgeCoinsForStrategies(strategies) {
-		hlSet[coin] = true
-	}
-	hlCoins = make([]string, 0, len(hlSet))
-	for c := range hlSet {
-		hlCoins = append(hlCoins, c)
-	}
-	sort.Strings(hlCoins)
-
-	okxCoins = make([]string, 0, len(okxSet))
-	for c := range okxSet {
-		okxCoins = append(okxCoins, c)
-	}
-	sort.Strings(okxCoins)
-	return hlCoins, okxCoins
-}
-
-func mergePerpsMarks(prices map[string]float64, marks map[string]float64) {
-	for sym, p := range marks {
-		if p <= 0 {
-			continue
-		}
-		if _, exists := prices[sym]; exists {
-			continue
-		}
-		prices[sym] = p
-	}
-}
-
 type missingMarkPosition struct {
 	StrategyID       string
 	Symbol           string
@@ -106,6 +26,7 @@ type missingMarkPosition struct {
 	Platform         string
 	Type             string
 	DisabledManagers []string
+	Reason           string
 }
 
 func markGatedManagers(sc StrategyConfig) []string {
@@ -119,7 +40,7 @@ func markGatedManagers(sc StrategyConfig) []string {
 	return nil
 }
 
-func collectMissingMarkPositions(strategies []StrategyConfig, openSymbols map[string][]string, prices map[string]float64) []missingMarkPosition {
+func collectMissingMarkPositions(strategies []StrategyConfig, openSymbols map[string][]string, marks strategyMarks) []missingMarkPosition {
 	if len(openSymbols) == 0 {
 		return nil
 	}
@@ -137,6 +58,7 @@ func collectMissingMarkPositions(strategies []StrategyConfig, openSymbols map[st
 		live := isLiveArgs(sc.Args)
 		sorted := append([]string(nil), syms...)
 		sort.Strings(sorted)
+		prices := marksFor(marks, sc.ID)
 		for _, sym := range sorted {
 			if sym == "" {
 				continue
@@ -151,6 +73,7 @@ func collectMissingMarkPositions(strategies []StrategyConfig, openSymbols map[st
 				Platform:         sc.Platform,
 				Type:             sc.Type,
 				DisabledManagers: markGatedManagers(sc),
+				Reason:           missingMarkReason(marks, sc.ID, sym),
 			})
 		}
 	}
@@ -194,7 +117,7 @@ func manualOnlyMarkSymbols(strategies []StrategyConfig) []string {
 	for _, coin := range hedgeCoinsForStrategies(strategies) {
 		donors[coin] = true
 	}
-	for _, sym := range collectFuturesMarkSymbols(strategies) {
+	for _, sym := range configuredPriceSymbols(strategies, laneFutures) {
 		donors[sym] = true
 	}
 
@@ -305,7 +228,7 @@ func quotePrecisionRebaselinedPeak(peak, current, bound float64) float64 {
 	return next
 }
 
-func applyQuotePrecisionPeakRebaseline(part RiskPartition, prs *PortfolioRiskState, cfgStrategies []StrategyConfig, state *AppState, prices map[string]float64, partitionTotal float64) []string {
+func applyQuotePrecisionPeakRebaseline(part RiskPartition, prs *PortfolioRiskState, cfgStrategies []StrategyConfig, state *AppState, marks strategyMarks, partitionTotal float64, partitionGaps []string) []string {
 	var lines []string
 	label := partitionLabel(part)
 	partitionBound := 0.0
@@ -319,7 +242,7 @@ func applyQuotePrecisionPeakRebaseline(part RiskPartition, prs *PortfolioRiskSta
 			bound = quotePrecisionRoundingBound(s)
 		}
 		partitionBound += bound
-		if s.RiskState.QuotePrecisionRebaselined {
+		if s.RiskState.QuotePrecisionRebaselined || bound > 0 && len(strategyPriceGaps(sc.ID, s, marks)) > 0 {
 			continue
 		}
 		s.RiskState.QuotePrecisionRebaselined = true
@@ -327,7 +250,7 @@ func applyQuotePrecisionPeakRebaseline(part RiskPartition, prs *PortfolioRiskSta
 			continue
 		}
 		oldPeak := s.RiskState.PeakValue
-		current := PortfolioValue(s, prices)
+		current := PortfolioValue(s, marksFor(marks, sc.ID))
 		newPeak := quotePrecisionRebaselinedPeak(oldPeak, current, bound)
 		if newPeak == oldPeak {
 			lines = append(lines, fmt.Sprintf("[INFO] #1820 quote-precision peak rebaseline [%s] %s: no peak change (peak $%.4f, value $%.4f, rounding bound $%.4f)",
@@ -338,7 +261,7 @@ func applyQuotePrecisionPeakRebaseline(part RiskPartition, prs *PortfolioRiskSta
 		lines = append(lines, fmt.Sprintf("[WARN] #1820 quote-precision peak rebaseline [%s] %s: peak $%.4f -> $%.4f (value $%.4f, rounding bound $%.4f)",
 			label, sc.ID, oldPeak, newPeak, current, bound))
 	}
-	if prs.QuotePrecisionRebaselined || prs.PeakRebaselinePending {
+	if prs.QuotePrecisionRebaselined || prs.PeakRebaselinePending || partitionBound > 0 && len(partitionGaps) > 0 {
 		return lines
 	}
 	prs.QuotePrecisionRebaselined = true
@@ -360,14 +283,15 @@ func applyQuotePrecisionPeakRebaseline(part RiskPartition, prs *PortfolioRiskSta
 
 const quotePrecisionRebaselineWarnPrefix = "[WARN] #1820 quote-precision peak rebaseline "
 
-func runQuotePrecisionPeakRebaseline(parts []RiskPartition, cfgStrategies []StrategyConfig, state *AppState, prices map[string]float64, scopeRisk map[RiskPartition]*scopeCycleRisk) string {
+func runQuotePrecisionPeakRebaseline(parts []RiskPartition, cfgStrategies []StrategyConfig, state *AppState, marks strategyMarks, scopeRisk map[RiskPartition]*scopeCycleRisk) string {
 	var changed []string
 	for _, part := range parts {
 		total := 0.0
+		var gaps []string
 		if sr := scopeRisk[part]; sr != nil {
-			total = sr.TotalPV
+			total, gaps = sr.TotalPV, sr.EquityGaps
 		}
-		for _, line := range applyQuotePrecisionPeakRebaseline(part, state.partitionRisk(part), cfgStrategies, state, prices, total) {
+		for _, line := range applyQuotePrecisionPeakRebaseline(part, state.partitionRisk(part), cfgStrategies, state, marks, total, gaps) {
 			fmt.Println(line)
 			if rest, ok := strings.CutPrefix(line, quotePrecisionRebaselineWarnPrefix); ok {
 				changed = append(changed, rest)
@@ -388,47 +312,6 @@ func runQuotePrecisionPeakRebaseline(parts []RiskPartition, cfgStrategies []Stra
 		b.WriteString("\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-func collectFuturesMarkSymbols(strategies []StrategyConfig) []string {
-	set := make(map[string]bool)
-	for _, sc := range strategies {
-		if sc.Type != "futures" {
-			continue
-		}
-		if sc.Platform != "topstep" {
-			continue
-		}
-		if len(sc.Args) < 2 {
-			continue
-		}
-		sym := sc.Args[1]
-		if sym == "" {
-			continue
-		}
-		set[sym] = true
-	}
-	if len(set) == 0 {
-		return nil
-	}
-	symbols := make([]string, 0, len(set))
-	for s := range set {
-		symbols = append(symbols, s)
-	}
-	sort.Strings(symbols)
-	return symbols
-}
-
-func mergeFuturesMarks(prices map[string]float64, marks map[string]float64) {
-	for sym, p := range marks {
-		if p <= 0 {
-			continue
-		}
-		if _, exists := prices[sym]; exists {
-			continue
-		}
-		prices[sym] = p
-	}
 }
 
 const maxKillSwitchEvents = 50
@@ -643,7 +526,7 @@ func addKillSwitchEvent(prs *PortfolioRiskState, eventType, source string, drawd
 	}
 }
 
-func aggregatePerpsMarginInputs(strategies map[string]*StrategyState, configs []StrategyConfig, prices map[string]float64) (unrealizedLoss, margin float64) {
+func aggregatePerpsMarginInputs(strategies map[string]*StrategyState, configs []StrategyConfig, marks strategyMarks) (unrealizedLoss, margin float64, gaps []string) {
 	leverageByID := make(map[string]float64, len(configs))
 	for _, sc := range configs {
 		leverageByID[sc.ID] = sc.Leverage
@@ -656,11 +539,13 @@ func aggregatePerpsMarginInputs(strategies map[string]*StrategyState, configs []
 		if lev <= 0 {
 			continue
 		}
-		loss, m := perpsMarginDrawdownInputs(s, lev, prices)
+		loss, m := perpsMarginDrawdownInputs(s, lev, marksFor(marks, id))
 		unrealizedLoss += loss
 		margin += m
+		gaps = append(gaps, strategyPriceGaps(id, s, marks)...)
 	}
-	return unrealizedLoss, margin
+	sort.Strings(gaps)
+	return unrealizedLoss, margin, gaps
 }
 
 func CheckPortfolioRisk(prs *PortfolioRiskState, cfg *PortfolioRiskConfig, totalValue, totalNotional, perpsUnrealizedLoss, perpsMargin float64) (allowed, notionalBlocked, warning bool, reason string) {
@@ -668,9 +553,23 @@ func CheckPortfolioRisk(prs *PortfolioRiskState, cfg *PortfolioRiskConfig, total
 }
 
 func checkPortfolioRiskWithEquityAvailability(prs *PortfolioRiskState, cfg *PortfolioRiskConfig, totalValue, totalNotional, perpsUnrealizedLoss, perpsMargin float64, equityAvailable, equityTrusted bool) (allowed, notionalBlocked, warning bool, reason string) {
+	return checkPortfolioRiskWithCompleteness(prs, cfg, totalValue, totalNotional, perpsUnrealizedLoss, perpsMargin, equityAvailable, equityTrusted, true, true)
+}
+
+func checkPortfolioRiskWithCompleteness(prs *PortfolioRiskState, cfg *PortfolioRiskConfig, totalValue, totalNotional, perpsUnrealizedLoss, perpsMargin float64, equityAvailable, equityTrusted, equityComplete, marginComplete bool) (allowed, notionalBlocked, warning bool, reason string) {
 	if prs.KillSwitchActive {
 		return false, false, false, fmt.Sprintf("portfolio kill switch is latched (triggered at %s, manual reset required)",
 			prs.KillSwitchAt.Format("2006-01-02 15:04:05 UTC"))
+	}
+
+	if equityAvailable && !equityComplete && prs.PeakValue <= 0 && marginComplete {
+		equityAvailable = false
+	}
+	if equityAvailable && !equityComplete || !equityAvailable && !marginComplete {
+		if cfg.MaxNotionalUSD > 0 && totalNotional > cfg.MaxNotionalUSD {
+			return true, true, false, notionalCapHoldDetail(totalNotional, cfg.MaxNotionalUSD)
+		}
+		return true, false, false, ""
 	}
 
 	priorEquityDD := prs.CurrentDrawdownPct
@@ -696,7 +595,9 @@ func checkPortfolioRiskWithEquityAvailability(prs *PortfolioRiskState, cfg *Port
 		prs.CurrentDrawdownPct = equityDD
 		prs.DrawdownReadingSubstituted = substituted
 	}
-	if perpsMargin > 0 && perpsUnrealizedLoss > 0 {
+	if !marginComplete {
+		marginDD = prs.CurrentMarginDrawdownPct
+	} else if perpsMargin > 0 && perpsUnrealizedLoss > 0 {
 		marginDD = perpsUnrealizedLoss / perpsMargin * 100
 	}
 	prs.CurrentMarginDrawdownPct = marginDD
@@ -717,7 +618,7 @@ func checkPortfolioRiskWithEquityAvailability(prs *PortfolioRiskState, cfg *Port
 		prs.UntrustedOverLimitSince = time.Time{}
 	}
 
-	if (equityGuardArmed && !equityLatchDeferred && equityDD > cfg.MaxDrawdownPct) || (!equityGuardArmed && marginDD > cfg.MaxDrawdownPct) {
+	if (equityGuardArmed && !equityLatchDeferred && equityDD > cfg.MaxDrawdownPct) || (!equityGuardArmed && marginComplete && marginDD > cfg.MaxDrawdownPct) {
 		prs.KillSwitchActive = true
 		prs.KillSwitchAt = tradingNow().UTC()
 		prs.cancelPeakRebaseline()
@@ -760,6 +661,7 @@ func checkPortfolioRiskWithEquityAvailability(prs *PortfolioRiskState, cfg *Port
 	if cfg.MaxDrawdownPct > 0 {
 		warnDrawdownPct := cfg.MaxDrawdownPct * cfg.WarnThresholdPct / 100
 		equityWarn, marginWarn := portfolioWarnBandSignals(cfg, prs, equityAvailable)
+		marginWarn = marginWarn && marginComplete
 		if equityWarn || marginWarn {
 			now := tradingNow().UTC()
 			if !prs.WarningSent {
@@ -834,13 +736,19 @@ func portfolioWarnBandSignals(cfg *PortfolioRiskConfig, prs *PortfolioRiskState,
 	return equityInBand, marginInBand
 }
 
-func portfolioNotional(strategies map[string]*StrategyState, prices map[string]float64) float64 {
+func portfolioNotional(strategies map[string]*StrategyState, marks strategyMarks) (float64, []string) {
 	total := 0.0
-	for _, s := range strategies {
+	var gaps []string
+	for id, s := range strategies {
+		if s == nil {
+			continue
+		}
+		gaps = append(gaps, strategyPriceGaps(id, s, marks)...)
+		prices := marksFor(marks, id)
 		for sym, pos := range s.Positions {
-			price, ok := prices[sym]
-			if !ok {
-				price = pos.AvgCost
+			price := prices[sym]
+			if pos == nil || !finitePositive(price) {
+				continue
 			}
 			if pos.Multiplier > 0 {
 				total += pos.Quantity * pos.Multiplier * price
@@ -856,7 +764,8 @@ func portfolioNotional(strategies map[string]*StrategyState, prices map[string]f
 			}
 		}
 	}
-	return total
+	sort.Strings(gaps)
+	return total, gaps
 }
 
 type RiskState struct {
@@ -923,6 +832,7 @@ const PlatformPendingCloseTopStep = "topstep"
 const (
 	PlatformPendingCloseOKXSpot          = "okx_spot"
 	PlatformPendingCloseRobinhoodOptions = "robinhood_options"
+	pendingCloseUnpricedBook             = "unpriced_book"
 )
 
 type PendingCircuitClose struct {
@@ -1055,6 +965,7 @@ func (r *RiskState) clearPendingCircuitClosesForKillSwitch() {
 	r.clearPendingCircuitClose(PlatformPendingCloseRobinhood)
 	r.clearPendingCircuitClose(PlatformPendingCloseRobinhoodOptions)
 	r.clearPendingCircuitClose(PlatformPendingCloseTopStep)
+	r.clearPendingCircuitClose(pendingCloseUnpricedBook)
 	r.RobinhoodSharedCloseNotice = RobinhoodSharedCloseNotice{}
 }
 
@@ -1297,12 +1208,13 @@ func forceCloseKillSwitchPositions(s *StrategyState, sc StrategyConfig, prices m
 		return refused
 	}
 	if okxStopWanted(sc) && okxIsLive(sc.Args) {
-		return forceCloseAllPositions(s, &sc, prices, logger)
+		kept, unpriced := forceCloseAllPositions(s, &sc, prices, logger)
+		return append(kept, unpriced...)
 	}
 	applyHyperliquidKillSwitchCloseFill(s, sc, hlFills, hlLiveAll, hlVirtualQty)
 	applyHyperliquidKillSwitchHedgeFill(s, sc, hlFills)
-	forceCloseAllPositions(s, &sc, prices, logger)
-	return nil
+	_, unpriced := forceCloseAllPositions(s, &sc, prices, logger)
+	return unpriced
 }
 
 const (
@@ -1335,15 +1247,18 @@ func closeRobinhoodBookVerifiedFlat(s *StrategyState, sc StrategyConfig, prices 
 			refused = append(refused, sym)
 			continue
 		}
-		closeVirtualPositionVerifiedFlat(s, &sc, sym, pos, prices, reason, logger)
+		if !closeVirtualPositionVerifiedFlat(s, &sc, sym, pos, prices, reason, logger) {
+			refused = append(refused, sym)
+		}
 	}
 	return refused
 }
 
-func closeVirtualPositionVerifiedFlat(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, prices map[string]float64, reason string, logger *StrategyLogger) {
+func closeVirtualPositionVerifiedFlat(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, prices map[string]float64, reason string, logger *StrategyLogger) (closed bool) {
 	mutatePaperPerpsBook(s, symbol, func() {
-		closeVirtualPositionInner(s, sc, symbol, pos, prices, reason, true, logger)
+		closed = closeVirtualPositionInner(s, sc, symbol, pos, prices, reason, true, logger)
 	})
+	return closed
 }
 
 func classifyPositionTradeType(s *StrategyState, pos *Position) string {
@@ -1367,14 +1282,16 @@ func classifyPositionTradeType(s *StrategyState, pos *Position) string {
 	return "spot"
 }
 
-func forceCloseAllPositions(s *StrategyState, sc *StrategyConfig, prices map[string]float64, logger *StrategyLogger) []string {
-	var kept []string
-	for symbol, pos := range s.Positions {
+func forceCloseAllPositions(s *StrategyState, sc *StrategyConfig, prices map[string]float64, logger *StrategyLogger) (kept, unpriced []string) {
+	for _, symbol := range sortedPositionKeys(s.Positions) {
+		pos := s.Positions[symbol]
 		if sc != nil && okxOwnsProtectedBook(*sc, s, symbol) {
 			kept = append(kept, symbol)
 			continue
 		}
-		closeVirtualPositionAtMark(s, sc, symbol, pos, prices, logger)
+		if !closeVirtualPositionAtMark(s, sc, symbol, pos, prices, logger) {
+			unpriced = append(unpriced, symbol)
+		}
 	}
 	now := tradingNow().UTC()
 
@@ -1392,7 +1309,7 @@ func forceCloseAllPositions(s *StrategyState, sc *StrategyConfig, prices map[str
 		}
 		closeOptionLegAtValue(s, id, pos, "circuit_breaker", "Circuit breaker force-close", now, logger)
 	}
-	return kept
+	return kept, unpriced
 }
 
 func virtualCloseLabel(reason string) string {
@@ -1447,18 +1364,63 @@ func closeVirtualPositionAtPrice(s *StrategyState, sc *StrategyConfig, symbol st
 	})
 }
 
-func closeVirtualPositionAtMark(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, prices map[string]float64, logger *StrategyLogger) {
+func closeVirtualPositionAtMark(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, prices map[string]float64, logger *StrategyLogger) (closed bool) {
 	mutatePaperPerpsBook(s, symbol, func() {
-		closeVirtualPositionInner(s, sc, symbol, pos, prices, "circuit_breaker", false, logger)
+		closed = closeVirtualPositionInner(s, sc, symbol, pos, prices, "circuit_breaker", false, logger)
 	})
+	return closed
 }
 
-func closeVirtualPositionInner(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, prices map[string]float64, reason string, verifiedFlat bool, logger *StrategyLogger) {
-	price, ok := prices[symbol]
-	if !ok {
+func closeVirtualPositionInner(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, prices map[string]float64, reason string, verifiedFlat bool, logger *StrategyLogger) bool {
+	price := prices[symbol]
+	if !finitePositive(price) {
+		if !closePositionIsCorrupt(pos) {
+			logOnChangef("unpriced-close|"+s.ID+"|"+symbol, ensurePositionTradeID(s.ID, symbol, pos),
+				"[CRITICAL] %s %s: the book position stays open, because no current price exists to close it at; it closes at the first valid price\n", s.ID, symbol)
+			return false
+		}
 		price = pos.AvgCost
 	}
+	logChanges.changed("unpriced-close|"+s.ID+"|"+symbol, "")
 	bookVirtualClose(s, sc, symbol, pos, price, reason, "", verifiedFlat, logger)
+	return true
+}
+
+func queueUnpricedBook(s *StrategyState, symbols []string, now time.Time) {
+	var legs []PendingCircuitCloseSymbol
+	for _, symbol := range symbols {
+		pos := s.Positions[symbol]
+		legs = append(legs, PendingCircuitCloseSymbol{Symbol: symbol, Size: absQty(pos.Quantity), PositionID: ensurePositionTradeID(s.ID, symbol, pos)})
+	}
+	s.RiskState.setPendingCircuitClose(pendingCloseUnpricedBook, &PendingCircuitClose{Symbols: legs, FiredAt: now})
+}
+
+func hasUnpricedBook(s *StrategyState) bool {
+	return s != nil && s.RiskState.getPendingCircuitClose(pendingCloseUnpricedBook) != nil
+}
+
+func settleUnpricedBook(sc *StrategyConfig, s *StrategyState, prices map[string]float64, logger *StrategyLogger) (waiting []string) {
+	pending := s.RiskState.getPendingCircuitClose(pendingCloseUnpricedBook)
+	if pending == nil {
+		return nil
+	}
+	var kept []PendingCircuitCloseSymbol
+	for _, leg := range pending.Symbols {
+		pos := s.Positions[leg.Symbol]
+		if pos == nil || ensurePositionTradeID(s.ID, leg.Symbol, pos) != leg.PositionID {
+			continue
+		}
+		if !closeVirtualPositionAtMark(s, sc, leg.Symbol, pos, prices, logger) {
+			kept = append(kept, leg)
+			waiting = append(waiting, leg.Symbol)
+		}
+	}
+	if len(kept) == 0 {
+		s.RiskState.clearPendingCircuitClose(pendingCloseUnpricedBook)
+		return nil
+	}
+	s.RiskState.setPendingCircuitClose(pendingCloseUnpricedBook, &PendingCircuitClose{Symbols: kept, FiredAt: pending.FiredAt})
+	return waiting
 }
 
 func bookVirtualClose(s *StrategyState, sc *StrategyConfig, symbol string, pos *Position, price float64, reason, details string, verifiedFlat bool, logger *StrategyLogger) {
@@ -1577,14 +1539,8 @@ func perpsMarginDrawdownInputs(s *StrategyState, configLeverage float64, prices 
 		return 0, 0
 	}
 	for sym, pos := range s.Positions {
-		if pos.Multiplier <= 0 {
-			continue
-		}
-		price, ok := prices[sym]
-		if !ok || price <= 0 {
-			price = pos.AvgCost
-		}
-		if price <= 0 {
+		price := prices[sym]
+		if pos == nil || pos.Multiplier <= 0 || !finitePositive(price) {
 			continue
 		}
 		notional := pos.Quantity * price
@@ -1610,6 +1566,7 @@ const (
 	RiskReasonCircuitBreakerActive = "circuit breaker active"
 	RiskReasonMaxDrawdownExceeded  = "max drawdown exceeded"
 	RiskReasonConsecutiveLosses    = "consecutive losses"
+	RiskReasonUnpricedBook         = "circuit breaker close waits for a price"
 )
 
 func circuitBreakerPermitsManagement(reason, platform, stratType string, posQty float64) bool {
@@ -1626,13 +1583,24 @@ func CheckRisk(sc *StrategyConfig, s *StrategyState, portfolioValue float64, pri
 
 	rolloverDailyPnL(r)
 
+	unpricedBook := ""
+	if waiting := settleUnpricedBook(sc, s, prices, logger); len(waiting) > 0 {
+		unpricedBook = fmt.Sprintf("%s (%s)", RiskReasonUnpricedBook, strings.Join(waiting, ", "))
+	}
+
 	if r.CircuitBreaker {
 		if now.Before(r.CircuitBreakerUntil) {
+			if unpricedBook != "" {
+				return false, unpricedBook
+			}
 			return false, RiskReasonCircuitBreakerActive
 		}
 		r.CircuitBreaker = false
 		r.ConsecutiveLosses = 0
 		r.RobinhoodSharedCloseNotice = RobinhoodSharedCloseNotice{}
+	}
+	if unpricedBook != "" {
+		return false, unpricedBook
 	}
 
 	cbEnabled := sc.CircuitBreakerEnabled()
@@ -1642,14 +1610,16 @@ func CheckRisk(sc *StrategyConfig, s *StrategyState, portfolioValue float64, pri
 
 	poolBudget := sc != nil && usesSharedWalletPoolBudget(*sc)
 
-	if !poolBudget && portfolioValue > r.PeakValue {
+	valued := len(positionPriceGaps(s.ID, s, prices, func(string) string { return "" })) == 0
+
+	if valued && !poolBudget && portfolioValue > r.PeakValue {
 		r.PeakValue = portfolioValue
 	}
 
 	loss := 0.0
 	denom := 0.0
 	denomLabel := "peak"
-	if s.Type == "perps" {
+	if valued && s.Type == "perps" {
 		var configLev float64
 		if sc != nil {
 			configLev = sc.Leverage
@@ -1660,7 +1630,7 @@ func CheckRisk(sc *StrategyConfig, s *StrategyState, portfolioValue float64, pri
 			denomLabel = "margin"
 		}
 	}
-	if denom <= 0 && !poolBudget && r.PeakValue > 0 {
+	if valued && denom <= 0 && !poolBudget && r.PeakValue > 0 {
 		loss = r.PeakValue - portfolioValue
 		denom = r.PeakValue
 	}
@@ -1678,12 +1648,13 @@ func CheckRisk(sc *StrategyConfig, s *StrategyState, portfolioValue float64, pri
 			setTopStepCircuitBreakerPending(sc, s, assist)
 			setOperatorRequiredCircuitBreakerPending(sc, s, now)
 			if shouldForceCloseAllPositionsOnCircuitBreaker(sc, assist) {
-				forceCloseAllPositions(s, sc, prices, logger)
+				_, unpriced := forceCloseAllPositions(s, sc, prices, logger)
+				queueUnpricedBook(s, unpriced, now)
 			}
 			return false, fmt.Sprintf("%s (%.1f%% > %.1f%%, portfolio=$%.2f peak=$%.2f, denom=%s=$%.2f)",
 				RiskReasonMaxDrawdownExceeded, r.CurrentDrawdownPct, r.MaxDrawdownPct, portfolioValue, r.PeakValue, denomLabel, denom)
 		}
-	} else {
+	} else if valued {
 		r.CurrentDrawdownPct = 0
 	}
 
@@ -1697,7 +1668,8 @@ func CheckRisk(sc *StrategyConfig, s *StrategyState, portfolioValue float64, pri
 		setTopStepCircuitBreakerPending(sc, s, assist)
 		setOperatorRequiredCircuitBreakerPending(sc, s, now)
 		if shouldForceCloseAllPositionsOnCircuitBreaker(sc, assist) {
-			forceCloseAllPositions(s, sc, prices, logger)
+			_, unpriced := forceCloseAllPositions(s, sc, prices, logger)
+			queueUnpricedBook(s, unpriced, now)
 		}
 		return false, fmt.Sprintf("%s (%d in a row, threshold %d)", RiskReasonConsecutiveLosses, r.ConsecutiveLosses, lossStreakThreshold)
 	}
@@ -1773,7 +1745,7 @@ func recordPositionTradeResult(s *StrategyState, pos *Position, pnl float64) {
 	RecordTradeResult(&s.RiskState, pnl)
 }
 
-func forceClosePaperScopePositions(state *AppState, cfg *Config, part RiskPartition, prices map[string]float64) []string {
+func forceClosePaperScopePositions(state *AppState, cfg *Config, part RiskPartition, marks strategyMarks) []string {
 	if state == nil || cfg == nil {
 		return nil
 	}
@@ -1786,7 +1758,7 @@ func forceClosePaperScopePositions(state *AppState, cfg *Config, part RiskPartit
 		if len(s.Positions) == 0 && len(s.OptionPositions) == 0 {
 			continue
 		}
-		hadPositions := len(s.Positions) > 0
+		positions := len(s.Positions)
 		legs := 0
 		for _, leg := range s.OptionPositions {
 			if leg != nil {
@@ -1794,13 +1766,24 @@ func forceClosePaperScopePositions(state *AppState, cfg *Config, part RiskPartit
 			}
 		}
 		scCopy := sc
-		kept := forceCloseAllPositions(s, &scCopy, prices, nil)
-		if hadPositions || legs > len(kept) {
+		kept, _ := forceCloseAllPositions(s, &scCopy, marksFor(marks, sc.ID), nil)
+		if positions > len(s.Positions) || legs > len(kept) {
 			closed = append(closed, sc.ID)
 		}
 	}
 	sort.Strings(closed)
 	return closed
+}
+
+func paperPartitionUnpricedBooks(state *AppState, cfg *Config, part RiskPartition, marks strategyMarks) []string {
+	var gaps []string
+	for _, sc := range strategiesInPartition(cfg.Strategies, part) {
+		if s := state.Strategies[sc.ID]; s != nil && !quoteFundingOwned(sc, s) {
+			gaps = append(gaps, strategyPriceGaps(sc.ID, s, marks)...)
+		}
+	}
+	sort.Strings(gaps)
+	return gaps
 }
 
 func paperPartitionLegsAwaitingSettlement(state *AppState, cfg *Config, part RiskPartition) []string {
@@ -1870,6 +1853,7 @@ func formatPaperKillSwitchAutoResetMessage(part RiskPartition, msg string) strin
 type paperKillSwitchOutcome struct {
 	Closed       []string
 	Kept         []string
+	Unpriced     []string
 	CloseApplied bool
 	AutoReset    bool
 	Message      string
@@ -1899,18 +1883,28 @@ func commitPaperKillSwitchAutoReset(state *AppState, part RiskPartition, out *pa
 
 // applyPaperKillSwitchCycle runs once per paper partition, on that partition's
 // own strategies: a latch in one folded source never closes another's books.
-func applyPaperKillSwitchCycle(state *AppState, cfg *Config, prices map[string]float64, paperSR *scopeCycleRisk, hasOwner bool) paperKillSwitchOutcome {
+func applyPaperKillSwitchCycle(state *AppState, cfg *Config, marks strategyMarks, paperSR *scopeCycleRisk, hasOwner bool) paperKillSwitchOutcome {
 	var out paperKillSwitchOutcome
 	if state == nil || cfg == nil || paperSR == nil || !paperSR.KillSwitchFired {
 		return out
 	}
 	prs := state.partitionRisk(paperSR.Partition)
 	if !prs.KillSwitchCloseApplied {
-		out.Closed = forceClosePaperScopePositions(state, cfg, paperSR.Partition, prices)
-		prs.KillSwitchCloseApplied = true
-		out.CloseApplied = true
+		out.Closed = forceClosePaperScopePositions(state, cfg, paperSR.Partition, marks)
+		out.Unpriced = paperPartitionUnpricedBooks(state, cfg, paperSR.Partition, marks)
+		prs.KillSwitchCloseApplied = len(out.Unpriced) == 0
+		out.CloseApplied = prs.KillSwitchCloseApplied || len(out.Closed) > 0
 		out.Kept = paperPartitionLegsAwaitingSettlement(state, cfg, paperSR.Partition)
-		out.Message = formatPaperKillSwitchMessageWithKept(paperSR.Partition, paperSR.Reason, out.Closed, out.Kept)
+		changed := logChanges.changed("paper-kill-switch-unpriced|"+paperSR.Partition.String(), strings.Join(out.Unpriced, "; "))
+		if out.CloseApplied || changed {
+			out.Message = formatPaperKillSwitchMessageWithKept(paperSR.Partition, paperSR.Reason, out.Closed, out.Kept)
+		}
+		if len(out.Unpriced) > 0 {
+			if out.Message != "" {
+				out.Message += "\nThese books stay open until a current price exists, and the latch stays until then: " + strings.Join(out.Unpriced, "; ")
+			}
+			return out
+		}
 	}
 	if hasOwner || !prs.KillSwitchActive {
 		return out

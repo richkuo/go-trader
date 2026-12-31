@@ -118,6 +118,7 @@ func TestEvaluateExposureCap(t *testing.T) {
 			wantShort          float64
 			wantLongBlocked    bool
 			wantShortBlocked   bool
+			wantGaps           []string
 			wantSkipped        []string
 			wantSkippedWarning string
 		}{
@@ -158,11 +159,13 @@ func TestEvaluateExposureCap(t *testing.T) {
 				cfgs:   []StrategyConfig{perpsCfg("hl-a-btc", "momentum", "BTC"), perpsCfg("hl-b-xyz", "momentum", "XYZ"), perpsCfg("hl-c-eth", "momentum", "ETH")},
 				prices: map[string]float64{"BTC": 50000, "ETH": 3000}, pv: 20000,
 				wantConfigured: true, wantLong: 10000, wantShort: 0,
-				wantSkipped:        []string{"hl-b-xyz/XYZ: no usable price", "hl-c-eth/ETH: non-positive quantity"},
-				wantSkippedWarning: "2 position(s) excluded"},
-			{name: "avg_cost_fallback_without_prices",
+				wantGaps:           []string{"hl-b-xyz XYZ has no current mark"},
+				wantSkipped:        []string{"hl-c-eth/ETH: non-positive quantity"},
+				wantSkippedWarning: "1 position(s) excluded"},
+			{name: "missing_prices_are_gaps",
 				pr: bucketCap, states: exposureTestStates(), cfgs: exposureTestConfigs(), prices: nil, pv: 0,
-				wantConfigured: true, wantLong: 18200, wantShort: 0, wantLongBlocked: true},
+				wantConfigured: true, wantLong: 0, wantShort: 0,
+				wantGaps: []string{"hl-a-btc BTC has no current mark", "hl-b-eth ETH has no current mark", "hl-c-sol SOL has no current mark"}},
 			{name: "manual_positions_counted",
 				pr:     &PortfolioRiskConfig{MaxDrawdownPct: 25, MaxSameDirectionNotionalUSD: 10000},
 				states: map[string]*StrategyState{"hl-manual": {ID: "hl-manual", Type: "manual", Positions: map[string]*Position{"ETH": {Symbol: "ETH", Quantity: 4, Side: "long", AvgCost: 2900}}, OptionPositions: make(map[string]*OptionPosition)}},
@@ -172,7 +175,15 @@ func TestEvaluateExposureCap(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				st := evaluateExposureCap(tc.pr, tc.states, tc.cfgs, tc.prices, tc.pv)
+				st := evaluateExposureCap(tc.pr, tc.states, tc.cfgs, samePrices(tc.prices), tc.pv)
+				if len(st.Gaps) != len(tc.wantGaps) {
+					t.Fatalf("Gaps = %v, want %d entries %v", st.Gaps, len(tc.wantGaps), tc.wantGaps)
+				}
+				for i, want := range tc.wantGaps {
+					if !strings.HasPrefix(st.Gaps[i], want) {
+						t.Errorf("Gaps[%d] = %q, want %q", i, st.Gaps[i], want)
+					}
+				}
 				if st.Configured != tc.wantConfigured {
 					t.Fatalf("Configured = %v, want %v", st.Configured, tc.wantConfigured)
 				}
@@ -213,7 +224,7 @@ func TestEvaluateExposureCap(t *testing.T) {
 	})
 	t.Run("Concentration", func(t *testing.T) {
 		pr := &PortfolioRiskConfig{MaxDrawdownPct: 25, MaxAssetConcentrationPct: 40}
-		st := evaluateExposureCap(pr, exposureTestStates(), exposureTestConfigs(), exposureTestPrices(), 20000)
+		st := evaluateExposureCap(pr, exposureTestStates(), exposureTestConfigs(), samePrices(exposureTestPrices()), 20000)
 
 		if st.LongBlocked || st.ShortBlocked {
 			t.Error("bucket arm is disabled (cap 0) — no bucket block expected")
@@ -255,12 +266,12 @@ func TestManualExposureCapStatus_ConcentrationOnlyEnforced(t *testing.T) {
 	cfg := manualExposureTestConfig()
 	state := &AppState{Strategies: exposureTestStates()}
 
-	st := manualExposureCapStatus(cfg, state, defaultPaperPartition)
+	st := manualExposureCapStatus(cfg, state, defaultPaperPartition, samePrices(exposureTestPrices()))
 	if !st.Configured {
 		t.Fatal("expected Configured=true")
 	}
-	if st.PortfolioValue != 18200 {
-		t.Errorf("PortfolioValue = %f, want 18200 (AvgCost basis)", st.PortfolioValue)
+	if st.PortfolioValue != 19000 {
+		t.Errorf("PortfolioValue = %f, want 19000 (current marks)", st.PortfolioValue)
 	}
 	if st.PVBasisMiss {
 		t.Error("expected PVBasisMiss=false — the manual path must derive a basis")
@@ -270,7 +281,7 @@ func TestManualExposureCapStatus_ConcentrationOnlyEnforced(t *testing.T) {
 		t.Fatalf("expected BTC over-concentrated long, got %+v", st.OverConcentrated)
 	}
 	if _, ok := st.OverConcentrated["ETH"]; ok {
-		t.Error("ETH (31.9%) must not be over a 40% cap")
+		t.Error("ETH (31.6%) must not be over a 40% cap")
 	}
 
 	blocked, why := exposureCapManualEntryBlock(st, "BTC", "long")

@@ -951,7 +951,7 @@ func TestCheckQuotePrecisionRebaselineSurvivesABookSaveBeforeSaveAll(t *testing.
 	pass := func(env *entryTestEnv) []string {
 		env.mu.Lock()
 		defer env.mu.Unlock()
-		lines := applyQuotePrecisionPeakRebaseline(part, env.state.partitionRisk(part), env.cfg.Strategies, env.state, prices, total)
+		lines := applyQuotePrecisionPeakRebaseline(part, env.state.partitionRisk(part), env.cfg.Strategies, env.state, samePrices(prices), total, nil)
 		env.t.Log(strings.Join(lines, "\n"))
 		return lines
 	}
@@ -1003,7 +1003,7 @@ func TestCheckQuotePrecisionRebaselineSurvivesABookSaveBeforeSaveAll(t *testing.
 		notifier := NewMultiNotifier(notifierBackend{notifier: mock, ownerID: "owner"})
 		scopeRisk := map[RiskPartition]*scopeCycleRisk{part: {Partition: part, TotalPV: total}}
 		env.mu.Lock()
-		dm := runQuotePrecisionPeakRebaseline(activePartitions(env.cfg.Strategies), env.cfg.Strategies, env.state, prices, scopeRisk)
+		dm := runQuotePrecisionPeakRebaseline(activePartitions(env.cfg.Strategies), env.cfg.Strategies, env.state, samePrices(prices), scopeRisk)
 		env.mu.Unlock()
 		if dm != "" {
 			notifier.SendOwnerDM(dm)
@@ -1084,6 +1084,7 @@ func TestCheckQuotePrecision(t *testing.T) {
 		{"BinanceUSReadersAgree", bnCaseReadersAgree},
 		{"BinanceUSReadFaults", bnCaseReadFaults},
 		{"BinanceUSReadsProcessTrace", bnCaseReadsProcessTrace},
+		{"VenueOwnedPrices", pvCaseVenueOwnedPrices},
 		{"BinanceUSReadCompare", bnCaseReadCompare},
 		{"BinanceUSCandleReads", bnCaseCandleReads},
 		{"BinanceUSCheckFaults", bnCaseCheckFaults},

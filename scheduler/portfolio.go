@@ -589,12 +589,16 @@ func strategyHasCloseTradeForOID(s *StrategyState, exchangeOrderID string) bool 
 	return false
 }
 
-func formatStatusLine(cash float64, posCount int, value float64, trades int, regime string) string {
+func formatStatusLine(cash float64, posCount int, value float64, trades int, regime, valueGap string) string {
 	if regime == "" {
 		regime = "-"
 	}
-	return fmt.Sprintf("Status: cash=$%.2f | positions=%d | value=$%.2f | trades=%d | regime=%s",
-		cash, posCount, value, trades, regime)
+	shown := fmt.Sprintf("$%.2f", value)
+	if valueGap != "" {
+		shown = "unavailable (" + valueGap + ")"
+	}
+	return fmt.Sprintf("Status: cash=$%.2f | positions=%d | value=%s | trades=%d | regime=%s",
+		cash, posCount, shown, trades, regime)
 }
 
 func PortfolioValue(s *StrategyState, prices map[string]float64) float64 {

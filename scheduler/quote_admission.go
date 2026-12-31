@@ -215,6 +215,7 @@ type quoteAdmission struct {
 	policyFP  string
 	configFP  string
 	prices    quotePriceRule
+	capPeers  *markBook
 
 	opMu       sync.Mutex
 	shutdown   bool

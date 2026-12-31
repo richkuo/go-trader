@@ -137,7 +137,7 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		if reserve, err := reservedShortPutCollateralUSD(s); err != nil || reserve != 47000 {
 			t.Fatalf("reserve = %v, %v; want 47000", reserve, err)
 		}
-		if got := portfolioNotional(map[string]*StrategyState{sc.ID: s}, nil); got != 47000 {
+		if got, _ := portfolioNotional(map[string]*StrategyState{sc.ID: s}, nil); got != 47000 {
 			t.Fatalf("notional = %v, want 47000", got)
 		}
 
@@ -542,18 +542,24 @@ func TestOptionContractSizeIntegration(t *testing.T) {
 		}
 		defaultPaper := filterStatesByPartition(env.state.Strategies, cfg.Strategies, partitionFor(rh))
 		sourcePaper := filterStatesByPartition(env.state.Strategies, cfg.Strategies, partitionFor(src))
-		if got := portfolioNotional(defaultPaper, nil); got != 47000 {
+		if got, _ := portfolioNotional(defaultPaper, nil); got != 47000 {
 			t.Fatalf("default paper notional = %v, want 47000", got)
 		}
-		if got := portfolioNotional(sourcePaper, nil); got != 500*2*100 {
+		if got, _ := portfolioNotional(sourcePaper, nil); got != 500*2*100 {
 			t.Fatalf("source paper notional = %v, want 100000", got)
 		}
-		prices := map[string]float64{"SPY": 480}
-		assets, _ := computeAssetDeltas(defaultPaper, strategiesInPartition(cfg.Strategies, partitionFor(rh)), prices)
+		for _, states := range []map[string]*StrategyState{defaultPaper, sourcePaper} {
+			for _, s := range states {
+				for _, leg := range s.OptionPositions {
+					leg.markSpot = 480
+				}
+			}
+		}
+		assets, _, _ := computeAssetDeltas(defaultPaper, strategiesInPartition(cfg.Strategies, partitionFor(rh)), nil)
 		if a := assets["SPY"]; a == nil || len(a.Strategies) != 1 || !ocNear(a.Strategies[0].DeltaUSD, 0.4*100*480) {
 			t.Fatalf("default paper measured delta = %+v, want +19200", a)
 		}
-		assets, _ = computeAssetDeltas(sourcePaper, strategiesInPartition(cfg.Strategies, partitionFor(src)), prices)
+		assets, _, _ = computeAssetDeltas(sourcePaper, strategiesInPartition(cfg.Strategies, partitionFor(src)), nil)
 		if a := assets["SPY"]; a == nil || len(a.Strategies) != 1 || !ocNear(a.Strategies[0].DeltaUSD, -1*2*100*480) {
 			t.Fatalf("source paper coarse delta = %+v, want -96000", a)
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,13 +26,18 @@ type ExposureCapStatus struct {
 	PVBasisMiss      bool
 	OverConcentrated map[string]ExposureCapAssetStat
 	SkippedPositions []string
+	Gaps             []string
+}
+
+func exposureCapGapDetail(st ExposureCapStatus) string {
+	return "the exposure cap cannot be checked, because a price is missing: " + strings.Join(st.Gaps, "; ")
 }
 
 func exposureCapConfigured(pr *PortfolioRiskConfig) bool {
 	return pr != nil && (pr.MaxSameDirectionNotionalUSD > 0 || pr.MaxAssetConcentrationPct > 0)
 }
 
-func evaluateExposureCap(pr *PortfolioRiskConfig, states map[string]*StrategyState, cfgStrategies []StrategyConfig, prices map[string]float64, portfolioValue float64) ExposureCapStatus {
+func evaluateExposureCap(pr *PortfolioRiskConfig, states map[string]*StrategyState, cfgStrategies []StrategyConfig, marks strategyMarks, portfolioValue float64, valueGaps ...string) ExposureCapStatus {
 	st := ExposureCapStatus{Configured: exposureCapConfigured(pr)}
 	if !st.Configured {
 		return st
@@ -41,8 +47,16 @@ func evaluateExposureCap(pr *PortfolioRiskConfig, states map[string]*StrategySta
 	st.PortfolioValue = portfolioValue
 	st.PVBasisMiss = st.ConcentrationPct > 0 && portfolioValue <= 0
 
-	assets, skipped := computeAssetDeltas(states, cfgStrategies, prices)
+	assets, skipped, gaps := computeAssetDeltas(states, cfgStrategies, marks)
 	st.SkippedPositions = skipped
+	if st.ConcentrationPct > 0 {
+		for _, gap := range valueGaps {
+			if !slices.Contains(gaps, gap) {
+				gaps = append(gaps, gap)
+			}
+		}
+	}
+	st.Gaps = gaps
 
 	names := make([]string, 0, len(assets))
 	for a := range assets {
@@ -56,7 +70,7 @@ func evaluateExposureCap(pr *PortfolioRiskConfig, states map[string]*StrategySta
 		} else {
 			st.ShortUSD += -net
 		}
-		if st.ConcentrationPct > 0 && portfolioValue > 0 {
+		if st.ConcentrationPct > 0 && portfolioValue > 0 && len(gaps) == 0 {
 			pct := net / portfolioValue * 100
 			dir := "long"
 			if net < 0 {
@@ -76,16 +90,16 @@ func evaluateExposureCap(pr *PortfolioRiskConfig, states map[string]*StrategySta
 	return st
 }
 
-func manualExposureCapStatus(cfg *Config, state *AppState, part RiskPartition) ExposureCapStatus {
+func manualExposureCapStatus(cfg *Config, state *AppState, part RiskPartition, marks strategyMarks) ExposureCapStatus {
 	if cfg == nil || state == nil {
 		return ExposureCapStatus{}
 	}
 	return exposureCapStatusForSubset(partitionRiskConfig(cfg, part),
 		filterStatesByPartition(state.Strategies, cfg.Strategies, part),
-		strategiesInPartition(cfg.Strategies, part))
+		strategiesInPartition(cfg.Strategies, part), marks)
 }
 
-func exposureCapStatusForSubset(pr *PortfolioRiskConfig, states map[string]*StrategyState, cfgs []StrategyConfig) ExposureCapStatus {
+func exposureCapStatusForSubset(pr *PortfolioRiskConfig, states map[string]*StrategyState, cfgs []StrategyConfig, marks strategyMarks) ExposureCapStatus {
 	if !exposureCapConfigured(pr) {
 		return ExposureCapStatus{}
 	}
@@ -95,10 +109,14 @@ func exposureCapStatusForSubset(pr *PortfolioRiskConfig, states map[string]*Stra
 	}
 	sort.Strings(ids)
 	var pv float64
+	var gaps []string
 	for _, id := range ids {
-		pv += displayStrategyValue(states[id], nil)
+		pv += displayStrategyValue(states[id], marksFor(marks, id))
+		if !states[id].SharedWalletValueSet {
+			gaps = append(gaps, strategyPriceGaps(id, states[id], marks)...)
+		}
 	}
-	return evaluateExposureCap(pr, states, cfgs, nil, pv)
+	return evaluateExposureCap(pr, states, cfgs, marks, pv, gaps...)
 }
 
 func exposureCapManualEntryBlock(st ExposureCapStatus, asset, dir string) (bool, string) {
@@ -107,6 +125,9 @@ func exposureCapManualEntryBlock(st ExposureCapStatus, asset, dir string) (bool,
 	}
 	if (dir == "long" && st.LongBlocked) || (dir == "short" && st.ShortBlocked) {
 		return true, exposureCapHoldDetail(st)
+	}
+	if len(st.Gaps) > 0 {
+		return true, exposureCapGapDetail(st)
 	}
 	if stat, ok := st.OverConcentrated[asset]; ok && stat.Direction == dir {
 		return true, fmt.Sprintf("%s net %s exposure $%.2f is %.1f%% of portfolio value $%.2f (cap %.1f%%)",
@@ -132,6 +153,9 @@ func exposureCapBlocksSignal(st ExposureCapStatus, asset string, signal int, clo
 	}
 	if dirBlocked {
 		return true, fmt.Sprintf("same-direction crypto exposure $%.2f exceeds cap $%.2f — new %s opens blocked", bucketUSD, st.CapUSD, dir)
+	}
+	if len(st.Gaps) > 0 {
+		return true, exposureCapGapDetail(st)
 	}
 	if stat, ok := st.OverConcentrated[asset]; ok && stat.Direction == dir {
 		return true, fmt.Sprintf("%s net %s exposure $%.2f is %.1f%% of portfolio value $%.2f (cap %.1f%%) — new %s %ss blocked",
@@ -174,12 +198,12 @@ func exposureCapOptionsActions(st ExposureCapStatus, asset string, actions []Opt
 			continue
 		}
 		dir := optionsActionDirection(a)
-		blocked := false
+		blocked := len(st.Gaps) > 0
 		switch dir {
 		case "long":
-			blocked = st.LongBlocked
+			blocked = blocked || st.LongBlocked
 		case "short":
-			blocked = st.ShortBlocked
+			blocked = blocked || st.ShortBlocked
 		}
 		if !blocked && dir != "" {
 			if stat, ok := st.OverConcentrated[asset]; ok && stat.Direction == dir {
@@ -201,6 +225,8 @@ func exposureCapOptionsActions(st ExposureCapStatus, asset string, actions []Opt
 			}
 			if (dir == "long" && st.LongBlocked) || (dir == "short" && st.ShortBlocked) {
 				reason = fmt.Sprintf("same-direction crypto exposure $%.2f exceeds cap $%.2f — new %s-delta option opens blocked", bucketUSD, st.CapUSD, dir)
+			} else if len(st.Gaps) > 0 {
+				reason = exposureCapGapDetail(st)
 			} else {
 				stat := st.OverConcentrated[asset]
 				reason = fmt.Sprintf("%s net %s exposure is %.1f%% of portfolio value (cap %.1f%%) — new %s-delta option opens blocked", asset, dir, stat.Pct, st.ConcentrationPct, dir)
@@ -290,6 +316,9 @@ type exposureCapAlertState struct {
 var exposureCapAlerts = map[RiskPartition]exposureCapAlertState{}
 
 func exposureCapAlertMessage(st ExposureCapStatus, prev exposureCapAlertState, now time.Time) (string, exposureCapAlertState) {
+	if len(st.Gaps) > 0 {
+		return "", prev
+	}
 	next := exposureCapAlertState{
 		LongAlerted:        st.LongBlocked,
 		ShortAlerted:       st.ShortBlocked,
@@ -369,7 +398,7 @@ func exposureCapPaperStartupSummaryLines(cfg *Config) []string {
 	return out
 }
 
-func exposureCapStatusNote(cfg *Config, state *AppState, prices map[string]float64) string {
+func exposureCapStatusNote(cfg *Config, state *AppState, marks strategyMarks) string {
 	if cfg == nil || state == nil {
 		return ""
 	}
@@ -381,14 +410,16 @@ func exposureCapStatusNote(cfg *Config, state *AppState, prices map[string]float
 			continue
 		}
 		scoped := filterStatesByPartition(state.Strategies, cfg.Strategies, part)
-		var pv float64
-		for _, ss := range scoped {
-			pv += displayStrategyValue(ss, prices)
-		}
-		st := evaluateExposureCap(pr, scoped, strategiesInPartition(cfg.Strategies, part), prices, pv)
+		st := exposureCapStatusForSubset(pr, scoped, strategiesInPartition(cfg.Strategies, part), marks)
 		prefix := ""
 		if len(parts) > 1 {
 			prefix = "[" + partitionLabel(part) + "] "
+		}
+		if len(st.Gaps) > 0 {
+			note += fmt.Sprintf("\n%sexposure cap: unavailable, and new opens are held (%s)", prefix, strings.Join(st.Gaps, "; "))
+			if !st.LongBlocked && !st.ShortBlocked {
+				continue
+			}
 		}
 		if st.CapUSD > 0 {
 			if st.LongBlocked || st.ShortBlocked {

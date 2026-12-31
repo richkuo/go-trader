@@ -3872,7 +3872,14 @@
     els.statusDot.className = "status-dot ok";
     els.statusLabel.textContent = "Live";
     const drawdownPct = status.risk_state && status.risk_state.current_drawdown_pct;
-    const fields = status.pool_budget ? [
+    const unpriced = status.valuation_incomplete;
+    const fields = unpriced ? [
+      ["Cash", fmtMoney(status.cash)],
+      ["Initial", fmtMoney(status.initial_capital)],
+      ["Value", "unavailable: " + unpriced],
+      ["PnL", "unavailable"],
+      ["PnL %", "-", null],
+    ] : status.pool_budget ? [
       ["Budget", "Shared wallet pool"],
       ["Net PnL", fmtSignedMoney(status.pnl), status.pnl],
       ["PnL %", "-", null],
@@ -4001,6 +4008,7 @@
 
 
   function sortValue(row, key) {
+    if (row.valuation_incomplete && (key === "pnl_pct" || key === "pnl")) return -Infinity;
     if (key === "pnl_pct" || key === "win_rate" || key === "sharpe" || key === "trade_count" || key === "pnl") {
       const n = Number(row[key]);
       return Number.isFinite(n) ? n : -Infinity;
@@ -4041,15 +4049,17 @@
   function renderOverviewTable() {
     const rows = sortedOverviewRows();
     els.overviewBody.innerHTML = rows.map(function (row) {
-      const pnlClassName = row.pnl_pct > 0 ? "pnl-pos" : row.pnl_pct < 0 ? "pnl-neg" : "";
+      const unpriced = row.valuation_incomplete;
+      const pnlClassName = unpriced ? "" : row.pnl_pct > 0 ? "pnl-pos" : row.pnl_pct < 0 ? "pnl-neg" : "";
+      const pnlTitle = unpriced ? '" title="' + escapeHTML(unpriced) : "";
       return '<tr class="overview-row' + (row.id === state.activeID ? " active" : "") + '" data-id="' + escapeHTML(row.id) + '">' +
         "<td>" + (row.engine_hold ? '<span title="' + escapeHTML("Held (" + row.engine_hold.reason + "): " + row.engine_hold.text + " — " + row.engine_hold.tracking_url) + '">[held]</span> ' : "") + (row.paused ? '<span title="Paused">⏸</span> ' : "") + escapeHTML(row.id) + "</td>" +
         "<td>" + escapeHTML(row.platform || "-") + "</td>" +
         "<td>" + escapeHTML(row.symbol || "-") + "</td>" +
         "<td>" + escapeHTML(row.mode || "-") + "</td>" +
         "<td>" + escapeHTML(String(row.trade_count || 0)) + "</td>" +
-        '<td class="' + pnlClassName + '">' + escapeHTML(row.pool_budget ? "—" : fmtNumber(row.pnl)) + "</td>" +
-        '<td class="' + pnlClassName + '">' + escapeHTML(row.pool_budget ? "—" : fmtPct(row.pnl_pct)) + "</td>" +
+        '<td class="' + pnlClassName + pnlTitle + '">' + escapeHTML(unpriced ? "unavailable" : row.pool_budget ? "—" : fmtNumber(row.pnl)) + "</td>" +
+        '<td class="' + pnlClassName + pnlTitle + '">' + escapeHTML(unpriced ? "unavailable" : row.pool_budget ? "—" : fmtPct(row.pnl_pct)) + "</td>" +
         "<td>" + escapeHTML(row.win_rate ? fmtPct(row.win_rate) : "-") + "</td>" +
         "<td>" + escapeHTML(row.sharpe ? fmtNumber(row.sharpe) : "-") + "</td>" +
         "<td>" + escapeHTML(row.regime || "-") + "</td>" +
@@ -4237,6 +4247,11 @@
       els.leaderboardEmpty.textContent = "No strategies to rank";
       els.leaderboardEmpty.hidden = entries.length > 0;
       els.leaderboardBody.innerHTML = entries.map(function (e, i) {
+        if (e.incomplete) {
+          return "<tr><td>—</td><td>" + escapeHTML(e.id) + '</td><td colspan="2">' + escapeHTML("unavailable: " + e.incomplete) + "</td>" +
+            "<td>" + escapeHTML(String(e.positions_opened || 0)) + "</td>" +
+            "<td>" + escapeHTML((e.wins || 0) + "/" + (e.losses || 0)) + "</td><td>unavailable</td></tr>";
+        }
         return "<tr>" +
           "<td>" + (i + 1) + "</td>" +
           "<td>" + escapeHTML(e.id) + "</td>" +

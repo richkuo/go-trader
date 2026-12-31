@@ -29,10 +29,10 @@ func TestComputeCorrelation(t *testing.T) {
 			{ID: "long-btc", Type: "spot", Args: []string{"sma", "BTC/USDT"}},
 			{ID: "short-btc", Type: "perps", Args: []string{"momentum", "BTC"}},
 		}
-		prices := map[string]float64{"BTC/USDT": 50000}
+		prices := map[string]float64{"BTC/USDT": 50000, "BTC": 50000}
 		corrCfg := &CorrelationConfig{Enabled: true, MaxConcentrationPct: 60, MaxSameDirectionPct: 75}
 
-		snap := ComputeCorrelation(strategies, cfgStrategies, prices, corrCfg)
+		snap := ComputeCorrelation(strategies, cfgStrategies, samePrices(prices), corrCfg)
 
 		ae := snap.Assets["BTC"]
 		if ae == nil {
@@ -128,10 +128,12 @@ func TestComputeCorrelation(t *testing.T) {
 				cfgStrategies := []StrategyConfig{
 					{ID: tc.id, Type: "options", Platform: "ibkr", Args: tc.args},
 				}
-				prices := map[string]float64{"BTC/USDT": 50000}
+				for _, leg := range tc.options {
+					leg.markSpot = 50000
+				}
 				corrCfg := &CorrelationConfig{Enabled: true, MaxConcentrationPct: 60, MaxSameDirectionPct: 75}
 
-				snap := ComputeCorrelation(strategies, cfgStrategies, prices, corrCfg)
+				snap := ComputeCorrelation(strategies, cfgStrategies, nil, corrCfg)
 
 				ae := snap.Assets["BTC"]
 				if ae == nil {

@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 func notionalCapSkipsStrategyCycle(notionalBlocked bool) bool {
 	_ = notionalBlocked
@@ -12,13 +15,20 @@ func notionalCapHoldDetail(totalNotional, capUSD float64) string {
 		totalNotional, capUSD)
 }
 
-func evaluateNotionalCapHold(pr *PortfolioRiskConfig, strategies map[string]*StrategyState, prices map[string]float64) (held bool, detail string) {
+func notionalCapGapDetail(gaps []string) string {
+	return "the portfolio notional cap cannot be checked, because a price is missing: " + strings.Join(gaps, "; ")
+}
+
+func evaluateNotionalCapHold(pr *PortfolioRiskConfig, strategies map[string]*StrategyState, marks strategyMarks) (held bool, detail string) {
 	if pr == nil || pr.MaxNotionalUSD <= 0 {
 		return false, ""
 	}
-	total := portfolioNotional(strategies, prices)
+	total, gaps := portfolioNotional(strategies, marks)
 	if total > pr.MaxNotionalUSD {
 		return true, notionalCapHoldDetail(total, pr.MaxNotionalUSD)
+	}
+	if len(gaps) > 0 {
+		return true, notionalCapGapDetail(gaps)
 	}
 	return false, ""
 }

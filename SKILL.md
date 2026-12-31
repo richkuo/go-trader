@@ -310,7 +310,7 @@ A Robinhood symbol has no class of its own: `type: spot` is always a crypto coin
   `check_regime.py` requires `--asset-class crypto|stock` for Robinhood, refuses it elsewhere, checks it before the `--probe-only` return, validates the symbol before the adapter and echoes `asset_class`; `llm_review.py` builds a Robinhood adapter only for spot (`crypto`) or options (`stock`) after the symbol check and stays advisory. For Robinhood, the options check's candle helper and the regime worker never retry on Binance.US, also with `--allow-spot-fallback`; other platforms keep their fallback.
 - **Regime identity.** `regimeBundleKey.AssetClass` is `crypto` or `stock` for Robinhood and empty elsewhere; it is part of request de-duplication, both sort orders, the worker argv, the output check (a missing or other `asset_class` refuses the bundle) and the identity text (`robinhood:crypto/LTC/4h`). Robinhood options regime requests no longer allow the spot fallback. Startup probes run the regime worker with `--asset-class crypto` for any Robinhood spot strategy and `--asset-class stock` when a Robinhood options strategy keeps Python (plus the matching chart probe for each class), so an older worker fails before a cycle.
 - **Stored identity.** `regime_window_history`, `regime_window_transitions` and `regime_reversal_alerts` carry `asset_class TEXT NOT NULL DEFAULT ''`, added by `migrateRegimeAssetClassSchema` in one transaction (§ Storage Ownership). Earlier Robinhood rows keep an empty class: the status note, API and dashboard show them as `robinhood:unclassified`, and they never seed crypto or stock debounce or reversal state. Retention still prunes them by `ts` under the effective history retention (§ Regime history and transition alerts (issue 2212)).
-- **Unmeasured.** The table was proven with public reads only; an authenticated `currency_pairs` read was not run. Generic startup price fetching (`collectPriceSymbols` sends bare Robinhood symbols to Binance.US) is unchanged: neither reader of `binanceus_client` finds a market for a bare coin, so it stays without a Binance US price.
+- **Unmeasured.** The table was proven with public reads only; an authenticated `currency_pairs` read was not run. A bare Robinhood coin is never sent to Binance US; its price comes from Robinhood or Yahoo (§ Cycle prices by venue).
 
 ### Robinhood coin identity
 
@@ -791,6 +791,13 @@ Never apply a runtime-default change silently when the operator has not been sho
 
 When in doubt, treat a commit as a runtime default and prompt. Per-release narrative for every archived entry lives in [`docs/POST_UPDATE_HISTORY.md`](docs/POST_UPDATE_HISTORY.md); regenerate a fresh candidate list from `git log --oneline -50`.
 
+- **Each position gets its price from its own venue (#2329, bugfix, runtime default with no opt-out, no config key, no SQLite schema change).** Before this change one shared price list served all strategies. A config with only Robinhood coins stopped each cycle, two venues with the same coin name could overwrite each other, and a missing price became the entry cost.
+  Now a Robinhood coin uses the Robinhood quote and then the Yahoo quote, and OKX spot uses OKX. A missing price holds entries of its portfolio partition only: the peak, the drawdown and the latch do not change, and closes, stops and the other partitions continue (§ Cycle prices by venue).
+  After a restart, a partition with open option legs holds new entries until each leg has one verified mark.
+  A Robinhood or OKX spot value can now move where it showed the entry cost before. A loss that was hidden can fire a circuit breaker or the kill switch on the first cycle. No peak is migrated.
+  `/status` `prices` leaves out a key that two instruments share, such as `BTC` on Hyperliquid and Robinhood. Read `marks` for all prices.
+  Operator action: run `./go-trader inspect` for each Robinhood and OKX spot strategy and read `mark_source`. Compare the current loss of these books with their drawdown limits before the update. Watch one cycle for `[prices] WARN` and `Price hold`. In egress proxy mode allow `query1.finance.yahoo.com`.
+  To go back, install the older release. Before that, resolve each pending close with the reason `unpriced_book`, because the older release ignores that reason.
 - **Robinhood paper stock options run their check, marks, settlement and regime label in Go (#2321, runtime default with no opt-out, no config key, no SQLite change).** Before this change each check, mark refresh and label started Python, logged out.
   Now the scheduler does this work itself, and it starts no Python process for a strategy with the built-in script. A custom script keeps its check in Python, but its marks and settlement run in Go. Legs of the previous release keep their rows and are marked and settled.
   When the credentials are set and the config has a live strategy with the built-in Robinhood check, or a Robinhood strategy with `capital_pct` (paper included), new option legs now use Robinhood quotes. A leg keeps its price source, so a leg with model marks stays on the model. While the session is lost, entries and the marks of legs with quotes wait. With any other config the prices stay model prices. The Go client was never used with the real Robinhood service.
@@ -3273,7 +3280,7 @@ The reset, its `peak_rebaseline_pending` flag and the `reset` event commit in on
 The pre-close total of the reset cycle never becomes the peak.
 The first later cycle whose reading is eligible sets the peak to that total before the drawdown check, and commits the new peak, the cleared flag and one `reset_rebaseline` event (old and new peak) in one partition save before entries run; then one `[WARN]` log line and one owner DM follow outside the lock.
 Eligible means: the partition is unlatched; equity is available and trusted (no portfolio-value fallback, no stale wallet balance); the total is positive and finite; the cycle's inputs were acquired after the reset; and every book valued from marks has finite cash and position inputs and a current mark from its own source this cycle (HL perps and HL manual from Hyperliquid, OKX perps from OKX, futures from a non-degraded futures read, spot from the spot read).
-A missing mark (entry-cost substitution), a mark from another source, a degraded futures fallback, and a paper option leg without a successful mark verified after the reset, within 1.5x its strategy interval and before its expiry cutoff, keep the flag pending; a settled leg is already cash.
+A missing mark, a mark from another source, a degraded futures fallback, and a paper option leg without a successful mark verified after the reset, within 1.5x its strategy interval and before its expiry cutoff, keep the flag pending; a settled leg is already cash.
 A leg at or past its expiry cutoff (`optionLegAwaitingSettlement`, the leg the kill-switch close keeps) cannot get a new mark, so it counts at the kept value that the total already uses; settlement then moves equity against the new peak, and a loss there is drawdown.
 A book valued by a fresh shared-wallet balance needs no mark.
 While the flag is pending a positive peak never rises on an ordinary reading, and prune rebaselining and the one-shot #1444 and #1820 portfolio basis migrations skip the partition; a committed rebaseline marks those migrations done.
@@ -3775,11 +3782,11 @@ Shared consumers log `correction=n/a`, because wire v1 omits that counter.
 
 | Caller | Result when a price is missing (the same with both readers) |
 | --- | --- |
-| Trading cycle | No price at all skips the cycle. One missing symbol does not |
-| `--summary`, `--leaderboard` and leaderboard summaries | The entry cost |
+| Trading cycle | A config that needs only Binance US prices skips the cycle when no price is available. Otherwise only the partitions that hold the symbol wait (§ Cycle prices by venue) |
+| `--summary`, `--leaderboard` and leaderboard summaries | The value is unavailable |
 | `/status`, the dashboard and the Discord read commands | No Binance US mark |
-| Paper close of a spot or Robinhood leg | A refusal, and the book does not change |
-| Robinhood account release | A refusal, and the book does not change |
+| Paper close of a spot or Robinhood leg (a Robinhood coin as `<COIN>/USD`) | A refusal, and the book does not change |
+| Robinhood account release (`<COIN>/USD`) | A refusal, and the book does not change |
 
 - **One reader for each batch.** The setting selects the reader for the whole batch, whatever platform asks for a symbol. A failed Go read never starts Python. With `"python"` here, the checks, marks, candles and regime labels of spot and IBKR options strategies also use Python. Luno and dashboard candles always read Binance US in Python.
 - **Requests.** Go reads the market list (`/api/v3/exchangeInfo`) once and refreshes it each hour in the background. A failed refresh keeps the earlier list. Each symbol is one `/api/v3/ticker/24hr` request. The first request of a batch goes alone, then four at most run together.
@@ -3789,7 +3796,7 @@ Shared consumers log `correction=n/a`, because wire v1 omits that counter.
 - **Request weight.** The budget starts at 1200 per minute and then uses the limit that the venue reports. Trading reads (cycle, paper close, release) can use all of it. Status and summary reads stop at half. A request over the budget is not sent, and its symbol has no price.
   Several processes on one IP address each keep their own budget and see each other only through the used-weight header and 429 or 418 replies.
 - **Pause.** After a 429 or 418 no Go request leaves before `Retry-After` ends. With no usable value the pause is 60 seconds for 429 and 2 minutes for 418. A reload does not clear it. A venue ban can last 3 days, so a longer `Retry-After` is cut to 3 days.
-  During a pause every cycle that needs these prices is skipped, and a skipped cycle does not run live risk checks. A change to `"python"` sends requests again, but the venue can still refuse the address.
+  During a pause a config that needs only these prices skips each cycle, and a skipped cycle does not run live risk checks. A change to `"python"` sends requests again, but the venue can still refuse the address.
 - **Log and status.** A symbol with no price prints one `[binanceus-reads] WARN` line when its reason changes. `/status` `binanceus_client` gives the reader, the weight limit and its source, the used weight, the end of a pause and the age of the market list. `inspect` prints `binanceus_reads:`.
 - **Compare the readers (optional).** `go-trader binanceus-read-compare [--config <path>] [--symbols A/USDT,B/USD]` reads the batch in Python, Go and Python again and sends no order. Run it with the config and environment of the service. Exit 0 means every symbol is `EQUAL`.
   `UNSTABLE` means the price moved between the reads; run it again. `DIFFERENT` needs an explanation. `FAILED` means a read failed or no read found a price for that symbol. A bare coin such as `BTC` always gives `FAILED`.
@@ -3816,6 +3823,34 @@ By default a Binance US paper spot strategy reads its candles, runs its check an
   Exit 0 means every case is `EQUAL`. The `candles` lines give the row count and the age of the newest candle; a large age shows a market without trades.
 - **Rollback.** Set `strategy_engine` to `"python"` and send SIGHUP. Positions, stops and history do not change.
 - **Code.** `venue_candles.go` (one read for each key and cycle), `strategy_engine_spot.go` (check), `strategy_engine_market.go` (venue profile), `binanceus_check_compare.go` and `shared_scripts/replay_binanceus_checks.py` (comparison). A change to `check_strategy.py` or `check_regime.py` needs the same change in Go.
+
+### Cycle prices by venue (issue 2329)
+
+Each position has one price source. The scheduler makes a price plan from the config and the open positions of each cycle, reads each venue separately, and gives each strategy only its own prices.
+
+| Position | Price source |
+| --- | --- |
+| Hyperliquid perps and manual | The market feed mid when a feed is active, then `allMids` |
+| OKX perps | The OKX `SWAP` ticker |
+| OKX spot | The OKX `SPOT` ticker |
+| Robinhood coin | The Robinhood quote when a session is open, then the Yahoo quote of the verified ticker (fallback). A price read never logs in |
+| TopStep futures | The TopStep mark. The yfinance fallback is shown and is not used for risk |
+| Other spot (Binance US, Luno and others) | The Binance US price batch of the full pair, such as `BTC/USDT` |
+| Paper options | The mark and the underlying price saved on the leg |
+
+- **Proof.** A quote is usable only when its symbol and currency agree, its price is a finite positive number, and its time is at most 5 minutes old. The Yahoo reply must also name the instrument type `CRYPTOCURRENCY`. The Hyperliquid mid carries no venue time.
+- **No substitute.** A missing price never becomes the entry cost or the price of another venue. The reason names the instrument and the source. The operator paper close and the account release of a Robinhood coin still read `<COIN>/USD` at Binance US and refuse without it.
+- **Hold.** A missing price of an open position holds position-increasing signals of its partition while a drawdown limit or a notional cap needs that price, and the log prints `Price hold`. The peak, the drawdown, the warning state, a pending peak change and the latch do not change. Closes, stops, the ratchet, protection and other partitions continue. The strategy's own drawdown breaker waits, and its loss-streak breaker continues.
+  After a restart, a partition with open option legs holds entries until each leg has one verified mark. The mark comes after the check of its strategy, so an entry of that first check is dropped and can come again at the next check.
+  A pooled wallet with a good balance keeps its equity. With no peak yet, a complete perps margin reading can still fire the kill switch.
+- **Slow venue.** A slow Robinhood, OKX or Binance US read delays only the partitions that hold one of its positions. Their decision, and a signal that waited for it, run at the end of the cycle. The wait ends before the next pass of the other strategies; a price that is still open then has no value for this cycle. Each signal acts at most one time.
+- **Skip.** Only a config that needs nothing but Binance US prices skips a cycle, when no price is available.
+- **Kill switch and breaker closes in paper mode.** A paper position with no price stays open, and its row keeps the pending reason `unpriced_book`. It closes at the first usable price.
+- **Manual and quote gates.** With a notional or exposure cap, `manual-open`, `manual-add`, the resting limit open, the dashboard forms and the quote engine read the prices of the partition first. A missing one refuses the increase and names the source.
+- **Status.** `/status` `marks` lists each instrument with `venue`, `market`, `instrument`, `quote`, `price`, `source`, `fallback`, `degraded`, `as_of`, `received_at` and `reason`. `valuation_incomplete` on a strategy, `valuation_incomplete_by_scope` and `notional_incomplete_by_scope` name each missing price; the number beside them is not complete. `prices` keeps a key only when one instrument owns it.
+  The dashboard and Discord show `unavailable`, and a leaderboard row with a missing price has no rank. `inspect` prints `mark_source:`.
+- **Limits.** OKX, TopStep and Deribit checks still run one after another in the main loop. The exposure cap treats `BTC/USD` and `BTC/USDT` as different assets and leaves out a hedge leg on another asset.
+- **Code.** `price_plan.go` (which instrument each position uses), `price_sources.go` (one read lane for each source), `price_book.go` (the prices of a cycle and their views), `price_cycle.go` (late decisions and holds), `robinhood_marks.go` (Robinhood and Yahoo), `entry_gate_marks.go` (manual and quote gates).
 
 ### Robinhood checks and orders in Go (issue 2321)
 
@@ -3848,7 +3883,7 @@ Each Robinhood `spot` strategy with the script `shared_scripts/check_robinhood.p
   - **Log.** Each cycle gives one `[robinhood-options] basis=<quote|model> legs=<n> reads=<n> failed=<n> seconds=<s>` line and one `WARN` line for each failed read.
   - **Not proven.** The Go client was never used with the real Robinhood service. The option replies in the tests come from a simulated venue and the fields of `robin_stocks`. A different real reply fails the check or keeps the last mark, and only in a process with a session.
   - **Code.** `robinhood_option_reads.go` (one read plan for each cycle), `robinhood_option_engine.go` (check, marks), `robinhood_option_venue.go` (Robinhood quotes), `robinhood_yahoo_stock.go` (stock rows, settlement close), `robinhood_option_calendar.go` (table). The `GoOptions*` subtests of `TestRobinhoodTimeframeRealBinary` compare them with the Python scripts, which need the same change.
-- **Cycle price.** A bare coin has no Binance US price, so a config with only Robinhood coins still stops each cycle before the checks (issue 2329).
+- **Cycle price.** The value of an open coin uses the Robinhood quote when a session is open, else the Yahoo quote. A config with only Robinhood coins needs no Binance US price (§ Cycle prices by venue).
 - **Log.** Each cycle with Yahoo reads gives one `[yahoo-candles] series=<n> keys=<n> failed=<n> seconds=<s>` line, one `WARN` line for each failed key, and `paused_until` during a pause.
 - **Code.** `robinhood_client.go` (request and send boundary), `robinhood_login.go` and `robinhood_session_files.go` (login, session files, bootstrap), `robinhood_reads.go` (account reads), `robinhood_order_plan.go` (sizes and prices), `robinhood_order_op.go` (order, recovery, close), `robinhood_quotes.go` (mark prices), `robinhood_yahoo_client.go` (request, pause, parser), `robinhood_yahoo_candles.go` (row rules and one read for each series), `strategy_engine_robinhood.go` (selection, closed-bar rule, check) and `market_feed_tail.go` (the checks that wait at the end of a cycle).
   `TestRobinhoodTimeframeRealBinary/GoYahooChecksMatchPython` gives saved Yahoo replies (`shared_scripts/testdata/robinhood_yahoo/`) to Go and to the real `yfinance`, and compares rows, checks and labels. `scheduler/robinhood_go_live_pyintegration_test.go` runs the Go operations and the Python reference against one simulated venue and compares the requests, the order bytes and the results. A `yfinance` update, or a change to `check_robinhood.py`, `check_regime.py` or the adapter candle rules, needs the same change in Go.
@@ -3863,7 +3898,7 @@ By default an IBKR paper options strategy runs its check, marks, settlement read
 - **End of the wait.** The wait stops 30 seconds after the reads start, or shortly before the next check of another strategy or the next liquidation audit, whichever is first. An unfinished read then fails with `no reply before the options wait of this cycle ended`, and a late reply is dropped. When other strategies run every few seconds, a slow venue can make the options check fail.
 - **Settlement.** A window is read only when it is 16:05 London on the expiry date or later. Each of the 30 minutes must be there exactly once with a usable close and volume, all from one symbol. Anything else keeps the leg, the cash and the history, and the usual pending alert goes out. A leg that passes 16:05 during a cycle settles in the next cycle of its strategy.
 - **Request weight.** A cycle uses at most 20 for the market list, 4 for each underlying and 2 for each underlying and expiry that is ready to settle. These reads use the candle share of the budget, so two full price batches keep their room.
-- **Failures.** The error texts are those of Python. A cause that only Go has, such as a pause, the budget, a stale candle or the end of the wait, is added after the text. A failed mark keeps the old value and that leg is not harvested. Go starts no Python process as a fallback. A 429 or 418 on an options read also pauses price reads, so the next cycles can be skipped with their risk checks.
+- **Failures.** The error texts are those of Python. A cause that only Go has, such as a pause, the budget, a stale candle or the end of the wait, is added after the text. A failed mark keeps the old value and that leg is not harvested. Go starts no Python process as a fallback. A 429 or 418 on an options read also pauses price reads, so a config that needs only Binance US prices can skip the next cycles with their risk checks.
 - **Log and status.** Each cycle with these strategies prints one `[binanceus-options]` line with the number of quotes, windows and failures, and one `WARN` line for each failed read. `/status` and `inspect` show the engine as they do for Hyperliquid.
 - **Compare the engines (optional).** `go-trader binanceus-read-compare --checks [--config <path>] [--capture <file>]` also compares each configured IBKR strategy and all six strategies on each configured underlying, with four test books. It adds marks, the last two weekday settlements and the regime bundles. It reads the venue once, sends no order and does not open the state database.
   Exit 0 means every case is `EQUAL`. Marks and settlement prices can differ by 1e-12 of the coin price, because the last digit of a logarithm or an error function depends on the platform library. The output prints the largest difference. `FAILED` with `both engines refuse` means that the two results are equal but the data was not usable.

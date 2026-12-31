@@ -20,7 +20,7 @@ type PortfolioWarningMessageInputs struct {
 	State            *AppState
 	Partition        RiskPartition
 	CfgStrategies    []StrategyConfig
-	Prices           map[string]float64
+	Prices           strategyMarks
 	TotalValue       float64
 	PerpsLoss        float64
 	PerpsMargin      float64
@@ -154,7 +154,7 @@ func BuildPortfolioWarningMessage(in PortfolioWarningMessageInputs) string {
 	return truncateWarningField(msg, portfolioWarningMaxChars)
 }
 
-func portfolioWarningContributors(state *AppState, cfgStrategies []StrategyConfig, part RiskPartition, prices map[string]float64, includePaused bool) ([]portfolioWarningContributor, int) {
+func portfolioWarningContributors(state *AppState, cfgStrategies []StrategyConfig, part RiskPartition, marks strategyMarks, includePaused bool) ([]portfolioWarningContributor, int) {
 	if state == nil {
 		return nil, 0
 	}
@@ -187,6 +187,7 @@ func portfolioWarningContributors(state *AppState, cfgStrategies []StrategyConfi
 			excludedFlatPaused++
 			continue
 		}
+		prices := marksFor(marks, id)
 		pv := PortfolioValue(ss, prices)
 		initCap := ss.InitialCapital
 		pnlLabel := "P&L"
@@ -199,6 +200,9 @@ func portfolioWarningContributors(state *AppState, cfgStrategies []StrategyConfi
 			pnlLabel = "daily P&L"
 		}
 		pnl := pv - initCap
+		if displayGaps(ss, marks) != "" {
+			pnl, pnlLabel = 0, "P&L n/a"
+		}
 		if pnl < 0 {
 			totalNegative += -pnl
 		}
@@ -280,12 +284,11 @@ func formatPortfolioWarningPosition(ss *StrategyState, prices map[string]float64
 	}
 	sym := symbols[0]
 	pos := ss.Positions[sym]
-	price := prices[sym]
-	if price <= 0 {
-		price = pos.AvgCost
+	unrealized := "no current price"
+	if price := prices[sym]; finitePositive(price) {
+		unrealized = formatSignedDollar(positionUnrealizedPnL(pos, price)) + " unrealized"
 	}
-	pnl := positionUnrealizedPnL(pos, price)
-	line := fmt.Sprintf("pos: %s %s %s @ $%s (%s unrealized)", pos.Side, formatWarningQty(pos.Quantity), sym, formatWarningPrice(pos.AvgCost), formatSignedDollar(pnl))
+	line := fmt.Sprintf("pos: %s %s %s @ $%s (%s)", pos.Side, formatWarningQty(pos.Quantity), sym, formatWarningPrice(pos.AvgCost), unrealized)
 	if len(symbols) > 1 {
 		line += fmt.Sprintf(" +%d more", len(symbols)-1)
 	}

@@ -21,6 +21,9 @@ type perStrategyCircuitBreakerSnapshot struct {
 	Pending       []circuitBreakerPendingLine
 	RemainingLoss int
 	Now           time.Time
+
+	ValueGap         string
+	TotalUnavailable bool
 }
 
 type circuitBreakerPositionLine struct {
@@ -30,6 +33,7 @@ type circuitBreakerPositionLine struct {
 	Price    float64
 	PnL      float64
 	Status   string
+	Unpriced bool
 }
 
 type circuitBreakerPendingLine struct {
@@ -103,18 +107,13 @@ func snapshotPerStrategyCircuitBreaker(s *StrategyState, prices map[string]float
 			continue
 		}
 		pos := s.Positions[sym]
-		price := prices[sym]
-		if price <= 0 {
-			price = pos.AvgCost
+		line := circuitBreakerPositionLine{Symbol: sym, Side: pos.Side, Quantity: pos.Quantity, Status: "still open"}
+		if price := prices[sym]; finitePositive(price) {
+			line.Price, line.PnL = price, circuitBreakerPositionPnL(pos, price)
+		} else {
+			line.Unpriced = true
 		}
-		snap.Open = append(snap.Open, circuitBreakerPositionLine{
-			Symbol:   sym,
-			Side:     pos.Side,
-			Quantity: pos.Quantity,
-			Price:    price,
-			PnL:      circuitBreakerPositionPnL(pos, price),
-			Status:   "still open",
-		})
+		snap.Open = append(snap.Open, line)
 	}
 
 	optionIDs := make([]string, 0, len(s.OptionPositions))
@@ -190,13 +189,20 @@ func formatPerStrategyCircuitBreakerBlock(in perStrategyCircuitBreakerFormatInpu
 	b.WriteString(formatCircuitBreakerCooldown(in.Snapshot.Risk.CircuitBreakerUntil, now))
 	b.WriteByte('\n')
 	b.WriteString("Portfolio impact: ")
-	b.WriteString(formatCircuitBreakerPortfolioImpact(sc, in.StrategyValue, in.TotalPortfolioValue))
+	switch {
+	case in.Snapshot.ValueGap != "":
+		b.WriteString("unavailable (" + in.Snapshot.ValueGap + ")")
+	case in.Snapshot.TotalUnavailable:
+		b.WriteString(formatCircuitBreakerPortfolioImpact(sc, in.StrategyValue, 0))
+	default:
+		b.WriteString(formatCircuitBreakerPortfolioImpact(sc, in.StrategyValue, in.TotalPortfolioValue))
+	}
 	b.WriteByte('\n')
 	if perps := formatCircuitBreakerPerpsContext(sc, in.Reason); perps != "" {
 		b.WriteString(perps)
 		b.WriteByte('\n')
 	}
-	if in.Snapshot.Risk.CurrentDrawdownPct > 0 || in.Snapshot.Risk.PeakValue > 0 {
+	if in.Snapshot.ValueGap == "" && (in.Snapshot.Risk.CurrentDrawdownPct > 0 || in.Snapshot.Risk.PeakValue > 0) {
 		b.WriteString(fmt.Sprintf("\nStrategy drawdown: %.1f%% (peak $%s -> current $%s)\n",
 			in.Snapshot.Risk.CurrentDrawdownPct, formatCBMoney(in.Snapshot.Risk.PeakValue), formatCBMoney(in.StrategyValue)))
 	}
@@ -384,6 +390,9 @@ func formatCircuitBreakerPerpsContext(sc StrategyConfig, reason string) string {
 }
 
 func formatCircuitBreakerPositionLine(line circuitBreakerPositionLine) string {
+	if line.Unpriced {
+		return fmt.Sprintf("%-5s %s %s  price and P&L unavailable  (%s)", line.Side, formatCBQty(line.Quantity), line.Symbol, line.Status)
+	}
 	return fmt.Sprintf("%-5s %s %s @ $%s  P&L %s  (%s)",
 		line.Side, formatCBQty(line.Quantity), line.Symbol, formatCBPrice(line.Price), formatCBSignedMoney(line.PnL), line.Status)
 }
@@ -415,6 +424,10 @@ func formatCircuitBreakerPending(lines []circuitBreakerPendingLine) string {
 		if !wroteAuto {
 			b.WriteString("Pending automated closes:\n")
 			wroteAuto = true
+		}
+		if line.Platform == pendingCloseUnpricedBook {
+			b.WriteString(fmt.Sprintf("  book %s size %s (closes at the first current price)\n", line.Symbol, formatCBQty(line.Size)))
+			continue
 		}
 		b.WriteString(fmt.Sprintf("  %s %s size %s (close submitted)\n", line.Platform, line.Symbol, formatCBQty(line.Size)))
 	}

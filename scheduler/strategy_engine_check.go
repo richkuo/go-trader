@@ -77,6 +77,7 @@ func newEngineCycle(snapshot *marketSnapshot) *engineCycle {
 
 func (c *engineCycle) cutoffMs() int64 {
 	if c.candles != nil {
+		<-c.candles.planned
 		return c.candles.cutoff.UnixMilli()
 	}
 	return c.snapshot.decisionCutoff().UnixMilli()

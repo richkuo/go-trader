@@ -22,6 +22,7 @@ paths:
   - "scheduler/model_only_reconcile.go"
   - "scheduler/paper_close.go"
   - "scheduler/portfolio.go"
+  - "scheduler/price_plan.go"
   - "scheduler/quote_config.go"
   - "scheduler/regime_side.go"
   - "scheduler/risk.go"
@@ -30,9 +31,7 @@ paths:
   - "scheduler/shared_wallet_reconcile.go"
   - "scheduler/state.go"
   - "scheduler/state_store.go"
-  - "scheduler/trade_diagnostics.go"
-  - "scheduler/trade_protection_snapshot.go"
-  - "scheduler/trade_review.go"
+  - "scheduler/trade_*.go"
 ---
 
 ## Hedge

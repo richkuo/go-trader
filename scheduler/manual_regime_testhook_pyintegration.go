@@ -29,6 +29,7 @@ const (
 	binanceUSTestURLEnv         = "GO_TRADER_TEST_BINANCEUS_URL"
 	yahooTestURLEnv             = "GO_TRADER_TEST_YAHOO_URL"
 	robinhoodTestURLEnv         = "GO_TRADER_TEST_ROBINHOOD_URL"
+	okxTestURLEnv               = "GO_TRADER_TEST_OKX_URL"
 
 	manualEntryTestLimitOrigSize    = 0.01
 	manualEntryTestLimitLotDecimals = 5
@@ -154,6 +155,9 @@ func init() {
 	}
 	if u := os.Getenv(yahooTestURLEnv); u != "" {
 		yahooVenue = newYahooClient(u)
+	}
+	if u := os.Getenv(okxTestURLEnv); u != "" {
+		okxMainnetURL = u
 	}
 	robinhoodVenue := os.Getenv(robinhoodTestURLEnv)
 	if robinhoodVenue == "" {

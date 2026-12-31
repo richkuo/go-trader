@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -275,7 +276,17 @@ func newOrdinaryGoldenFixture(t *testing.T) ordinaryGoldenFixture {
 		"DOGE": 0.12,
 		"AVAX": 30,
 	}
-	return ordinaryGoldenFixture{cfg: cfg, state: state, prices: prices}
+	f := ordinaryGoldenFixture{cfg: cfg, state: state, prices: prices}
+	f.setOptionSpot(prices["BTC"])
+	return f
+}
+
+func (f ordinaryGoldenFixture) setOptionSpot(px float64) {
+	for _, s := range f.state.Strategies {
+		for _, leg := range s.OptionPositions {
+			leg.markSpot = px
+		}
+	}
 }
 
 func goldenPartitionStates(f ordinaryGoldenFixture) map[RiskPartition]map[string]*StrategyState {
@@ -331,9 +342,9 @@ func goldenValuations(t *testing.T, f ordinaryGoldenFixture) map[string]interfac
 	subset := map[string]interface{}{}
 	for _, part := range activePartitions(f.cfg.Strategies) {
 		cfgs := strategiesInPartition(f.cfg.Strategies, part)
-		v, fb := computeSubsetPortfolioValue(cfgs, f.state, f.prices, balances, shared)
-		dv, dfb := computeSubsetDisplayValue(cfgs, f.state, f.prices, balances, shared)
-		nv, nfb := computeSubsetPortfolioValue(cfgs, f.state, f.prices, nil, shared)
+		v, fb := computeSubsetPortfolioValue(cfgs, f.state, samePrices(f.prices), balances, shared)
+		dv, dfb := computeSubsetDisplayValue(cfgs, f.state, samePrices(f.prices), balances, shared)
+		nv, nfb := computeSubsetPortfolioValue(cfgs, f.state, samePrices(f.prices), nil, shared)
 		subset[part.String()] = map[string]interface{}{
 			"portfolio":          goldenNum(v),
 			"portfolio_fallback": fb,
@@ -341,14 +352,14 @@ func goldenValuations(t *testing.T, f ordinaryGoldenFixture) map[string]interfac
 			"display_fallback":   dfb,
 			"no_balance":         goldenNum(nv),
 			"no_balance_fallbk":  nfb,
-			"latest_display":     goldenNum(latestDisplayTotalForPartition(f.state, f.cfg.Strategies, part, f.prices)),
+			"latest_display":     goldenNum(latestDisplayTotalForPartition(f.state, f.cfg.Strategies, part, samePrices(f.prices))),
 		}
 	}
 	out["subset"] = subset
-	out["latest_display_total"] = goldenNum(latestDisplayTotal(f.state, f.prices))
+	out["latest_display_total"] = goldenNum(latestDisplayTotal(f.state, samePrices(f.prices)))
 	pool := map[string]interface{}{}
 	for _, id := range []string{"hl-live-a", "hl-live-b", "hl-long"} {
-		avail, pooled, known := sharedWalletPoolAvailableMargin(cfgByID[id], f.cfg.Strategies, f.state, f.prices, shared, balances)
+		avail, pooled, known := sharedWalletPoolAvailableMargin(cfgByID[id], f.cfg.Strategies, f.state, samePrices(f.prices), shared, balances)
 		pool[id] = map[string]interface{}{"available": goldenNum(avail), "pooled": pooled, "known": known}
 	}
 	out["shared_wallet_pool"] = pool
@@ -361,11 +372,11 @@ func goldenValuations(t *testing.T, f ordinaryGoldenFixture) map[string]interfac
 		cfgs := strategiesInPartition(f.cfg.Strategies, part)
 		states := parts[part]
 		prCfg := partitionRiskConfig(f.cfg, part)
-		pvTotal, _ := computeSubsetPortfolioValue(cfgs, f.state, f.prices, balances, shared)
-		exposure[part.String()] = goldenExposure(evaluateExposureCap(prCfg, states, cfgs, f.prices, pvTotal))
-		assets, skipped := computeAssetDeltas(states, cfgs, f.prices)
+		pvTotal, _ := computeSubsetPortfolioValue(cfgs, f.state, samePrices(f.prices), balances, shared)
+		exposure[part.String()] = goldenExposure(evaluateExposureCap(prCfg, states, cfgs, samePrices(f.prices), pvTotal))
+		assets, skipped, _ := computeAssetDeltas(states, cfgs, samePrices(f.prices))
 		sort.Strings(skipped)
-		snap := ComputeCorrelation(states, cfgs, f.prices, f.cfg.Correlation)
+		snap := ComputeCorrelation(states, cfgs, samePrices(f.prices), f.cfg.Correlation)
 		var snapOut map[string]interface{}
 		if snap != nil {
 			warnings := append([]string(nil), snap.Warnings...)
@@ -381,7 +392,7 @@ func goldenValuations(t *testing.T, f ordinaryGoldenFixture) map[string]interfac
 			"skipped":     skipped,
 			"correlation": snapOut,
 		}
-		held, detail := evaluateNotionalCapHold(prCfg, states, f.prices)
+		held, detail := evaluateNotionalCapHold(prCfg, states, samePrices(f.prices))
 		notional[part.String()] = map[string]interface{}{"held": held, "detail": detail}
 	}
 	out["exposure_cap"] = exposure
@@ -412,25 +423,28 @@ func goldenScopeCycles(t *testing.T, f ordinaryGoldenFixture) map[string]interfa
 	shared := detectSharedWallets(f.cfg.Strategies)
 	walletKey := SharedWalletKey{Platform: "hyperliquid", Account: "0xgolden"}
 	balances := map[SharedWalletKey]float64{walletKey: 2500}
+	steady := maps.Clone(f.prices)
+	steady["XYZ"] = 10
 	for _, scenario := range []struct {
 		name   string
 		prices map[string]float64
 		stale  bool
 		peaks  [3]float64
 	}{
-		{name: "steady", prices: f.prices, peaks: [3]float64{2600, 22000, 2100}},
-		{name: "drawdown", prices: map[string]float64{"BTC": 52000, "ETH": 3600, "SOL": 170, "DOGE": 0.09, "AVAX": 30}, peaks: [3]float64{4200, 31000, 2700}},
-		{name: "stale_balance", prices: f.prices, stale: true, peaks: [3]float64{2900, 22000, 2100}},
-		{name: "warn_band", prices: map[string]float64{"BTC": 58500, "ETH": 3300, "SOL": 152, "DOGE": 0.11, "AVAX": 30}, peaks: [3]float64{2750, 22800, 2120}},
+		{name: "steady", prices: steady, peaks: [3]float64{2600, 22000, 2100}},
+		{name: "drawdown", prices: map[string]float64{"BTC": 52000, "ETH": 3600, "SOL": 170, "DOGE": 0.09, "AVAX": 30, "XYZ": 10}, peaks: [3]float64{4200, 31000, 2700}},
+		{name: "stale_balance", prices: steady, stale: true, peaks: [3]float64{2900, 22000, 2100}},
+		{name: "warn_band", prices: map[string]float64{"BTC": 58500, "ETH": 3300, "SOL": 152, "DOGE": 0.11, "AVAX": 30, "XYZ": 10}, peaks: [3]float64{2750, 22800, 2120}},
 	} {
 		fx := newOrdinaryGoldenFixture(t)
+		fx.setOptionSpot(scenario.prices["BTC"])
 		fx.state.PortfolioRisk[livePartition] = &PortfolioRiskState{PeakValue: scenario.peaks[0]}
 		fx.state.PortfolioRisk[defaultPaperPartition] = &PortfolioRiskState{PeakValue: scenario.peaks[1]}
 		fx.state.PortfolioRisk[paperSourcePartition("alt")] = &PortfolioRiskState{PeakValue: scenario.peaks[2]}
 		res := map[string]interface{}{}
 		for _, part := range activePartitions(fx.cfg.Strategies) {
 			prCfg := partitionRiskConfig(fx.cfg, part)
-			sr := measureScopeCycleRisk(part, prCfg, fx.cfg.Strategies, fx.state, scenario.prices, balances, shared, true, scenario.stale, ordinaryAccountingClock)
+			sr := measureScopeCycleRisk(part, prCfg, fx.cfg.Strategies, fx.state, samePrices(scenario.prices), balances, shared, true, scenario.stale, ordinaryAccountingClock)
 			prs := fx.state.partitionRisk(part)
 			applyScopeCycleRisk(sr, prs)
 			entry := map[string]interface{}{
@@ -440,14 +454,15 @@ func goldenScopeCycles(t *testing.T, f ordinaryGoldenFixture) map[string]interfa
 			if !part.IsLive() {
 				for _, owner := range []bool{true, false} {
 					fy := newOrdinaryGoldenFixture(t)
+					fy.setOptionSpot(scenario.prices["BTC"])
 					for p, src := range fx.state.PortfolioRisk {
 						cp := *src
 						cp.Events = append([]KillSwitchEvent(nil), src.Events...)
 						fy.state.PortfolioRisk[p] = &cp
 					}
-					sry := measureScopeCycleRisk(part, prCfg, fy.cfg.Strategies, fy.state, scenario.prices, balances, shared, true, scenario.stale, ordinaryAccountingClock)
+					sry := measureScopeCycleRisk(part, prCfg, fy.cfg.Strategies, fy.state, samePrices(scenario.prices), balances, shared, true, scenario.stale, ordinaryAccountingClock)
 					applyScopeCycleRisk(sry, fy.state.partitionRisk(part))
-					ks := applyPaperKillSwitchCycle(fy.state, fy.cfg, scenario.prices, sry, owner)
+					ks := applyPaperKillSwitchCycle(fy.state, fy.cfg, samePrices(scenario.prices), sry, owner)
 					closed := append([]string(nil), ks.Closed...)
 					sort.Strings(closed)
 					books := map[string]interface{}{}

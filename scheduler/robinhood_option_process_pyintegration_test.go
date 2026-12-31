@@ -136,6 +136,7 @@ func rsOptionsProcessTrace(t *testing.T) {
 		f, v := start(t)
 		scene(v)
 		f.writeChecks("go", nil, entry("rh-open", "wheel", nil), entry("rh-held", "covered_calls", nil))
+		f.peerPartition("rh-open")
 		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-held": legs(robinhoodMarkSourceModel)})
 		out, code := f.once()
 		startup, others := rhYahooChildren(t, f)

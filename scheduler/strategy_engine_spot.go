@@ -171,7 +171,12 @@ func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) 
 			needs = append(needs, spotBundleNeed(req))
 		}
 	}
-	c.readSpotCandles(needs, len(collectPriceSymbols(cfg.Strategies)))
+	priced := len(configuredPriceSymbols(cfg.Strategies, laneBinanceUS))
+	if c.prices != nil {
+		priced = len(c.prices.plan.symbols(laneBinanceUS))
+	}
+	c.readSpotCandles(needs, priced)
+	c.joinSpotTail(due, cfg)
 	report, candles, budget, options := make(chan struct{}), c.spot.candles, binanceUSVenue.budget, c.options
 	if options != nil {
 		options.start(shutdownReadOnlyCtx, binanceUSVenue, candles)
@@ -191,7 +196,12 @@ func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) 
 func (c *marketFeedContext) readSpotCandles(needs []candleNeed, pricedSymbols int) {
 	client := binanceUSVenue
 	client.budget.setReserve(binanceUSMarketsWeight + 2*binanceUSTickerWeight*pricedSymbols)
-	c.spot = newVenueEngineCycle(spotEngineMarket, startCandleCycle(shutdownReadOnlyCtx, binanceUSCandles{client}, needs, client.budget.now(), client.batchTimeout))
+	source := binanceUSCandles{client}
+	if c.prices == nil || c.prices.batchEnded() {
+		c.spot = newVenueEngineCycle(spotEngineMarket, startCandleCycle(shutdownReadOnlyCtx, source, needs, client.budget.now(), client.batchTimeout))
+		return
+	}
+	c.spot = newVenueEngineCycle(spotEngineMarket, startCandleCycleAfter(shutdownReadOnlyCtx, c.prices.binanceUS.ended, source, needs, client.budget.now, client.batchTimeout))
 }
 
 func (c *marketFeedContext) finishSpotCandles() {

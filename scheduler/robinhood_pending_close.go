@@ -12,10 +12,22 @@ import (
 type RobinhoodPendingCloseOwnerDM func(message string)
 
 type robinhoodCircuitCloseDeps struct {
-	store   *StateStore
-	prices  map[string]float64
-	resolve func() map[string]error
-	settle  func() robinhoodSettleOutcome
+	store    *StateStore
+	prices   strategyMarks
+	unpriced *bool
+	resolve  func() map[string]error
+	settle   func() robinhoodSettleOutcome
+}
+
+func (d robinhoodCircuitCloseDeps) closeFlat(s *StrategyState, sc StrategyConfig, proof robinhoodFlatProofs) []string {
+	prices := marksFor(d.prices, sc.ID)
+	refused := closeRobinhoodBookVerifiedFlat(s, sc, prices, proof, robinhoodVerifiedFlatCircuitBreaker, nil)
+	for _, coin := range refused {
+		if d.unpriced != nil && !finitePositive(prices[coin]) {
+			*d.unpriced = true
+		}
+	}
+	return refused
 }
 
 func (d robinhoodCircuitCloseDeps) settleNow(state *AppState, strategies []StrategyConfig, mu *sync.RWMutex) robinhoodSettleOutcome {
@@ -204,7 +216,7 @@ func runPendingRobinhoodCircuitCloses(
 						eligible, _ := preRead.split(coin, readID)
 						proof := robinhoodFlatProofs{coin: robinhoodProofFor(coin, readID, preRead.CurrentKey, eligible)}
 						fmt.Printf("[CRITICAL] rh-circuit-close: strategy %s coin %s is flat on a fresh holdings read with no unresolved order; closing the book's %.8f as verified flat\n", sc.ID, coin, pos.Quantity)
-						if refused := closeRobinhoodBookVerifiedFlat(ss, sc, deps.prices, proof, robinhoodVerifiedFlatCircuitBreaker, nil); len(refused) == 0 {
+						if refused := deps.closeFlat(ss, sc, proof); len(refused) == 0 {
 							flatCleaned = append(flatCleaned, ss)
 						}
 					}
@@ -492,12 +504,12 @@ func runPendingRobinhoodCircuitCloses(
 				var refused []string
 				if len(verifiedFlat) > 0 {
 					fmt.Printf("[CRITICAL] rh-circuit-close: strategy %s: the account is flat on a fresh read with no unresolved order; closing the unsold book for %v as verified flat\n", j.stratID, verifiedFlat.sortedCoins())
-					refused = closeRobinhoodBookVerifiedFlat(ss, *sc, deps.prices, verifiedFlat, robinhoodVerifiedFlatCircuitBreaker, nil)
+					refused = deps.closeFlat(ss, *sc, verifiedFlat)
 				}
 				if len(refused) == 0 {
 					ss.RiskState.clearPendingCircuitClose(PlatformPendingCloseRobinhood)
 				} else {
-					fmt.Printf("[CRITICAL] rh-circuit-close: strategy %s: the books for %v changed after the flat read; the pending close is kept (#1921)\n", j.stratID, refused)
+					fmt.Printf("[CRITICAL] rh-circuit-close: strategy %s: the books for %v have no current price or changed after the flat read; the pending close is kept (#1921)\n", j.stratID, refused)
 				}
 				if deps.store != nil {
 					if err := deps.store.SaveStrategyBook(ss); err != nil {

@@ -215,7 +215,7 @@ func TestApplyKillSwitchSettledLegsWhileLatched(t *testing.T) {
 		virtualQty := snapshotHyperliquidVirtualQuantities(strategies, cfgs)
 
 		applyKillSwitchSettledLegsWhileLatched(strategies, cfgs, &plan, cfgs, virtualQty,
-			map[string]float64{"ETH": 2100}, nil)
+			samePrices{"ETH": 2100}, nil)
 
 		if len(state.Positions) != 0 {
 			t.Fatalf("positions after apply = %+v; want flat", state.Positions)
@@ -236,7 +236,7 @@ func TestApplyKillSwitchSettledLegsWhileLatched(t *testing.T) {
 
 		before := len(state.TradeHistory)
 		applyKillSwitchSettledLegsWhileLatched(strategies, cfgs, &plan, cfgs, virtualQty,
-			map[string]float64{"ETH": 2100}, nil)
+			samePrices{"ETH": 2100}, nil)
 		if len(state.TradeHistory) != before {
 			t.Errorf("same-OID re-application must not double-book: %d -> %d rows", before, len(state.TradeHistory))
 		}
@@ -256,7 +256,7 @@ func TestApplyKillSwitchSettledLegsWhileLatched(t *testing.T) {
 		plan := KillSwitchClosePlan{OnChainConfirmedFlat: false}
 
 		applyKillSwitchSettledLegsWhileLatched(strategies, cfgs, &plan, cfgs, nil,
-			map[string]float64{"SOL": 90}, nil)
+			samePrices{"SOL": 90}, nil)
 
 		pos := state.Positions["SOL"]
 		if pos == nil || math.Abs(pos.Quantity-2.0) > 1e-9 {

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -81,28 +82,28 @@ type manualStateView struct {
 	PeerShortQty     float64
 }
 
-func manualSubsetStateView(pr *PortfolioRiskConfig, states map[string]*StrategyState, cfgs []StrategyConfig, now time.Time) manualStateView {
+func manualSubsetStateView(pr *PortfolioRiskConfig, states map[string]*StrategyState, cfgs []StrategyConfig, marks strategyMarks, now time.Time) manualStateView {
 	var v manualStateView
 	if st := evaluateDailyLossLimit(pr, states, cfgs, now); st.Tripped {
 		v.DailyLossHold = true
 		v.DailyLossNote = dailyLossHoldDetail(st)
 	}
-	if held, detail := evaluateNotionalCapHold(pr, states, nil); held {
+	if held, detail := evaluateNotionalCapHold(pr, states, marks); held {
 		v.NotionalHold = true
 		v.NotionalNote = detail
 	}
-	v.ExposureCap = exposureCapStatusForSubset(pr, states, cfgs)
+	v.ExposureCap = exposureCapStatusForSubset(pr, states, cfgs, marks)
 	return v
 }
 
-func manualScopeStateView(cfg *Config, state *AppState, part RiskPartition, now time.Time) manualStateView {
+func manualScopeStateView(cfg *Config, state *AppState, part RiskPartition, marks strategyMarks, now time.Time) manualStateView {
 	v := manualStateView{KillSwitch: state.partitionLatched(part)}
 	if cfg == nil {
 		return v
 	}
 	scoped := manualSubsetStateView(partitionRiskConfig(cfg, part),
 		filterStatesByPartition(state.Strategies, cfg.Strategies, part),
-		strategiesInPartition(cfg.Strategies, part), now)
+		strategiesInPartition(cfg.Strategies, part), marks, now)
 	scoped.KillSwitch = v.KillSwitch
 	return scoped
 }
@@ -129,6 +130,11 @@ func mergeManualStateViews(dst, src manualStateView) manualStateView {
 		dst.ExposureCap.LongBlocked = dst.ExposureCap.LongBlocked || src.ExposureCap.LongBlocked
 		dst.ExposureCap.ShortBlocked = dst.ExposureCap.ShortBlocked || src.ExposureCap.ShortBlocked
 		dst.ExposureCap.PVBasisMiss = dst.ExposureCap.PVBasisMiss || src.ExposureCap.PVBasisMiss
+		for _, gap := range src.ExposureCap.Gaps {
+			if !slices.Contains(dst.ExposureCap.Gaps, gap) {
+				dst.ExposureCap.Gaps = append(dst.ExposureCap.Gaps, gap)
+			}
+		}
 		for asset, stat := range src.ExposureCap.OverConcentrated {
 			if dst.ExposureCap.OverConcentrated == nil {
 				dst.ExposureCap.OverConcentrated = make(map[string]ExposureCapAssetStat)
@@ -142,23 +148,23 @@ func mergeManualStateViews(dst, src manualStateView) manualStateView {
 }
 
 func manualStateViewFromState(cfg *Config, state *AppState, strategyID, symbol string) manualStateView {
-	return manualStateViewFromStateWithStore(cfg, state, nil, strategyID, symbol)
+	return manualStateViewFromStateWithStore(cfg, state, nil, nil, strategyID, symbol)
 }
 
-func manualStateViewFromStateWithStore(cfg *Config, state *AppState, store *StateStore, strategyID, symbol string) manualStateView {
+func manualStateViewFromStateWithStore(cfg *Config, state *AppState, store *StateStore, marks strategyMarks, strategyID, symbol string) manualStateView {
 	now := time.Now().UTC()
 	var v manualStateView
 	part, known := partitionOfStrategyID(configStrategyList(cfg), strategyID)
 	if known {
-		v = manualScopeStateView(cfg, state, part, now)
+		v = manualScopeStateView(cfg, state, part, marks, now)
 		v.PersistenceNote = store.persistenceHoldReason(part)
 		v.PersistenceHold = v.PersistenceNote != ""
 	} else {
 		v.KillSwitch = state.anyScopeLatched()
 		if cfg != nil {
-			v = mergeManualStateViews(v, manualSubsetStateView(cfg.PortfolioRisk, state.Strategies, cfg.Strategies, now))
+			v = mergeManualStateViews(v, manualSubsetStateView(cfg.PortfolioRisk, state.Strategies, cfg.Strategies, marks, now))
 			for _, p := range activePartitions(cfg.Strategies) {
-				v = mergeManualStateViews(v, manualScopeStateView(cfg, state, p, now))
+				v = mergeManualStateViews(v, manualScopeStateView(cfg, state, p, marks, now))
 				if note := store.persistenceHoldReason(p); note != "" && !v.PersistenceHold {
 					v.PersistenceHold, v.PersistenceNote = true, note
 				}
@@ -209,6 +215,7 @@ type manualCoreDeps struct {
 	loadFreshState         func(strategyID, symbol string) (manualStateView, error)
 	checkPersistenceGuard  func(strategyID string) error
 	entryAdmission         *manualEntryAdmission
+	gateMarks              *entryGateMarks
 	processHold            func(strategyID string) string
 	tuningHold             func(strategyID string) string
 	requireExplicitATR     bool
@@ -257,12 +264,13 @@ func newCLIManualCoreDeps(cfg *Config, store *StateStore, notifier *MultiNotifie
 func newCLIManualEntryDeps(cfg *Config, store *StateStore, notifier *MultiNotifier, admission *manualEntryAdmission) manualCoreDeps {
 	d := newManualCoreDeps(cfg, store, notifier)
 	d.entryAdmission = admission
+	d.gateMarks = newCLIEntryGateMarks(cfg, store)
 	d.loadState = func(strategyID, symbol string) (manualStateView, error) {
 		state, _, err := LoadStateWithStore(cfg, store)
 		if err != nil {
 			return manualStateView{}, err
 		}
-		return manualStateViewFromStateWithStore(cfg, state, store, strategyID, symbol), nil
+		return manualStateViewFromStateWithStore(cfg, state, store, d.gateMarks.marks(), strategyID, symbol), nil
 	}
 	if sealedManualCommandFeed(cfg) {
 		remote := newManualRegimeRemote(cfg, store)
@@ -277,7 +285,7 @@ func newCLIManualEntryDeps(cfg *Config, store *StateStore, notifier *MultiNotifi
 			if err != nil {
 				return manualStateView{}, err
 			}
-			return manualStateViewFromStateWithStore(cfg, state, store, strategyID, symbol), nil
+			return manualStateViewFromStateWithStore(cfg, state, store, d.gateMarks.marks(), strategyID, symbol), nil
 		}
 		d.requireExplicitATR = true
 	}
@@ -300,6 +308,9 @@ func manualRecheckAfterRegimeWait(d manualCoreDeps, action, strategyID, symbol, 
 	}
 	if d.loadFreshState == nil {
 		return manualFailf("%s held: the regime wait ended and no fresh state reader is configured", action)
+	}
+	if err := d.gateMarks.collect(strategyID); err != nil {
+		return manualFailf("%s held: the state behind the cap prices is unreadable after the regime wait: %v", action, err)
 	}
 	view, err := d.loadFreshState(strategyID, symbol)
 	if err != nil {
@@ -736,7 +747,11 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 	}
 
 	if !in.DryRun {
-		view, loadErr := d.loadState(strategyID, sc.Symbol)
+		loadErr := d.gateMarks.collect(strategyID)
+		var view manualStateView
+		if loadErr == nil {
+			view, loadErr = d.loadState(strategyID, sc.Symbol)
+		}
 		if loadErr != nil {
 			res.errf("warning: could not load state for safety check: %v", loadErr)
 		} else {
@@ -1098,7 +1113,11 @@ func manualAddCore(d manualCoreDeps, sc StrategyConfig, in manualAddInputs) (*ma
 		}
 	}
 
-	view, loadErr := d.loadState(strategyID, sc.Symbol)
+	loadErr := d.gateMarks.collect(strategyID)
+	var view manualStateView
+	if loadErr == nil {
+		view, loadErr = d.loadState(strategyID, sc.Symbol)
+	}
 	if loadErr != nil {
 		return res, manualFailf("error: could not load state to locate the open position: %v", loadErr)
 	}

@@ -31,6 +31,8 @@ type OptionPosition struct {
 	ExpiryCutoffAt     time.Time `json:"expiry_cutoff_at,omitzero"`
 	SettlementReadyAt  time.Time `json:"settlement_ready_at,omitzero"`
 	markVerifiedAt     time.Time
+	markSpot           float64
+	openMarkAt         time.Time
 }
 
 type OptGreeks struct {
@@ -257,6 +259,8 @@ func planOptionStructure(s *StrategyState, result *OptionsResult, spec optionCon
 			Greeks:             a.Greeks,
 			OpenedAt:           now,
 			MarkSource:         result.EntrySource,
+			markSpot:           result.SpotPrice,
+			openMarkAt:         now,
 		}
 		for j := range planned {
 			if sameOptionContract(planned[j].pos, pos) {
@@ -636,6 +640,13 @@ func filterOptionsEntryActions(d optionsDispatch, result *OptionsResult) {
 		kept, dropped := pausedOptionsActions(result.Actions)
 		if dropped > 0 {
 			logger.Warn("Notional cap: %d option open action(s) dropped — new opens blocked, exits continue (#1344)", dropped)
+		}
+		result.Actions = kept
+	}
+	if why := sr.entryHoldFor(sc.ID); why != "" {
+		kept, dropped := pausedOptionsActions(result.Actions)
+		if dropped > 0 {
+			logger.Warn("Price hold: %d option open action(s) dropped — %s; closes and settlement continue (#2329)", dropped, why)
 		}
 		result.Actions = kept
 	}

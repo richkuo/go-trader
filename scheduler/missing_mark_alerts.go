@@ -75,14 +75,18 @@ func formatMissingMarkDM(miss missingMarkPosition) string {
 		kind = "position"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "⚠️ **No live mark: %s / %s**\nA live %s position on %s is open and no mark resolved this cycle.\n", miss.StrategyID, miss.Symbol, kind, venue)
+	fmt.Fprintf(&b, "⚠️ **No live mark: %s / %s**\nA live %s position on %s is open and no usable price arrived this cycle.\n", miss.StrategyID, miss.Symbol, kind, venue)
+	if miss.Reason != "" {
+		fmt.Fprintf(&b, "• Price source: %s\n", miss.Reason)
+	}
 	for _, mech := range miss.DisabledManagers {
 		fmt.Fprintf(&b, "• %s: NOT running\n", mech)
 	}
 	if len(miss.DisabledManagers) == 0 {
 		b.WriteString("• No mark-gated position manager runs on this venue, so no stop-loss or take-profit automation changed state\n")
 	}
-	b.WriteString("• Portfolio value for this position falls back to entry cost, so the portfolio kill switch reads its drawdown from a stale valuation\n")
+	b.WriteString("• Held until a price returns: new entries of this strategy, its drawdown check, and each portfolio check that includes this position\n")
+	b.WriteString("• Still active: closes, venue stop orders, and the loss-streak breaker\n")
 	b.WriteString("Manage this position manually until marks resume.")
 	return b.String()
 }

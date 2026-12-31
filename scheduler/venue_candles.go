@@ -75,12 +75,23 @@ var (
 )
 
 func startCandleCycle(parent context.Context, source candleSource, needs []candleNeed, cutoff time.Time, timeout time.Duration) *candleCycle {
+	started := make(chan struct{})
+	close(started)
+	return startCandleCycleAfter(parent, started, source, needs, func() time.Time { return cutoff }, timeout)
+}
+
+func startCandleCycleAfter(parent context.Context, after <-chan struct{}, source candleSource, needs []candleNeed, clock func() time.Time, timeout time.Duration) *candleCycle {
 	stoppable, stop := context.WithCancelCause(parent)
-	ctx, cancel := context.WithTimeout(stoppable, timeout)
-	c := &candleCycle{source: source, cutoff: cutoff, started: time.Now(), needs: needs, names: map[candleName]*candleEntry{}, planned: make(chan struct{}), sealed: make(chan struct{}), stop: stop}
+	c := &candleCycle{source: source, needs: needs, names: map[candleName]*candleEntry{}, planned: make(chan struct{}), sealed: make(chan struct{}), stop: stop}
 	go func() {
 		defer close(c.sealed)
 		defer stop(nil)
+		select {
+		case <-after:
+		case <-stoppable.Done():
+		}
+		c.cutoff, c.started = clock(), time.Now()
+		ctx, cancel := context.WithTimeout(stoppable, timeout)
 		defer cancel()
 		err := source.Prepare(ctx)
 		if err != nil && ctx.Err() != nil {

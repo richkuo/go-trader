@@ -626,7 +626,9 @@ func ibCaseOptionReads(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer unbindTradingClock("ib-reads")
-		feed.planOptionReads(cfg.Strategies, state(), &mu, prices, missing)
+		batch := &binanceUSBatch{ended: make(chan struct{}), prices: prices, missing: missing}
+		close(batch.ended)
+		feed.planOptionReads(cfg.Strategies, state(), &mu, batch)
 		feed.startSpotCandles(cfg.Strategies, cfg)
 		return feed
 	}
@@ -831,6 +833,7 @@ func ibCaseOptionFaults(t *testing.T) {
 			}
 		})
 		f.writeChecks("go", nil, ibStrategy("ib-btc", "wheel", "BTC", nil), ibStrategy("ib-eth", "wheel", "ETH", nil), bnStrategy("bn-good", "sma_crossover", "GOOD/USDT", nil))
+		f.peerPartition("bn-good")
 		cfg := f.seedLegs(map[string][]*OptionPosition{"ib-btc": {ibLiveLeg("held-btc", "BTC", 50000, -123), ibLiveLeg("held-eth", "ETH", 2000, -45)}, "ib-eth": {}})
 		out, code := f.once()
 		if code != 0 || !strings.Contains(out, "volatility unavailable: daily history read failed: /api/v3/klines: malformed reply") || !strings.Contains(out, "[binanceus-options] quotes=2 windows=0 failed=0") {
@@ -984,6 +987,7 @@ func ibCaseSlowReadsHoldNothing(t *testing.T) {
 			}
 		})
 		f.writeChecks("go", nil, ibStrategy("ib-slow", "wheel", "BTC", nil), ibStrategy("ib-fast", "wheel", "ETH", nil), bnStrategy("bn-hold", "hold", "A/USDT", nil))
+		f.peerPartition("ib-fast")
 		cfg := f.seedLegs(map[string][]*OptionPosition{"ib-slow": {ibLiveLeg("held", "BTC", 50000, -123)}, "ib-fast": {}})
 		d := f.start()
 		d.waitLog("five cycles", 120*time.Second, func(out string) bool { return strings.Count(out, "=== Cycle ") >= 5 })

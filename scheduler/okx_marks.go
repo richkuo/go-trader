@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,10 +12,42 @@ import (
 
 var okxMainnetURL = "https://www.okx.com"
 
-func fetchOKXTickerMids(instType string) (map[string]float64, error) {
+type okxTicker struct {
+	Last  string
+	Stamp string
+}
+
+func (t okxTicker) price() float64 {
+	p, err := strconv.ParseFloat(t.Last, 64)
+	if err != nil || !finitePositive(p) {
+		return 0
+	}
+	return p
+}
+
+func (t okxTicker) mark(instID string, now time.Time) mark {
+	m := mark{Price: t.price(), Source: "okx ticker " + instID, ReceivedAt: now}
+	if ms, err := strconv.ParseInt(t.Stamp, 10, 64); err == nil && ms > 0 {
+		m.AsOf = time.UnixMilli(ms).UTC()
+	}
+	switch {
+	case t == (okxTicker{}):
+		m.Reason = "the venue lists no ticker"
+	case m.Price == 0:
+		m.Reason = "the last price is not a finite positive number"
+	default:
+		m.Reason = markTimeProblem(m.AsOf, now)
+	}
+	return m
+}
+
+func fetchOKXTickers(ctx context.Context, instType string) (map[string]okxTicker, error) {
 	url := okxMainnetURL + "/api/v5/market/tickers?instType=" + instType
-	client := egressHTTPClient(10 * time.Second)
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("http request: %w", err)
+	}
+	resp, err := egressHTTPClient(10 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("http request: %w", err)
 	}
@@ -35,6 +68,7 @@ func fetchOKXTickerMids(instType string) (map[string]float64, error) {
 		Data []struct {
 			InstID string `json:"instId"`
 			Last   string `json:"last"`
+			TS     string `json:"ts"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -44,13 +78,23 @@ func fetchOKXTickerMids(instType string) (map[string]float64, error) {
 		return nil, fmt.Errorf("okx api error code=%s msg=%s", env.Code, env.Msg)
 	}
 
-	lasts := make(map[string]float64, len(env.Data))
+	tickers := make(map[string]okxTicker, len(env.Data))
 	for _, t := range env.Data {
-		p, err := strconv.ParseFloat(t.Last, 64)
-		if err != nil || p <= 0 {
-			continue
+		tickers[t.InstID] = okxTicker{Last: t.Last, Stamp: t.TS}
+	}
+	return tickers, nil
+}
+
+func fetchOKXTickerMids(instType string) (map[string]float64, error) {
+	tickers, err := fetchOKXTickers(context.Background(), instType)
+	if err != nil {
+		return nil, err
+	}
+	lasts := make(map[string]float64, len(tickers))
+	for instID, t := range tickers {
+		if p := t.price(); p > 0 {
+			lasts[instID] = p
 		}
-		lasts[t.InstID] = p
 	}
 	return lasts, nil
 }

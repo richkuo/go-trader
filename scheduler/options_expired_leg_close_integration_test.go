@@ -323,7 +323,7 @@ func (r *ksrRun) cycle(hasOwner bool) (*scopeCycleRisk, paperKillSwitchOutcome) 
 	inputsFrom := tradingNow().UTC()
 	sr := measureScopeCycleRisk(r.part, partitionRiskConfig(env.cfg, r.part), env.cfg.Strategies, env.state, nil, nil, nil, true, false, tradingNow().UTC())
 	prs := env.state.partitionRisk(r.part)
-	measureScopeRebaselineValuation(sr, prs, env.cfg.Strategies, env.state, nil, cyclePriceSources{}, nil, nil, env.cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
+	measureScopeRebaselineValuation(sr, prs, env.cfg.Strategies, env.state, nil, nil, nil, env.cfg.IntervalSeconds, inputsFrom, tradingNow().UTC())
 	applyScopeCycleRiskCommitted(sr, prs, r.save)
 	if sr.RebaselineSaveErr != nil {
 		r.t.Fatalf("rebaseline save: %v", sr.RebaselineSaveErr)

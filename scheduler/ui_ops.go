@@ -29,7 +29,7 @@ func (ss *StatusServer) handleAPILeaderboard(w http.ResponseWriter, r *http.Requ
 	if ss.stateDB != nil {
 		lifetime, _ = ss.stateDB.LifetimeTradeStatsAll()
 	}
-	prices := ss.fetchLiveMarkPrices()
+	book := ss.readMarks()
 
 	ss.strategiesMu.RLock()
 	configs := filter.configs(append([]StrategyConfig(nil), ss.strategies...))
@@ -37,7 +37,7 @@ func (ss *StatusServer) handleAPILeaderboard(w http.ResponseWriter, r *http.Requ
 	ss.strategiesMu.RUnlock()
 
 	ss.mu.RLock()
-	entries := buildLeaderboardEntries(configs, ss.state, prices, nil, lifetime, intervalSeconds)
+	entries := buildLeaderboardEntries(configs, ss.state, book, nil, lifetime, intervalSeconds)
 	ss.mu.RUnlock()
 
 	sortLeaderboardEntriesByPnLPct(entries)

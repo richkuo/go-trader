@@ -459,8 +459,8 @@ print(json.dumps(bs_price_and_greeks(60000.0, 65000.0, float(sys.argv[2]), vol, 
 				t.Fatalf("new entry %s = %+v, want size 0.1 on a weekday", id, r)
 			}
 		}
-		if entries != 1 {
-			t.Fatalf("new wheel entries = %d, want 1; rows=%+v; output:\n%s", entries, got, out)
+		if held := strings.Contains(string(out), "Price hold: ") && strings.Contains(string(out), "legacy-call: no verified mark in this process yet"); entries != 0 || !held {
+			t.Fatalf("new wheel entries = %d with the hold logged %v, want none before the first verified mark; rows=%+v; output:\n%s", entries, held, got, out)
 		}
 	})
 }
