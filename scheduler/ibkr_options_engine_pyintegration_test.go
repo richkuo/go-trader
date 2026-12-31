@@ -179,7 +179,25 @@ func ibCaseChecksMatchPython(t *testing.T) {
 			v.series("ETHUSDT", "1d", ibRankedDaily(t, at, 2475, 75))
 		}},
 		{name: "limited history", at: ordinary, mixed: true, setup: func(v *bnVenue, _ time.Time) {
-			v.set(func() { v.fault = ibVenueFault(klines, "", "4h", 429) })
+			btc, eth, limited := make(chan struct{}), make(chan struct{}), ibVenueFault(klines, "", "4h", 429)
+			quoted := map[string]func(){"BTCUSDT": sync.OnceFunc(func() { close(btc) }), "ETHUSDT": sync.OnceFunc(func() { close(eth) })}
+			v.set(func() {
+				v.fault = func(r bnRequest, w http.ResponseWriter) bool {
+					if arrived := quoted[r.Symbol]; r.Path == ticker && arrived != nil {
+						arrived()
+					}
+					if r.Path == klines && strings.Contains(r.Query, "interval=4h&") {
+						for _, first := range []chan struct{}{btc, eth} {
+							select {
+							case <-first:
+							case <-time.After(10 * time.Second):
+								t.Error("limited history: a quote request did not reach the venue")
+							}
+						}
+					}
+					return limited(r, w)
+				}
+			})
 		}},
 	}
 	seen := map[string]int{}
