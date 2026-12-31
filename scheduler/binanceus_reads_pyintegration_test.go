@@ -482,6 +482,7 @@ func bnGetStatus(t *testing.T, port int) bnStatusBody {
 const bnSkipLine = "skipping cycle"
 
 func bnCaseReadsProcessTrace(t *testing.T) {
+	t.Parallel()
 	t.Run("reload_faults_and_saved_book", func(t *testing.T) {
 		t.Parallel()
 		f := newBNDaemonFixture(t)

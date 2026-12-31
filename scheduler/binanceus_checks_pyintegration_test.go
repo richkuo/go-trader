@@ -834,6 +834,7 @@ func bnCaseCheckFaults(t *testing.T) {
 }
 
 func bnCaseChecksProcessTrace(t *testing.T) {
+	t.Parallel()
 	regime := map[string]any{"enabled": true, "period": 14, "adx_threshold": 20, "transition_alerts": map[string]any{"enabled": true}}
 
 	t.Run("reload_moves_candles_checks_and_labels_together", func(t *testing.T) {
