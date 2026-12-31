@@ -14,11 +14,15 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -366,6 +370,9 @@ func startEgressFakeVenue(t *testing.T, ca *egressTestCA) *egressFakeVenue {
 }
 
 func TestEgressRouting(t *testing.T) {
+	mainnet, venue := hlMainnetURL, binanceUSVenue
+	hlMainnetURL, binanceUSVenue = "https://api.hyperliquid.xyz", newBinanceUSClient(binanceUSAPIURL)
+	t.Cleanup(func() { hlMainnetURL, binanceUSVenue = mainnet, venue })
 	t.Run("ProxyRoutesRealVenueClientsForEveryScheme", func(t *testing.T) {
 		ca := newEgressTestCA(t)
 		venue := startEgressFakeVenue(t, ca)
@@ -642,5 +649,48 @@ func TestEgressRouting(t *testing.T) {
 		if got["NO_PROXY"] != egressNoProxy || got["no_proxy"] != egressNoProxy || got[egresspolicy.EnvMode] != egresspolicy.ModeProxy || got["KEEP"] != "yes" {
 			t.Fatalf("child environment: %v", got)
 		}
+	})
+	t.Run("LoadStartAndReloadAgreeOnTheEngine", func(t *testing.T) {
+		const childEnv = "GO_TRADER_TEST_EGRESS_ENGINE_CHILD"
+		if os.Getenv(childEnv) == "" {
+			for _, name := range []string{"HTTPS_PROXY", "ALL_PROXY"} {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestEgressRouting$/^LoadStartAndReloadAgreeOnTheEngine$", "-test.v")
+				cmd.Env = append(os.Environ(), "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=", "NO_PROXY=", "http_proxy=", "https_proxy=", "all_proxy=", "no_proxy=",
+					egresspolicy.EnvMode+"=", egresspolicy.EnvProxy+"=", "GO_TRADER_TEST_BINANCEUS_URL=https://bn.invalid", name+"=http://127.0.0.1:9", childEnv+"="+name)
+				out, err := cmd.CombinedOutput()
+				if err != nil || !strings.Contains(string(out), "PROOF "+name) {
+					t.Errorf("%s: %v\n%s", name, err, out)
+				}
+			}
+			return
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		doc := fmt.Sprintf(`{"config_version": %d, "interval_seconds": 300, "strategies": [
+			{"id": "bn", "type": "spot", "platform": "binanceus", "script": "shared_scripts/check_strategy.py", "args": ["sma_crossover", "BTC/USDT", "1h", "--mode=paper"], "capital": 1000, "max_drawdown_pct": 50, "allow_no_edge": true},
+			{"id": "hl", "type": "perps", "platform": "hyperliquid", "script": "shared_scripts/check_hyperliquid.py", "args": ["vwap", "ETH", "1h", "--mode=paper"], "capital": 1000, "allow_no_edge": true}]}`, CurrentConfigVersion)
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		view := func() string {
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bn, hl := publishBinanceUSReadSelection(cfg), publishHLReadSelection(cfg)
+			return fmt.Sprintf("%s; binanceus reads %s %q; hyperliquid reads %s orders %s %q", strategyEngineSummaryTag(cfg.Strategies[0], cfg), bn.Mode, bn.Hold, hl.Mode, hl.Orders, hl.Hold)
+		}
+		if host := view(); !strings.Contains(host, os.Getenv(childEnv)) {
+			t.Fatalf("without proxy mode the host variable must hold Python: %s", host)
+		}
+		proxy := "http://127.0.0.1:9"
+		t.Setenv(egresspolicy.EnvProxy, proxy)
+		loaded := view()
+		installTestEgress(t, proxy, x509.NewCertPool(), nil)
+		started := view()
+		want := `engine=go; binanceus reads go ""; hyperliquid reads go orders go ""`
+		if loaded != want || started != want {
+			t.Fatalf("the config load and the reload must agree\nload:   %s\nreload: %s\nwant:   %s", loaded, started, want)
+		}
+		t.Logf("PROOF %s %s", os.Getenv(childEnv), loaded)
 	})
 }

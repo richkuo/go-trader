@@ -662,6 +662,7 @@ func bnCaseReadsProcessTrace(t *testing.T) {
 }
 
 func bnCaseReadCompare(t *testing.T) {
+	t.Parallel()
 	f := newBNDaemonFixture(t)
 	f.write(map[string]any{"reads": "python"})
 	compare := []string{"binanceus-read-compare", "--config", f.cfgPath}

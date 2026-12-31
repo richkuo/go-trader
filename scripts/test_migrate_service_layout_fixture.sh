@@ -272,6 +272,7 @@ def strat(sid, extra=None):
     return s
 cfg = {"config_version": 19, "interval_seconds": interval, "log_dir": "logs", "status_port": port,
        "discord": {"enabled": False, "token": "", "channels": {}},
+       "hyperliquid_client": {"reads": "python", "orders": "python"}, "strategy_engine": "python",
        "strategies": [strat("hl-%s-a" % name), strat("hl-%s-b" % name)]}
 if layout in ("split", "paperfile"):
     cfg["paper_db_file"] = outside + "/paper.db"

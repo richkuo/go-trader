@@ -40,7 +40,7 @@ func (cfg *Config) hyperliquidClient() HyperliquidClientConfig {
 }
 
 func (cfg *Config) enforcesEgressProxy() bool {
-	return processEgress.isActive() || cfg.egress().ProxyRequired || os.Getenv(egresspolicy.EnvMode) == egresspolicy.ModeProxy
+	return processEgress.isActive() || cfg.egress().ProxyRequired || os.Getenv(egresspolicy.EnvProxy) != "" || os.Getenv(egresspolicy.EnvMode) == egresspolicy.ModeProxy
 }
 
 func hyperliquidClientDefaultHold(cfg *Config) string {

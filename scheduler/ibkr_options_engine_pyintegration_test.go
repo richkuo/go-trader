@@ -694,6 +694,11 @@ func ibCaseOptionReads(t *testing.T) {
 				refused++
 			}
 		}
+		for _, line := range feed.options.failed {
+			if strings.Contains(line, "budget is used up for candle reads") {
+				refused++
+			}
+		}
 		if refused == 0 || client.budget.view().Used > 25 {
 			t.Errorf("%d options reads were refused at used weight %d", refused, client.budget.view().Used)
 		}

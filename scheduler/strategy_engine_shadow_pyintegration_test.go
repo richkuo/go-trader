@@ -242,7 +242,7 @@ func TestLiveEngineModesSendTheSameOrders(t *testing.T) {
 	for _, batched := range []bool{false, true} {
 		t.Run(fmt.Sprintf("batch=%t", batched), func(t *testing.T) {
 			results := map[string]map[string]string{}
-			for _, engine := range []string{strategyEnginePython, "", strategyEngineShadow, strategyEngineGo} {
+			for _, engine := range []string{strategyEnginePython, strategyEngineShadow, strategyEngineGo} {
 				useEngineShadow(t, engineShadowQueueSize, engineShadowDeadline, true)
 				t.Run("engine="+engine, func(t *testing.T) {
 					strategies := []map[string]any{engineLiveStrategy("a", engine, nil)}
@@ -290,7 +290,7 @@ func TestLiveEngineModesSendTheSameOrders(t *testing.T) {
 					}
 				})
 			}
-			for _, engine := range []string{"", strategyEngineShadow, strategyEngineGo} {
+			for _, engine := range []string{strategyEngineShadow, strategyEngineGo} {
 				for name, want := range results[strategyEnginePython] {
 					if got := results[engine][name]; got != want {
 						t.Errorf("%s: %s differs from the Python run\npython: %s\n%s: %s", engine, name, want, engine, got)

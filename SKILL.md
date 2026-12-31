@@ -2772,8 +2772,8 @@ It is the default for Hyperliquid checks (paper #2246, live #2283), Binance US p
 - **Opt-out.** Set `"python"` in `hyperliquid_client.reads`, `hyperliquid_client.orders`, `binanceus_client.reads`, the root `strategy_engine` or one strategy, and send SIGHUP. Positions and resting orders can stay open. A missing `orders` follows `reads: "python"`.
 - **Python stays for a setup that Go cannot serve.** The startup output, `inspect` and `/status` (`default_hold_reason`, `exceptions` or `fallback_reason`) give the reason. An explicit `"go"` skips the first three rules.
   1. `market_feed_weight_budget.weight_per_minute` is below 640 or below the protective demand, and the config has a live Hyperliquid strategy: Hyperliquid reads and orders.
-  2. `ALL_PROXY` is set, `HTTPS_PROXY` is not set and `egress` does not require a proxy: Hyperliquid reads and orders, because Go does not use `ALL_PROXY`.
-  3. `HTTPS_PROXY` applies to Binance US and `egress` does not require a proxy: Binance US reads, because the Python reader connects directly.
+  2. `ALL_PROXY` is set, `HTTPS_PROXY` is not set and egress proxy mode is off (`GO_TRADER_EGRESS_PROXY` is empty and `egress` does not require a proxy): Hyperliquid reads and orders, because Go does not use `ALL_PROXY`.
+  3. `HTTPS_PROXY` applies to Binance US and egress proxy mode is off: Binance US reads, because the Python reader connects directly.
   4. `HYPERLIQUID_ACCOUNT_ADDRESS` is empty or is not `0x` with 40 hex digits: Hyperliquid account reads and orders.
   5. The strategy has a custom script, an unsupported argument, no sealed candles or, for spot and options, `binanceus_client.reads` `"python"`: that check. A custom Hyperliquid script also keeps its reads and orders.
 - **Startup output.** `[hl-reads]`, `[hl-orders]` and `[binanceus-reads]` name the engine, `[strategy-engine]` counts the checks of live and paper strategies by engine, and each `[config]` line ends with the engine of that strategy.

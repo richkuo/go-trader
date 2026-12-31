@@ -91,6 +91,7 @@ cat > "$STATE/config.json" <<JSON
   "db_file": "$STATE/state.db",
   "log_dir": "logs",
   "discord": {"enabled": false, "token": "", "channels": {}},
+  "binanceus_client": {"reads": "python"},
   "strategies": [
     {"id": "rh-session-fixture", "type": "spot", "platform": "robinhood",
      "script": "shared_scripts/check_robinhood.py",

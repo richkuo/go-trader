@@ -72,6 +72,8 @@ cat > "$STATE_BASE/live/config.json" <<JSON
   "paper_sources": [{"id": "btc", "db_file": "$STATE_BASE/btc/state.db"}],
   "log_dir": "logs",
   "discord": {"enabled": false, "token": "", "channels": {}},
+  "hyperliquid_client": {"reads": "python", "orders": "python"},
+  "strategy_engine": "python",
   "strategies": [
     {"id": "hl-fixture", "type": "perps", "platform": "hyperliquid",
      "script": "shared_scripts/check_hyperliquid.py",
