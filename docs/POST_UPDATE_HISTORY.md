@@ -16,7 +16,7 @@ Order in a cycle: in a config with more than one venue, the Hyperliquid strategi
 Skipped cycle: only a config that needs nothing but Binance US prices can skip a cycle.
 Status: `prices` leaves out a key that two instruments share. New fields: `marks`, `valuation_incomplete`, `valuation_incomplete_by_scope` and `notional_incomplete_by_scope`. The debug line `Prices:` comes at the end of the cycle.
 Paper closes: a kill switch or a circuit breaker does not close a paper position with no price at its entry cost. The row stays open with the pending reason `unpriced_book` and closes at the first usable price.
-Manual orders: with a notional or exposure cap, an open or add is refused while a price of its partition is missing.
+Manual orders: with a notional or exposure cap, an open or add is refused while a price of its partition is missing. With an exposure cap, a command reads the underlying price of each held option leg first.
 Not proven: the Robinhood quote path was tested against a simulated Robinhood only.
 Operator action: run `./go-trader inspect` for each Robinhood and OKX spot strategy and read `mark_source`. Compare the current loss of these books with their limits before the update. Watch one cycle for `[prices] WARN` and `Price hold`. In egress proxy mode allow `query1.finance.yahoo.com`.
 Rollback: install the older release. It ignores the reason `unpriced_book`, so inspect and resolve each such position first. It also values a missing price at the entry cost again.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -394,6 +395,44 @@ func pvCaseVenueOwnedPrices(t *testing.T) {
 		}
 		if t.Failed() {
 			t.Logf("%s", out)
+		}
+	})
+
+	t.Run("a_manual_command_prices_the_held_options", func(t *testing.T) {
+		t.Parallel()
+		f, stocks := newBNDaemonFixture(t), newRSVenue(t)
+		now := time.Now().UTC()
+		stocks.scene("live", &rsScene{now: now, series: map[yahooSeries]*rsSeries{{"SPY", "1d"}: rsDaily(t, now, rsWalk(11, 90, 450)...)}})
+		f.env = append(f.env, yahooTestURLEnv+"="+stocks.srv.URL+"/live", "ROBINHOOD_USERNAME=", "ROBINHOOD_PASSWORD=", "ROBINHOOD_TOTP_SECRET=")
+		f.v.market("BTC", "USDT", "TRADING", `"60000"`)
+		manual := poPerps("hl-manual", "ETH")
+		maps.Copy(manual, map[string]any{"type": "manual", "symbol": "ETH", "timeframe": "1h", "direction": "both"})
+		f.writeChecks("go", nil, manual, ibStrategy("ib-held", "covered_calls", "BTC", nil), map[string]any{"id": "rh-held", "type": "options", "platform": "robinhood", "script": optionsCheckScript,
+			"args": []any{"covered_calls", "SPY", "--platform=robinhood", "--mode=paper"}, "capital": 100000, "max_drawdown_pct": 90})
+		limit := func(usd float64) {
+			f.editConfig(func(doc map[string]any) {
+				doc["portfolio_risk"] = map[string]any{"max_drawdown_pct": 25, "max_same_direction_notional_usd": usd}
+			})
+		}
+		open := func() (string, int) {
+			return f.command("manual-open", "hl-manual", "--config", f.cfgPath, "--side", "long", "--size", "0.01", "--fill-price", "2000", "--record-only")
+		}
+		limit(10000)
+		stock := rsLeg("SPY", "put", "sell", rsFridays(now.AddDate(0, 0, 20), 1)[0], 425)
+		stock.ID, stock.TradePositionID = "held-spy", "p-spy"
+		f.seedLegs(map[string][]*OptionPosition{"ib-held": {ibLiveLeg("held-btc", "BTC", 50000, -123)}, "rh-held": {stock}})
+		over, code := open()
+		if code == 0 || !strings.Contains(over, "exceeds cap $10000.00") || strings.Contains(over, "no verified underlying price") {
+			t.Errorf("exit %d: the cap did not use the prices of the held legs:\n%s", code, over)
+		}
+		limit(100000)
+		f.v.market("BTC", "USDT", "TRADING", `"0"`)
+		if out, code := open(); code == 0 || !strings.Contains(out, "ib-held option held-btc has no verified underlying price (BTC/USD") || strings.Contains(out, "held-spy") {
+			t.Errorf("exit %d: a missing price did not refuse and name its leg:\n%s", code, out)
+		}
+		f.v.market("BTC", "USDT", "TRADING", `"60000"`)
+		if out, code := open(); code != 0 {
+			t.Errorf("exit %d: the command is refused while its price sources work:\n%s", code, out)
 		}
 	})
 

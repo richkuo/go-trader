@@ -270,6 +270,7 @@ func newCLIManualEntryDeps(cfg *Config, store *StateStore, notifier *MultiNotifi
 		if err != nil {
 			return manualStateView{}, err
 		}
+		d.gateMarks.applyLegSpots(state)
 		return manualStateViewFromStateWithStore(cfg, state, store, d.gateMarks.marks(), strategyID, symbol), nil
 	}
 	if sealedManualCommandFeed(cfg) {
@@ -285,6 +286,7 @@ func newCLIManualEntryDeps(cfg *Config, store *StateStore, notifier *MultiNotifi
 			if err != nil {
 				return manualStateView{}, err
 			}
+			d.gateMarks.applyLegSpots(state)
 			return manualStateViewFromStateWithStore(cfg, state, store, d.gateMarks.marks(), strategyID, symbol), nil
 		}
 		d.requireExplicitATR = true

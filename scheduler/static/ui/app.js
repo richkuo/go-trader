@@ -5167,8 +5167,13 @@
         const snap = byScope[scope];
         if (!snap) return;
         const tag = scope ? " [" + scope + "]" : "";
+        const gross = fmtMoney(snap.portfolio_gross_usd);
         rows.push('<div class="panel-row">Gross exposure' + escapeHTML(tag) + ": " +
-          escapeHTML(fmtMoney(snap.portfolio_gross_usd)) + "</div>");
+          escapeHTML(snap.incomplete ? "unavailable (priced positions " + gross + ")" : gross) + "</div>");
+        if (snap.incomplete) {
+          rows.push('<div class="panel-row risk-alert">Incomplete: the concentration limits are not checked, and the rows below cover priced positions only. ' +
+            escapeHTML(snap.incomplete) + "</div>");
+        }
         (snap.warnings || []).forEach(function (warning) {
           rows.push('<div class="panel-row risk-alert">⚠️ ' + escapeHTML(warning) + "</div>");
         });

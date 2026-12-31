@@ -35,6 +35,9 @@ type entryGateMarks struct {
 	cfg       *Config
 	readState func(read func(state *AppState)) error
 	book      *markBook
+
+	loadsStoredLegs bool
+	legSpots        map[string]optionLegSpot
 }
 
 func (g *entryGateMarks) collect(strategyID string) error {
@@ -45,15 +48,43 @@ func (g *entryGateMarks) collect(strategyID string) error {
 	if part, known := partitionOfStrategyID(configStrategyList(g.cfg), strategyID); known {
 		parts = []RiskPartition{part}
 	}
+	at := tradingNow().UTC()
 	var plan *pricePlan
-	if err := g.readState(func(state *AppState) { plan = capGatePricePlan(g.cfg, state, parts, "") }); err != nil {
+	var legs map[string][]optionLegRequest
+	if err := g.readState(func(state *AppState) {
+		plan = capGatePricePlan(g.cfg, state, parts, "")
+		if g.loadsStoredLegs {
+			legs = optionLegsForSpots(g.cfg, state, parts, at)
+		}
+	}); err != nil {
 		return err
 	}
+	spots := make(chan map[string]optionLegSpot, 1)
+	go func() { spots <- readOptionLegSpots(g.cfg, legs, at, priceViewWait) }()
 	g.book = nil
 	if plan != nil {
 		g.book = readPriceViews(plan)
 	}
+	g.legSpots = <-spots
 	return nil
+}
+
+func (g *entryGateMarks) applyLegSpots(state *AppState) {
+	if g == nil || state == nil {
+		return
+	}
+	for id, s := range state.Strategies {
+		if s == nil {
+			continue
+		}
+		for key, leg := range s.OptionPositions {
+			spot, ok := g.legSpots[optionLegSpotKey(id, key)]
+			if !ok || leg == nil || leg.TradePositionID != spot.tradePositionID {
+				continue
+			}
+			leg.markSpot, leg.MarkError = spot.price, spot.reason
+		}
+	}
 }
 
 func (g *entryGateMarks) marks() strategyMarks {
@@ -76,7 +107,7 @@ func newCLIEntryGateMarks(cfg *Config, store *StateStore) *entryGateMarks {
 	if !capGateConfigured(cfg) {
 		return nil
 	}
-	return &entryGateMarks{cfg: cfg, readState: func(read func(state *AppState)) error {
+	return &entryGateMarks{cfg: cfg, loadsStoredLegs: true, readState: func(read func(state *AppState)) error {
 		state, _, err := LoadStateWithStore(cfg, store)
 		if err != nil {
 			return err

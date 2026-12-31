@@ -115,7 +115,11 @@ func computeAssetDeltas(strategies map[string]*StrategyState, cfgStrategies []St
 				}
 				spotPrice := opt.markSpot
 				if !finitePositive(spotPrice) {
-					gaps = append(gaps, fmt.Sprintf("%s option %s has no verified underlying price", id, oid))
+					gap := fmt.Sprintf("%s option %s has no verified underlying price", id, oid)
+					if opt.MarkError != "" {
+						gap += " (" + priceReason(opt.MarkError) + ")"
+					}
+					gaps = append(gaps, gap)
 					continue
 				}
 				sign := 1.0

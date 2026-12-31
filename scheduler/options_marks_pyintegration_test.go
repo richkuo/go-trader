@@ -369,7 +369,7 @@ func TestIBKROptionMarksPyIntegration(t *testing.T) {
 		}
 		store.Close()
 		blob, err := json.MarshalIndent(map[string]any{
-			"config_version": CurrentConfigVersion, "interval_seconds": 3600, "db_file": dbPath, "log_dir": filepath.Join(dir, "logs"),
+			"config_version": CurrentConfigVersion, "interval_seconds": 5, "db_file": dbPath, "auto_update": "off", "log_dir": filepath.Join(dir, "logs"),
 			"strategies": []StrategyConfig{sc},
 		}, "", "  ")
 		if err != nil {
@@ -448,19 +448,41 @@ print(json.dumps(bs_price_and_greeks(60000.0, 65000.0, float(sys.argv[2]), vol, 
 		if want := perUnit * 1; math.Abs(legacy.value-want) > 1e-6*math.Abs(want) {
 			t.Fatalf("legacy leg value = %v, want %v from the measured-volatility model at size 1", legacy.value, want)
 		}
-		entries := 0
-		for id, r := range got {
-			if id == "legacy-call" {
-				continue
-			}
-			entries++
-			day, err := time.Parse("2006-01-02", r.expiry)
-			if err != nil || r.mult != 0.1 || day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
-				t.Fatalf("new entry %s = %+v, want size 0.1 on a weekday", id, r)
-			}
+		if held := strings.Contains(string(out), "Price hold: ") && strings.Contains(string(out), "legacy-call: no verified mark in this process yet"); len(got) != 1 || !held {
+			t.Fatalf("rows after the first check = %+v with the hold logged %v, want the legacy leg alone before the first verified mark; output:\n%s", got, held, out)
 		}
-		if held := strings.Contains(string(out), "Price hold: ") && strings.Contains(string(out), "legacy-call: no verified mark in this process yet"); entries != 0 || !held {
-			t.Fatalf("new wheel entries = %d with the hold logged %v, want none before the first verified mark; rows=%+v; output:\n%s", entries, held, got, out)
+		rows.Close()
+
+		d := &mrpDaemon{t: t, exited: make(chan struct{})}
+		d.cmd = exec.Command(pyintegrationBinary(t), "--config", cfgPath, "--status-port", strconv.Itoa(htfITFreePort(t)))
+		d.cmd.Dir, d.cmd.Env, d.cmd.Stdout, d.cmd.Stderr = root, cmd.Env, d, d
+		if err := d.cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			d.cmd.Wait()
+			close(d.exited)
+		}()
+		t.Cleanup(func() {
+			select {
+			case <-d.exited:
+			default:
+				d.cmd.Process.Kill()
+				<-d.exited
+			}
+		})
+		var id, day string
+		var mult float64
+		d.waitLog("the new wheel entry", 120*time.Second, func(string) bool {
+			return db.db.QueryRow(`SELECT id, expiry, contract_multiplier FROM option_positions WHERE strategy_id = ? AND id <> 'legacy-call'`, sc.ID).Scan(&id, &day, &mult) == nil
+		})
+		d.stop()
+		log := d.output()
+		if held, opened := strings.Index(log, "Price hold: "), strings.Index(log, "SELL OPTION BTC "); held < 0 || held > opened {
+			t.Fatalf("the entry did not wait for a later check of the same process:\n%s", log)
+		}
+		if at, err := time.Parse(time.DateOnly, day); err != nil || mult != 0.1 || at.Weekday() == time.Saturday || at.Weekday() == time.Sunday {
+			t.Fatalf("new entry %s: expiry %q size %v, want size 0.1 on a weekday", id, day, mult)
 		}
 	})
 }

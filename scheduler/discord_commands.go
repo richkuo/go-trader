@@ -372,12 +372,18 @@ func formatCorrelationResponse(snaps map[RiskPartition]*CorrelationSnapshot) str
 
 func formatCorrelationScopeBlock(part RiskPartition, snap *CorrelationSnapshot, labelScope bool) string {
 	var sb strings.Builder
-	if labelScope {
-		sb.WriteString(fmt.Sprintf("**Correlation / concentration [%s]** (gross $%.2f)\n", partitionLabel(part), snap.PortfolioGrossUSD))
-	} else {
-		sb.WriteString(fmt.Sprintf("**Correlation / concentration** (gross $%.2f)\n", snap.PortfolioGrossUSD))
+	gross := fmt.Sprintf("gross $%.2f", snap.PortfolioGrossUSD)
+	if snap.Incomplete != "" {
+		gross = fmt.Sprintf("gross unavailable; priced positions $%.2f", snap.PortfolioGrossUSD)
 	}
-	if len(snap.Warnings) > 0 {
+	if labelScope {
+		sb.WriteString(fmt.Sprintf("**Correlation / concentration [%s]** (%s)\n", partitionLabel(part), gross))
+	} else {
+		sb.WriteString(fmt.Sprintf("**Correlation / concentration** (%s)\n", gross))
+	}
+	if snap.Incomplete != "" {
+		sb.WriteString("Incomplete: the concentration limits are not checked, and the lines below cover priced positions only. " + snap.Incomplete + "\n")
+	} else if len(snap.Warnings) > 0 {
 		sb.WriteString("⚠️ Warnings:\n")
 		for _, w := range snap.Warnings {
 			sb.WriteString("  " + w + "\n")

@@ -117,6 +117,7 @@ func runManualOpen(args []string) int {
 			if loadErr != nil {
 				fmt.Fprintf(os.Stderr, "warning: could not load state for safety check: %v\n", loadErr)
 			} else {
+				gate.applyLegSpots(state)
 				part := partitionFor(sc)
 				if state.partitionLatched(part) {
 					fmt.Fprintf(os.Stderr, "error: portfolio kill switch is active for the %s scope — manual-open blocked (use manual-close to flatten)\n", partitionLabel(part))

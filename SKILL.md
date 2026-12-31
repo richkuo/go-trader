@@ -3850,10 +3850,11 @@ Each position has one price source. The scheduler makes a price plan from the co
 - **Skip.** Only a config that needs nothing but Binance US prices skips a cycle, when no price is available.
 - **Kill switch and breaker closes in paper mode.** A paper position with no price stays open, and its row keeps the pending reason `unpriced_book`. It closes at the first usable price.
 - **Manual and quote gates.** With a notional or exposure cap, `manual-open`, `manual-add`, the resting limit open, the dashboard forms and the quote engine read the prices of the partition first. A missing one refuses the increase and names the source. The quote engine waits for these prices for at most a quarter of `request_expiry_ms`.
+  With an exposure cap, a command also reads the underlying price of each option leg that the partition holds: Binance US for IBKR, Yahoo daily candles for Robinhood stocks, Deribit for Deribit and OKX. The dashboard forms use the last mark of the scheduler.
 - **Status.** `/status` `marks` lists each instrument with `venue`, `market`, `instrument`, `quote`, `price`, `source`, `fallback`, `degraded`, `as_of`, `received_at` and `reason` (secrets removed, at most 300 characters). `valuation_incomplete` on a strategy, `valuation_incomplete_by_scope` and `notional_incomplete_by_scope` name each missing price; the number beside them is not complete. `prices` keeps a key only when one instrument owns it.
-  The dashboard and Discord show `unavailable`, and a leaderboard row with a missing price has no rank. `inspect` prints `mark_source:`.
+  The dashboard and Discord show `unavailable`, and a leaderboard row with a missing price has no rank. The correlation views name each missing price, and their numbers cover the priced positions only. `inspect` prints `mark_source:`.
 - **Limits.** OKX, TopStep and Deribit checks still run one after another in the main loop. The exposure cap treats `BTC/USD` and `BTC/USDT` as different assets and leaves out a hedge leg on another asset.
-- **Code.** `price_plan.go` (which instrument each position uses), `price_sources.go` (one read lane for each source), `price_book.go` (the prices of a cycle and their views), `price_cycle.go` (late decisions and holds), `robinhood_marks.go` (Robinhood and Yahoo), `entry_gate_marks.go` (manual and quote gates).
+- **Code.** `price_plan.go` (which instrument each position uses), `price_sources.go` (one read lane for each source), `price_book.go` (the prices of a cycle and their views), `price_cycle.go` (late decisions and holds), `robinhood_marks.go` (Robinhood and Yahoo), `entry_gate_marks.go` (manual and quote gates), `option_spot_reads.go` (underlying prices of held option legs for a command).
 
 ### Robinhood checks and orders in Go (issue 2321)
 
