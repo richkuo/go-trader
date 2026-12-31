@@ -40,6 +40,9 @@ type rsCycle struct {
 
 func (v *rsVenue) book(t *testing.T, sc StrategyConfig, quoted bool, legs ...*OptionPosition) *rsBook {
 	t.Helper()
+	if quoted {
+		sc.CapitalPct = 0.5
+	}
 	b := &rsBook{t: t, v: v, name: sc.ID, sc: sc, env: ocEnv(t, sc), yahoo: newYahooClient(v.srv.URL + "/" + sc.ID), session: v.session(sc.ID, quoted), alerts: newOptionSettlementAlertThrottle()}
 	s := b.env.strat(sc.ID)
 	s.Cash = 100000
@@ -130,6 +133,7 @@ func rsReply(kind, detail string, status int, body string) rsFault {
 
 func rsOptionsReadFaults(t *testing.T) {
 	resetFailureTrackers(t)
+	rsCredentials(t)
 	v := newRSVenue(t)
 	at := time.Date(2026, 11, 4, 16, 40, 0, 0, time.UTC)
 	const expiry, spot = "2026-12-18", 450.0
@@ -283,16 +287,11 @@ func rsPauseSessionAndWait(t *testing.T, v *rsVenue, good func(time.Time) *rsSce
 		t.Errorf("the cycle after the pause: %+v\n%s", c.refresh, c.log)
 	}
 
-	b = v.book(t, rsStrategy("session", "wheel", "SPY"), false, leg())
-	b.run(&rsCycle{at: at, scene: good(at), marks: true})
-	if text := b.legText(id); !strings.Contains(text, "source="+robinhoodMarkSourceModel) {
-		t.Errorf("no session: %s", text)
-	}
-	b.session.adopt(&rhToken{Type: "Bearer", Access: rsToken, Device: "stock-option-device"})
+	b = v.book(t, rsStrategy("session", "wheel", "SPY"), true, leg())
 	b.run(&rsCycle{at: at.Add(time.Hour), scene: good(at), marks: true})
 	quoted := b.legText(id)
 	if !strings.Contains(quoted, "source="+robinhoodMarkSourceQuote) {
-		t.Errorf("a session appeared: %s", quoted)
+		t.Errorf("a session of the config: %s", quoted)
 	}
 	refused := good(at)
 	refused.fault = rsReply("marketdata/options", "", 401, `{"detail":"expired"}`)
@@ -302,8 +301,23 @@ func rsPauseSessionAndWait(t *testing.T, v *rsVenue, good func(time.Time) *rsSce
 		t.Errorf("a refused session: %+v\n%s", b.state().OptionPositions[id], c.report)
 	}
 	c = b.run(&rsCycle{at: at.Add(3 * time.Hour), scene: good(at), marks: true})
-	if text := b.legText(id); !strings.Contains(text, "source="+robinhoodMarkSourceModel) || !strings.Contains(c.report, "basis=model") {
-		t.Errorf("the cycle after a refused session: %s\n%s", text, c.report)
+	b.unchanged("the cycle after a refused session", id, quoted, 100000)
+	if !strings.Contains(c.report, "basis=quote") {
+		t.Errorf("the cycle after a refused session: %s", c.report)
+	}
+
+	b = v.book(t, rsStrategy("custom-live", "wheel", "SPY"), false, leg())
+	b.env.cfg.Strategies = append(b.env.cfg.Strategies, StrategyConfig{ID: "custom-coin", Type: "spot", Platform: "robinhood", Script: "shared_scripts/check_price.py", Args: []string{"momentum", "BTC", "1h", "--mode=live"}})
+	b.session.adopt(&rhToken{Type: "Bearer", Access: rsToken, Device: "stock-option-device"})
+	for cycle, refuse := range []bool{false, true} {
+		if refuse {
+			b.session.refuse(*b.session.current())
+		}
+		when := at.Add(time.Duration(cycle+1) * time.Hour)
+		c = b.run(&rsCycle{at: when, scene: good(at), marks: true})
+		if leg := b.state().OptionPositions[id]; leg.MarkSource != robinhoodMarkSourceModel || !leg.MarkUpdatedAt.Equal(when) || !strings.Contains(c.report, "basis=model") {
+			t.Errorf("a session that the config does not name, refused=%v: %+v\n%s", refuse, leg, c.report)
+		}
 	}
 
 	b = v.book(t, rsStrategy("wait", "wheel", "SPY"), true, leg())
@@ -514,16 +528,15 @@ func rsConfiguredSession(t *testing.T, v *rsVenue, good func(time.Time) *rsScene
 	if err != nil {
 		t.Fatal(err)
 	}
-	for key, value := range map[string]string{"ROBINHOOD_USERNAME": "fixture-user", "ROBINHOOD_PASSWORD": "fixture-pass", "ROBINHOOD_TOTP_SECRET": "JBSWY3DPEHPK3PXP", robinhoodSessionDirEnv: filepath.Join(folder, robinhoodSessionDirName)} {
-		t.Setenv(key, value)
-	}
+	t.Setenv(robinhoodSessionDirEnv, filepath.Join(folder, robinhoodSessionDirName))
 	live := StrategyConfig{ID: "live-coin", Type: "spot", Platform: "robinhood", Script: robinhoodCheckScript, Args: []string{"momentum", "BTC", "1h", "--mode=live"}}
 	for _, source := range []string{"capital_pct", "live"} {
 		sc := rsStrategy("configured-"+source, "wheel", "SPY")
 		if source == "capital_pct" {
 			sc.CapitalPct = 0.5
 		}
-		b := v.book(t, sc, true, rsLeg("SPY", "put", "sell", "2026-12-18", 425))
+		b := v.book(t, sc, false, rsLeg("SPY", "put", "sell", "2026-12-18", 425))
+		b.session.adopt(&rhToken{Type: "Bearer", Access: rsToken, Device: "stock-option-device"})
 		if source == "live" {
 			b.env.cfg.Strategies = append(b.env.cfg.Strategies, live)
 		}

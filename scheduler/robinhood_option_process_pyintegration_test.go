@@ -20,6 +20,7 @@ import (
 )
 
 func rsOptionsUseTheProxy(t *testing.T) {
+	rsCredentials(t)
 	previousYahoo, previousSession := yahooVenue, robinhoodSession
 	t.Cleanup(func() { yahooVenue, robinhoodSession = previousYahoo, previousSession })
 	at := time.Date(2026, 11, 4, 16, 40, 0, 0, time.UTC)
@@ -41,7 +42,7 @@ func rsOptionsUseTheProxy(t *testing.T) {
 	sentinel := egressSentinel(t)
 	refresh := func(name string) (*rsBook, *rsCycle) {
 		sc := rsStrategy(name, "wheel", "SPY")
-		b := v.book(t, sc, false, rsLeg("SPY", "put", "sell", "2026-12-18", 425), rsLeg("SPY", "put", "sell", day, 420))
+		b := v.book(t, sc, true, rsLeg("SPY", "put", "sell", "2026-12-18", 425), rsLeg("SPY", "put", "sell", day, 420))
 		b.yahoo, b.session = newYahooClient(yahooAPIURL), newRHSession(newRHClient("https://"+robinhoodAPIHost, "https://"+robinhoodNummusHost))
 		b.session.adopt(&rhToken{Type: "Bearer", Access: rsToken})
 		return b, b.run(&rsCycle{at: at, scene: v.scenes["proxy"]})

@@ -35,6 +35,12 @@ type rsRun struct {
 
 func (v *rsVenue) run(t *testing.T, name string, quoted bool, at time.Time, state *AppState, strategies ...StrategyConfig) *rsRun {
 	t.Helper()
+	if quoted {
+		strategies = slices.Clone(strategies)
+		for i := range strategies {
+			strategies[i].CapitalPct = 0.5
+		}
+	}
 	r := &rsRun{id: name, quoted: quoted, at: at, cfg: &Config{Strategies: strategies}, state: state, session: v.session(name, quoted)}
 	return r.start(t, newYahooClient(v.srv.URL+"/"+name))
 }
@@ -98,6 +104,13 @@ func rsLeg(ticker, optionType, action, expiry string, strike float64) *OptionPos
 		leg.CurrentValueUSD, leg.Greeks.Delta = -500, -0.2
 	}
 	return leg
+}
+
+func rsCredentials(t *testing.T) {
+	t.Helper()
+	for key, value := range map[string]string{"ROBINHOOD_USERNAME": "fixture-user", "ROBINHOOD_PASSWORD": "fixture-pass", "ROBINHOOD_TOTP_SECRET": "JBSWY3DPEHPK3PXP"} {
+		t.Setenv(key, value)
+	}
 }
 
 type rsReplay struct {
@@ -208,6 +221,7 @@ func rsDocumentDifferences(python, engine []byte) string {
 }
 
 func rsOptionsMatchPython(t *testing.T) {
+	rsCredentials(t)
 	htfITRoot(t)
 	previousStore := globalRegimeStore
 	globalRegimeStore = &RegimeStore{}

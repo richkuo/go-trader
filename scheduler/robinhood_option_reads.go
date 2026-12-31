@@ -72,10 +72,10 @@ func robinhoodSessionExpected(strategies []StrategyConfig) bool {
 
 func newStockOptionPlan(at time.Time, session *rhSession, expected bool, quotes *rhQuotes) *stockOptionPlan {
 	p := &stockOptionPlan{at: at.UTC(), reads: map[string]*stockOptionRead{}, slots: make(chan struct{}, stockOptionQuoteReads)}
-	token := session.current()
-	if token == nil && !expected {
+	if !expected {
 		return p
 	}
+	token := session.current()
 	p.venue = &rhReader{session: session, client: session.client, renewed: true}
 	p.token = sync.OnceValue(func() *rhToken {
 		if token == nil && quotes != nil {
