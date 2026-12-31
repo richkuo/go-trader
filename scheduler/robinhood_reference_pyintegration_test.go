@@ -11,12 +11,28 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	robinhoodResolveScript            = robinhoodCheckScript
 	robinhoodReferencePositionsScript = "shared_scripts/fetch_robinhood_positions.py"
 )
+
+type RobinhoodOptionPricer struct {
+	script string
+	run    optionMarksRunner
+}
+
+func NewRobinhoodOptionPricer() *RobinhoodOptionPricer {
+	return &RobinhoodOptionPricer{script: optionMarksScript, run: runPythonReadOnlyWithStdin}
+}
+
+func (p *RobinhoodOptionPricer) Name() string { return "robinhood" }
+
+func (p *RobinhoodOptionPricer) Refresh(reqs []optionLegRequest, refreshAt time.Time) []optionLegReply {
+	return runOptionMarksBatch("robinhood", p.script, p.run, reqs, refreshAt, false, robinhoodOptionMarkReply)
+}
 
 func runRobinhoodReference(script string, args []string, stdin []byte) ([]byte, []byte, error) {
 	credentials := map[string]string{}

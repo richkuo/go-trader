@@ -352,7 +352,11 @@ func settlementWindowPrice(rows []candleRow, first int64) (float64, string) {
 }
 
 func (c *marketFeedContext) optionRefreshAt(id string) time.Time {
-	if c.options != nil && c.readsInTail(id) {
+	switch {
+	case c == nil:
+	case c.stocks.reader(id) != nil:
+		return c.stocks.at
+	case c.options != nil && slices.ContainsFunc(c.options.readers, func(r optionReader) bool { return r.id == id }):
 		return c.options.at
 	}
 	return time.Now().UTC()

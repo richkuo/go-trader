@@ -12,10 +12,9 @@ import (
 )
 
 const (
-	regimePlatformRobinhood    = "robinhood"
-	yahooClosedSettleMs        = 20_000
-	robinhoodNoEngineSetting   = "no engine setting for Robinhood"
-	robinhoodOptionsEngineText = "Robinhood options have no Go check yet"
+	regimePlatformRobinhood  = "robinhood"
+	yahooClosedSettleMs      = 20_000
+	robinhoodNoEngineSetting = "no engine setting for Robinhood"
 )
 
 var robinhoodEngineMarket = &engineMarket{
@@ -60,7 +59,7 @@ func strategyEngineRobinhoodUnsupported(sc StrategyConfig, rc *RegimeConfig) str
 	args, ok := parseSpotCheckArgs(sc.Args)
 	switch {
 	case sc.Type != "spot":
-		return robinhoodOptionsEngineText
+		return strategyEngineRobinhoodOptionsUnsupported(sc)
 	case !robinhoodCandleCheckStrategy(sc):
 		return fmt.Sprintf("script %q is not the built-in check", sc.Script)
 	case !ok || args.pair != "" || edgeGateModeForStrategy(sc).Kind == edgeGateModeInvalid:
@@ -101,7 +100,7 @@ func (c *marketFeedContext) startYahooCandles(due []StrategyConfig, cfg *Config)
 	var needs []candleNeed
 	plans := map[string][]candleNeed{}
 	for _, sc := range due {
-		if robinhoodDecidesInGo(sc, cfg.Regime) {
+		if sc.Type == "spot" && robinhoodDecidesInGo(sc, cfg.Regime) {
 			plans[sc.ID] = spotCandleNeeds(sc, cfg.Regime).needs()
 			needs = append(needs, plans[sc.ID]...)
 		}
@@ -110,7 +109,7 @@ func (c *marketFeedContext) startYahooCandles(due []StrategyConfig, cfg *Config)
 		return
 	}
 	for _, req := range collectRegimeBundleRequests(due, cfg.Regime) {
-		if req.Key.Platform == regimePlatformRobinhood && venueRegimePlatform(req.Key) && regimeBundleEngine(req, due, cfg.Regime, c) == strategyEngineGo {
+		if req.Key.Platform == regimePlatformRobinhood && req.Key.AssetClass == robinhoodAssetClassCrypto && regimeBundleEngine(req, due, cfg.Regime, c) == strategyEngineGo {
 			needs = append(needs, spotBundleNeed(req))
 		}
 	}

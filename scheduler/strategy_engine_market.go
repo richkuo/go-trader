@@ -21,6 +21,7 @@ type engineMarket struct {
 	barTime       func(ms int64) string
 	historySource string
 	closedRefused map[string]string
+	closedGap     string
 	freshClosed   func(selection *strategyengine.ClosedSelection, timeframe string, atMs, cutoffMs int64) error
 }
 

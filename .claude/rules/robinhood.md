@@ -1,6 +1,6 @@
 ---
 paths:
-  - "scheduler/*robinhood*.go"
+  - "scheduler/*robinhood*"
   - "platforms/robinhood/**"
   - "shared_scripts/*robinhood*"
   - "shared_scripts/testdata/robinhood_*/**"
@@ -13,6 +13,7 @@ paths:
 
 ## Robinhood
 
-- Session:Go ONLY,owner-only dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;scheduler login never answers device verify(`robinhood-<key>.verification` latch)
-- Python child:no password/TOTP
-- `robinhood_yahoo*.go`:1 read/raw series/cycle;rows=pinned `yfinance`;429=pause
+- Session:Go ONLY,0700 dir beside config(`GO_TRADER_ROBINHOOD_SESSION_DIR`),never `$HOME`;auto login never answers verify(`.verification` latch)
+- Python:no password/TOTP
+- `robinhood_yahoo*.go`:1 read/series/cycle;rows=`yfinance`;429=pause
+- Options:new leg basis=config,quote|model,leg keeps it,lost=hold,no login;`*_option_calendar.json` generated,outside=refuse

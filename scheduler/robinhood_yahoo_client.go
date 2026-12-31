@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -70,8 +71,16 @@ type yahooRow struct {
 
 type yahooSpan struct{ Start, End int64 }
 
+type yahooEvent struct {
+	At    int64
+	Split bool
+	Ratio float64
+}
+
 type yahooChart struct {
 	Rows        []yahooRow
+	Events      []yahooEvent
+	EventsErr   error
 	Zone        string
 	Periods     []yahooSpan
 	ValidRanges []string
@@ -84,7 +93,7 @@ func (c *yahooClient) chart(ctx context.Context, ask yahooAsk) (*yahooChart, err
 		return nil, yahooTransportFailure(path, err)
 	}
 	if _, err := c.budget.admit(0, venueRequestCandle); err != nil {
-		return nil, fmt.Errorf("rate limited: %s: %w", path, err)
+		return nil, &upstreamStatusError{http.StatusTooManyRequests, fmt.Sprintf("rate limited: %s: %v", path, err)}
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
@@ -104,17 +113,17 @@ func (c *yahooClient) chart(ctx context.Context, ask yahooAsk) (*yahooChart, err
 		if until, longer := c.budget.pause(resp.Header.Get("Retry-After"), yahooLimitPause, yahooLongestPause); longer {
 			fmt.Fprintf(os.Stderr, "[yahoo-candles] WARN: status 429 from Yahoo; no request leaves before %s\n", until.UTC().Format(time.RFC3339))
 		}
-		return nil, fmt.Errorf("rate limited: %s: status %d", path, resp.StatusCode)
+		return nil, &upstreamStatusError{resp.StatusCode, fmt.Sprintf("rate limited: %s: status %d", path, resp.StatusCode)}
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, yahooErrorMaxBody))
 		var reply yahooReply
 		if json.Unmarshal(body, &reply) == nil {
 			if text := reply.Chart.Error.text(); text != "" {
-				return nil, fmt.Errorf("%s: status %d: %s", path, resp.StatusCode, text)
+				return nil, &upstreamStatusError{resp.StatusCode, fmt.Sprintf("%s: status %d: %s", path, resp.StatusCode, text)}
 			}
 		}
-		return nil, fmt.Errorf("%s: status %d", path, resp.StatusCode)
+		return nil, &upstreamStatusError{resp.StatusCode, fmt.Sprintf("%s: status %d", path, resp.StatusCode)}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, yahooMaxBody+1))
 	if err != nil {
@@ -129,6 +138,21 @@ func (c *yahooClient) chart(ctx context.Context, ask yahooAsk) (*yahooChart, err
 	}
 	chart.ReceivedAt = c.budget.now()
 	return chart, nil
+}
+
+type upstreamStatusError struct {
+	status int
+	text   string
+}
+
+func (e *upstreamStatusError) Error() string { return e.text }
+
+func upstreamStatusText(err error) string {
+	var failure *upstreamStatusError
+	if errors.As(err, &failure) && (failure.status == http.StatusTooManyRequests || failure.status >= 500 && failure.status <= 599) {
+		return fmt.Sprintf(" (upstream status %d)", failure.status)
+	}
+	return ""
 }
 
 func yahooTransportFailure(path string, err error) error {
@@ -152,6 +176,12 @@ func (e *yahooReplyError) text() string {
 	return strings.TrimSpace(fmt.Sprintf("%.*s", yahooErrorMaxText, line))
 }
 
+type yahooReplyEvent struct {
+	Date        int64    `json:"date"`
+	Numerator   *float64 `json:"numerator"`
+	Denominator *float64 `json:"denominator"`
+}
+
 type yahooReply struct {
 	Chart struct {
 		Error  *yahooReplyError `json:"error"`
@@ -161,7 +191,8 @@ type yahooReply struct {
 				Periods     json.RawMessage `json:"tradingPeriods"`
 				ValidRanges []string        `json:"validRanges"`
 			} `json:"meta"`
-			Timestamp  []int64 `json:"timestamp"`
+			Timestamp  []int64         `json:"timestamp"`
+			Events     json.RawMessage `json:"events"`
 			Indicators struct {
 				Quote []struct {
 					Open   []*float64 `json:"open"`
@@ -214,6 +245,7 @@ func parseYahooChart(body []byte) (*yahooChart, error) {
 			}
 		}
 	}
+	chart.Events, chart.EventsErr = parseYahooEvents(result.Events)
 	if len(result.Timestamp) == 0 {
 		return chart, nil
 	}
@@ -246,6 +278,39 @@ func parseYahooChart(body []byte) (*yahooChart, error) {
 	}
 	slices.SortStableFunc(chart.Rows, func(a, b yahooRow) int { return cmp.Compare(a.At, b.At) })
 	return chart, nil
+}
+
+func parseYahooEvents(raw json.RawMessage) ([]yahooEvent, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var groups struct {
+		Dividends    map[string]yahooReplyEvent `json:"dividends"`
+		CapitalGains map[string]yahooReplyEvent `json:"capitalGains"`
+		Splits       map[string]yahooReplyEvent `json:"splits"`
+	}
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		return nil, errors.New("malformed reply: unreadable events")
+	}
+	var out []yahooEvent
+	for _, group := range []struct {
+		events map[string]yahooReplyEvent
+		split  bool
+	}{{groups.Dividends, false}, {groups.CapitalGains, false}, {groups.Splits, true}} {
+		for _, key := range sortedStringKeys(group.events) {
+			event := group.events[key]
+			if event.Date <= 0 || event.Date > 1<<40 {
+				return nil, errors.New("malformed reply: an event has no usable date")
+			}
+			ratio := math.NaN()
+			if event.Numerator != nil && event.Denominator != nil && *event.Denominator != 0 {
+				ratio = *event.Numerator / *event.Denominator
+			}
+			out = append(out, yahooEvent{event.Date, group.split, ratio})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b yahooEvent) int { return cmp.Compare(a.At, b.At) })
+	return out, nil
 }
 
 func (c *yahooChart) quote() float64 {

@@ -121,11 +121,17 @@ type Premium struct {
 }
 
 func ModelPremium(spot, strike, days, vol float64, optionType string) (Premium, error) {
+	p, err := ExactModelPremium(spot, strike, days, vol, optionType)
+	p.USD = strategyengine.RoundDigits(p.USD, 2)
+	return p, err
+}
+
+func ExactModelPremium(spot, strike, days, vol float64, optionType string) (Premium, error) {
 	if err := ModelInputs(spot, strike, days, vol); err != nil {
 		return Premium{}, err
 	}
 	price := Price(spot, strike, days, vol, optionType)
-	return Premium{Share: strategyengine.RoundDigits(price/spot, 6), USD: strategyengine.RoundDigits(price, 2),
+	return Premium{Share: strategyengine.RoundDigits(price/spot, 6), USD: price,
 		Greeks: PriceGreeks(spot, strike, days, vol, optionType)}, nil
 }
 

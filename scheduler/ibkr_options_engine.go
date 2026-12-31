@@ -42,25 +42,34 @@ func strategyEngineIBKROptions(sc StrategyConfig) bool {
 	return sc.Type == "options" && sc.Platform == regimePlatformIBKR
 }
 
-type ibkrOptionsArgs struct{ strategy, underlying string }
+type optionsEngineArgs struct{ strategy, underlying string }
 
-func (a ibkrOptionsArgs) momentum() bool { return optionengine.NeedsMomentum(a.strategy) }
+func (a optionsEngineArgs) momentum() bool { return optionengine.NeedsMomentum(a.strategy) }
 
-func parseIBKROptionsArgs(args []string) (ibkrOptionsArgs, string) {
+func parseIBKROptionsArgs(args []string) (optionsEngineArgs, string) {
+	return parseOptionsEngineArgs(args, regimePlatformIBKR, func(underlying string) string {
+		if ibkrStrikeIntervals[underlying] == 0 {
+			return fmt.Sprintf("underlying %q is not BTC or ETH", underlying)
+		}
+		return ""
+	})
+}
+
+func parseOptionsEngineArgs(args []string, name string, refuse func(underlying string) string) (optionsEngineArgs, string) {
 	if len(args) < 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
-		return ibkrOptionsArgs{}, "args must start with a strategy and an underlying"
+		return optionsEngineArgs{}, "args must start with a strategy and an underlying"
 	}
-	out := ibkrOptionsArgs{strategy: args[0], underlying: args[1]}
+	out := optionsEngineArgs{strategy: args[0], underlying: args[1]}
 	if !slices.Contains(optionengine.Strategies(), out.strategy) {
 		return out, fmt.Sprintf("strategy %q is not one of %s", out.strategy, strings.Join(optionengine.Strategies(), ", "))
 	}
-	if ibkrStrikeIntervals[out.underlying] == 0 {
-		return out, fmt.Sprintf("underlying %q is not BTC or ETH", out.underlying)
+	if why := refuse(out.underlying); why != "" {
+		return out, why
 	}
 	platform, mode := false, false
 	for i := 2; i < len(args); i++ {
 		switch {
-		case args[i] == "--platform=ibkr" && !platform:
+		case args[i] == "--platform="+name && !platform:
 			platform = true
 		case args[i] == "--mode=paper" && !mode:
 			mode = true
@@ -71,7 +80,7 @@ func parseIBKROptionsArgs(args []string) (ibkrOptionsArgs, string) {
 		}
 	}
 	if !platform {
-		return out, "args must carry --platform=ibkr"
+		return out, "args must carry --platform=" + name
 	}
 	return out, ""
 }
@@ -383,12 +392,19 @@ func runOptionsDecision(sc StrategyConfig, posJSON string, notifier *MultiNotifi
 		return runOptionsCheck(sc, posJSON, notifier, logger)
 	}
 	result := &OptionsResult{}
-	raw, notes, err := runIBKROptionsEngineCheck(sc, posJSON, feed.optionPlan())
+	run := func() ([]byte, string, error) { return runIBKROptionsEngineCheck(sc, posJSON, feed.optionPlan()) }
+	if strategyEngineRobinhood(sc) {
+		run = func() ([]byte, string, error) { return runRobinhoodOptionsEngineCheck(sc, posJSON, feed.stockPlan()) }
+	}
+	raw, notes, err := run()
 	if err == nil {
 		err = json.Unmarshal(raw, result)
 	}
 	if err != nil {
 		result = &OptionsResult{Error: engineErrorPrefix + err.Error()}
+	}
+	if strategyEngineRobinhood(sc) {
+		result.EntrySource = feed.stockPlan().entrySource()
 	}
 	strategyEngineStatus.checked(sc.ID, result.Error != "")
 	return finishOptionsCheck(sc, result, notes, notifier, logger, func() {})

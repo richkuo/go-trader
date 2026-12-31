@@ -36,6 +36,8 @@ type optionLegRequest struct {
 	Multiplier      float64
 	DTE             float64
 	Op              string
+	OpenedAt        time.Time
+	MarkSource      string
 	KnownCutoff     time.Time
 	KnownReady      time.Time
 	GoSchedule      bool
@@ -160,6 +162,8 @@ func collectOptionLegRequests(s *StrategyState, platform string, refreshAt time.
 			Action:          pos.Action,
 			Quantity:        pos.Quantity,
 			DTE:             pos.DTE,
+			OpenedAt:        pos.OpenedAt,
+			MarkSource:      pos.MarkSource,
 		}
 		var errs []string
 		if err := optionPricingPolicyError(platform, pos.Underlying); err != nil {
@@ -758,13 +762,12 @@ func clearOptionMarkFailure(notifier *MultiNotifier, sc StrategyConfig) {
 }
 
 type optionPricers struct {
-	Deribit   *DeribitPricer
-	Robinhood *RobinhoodOptionPricer
-	IBKR      *IBKROptionPricer
+	Deribit *DeribitPricer
+	IBKR    *IBKROptionPricer
 }
 
 func newOptionPricers() optionPricers {
-	return optionPricers{Deribit: NewDeribitPricer(), Robinhood: NewRobinhoodOptionPricer(), IBKR: NewIBKROptionPricer()}
+	return optionPricers{Deribit: NewDeribitPricer(), IBKR: NewIBKROptionPricer()}
 }
 
 func optionPricerFor(sc StrategyConfig, shared optionPricers, feed *marketFeedContext) OptionPricer {
@@ -773,9 +776,7 @@ func optionPricerFor(sc StrategyConfig, shared optionPricers, feed *marketFeedCo
 	}
 	switch sc.Platform {
 	case "robinhood":
-		if shared.Robinhood != nil {
-			return shared.Robinhood
-		}
+		return robinhoodEnginePricer{feed.stockPlan(), sc.ID}
 	case "ibkr":
 		if shared.IBKR != nil {
 			return shared.IBKR

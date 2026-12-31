@@ -190,6 +190,10 @@ func TestRobinhoodTimeframeRealBinary(t *testing.T) {
 	t.Run("GoYahooProcessTrace", rhYahooProcessTrace)
 	t.Run("GoYahooSlowReadHoldsOnlyItsReaders", rhYahooSlowReadHoldsOnlyItsReaders)
 	t.Run("GoYahooSelectionAndReporting", rhYahooSelectionAndReporting)
+	t.Run("GoOptionsMatchPython", rsOptionsMatchPython)
+	t.Run("GoOptionsReadFaults", rsOptionsReadFaults)
+	t.Run("GoOptionsUseTheProxy", rsOptionsUseTheProxy)
+	t.Run("GoOptionsProcessTrace", rsOptionsProcessTrace)
 	t.Run("RefusesUnsupportedTimeframesBeforeAnyCycle", func(t *testing.T) {
 		root := htfITRoot(t)
 		bin := robinhoodTimeframeITBinary(t, root)

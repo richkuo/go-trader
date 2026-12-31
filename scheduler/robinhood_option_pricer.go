@@ -12,25 +12,13 @@ import (
 )
 
 const (
-	optionMarksScript          = "shared_scripts/fetch_option_marks.py"
-	robinhoodOptionMarksScript = optionMarksScript
-	optionMarksContract        = "option_marks_v1"
+	optionMarksScript   = "shared_scripts/fetch_option_marks.py"
+	optionMarksContract = "option_marks_v1"
 )
 
 type optionMarksRunner func(script string, args []string, stdin []byte) ([]byte, []byte, error)
 
 type optionMarksLegDecoder func(req optionLegRequest, leg rhOptionMarksLeg) (optionLegReply, error)
-
-type RobinhoodOptionPricer struct {
-	script string
-	run    optionMarksRunner
-}
-
-func NewRobinhoodOptionPricer() *RobinhoodOptionPricer {
-	return &RobinhoodOptionPricer{script: robinhoodOptionMarksScript, run: runPythonReadOnlyWithStdin}
-}
-
-func (p *RobinhoodOptionPricer) Name() string { return "robinhood" }
 
 type rhOptionMarksRequestLeg struct {
 	ID                 string  `json:"id"`
@@ -93,10 +81,6 @@ func failAllOptionLegs(reqs []optionLegRequest, reason string) []optionLegReply 
 		out = append(out, optionLegReply{Key: req.Key, Err: reason})
 	}
 	return out
-}
-
-func (p *RobinhoodOptionPricer) Refresh(reqs []optionLegRequest, refreshAt time.Time) []optionLegReply {
-	return runOptionMarksBatch("robinhood", p.script, p.run, reqs, refreshAt, false, robinhoodOptionMarkReply)
 }
 
 func optionMarksRequest(platform string, reqs []optionLegRequest, refreshAt time.Time, withSchedule bool) ([]byte, error) {

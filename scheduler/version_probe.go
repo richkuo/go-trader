@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -337,11 +338,6 @@ func probeCheckScripts(cfg *Config) error {
 			}
 		}
 	}
-	if anyRobinhoodOptions(cfg) {
-		if err := probeOneScriptContractFn(robinhoodOptionMarksScript, robinhoodOptionMarksProbeArgv, optionMarksContract); err != nil {
-			return err
-		}
-	}
 	if ibkrScripts := ibkrOptionsCheckScripts(cfg); len(ibkrScripts) > 0 {
 		if err := probeOneScriptContractFn(optionMarksScript, ibkrOptionMarksProbeArgv, optionMarksContract); err != nil {
 			return err
@@ -398,10 +394,12 @@ func probeCheckScripts(cfg *Config) error {
 				return err
 			}
 		}
-		if anyRobinhoodOptions(cfg) {
+		if anyRobinhoodOptionsInPython(cfg) {
 			if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeRobinhoodStockProbeArgv); err != nil {
 				return err
 			}
+		}
+		if anyRobinhoodOptions(cfg) {
 			if err := probeOneCheckScriptFn("shared_scripts/fetch_candles.py", fetchCandlesRobinhoodStockProbeArgv); err != nil {
 				return err
 			}
@@ -532,8 +530,6 @@ func probeOneCheckScript(script string, argv []string) error {
 	return nil
 }
 
-var robinhoodOptionMarksProbeArgv = []string{"--platform=robinhood", "--probe-only"}
-
 var ibkrOptionMarksProbeArgv = []string{"--platform=ibkr", "--probe-only"}
 
 func ibkrOptionsCheckScripts(cfg *Config) []string {
@@ -567,6 +563,12 @@ func anyRobinhoodOptions(cfg *Config) bool {
 		}
 	}
 	return false
+}
+
+func anyRobinhoodOptionsInPython(cfg *Config) bool {
+	return slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool {
+		return sc.Type == "options" && sc.Platform == regimePlatformRobinhood && !robinhoodDecidesInGo(sc, cfg.Regime)
+	})
 }
 
 func probeOneScriptContract(script string, argv []string, contract string) error {
