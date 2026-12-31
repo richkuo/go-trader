@@ -127,6 +127,9 @@ func (b *venueRequestBudget) pause(retryAfter string, fallback, longest time.Dur
 	defer b.mu.Unlock()
 	now := b.now()
 	until := venueRetryAt(strings.TrimSpace(retryAfter), now, fallback, longest)
+	if last := now.Add(longest); until.After(last) {
+		until = last
+	}
 	if !until.After(b.pausedUntil) {
 		return b.pausedUntil, false
 	}

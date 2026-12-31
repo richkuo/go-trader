@@ -101,11 +101,15 @@ func compareBinanceUSReads(w io.Writer, symbols []string) int {
 			y, yok := b.prices[sym]
 			return xok == yok && x == y
 		}
+		priced := func(r binanceUSCompareRead) bool {
+			_, ok := r.prices[sym]
+			return ok
+		}
 		verdict := "DIFFERENT"
 		switch {
-		case failed:
+		case failed || !slices.ContainsFunc(reads[:], priced):
 			verdict = "FAILED"
-		case same(reads[0], reads[1]) || same(reads[2], reads[1]):
+		case priced(reads[1]) && (same(reads[0], reads[1]) || same(reads[2], reads[1])):
 			verdict = "EQUAL"
 		case !same(reads[0], reads[2]):
 			verdict = "UNSTABLE"

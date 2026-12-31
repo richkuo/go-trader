@@ -241,6 +241,9 @@ func bnCaseReadFaults(t *testing.T) {
 		{"418_past_date", 418, func(now time.Time) string { return now.Add(-time.Hour).UTC().Format(http.TimeFormat) }, 2 * time.Minute},
 		{"429_date", 429, func(now time.Time) string { return now.Add(10 * time.Minute).UTC().Format(http.TimeFormat) }, 10*time.Minute - time.Second},
 		{"418_too_large", 418, func(time.Time) string { return "99999999999999999999" }, 72 * time.Hour},
+		{"418_longer_than_a_ban", 418, func(time.Time) string { return "604800" }, 72 * time.Hour},
+		{"418_below_the_overflow_guard", 418, func(time.Time) string { return "9000000000" }, 72 * time.Hour},
+		{"429_date_after_a_ban", 429, func(now time.Time) string { return now.Add(240 * time.Hour).UTC().Format(http.TimeFormat) }, 72 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v, _, clock := setup(t)
@@ -660,7 +663,8 @@ func bnCaseReadCompare(t *testing.T) {
 		t.Fatalf("the comparison started %d check_price.py children, want 2", n)
 	}
 	out, code = f.command(append(slices.Clone(compare), "--symbols", "A/USDT,BTC")...)
-	if code != 0 || !strings.Contains(out, "EQUAL     BTC python=missing (binanceus does not have market symbol BTC) go=missing (Binance US lists no market BTC)") {
+	if code != 1 || !strings.Contains(out, "EQUAL     A/USDT") || !strings.Contains(out, "FAILED    BTC python=missing (binanceus does not have market symbol BTC) go=missing (Binance US lists no market BTC)") ||
+		!strings.Contains(out, "equal=1 different=0 unstable=0 failed=1") {
 		t.Fatalf("a symbol missing in each read: exit %d\n%s", code, out)
 	}
 
