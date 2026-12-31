@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -361,8 +362,14 @@ func startEgressFakeVenue(t *testing.T, ca *egressTestCA) *egressFakeVenue {
 			_, _ = io.WriteString(w, `{"symbol":"BTCUSDT","lastPrice":"65000.5"}`)
 		}
 	})
+	mux.HandleFunc(yahooChartPath, func(w http.ResponseWriter, r *http.Request) {
+		v.mu.Lock()
+		v.hits = append(v.hits, r.Host+r.URL.Path)
+		v.mu.Unlock()
+		_, _ = io.WriteString(w, `{"chart":{"error":null,"result":[{"meta":{"exchangeTimezoneName":"UTC"},"timestamp":[1767225600],"indicators":{"quote":[{"open":[1],"high":[2],"low":[1],"close":[65000.5],"volume":[3]}]}}]}}`)
+	})
 	srv := httptest.NewUnstartedServer(mux)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz", "discord.com", "api.binance.us")}}
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz", "discord.com", "api.binance.us", "query1.finance.yahoo.com")}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	v.addr = srv.Listener.Addr().String()
@@ -408,6 +415,11 @@ func TestEgressRouting(t *testing.T) {
 					}
 				}
 
+				chart, err := newYahooClient(yahooAPIURL).chart(t.Context(), yahooAsk{Ticker: "BTC-USD", Interval: "1h", Range: "1mo"})
+				if err != nil || chart.quote() != 65000.5 {
+					t.Fatalf("Yahoo candles through the proxy: %v %v", chart, err)
+				}
+
 				d := egressWebsocketDialer(5 * time.Second)
 				d.TLSClientConfig = &tls.Config{RootCAs: ca.pool}
 				ws, _, err := d.Dial("wss://api.hyperliquid.xyz/ws", nil)
@@ -435,7 +447,7 @@ func TestEgressRouting(t *testing.T) {
 				}
 
 				recs := proxy.records()
-				wantTargets := map[string]bool{"api.hyperliquid.xyz:443": false, "discord.com:443": false, "api.binance.us:443": false}
+				wantTargets := map[string]bool{"api.hyperliquid.xyz:443": false, "discord.com:443": false, "api.binance.us:443": false, "query1.finance.yahoo.com:443": false}
 				for _, r := range recs {
 					if !r.AuthOK {
 						t.Fatalf("proxy saw failed auth: %+v", r)
@@ -525,6 +537,9 @@ func TestEgressRouting(t *testing.T) {
 				if strings.Contains(missing["BTC/USDT"].Error(), sentinel) {
 					t.Fatalf("the price read error holds the credential: %v", missing["BTC/USDT"])
 				}
+				if _, err := newYahooClient(yahooAPIURL).chart(t.Context(), yahooAsk{Ticker: "BTC-USD", Interval: "1h", Range: "1mo"}); err == nil || !strings.Contains(err.Error(), tc.expect) || strings.Contains(err.Error(), sentinel) {
+					t.Fatalf("Yahoo candles through a failing proxy: %v", err)
+				}
 				if got := len(venue.seen()) - before; got != 0 {
 					t.Fatalf("the venue was reached %d times despite the proxy failure", got)
 				}
@@ -534,6 +549,17 @@ func TestEgressRouting(t *testing.T) {
 					t.Fatalf("status after failure: %s", data)
 				}
 			})
+		}
+	})
+	t.Run("StartupTargetsNameYahooOnlyForGoChecks", func(t *testing.T) {
+		for _, tc := range []struct {
+			mode, script string
+			want         bool
+		}{{"--mode=paper", robinhoodCheckScript, true}, {"--mode=live", robinhoodCheckScript, false}, {"--mode=paper", "custom/check_robinhood.py", false}} {
+			cfg := &Config{Strategies: []StrategyConfig{{ID: "rh", Type: "spot", Platform: "robinhood", Script: tc.script, Args: []string{"rsi", "BTC", "1h", tc.mode}}}}
+			if got := slices.Contains(egressStartupTargets(cfg, false), "query1.finance.yahoo.com"); got != tc.want {
+				t.Errorf("%s %s: Yahoo is a startup target: %v, want %v", tc.script, tc.mode, got, tc.want)
+			}
 		}
 	})
 	t.Run("ProxyHandshakeHonorsCancellation", func(t *testing.T) {

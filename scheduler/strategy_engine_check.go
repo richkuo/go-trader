@@ -151,7 +151,7 @@ func (c *engineCycle) signal(f, pair *engineFrame, pairSymbol string, key engine
 		return s
 	}
 	s.cutoffMs = c.cutoffMs()
-	selection, err := c.market.selectClosed(f, timeframe, s.cutoffMs, key.Limit, strategyengine.MinClosedRows)
+	selection, err := c.selectClosed(f, timeframe, s.cutoffMs, key.Limit, strategyengine.MinClosedRows)
 	if err == nil && pair != nil {
 		s.decision, err = c.closedPair(selection, pair, key, pairSymbol)
 	}
@@ -596,7 +596,7 @@ func (e *engineCheck) closedFrame(timeframe string, spot *candleNeed, limit int,
 		}
 		return nil, err.Error()
 	}
-	selection, err := e.cycle.market.selectClosed(f, timeframe, cutoffMs, limit, minRows)
+	selection, err := e.cycle.selectClosed(f, timeframe, cutoffMs, limit, minRows)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -740,6 +740,9 @@ func (h *engineHTF) closes(timeframe string, limit int) ([]float64, error) {
 			return nil, err
 		}
 		rows, _ = f.tail(limit)
+	}
+	if len(rows) == 0 && h.check.cycle.market.historySource == regimePlatformRobinhood {
+		return nil, nil
 	}
 	out := make([]float64, len(rows))
 	for i, row := range rows {

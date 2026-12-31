@@ -34,8 +34,10 @@ func regimeBundleEngine(req regimeBundleRequest, due []StrategyConfig, rc *Regim
 
 func (c *marketFeedContext) regimeCycle(platform string) *engineCycle {
 	switch {
-	case !venueRegimePlatform(platform):
+	case platform != regimePlatformBinanceUS && platform != regimePlatformIBKR && platform != regimePlatformRobinhood:
 		return c.engineCycle()
+	case c != nil && platform == regimePlatformRobinhood:
+		return c.yahoo
 	case c != nil && platform == regimePlatformBinanceUS:
 		return c.spot
 	case c != nil && c.options != nil:
@@ -44,8 +46,14 @@ func (c *marketFeedContext) regimeCycle(platform string) *engineCycle {
 	return nil
 }
 
-func venueRegimePlatform(platform string) bool {
-	return platform == regimePlatformBinanceUS || platform == regimePlatformIBKR
+func venueRegimePlatform(key regimeBundleKey) bool {
+	switch key.Platform {
+	case regimePlatformBinanceUS, regimePlatformIBKR:
+		return true
+	case regimePlatformRobinhood:
+		return key.AssetClass == robinhoodAssetClassCrypto
+	}
+	return false
 }
 
 func regimeBundleShadowReaders(req regimeBundleRequest, due []StrategyConfig, rc *RegimeConfig, feed *marketFeedContext) []string {
@@ -142,6 +150,9 @@ func engineRegimeDocument(req regimeBundleRequest, cycle *engineCycle) (map[stri
 	}
 	doc := map[string]any{"platform": req.Key.Platform, "symbol": req.Key.Symbol, "timeframe": req.Key.Timeframe,
 		"bar_time": cycle.market.barTime(frame.TimeMS[frame.Len()-1]), "regime": windows, "views": views}
+	if req.Key.AssetClass != "" {
+		doc["asset_class"] = req.Key.AssetClass
+	}
 	if req.ClosedHistory {
 		doc["closed_history"] = engineClosedHistory(req, sealed, specs, cycle)
 	}
@@ -181,20 +192,23 @@ func pythonISOTime(ms int64) string {
 
 func engineClosedHistory(req regimeBundleRequest, sealed *engineFrame, specs map[string]strategyengine.RegimeSpec, cycle *engineCycle) map[string]any {
 	cutoffMs, source := cycle.cutoffMs(), req.Key.Platform
-	if cycle.candles != nil {
-		source = regimePlatformBinanceUS
+	if cycle.market.historySource != "" {
+		source = cycle.market.historySource
 	}
 	doc := map[string]any{"version": regimeHistoryWireVersion, "source": source, "cutoff_ms": cutoffMs, "last_open_ms": 0, "last_bar_ms": 0, "gap": ""}
 	gap := func(err error) map[string]any {
 		doc["gap"] = err.Error()
 		return doc
 	}
+	if why, refused := cycle.market.closedRefused[req.Key.Timeframe]; refused {
+		return gap(fmt.Errorf("Robinhood %s bars have no closed-bar rule: %s", req.Key.Timeframe, why))
+	}
 	rows, timing := sealed.tail(req.OhlcvLimit)
 	if err := cycle.market.checkTiming(rows, timing, req.Key.Timeframe); err != nil {
 		return gap(err)
 	}
 	doc["last_open_ms"], doc["last_bar_ms"] = timing.Bars[len(rows)-1].OpenMS, int64(rows[len(rows)-1][0])
-	selection, err := strategyengine.SelectClosed(rows, timing.Bars, req.Key.Timeframe, cutoffMs, 0, 1)
+	selection, err := cycle.market.fresh(rows, timing, req.Key.Timeframe, cutoffMs, cutoffMs, 0, 1)
 	if err != nil {
 		return gap(err)
 	}

@@ -186,7 +186,7 @@ def compose(guide, rules):
         "\n",
         guide if guide.endswith("\n") else guide + "\n",
         "\n# Area rules\n",
-        "\nClaude Code loads each area below as a path-scoped rule when it reads or edits a file in its scope. Other agents apply each area to the same files.\n",
+        "\nEach area applies to the files in its scope.\n",
     ]
     for name, globs, body, _ in rules:
         heading, _, rest = body.partition("\n")

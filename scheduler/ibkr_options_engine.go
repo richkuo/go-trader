@@ -33,8 +33,9 @@ var ibkrEngineMarket = &engineMarket{
 	closedFrame: func(selection *strategyengine.ClosedSelection) (*strategyengine.Frame, error) {
 		return strategyengine.NewFrame(selection.Rows, nil, strategyengine.Timing{})
 	},
-	checkTiming: spotEngineMarket.checkTiming,
-	barTime:     pythonISOTime,
+	checkTiming:   spotEngineMarket.checkTiming,
+	barTime:       pythonISOTime,
+	historySource: regimePlatformBinanceUS,
 }
 
 func strategyEngineIBKROptions(sc StrategyConfig) bool {

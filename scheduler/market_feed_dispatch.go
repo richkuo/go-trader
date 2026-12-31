@@ -20,12 +20,15 @@ type marketFeedContext struct {
 	SharedPrices map[string]float64
 	StdinRun     func(script string, args []string, stdin []byte) ([]byte, []byte, error)
 
-	engineMu   sync.Mutex
-	engine     *engineCycle
-	spot       *engineCycle
-	spotReport chan struct{}
-	options    *optionReadPlan
-	lots       map[string]hlLotLookup
+	engineMu    sync.Mutex
+	engine      *engineCycle
+	spot        *engineCycle
+	spotReport  chan struct{}
+	options     *optionReadPlan
+	yahoo       *engineCycle
+	yahooReport chan struct{}
+	tail        *marketTail
+	lots        map[string]hlLotLookup
 }
 
 const (

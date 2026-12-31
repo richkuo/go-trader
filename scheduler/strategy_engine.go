@@ -31,6 +31,9 @@ func strategyEngineLive(sc StrategyConfig) bool {
 
 // strategyEngineMode is the configured engine: the own value, then the root value, then Go. A strategy that has no Go check runs Python.
 func strategyEngineMode(sc StrategyConfig) string {
+	if strategyEngineRobinhood(sc) {
+		return strategyEngineGo
+	}
 	if !strategyEngineEligible(sc) && !strategyEngineVenueReader(sc) {
 		return strategyEnginePython
 	}
@@ -38,11 +41,13 @@ func strategyEngineMode(sc StrategyConfig) string {
 }
 
 func strategyEngineVenueReader(sc StrategyConfig) bool {
-	return strategyEngineSpot(sc) || strategyEngineIBKROptions(sc)
+	return strategyEngineSpot(sc) || strategyEngineIBKROptions(sc) || strategyEngineRobinhood(sc)
 }
 
 func strategyEngineVenueUnsupported(sc StrategyConfig, rc *RegimeConfig) string {
 	switch {
+	case strategyEngineRobinhood(sc):
+		return strategyEngineRobinhoodUnsupported(sc, rc)
 	case sc.binanceUSGoHold != "":
 		return sc.binanceUSGoHold
 	case strategyEngineSpot(sc):
@@ -56,7 +61,7 @@ func strategyEngineVenueInGo(sc StrategyConfig, rc *RegimeConfig) bool {
 }
 
 func strategyEngineIsDefault(sc StrategyConfig) bool {
-	return normalizeStrategyEngine(sc.StrategyEngine) == "" && sc.strategyEngineRoot == ""
+	return strategyEngineRobinhood(sc) || normalizeStrategyEngine(sc.StrategyEngine) == "" && sc.strategyEngineRoot == ""
 }
 
 func strategyEngineConfigErrors(cfg *Config) []string {
@@ -73,6 +78,8 @@ func strategyEngineConfigErrors(cfg *Config) []string {
 		mode := normalizeStrategyEngine(sc.StrategyEngine)
 		switch {
 		case mode == "" || mode == strategyEnginePython:
+		case strategyEngineRobinhood(sc) && (mode == strategyEngineGo || mode == strategyEngineShadow):
+			errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine: %q is refused, because Robinhood has no engine setting; remove the value", sc.ID, mode))
 		case strategyEngineSpot(sc):
 			if why := strategyEngineSpotConfigError(sc, cfg); why != "" {
 				errs = append(errs, fmt.Sprintf("strategy[%s].strategy_engine: %s", sc.ID, why))
@@ -140,7 +147,7 @@ func strategyEngineNamesUnsupported(sc StrategyConfig, rc *RegimeConfig) string 
 	_, timeframe := strategyArgSymbolTimeframe(sc.Args)
 	open := effectiveOpenStrategy(sc)
 	platform, explicitPaper := hyperliquidEngineMarket.platform, strategyEngineExplicitPaper(sc.Args)
-	if strategyEngineSpot(sc) {
+	if strategyEngineSpot(sc) || strategyEngineRobinhood(sc) {
 		platform, explicitPaper = spotEngineMarket.platform, edgeGateModeForStrategy(sc).Kind == edgeGateModePaper
 	}
 	check := func(role, name string, params map[string]interface{}) string {
@@ -221,7 +228,7 @@ func strategyEngineSelect(sc StrategyConfig, rc *RegimeConfig, feed *marketFeedC
 	switch {
 	case !strategyEngineVenueReader(sc):
 		choice.Reason = strategyEngineUnsupported(sc, rc, feed)
-	case normalizeStrategyEngine(sc.StrategyEngine) == "":
+	case strategyEngineRobinhood(sc) || normalizeStrategyEngine(sc.StrategyEngine) == "":
 		choice.Reason = strategyEngineVenueUnsupported(sc, rc)
 	}
 	if choice.Reason == "" {
@@ -612,6 +619,8 @@ func (c strategyEngineChoice) describe() string {
 
 func strategyEngineSource(sc StrategyConfig) string {
 	switch {
+	case strategyEngineRobinhood(sc):
+		return robinhoodNoEngineSetting
 	case normalizeStrategyEngine(sc.StrategyEngine) != "":
 		return "per-strategy"
 	case sc.strategyEngineRoot != "":

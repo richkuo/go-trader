@@ -510,6 +510,9 @@ func egressStartupTargets(cfg *Config, feedRole bool) []string {
 		if binanceUSClientSetting(cfg) == binanceUSReadsGo && slices.ContainsFunc(cfg.Strategies, binanceUSReadingStrategy) {
 			set[urlHost(binanceUSAPIURL)] = true
 		}
+		if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return robinhoodDecidesInGo(sc, cfg.Regime) }) {
+			set[urlHost(yahooAPIURL)] = true
+		}
 	}
 	if cfg != nil && !processEgress.directNotifications() {
 		if cfg.Discord.Enabled {

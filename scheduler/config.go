@@ -1404,7 +1404,7 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		}
 		cfg.Strategies[i].strategyEngineRoot = normalizeStrategyEngine(cfg.StrategyEngine)
 		cfg.Strategies[i].binanceUSGoHold = ""
-		if strategyEngineVenueReader(cfg.Strategies[i]) {
+		if strategyEngineVenueReader(cfg.Strategies[i]) && !strategyEngineRobinhood(cfg.Strategies[i]) {
 			cfg.Strategies[i].binanceUSGoHold = binanceUSGoHold(&cfg)
 		}
 		cfg.Strategies[i].paperCircuitBreakerOff = !cfg.PaperCircuitBreakersEnabled() && portfolioScopeFor(cfg.Strategies[i]) == ScopePaper

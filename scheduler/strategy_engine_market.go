@@ -19,6 +19,9 @@ type engineMarket struct {
 	closedFrame   func(selection *strategyengine.ClosedSelection) (*strategyengine.Frame, error)
 	checkTiming   func(rows [][]float64, timing *strategyengine.SealedTiming, timeframe string) error
 	barTime       func(ms int64) string
+	historySource string
+	closedRefused map[string]string
+	freshClosed   func(selection *strategyengine.ClosedSelection, timeframe string, atMs, cutoffMs int64) error
 }
 
 var hyperliquidEngineMarket = &engineMarket{
@@ -40,12 +43,27 @@ var hyperliquidEngineMarket = &engineMarket{
 	barTime:     pythonISOTime,
 }
 
-func (m *engineMarket) selectClosed(f *engineFrame, timeframe string, cutoffMs int64, limit, minRows int) (*strategyengine.ClosedSelection, error) {
+func (c *engineCycle) selectClosed(f *engineFrame, timeframe string, atMs int64, limit, minRows int) (*strategyengine.ClosedSelection, error) {
+	m := c.market
+	if why, refused := m.closedRefused[timeframe]; refused {
+		return nil, fmt.Errorf("closed_bar_decisions does not support %s on %s: %s", timeframe, m.historySource, why)
+	}
 	rows, timing := f.tail(limit + 1)
 	if err := m.checkTiming(rows, timing, timeframe); err != nil {
 		return nil, err
 	}
-	return strategyengine.SelectClosed(rows, timing.Bars, timeframe, cutoffMs, limit, minRows)
+	return m.fresh(rows, timing, timeframe, atMs, c.cutoffMs(), limit, minRows)
+}
+
+func (m *engineMarket) fresh(rows [][]float64, timing *strategyengine.SealedTiming, timeframe string, atMs, cutoffMs int64, limit, minRows int) (*strategyengine.ClosedSelection, error) {
+	selection, err := strategyengine.SelectClosed(rows, timing.Bars, timeframe, atMs, limit, minRows)
+	if err == nil && m.freshClosed != nil {
+		err = m.freshClosed(selection, timeframe, atMs, cutoffMs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return selection, nil
 }
 
 func (m *engineMarket) hold(role, timeframe, reason string) string {

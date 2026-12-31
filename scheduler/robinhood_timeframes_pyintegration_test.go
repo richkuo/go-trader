@@ -184,6 +184,11 @@ func robinhoodTimeframeITConfig(t *testing.T, dir, name string, strat map[string
 }
 
 func TestRobinhoodTimeframeRealBinary(t *testing.T) {
+	t.Run("GoYahooChecksMatchPython", rhYahooChecksMatchPython)
+	t.Run("GoYahooReadFaults", rhYahooReadFaults)
+	t.Run("GoYahooProcessTrace", rhYahooProcessTrace)
+	t.Run("GoYahooSlowReadHoldsOnlyItsReaders", rhYahooSlowReadHoldsOnlyItsReaders)
+	t.Run("GoYahooSelectionAndReporting", rhYahooSelectionAndReporting)
 	t.Run("RefusesUnsupportedTimeframesBeforeAnyCycle", func(t *testing.T) {
 		root := htfITRoot(t)
 		bin := robinhoodTimeframeITBinary(t, root)

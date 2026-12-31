@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iter"
 	"math"
 	"slices"
 	"strings"
@@ -66,14 +65,12 @@ type optionReadPlan struct {
 	batch   map[string]optionBatchQuote
 	quotes  map[string]*optionRead
 	windows map[optionWindowKey]*optionRead
-	regimes map[regimeBundleKey]chan struct{}
 
-	client       *binanceUSClient
-	candles      *candleCycle
-	cycle        *engineCycle
-	stop         context.CancelCauseFunc
-	finished     chan struct{}
-	regimesReady <-chan struct{}
+	client   *binanceUSClient
+	candles  *candleCycle
+	cycle    *engineCycle
+	stop     context.CancelCauseFunc
+	finished chan struct{}
 
 	mu     sync.Mutex
 	failed []string
@@ -81,7 +78,7 @@ type optionReadPlan struct {
 
 func newOptionReadPlan(at time.Time) *optionReadPlan {
 	return &optionReadPlan{at: at.UTC(), batch: map[string]optionBatchQuote{}, quotes: map[string]*optionRead{}, windows: map[optionWindowKey]*optionRead{},
-		regimes: map[regimeBundleKey]chan struct{}{}, finished: make(chan struct{})}
+		finished: make(chan struct{})}
 }
 
 func (c *marketFeedContext) planOptionReads(due []StrategyConfig, state *AppState, mu *sync.RWMutex, prices map[string]float64, missing map[string]*binanceUSReadError) {
@@ -103,6 +100,9 @@ func (c *marketFeedContext) planOptionReads(due []StrategyConfig, state *AppStat
 		plan.batch[symbol] = optionBatchQuote{err: failure}
 	}
 	c.options = plan
+	for _, r := range plan.readers {
+		c.joinTail(tailReader{id: r.id, bundle: r.bundle, wait: func() { plan.wait(r) }, stop: func() { plan.endWait(errOptionWaitEnded) }})
+	}
 }
 
 func (p *optionReadPlan) add(sc StrategyConfig, legs []optionLegRequest) {
@@ -351,19 +351,8 @@ func settlementWindowPrice(rows []candleRow, first int64) (float64, string) {
 	return price, ""
 }
 
-func (c *marketFeedContext) deferredRegimes() map[regimeBundleKey]chan struct{} {
-	if c == nil || c.options == nil {
-		return nil
-	}
-	return c.options.regimes
-}
-
-func (c *marketFeedContext) readsOptions(id string) bool {
-	return c != nil && c.options != nil && slices.ContainsFunc(c.options.readers, func(r optionReader) bool { return r.id == id })
-}
-
 func (c *marketFeedContext) optionRefreshAt(id string) time.Time {
-	if c.readsOptions(id) {
+	if c.options != nil && c.readsInTail(id) {
 		return c.options.at
 	}
 	return time.Now().UTC()
@@ -380,89 +369,6 @@ func (p *optionReadPlan) wait(r optionReader) {
 	for _, key := range r.windows {
 		<-p.windows[key].done
 	}
-	if ready := p.regimes[r.bundle]; ready != nil {
-		<-ready
-	}
-}
-
-func (p *optionReadPlan) inReadyOrder(until time.Time) iter.Seq[int] {
-	return func(yield func(int) bool) {
-		arrived := make(chan int, len(p.readers))
-		for i, r := range p.readers {
-			go func() {
-				p.wait(r)
-				arrived <- i
-			}()
-		}
-		var bound <-chan time.Time
-		if !until.IsZero() {
-			timer := time.NewTimer(time.Until(until))
-			defer timer.Stop()
-			bound = timer.C
-		}
-		var ready []int
-		for range p.readers {
-			for more := true; more; {
-				if len(ready) == 0 {
-					select {
-					case i := <-arrived:
-						ready = append(ready, i)
-					case <-bound:
-						p.endWait(errOptionWaitEnded)
-					}
-					continue
-				}
-				select {
-				case i := <-arrived:
-					ready = append(ready, i)
-				default:
-					more = false
-				}
-			}
-			slices.Sort(ready)
-			next := ready[0]
-			ready = ready[1:]
-			if !yield(next) {
-				return
-			}
-		}
-	}
-}
-
-func (c *marketFeedContext) strategiesInReadOrder(due []StrategyConfig, waitUntil func() time.Time, ready func(id string)) iter.Seq[StrategyConfig] {
-	return func(yield func(StrategyConfig) bool) {
-		later := map[string]StrategyConfig{}
-		for _, sc := range due {
-			if c.readsOptions(sc.ID) {
-				later[sc.ID] = sc
-			} else if !yield(sc) {
-				return
-			}
-		}
-		if c == nil || c.options == nil {
-			return
-		}
-		for i := range c.options.inReadyOrder(waitUntil()) {
-			id := c.options.readers[i].id
-			ready(id)
-			if sc, ok := later[id]; ok && !yield(sc) {
-				return
-			}
-		}
-		if c.options.regimesReady != nil {
-			<-c.options.regimesReady
-		}
-	}
-}
-
-func otherStrategiesNextPass(cfg *Config, feed *marketFeedContext, delay func(others *Config) time.Duration) (nextPass, waitUntil time.Time) {
-	others := *cfg
-	others.Strategies = slices.DeleteFunc(slices.Clone(cfg.Strategies), func(sc StrategyConfig) bool { return feed.readsOptions(sc.ID) })
-	if len(others.Strategies) == 0 {
-		return time.Time{}, time.Time{}
-	}
-	now, left := time.Now(), delay(&others)
-	return now.Add(left), now.Add(left - min(left/2, time.Second))
 }
 
 func (p *optionReadPlan) report() {

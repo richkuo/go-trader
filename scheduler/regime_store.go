@@ -621,7 +621,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 				continue
 			}
 			inputs[i] = blob
-		} else if venueRegimePlatform(req.Key.Platform) {
+		} else if venueRegimePlatform(req.Key) {
 			engines[i] = regimeBundleEngine(req, due, rc, feed)
 		}
 		runnable[req.Key] = true
@@ -634,7 +634,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 	deferred := feed.deferredRegimes()
 	var first, later []int
 	for i, req := range reqs {
-		if deferred != nil && req.Key.Platform == regimePlatformIBKR && engines[i] == strategyEngineGo {
+		if deferred != nil && regimeReadsInTail(req.Key) && engines[i] == strategyEngineGo {
 			deferred[req.Key] = make(chan struct{})
 			later = append(later, i)
 		} else {
@@ -695,7 +695,7 @@ func startRegimeStorePopulationWithExports(store *RegimeStore, due []StrategyCon
 	if len(later) > 0 {
 		running.Store(2)
 		ready := make(chan struct{})
-		feed.options.regimesReady = ready
+		feed.tail.regimesReady = ready
 		go populate(shutdownReadOnlyCtx, later, ready)
 	}
 	go populate(popCtx, first, done)

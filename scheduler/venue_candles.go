@@ -33,6 +33,8 @@ type candleSource interface {
 	Key(symbol, timeframe string) (marketFeedKey, error)
 	Fetch(ctx context.Context, key marketFeedKey, rows int) ([]candleRow, error)
 	MaxRows() int
+	Parallel(keys int) int
+	BoundaryMs(openMs int64, timeframe string, bars int) int64
 }
 
 type candleNeed struct {
@@ -129,7 +131,7 @@ func (c *candleCycle) plan(unprepared error) {
 }
 
 func (c *candleCycle) read(ctx context.Context) {
-	slots := make(chan struct{}, binanceUSParallelReads)
+	slots := make(chan struct{}, c.source.Parallel(len(c.entries)))
 	for _, e := range c.entries {
 		select {
 		case <-e.done:
@@ -218,7 +220,7 @@ func (c *candleCycle) tail(symbol, timeframe string, rows int, defect func(candl
 			return e.key, nil, fmt.Errorf("the %s %s candle at %s %s", symbol, timeframe, candleTimeText(row.OpenMs), why)
 		}
 	}
-	if n := len(tail); n > 0 && c.cutoff.UnixMilli() >= candleBoundaryMs(tail[n-1].OpenMs, timeframe, 2) {
+	if n := len(tail); n > 0 && c.cutoff.UnixMilli() >= c.source.BoundaryMs(tail[n-1].OpenMs, timeframe, 2) {
 		return e.key, nil, fmt.Errorf("stale candles: the newest %s %s candle opened at %s, and the cutoff is %s", symbol, timeframe, candleTimeText(tail[n-1].OpenMs), candleTimeText(c.cutoff.UnixMilli()))
 	}
 	return e.key, tail, nil
@@ -247,6 +249,12 @@ func candleBoundaryMs(openMs int64, timeframe string, bars int) int64 {
 type binanceUSCandles struct{ client *binanceUSClient }
 
 func (s binanceUSCandles) MaxRows() int { return binanceUSKlinesMaxRows }
+
+func (s binanceUSCandles) Parallel(int) int { return binanceUSParallelReads }
+
+func (s binanceUSCandles) BoundaryMs(openMs int64, timeframe string, bars int) int64 {
+	return candleBoundaryMs(openMs, timeframe, bars)
+}
 
 func (s binanceUSCandles) Prepare(ctx context.Context) error {
 	if _, err := s.client.currentMarkets(ctx, venueRequestCandle); err != nil {
