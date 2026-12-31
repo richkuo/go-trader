@@ -1936,6 +1936,16 @@ func main() {
 					if exposureCapDM != "" {
 						notifier.SendOwnerDM(partitionPrefixedDM(part, exposureCapDM))
 					}
+					gapDM, gapNext := riskCheckGapMessage(sr, cfg.Strategies, riskCheckGaps[part], tradingNow().UTC())
+					riskCheckGaps[part] = gapNext
+					if gapDM != "" {
+						level := "[CRITICAL]"
+						if gapNext.AlertedAt.IsZero() {
+							level = "[INFO]"
+						}
+						fmt.Printf("%s [%s] %s\n", level, partitionLabel(part), strings.ReplaceAll(gapDM, "\n", " | "))
+						notifier.SendOwnerDM(partitionPrefixedDM(part, gapDM))
+					}
 				}
 
 				if slices.Contains(parts, livePartition) {
@@ -2304,13 +2314,15 @@ func main() {
 				}
 				cycleBook = reads.book()
 				var held []StrategyConfig
+				mu.RLock()
 				for _, part := range parts {
 					for _, sc := range due {
-						if slices.Contains(scopeRisk[part].heldByPending, sc.ID) {
+						if scopeRisk[part].runsAgain(sc, state.Strategies[sc.ID]) {
 							held = append(held, sc)
 						}
 					}
 				}
+				mu.RUnlock()
 				decidePartitions(parts, cycleBook)
 				actOnPartitions(parts, cycleBook, true)
 				for _, part := range kept {
@@ -2823,9 +2835,8 @@ func main() {
 								logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
 								result.Signal = 0
 							}
-							if why := sr.holdEntry(sc, result.Signal, result.CloseFraction, rhPosQty, rhPosSide, true, false); why != "" {
-								logger.Warn("Price hold: %s signal suppressed — %s; closes, stops, ratchet and protection continue (#2329)", signalStr, why)
-								result.Signal = 0
+							if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, rhPosQty, rhPosSide, true, false); why != "" {
+								logPriceHold(logger, signalStr, why, closes)
 							}
 							if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, rhPosQty, rhPosSide, true, false) {
 								logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -2899,9 +2910,8 @@ func main() {
 							logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
 							result.Signal = 0
 						}
-						if why := sr.holdEntry(sc, result.Signal, result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false); why != "" {
-							logger.Warn("Price hold: %s signal suppressed — %s; closes, stops, ratchet and protection continue (#2329)", signalStr, why)
-							result.Signal = 0
+						if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false); why != "" {
+							logPriceHold(logger, signalStr, why, closes)
 						}
 						if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, spotPosCtx.Quantity, spotPosCtx.Side, true, false) {
 							logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -3052,9 +3062,8 @@ func main() {
 							logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
 							result.Signal = 0
 						}
-						if why := sr.holdEntry(sc, result.Signal, result.CloseFraction, tsContracts, tsPosSide, true, true); why != "" {
-							logger.Warn("Price hold: %s signal suppressed — %s; closes, stops, ratchet and protection continue (#2329)", signalStr, why)
-							result.Signal = 0
+						if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, tsContracts, tsPosSide, true, true); why != "" {
+							logPriceHold(logger, signalStr, why, closes)
 						}
 						if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, tsContracts, tsPosSide, true, true) {
 							logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -4868,7 +4877,7 @@ func runTopStepExecuteOrder(sc StrategyConfig, result *TopStepResult, price, cas
 	}
 	isBuy := result.Signal == 1
 	var contracts int
-	if isBuy {
+	if isBuy && !(posSide == "short" && result.CloseFraction > 0) {
 		budget := cash
 		margin := result.ContractSpec.Margin
 		if margin <= 0 {

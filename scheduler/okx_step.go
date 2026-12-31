@@ -152,9 +152,9 @@ func runOKXStep(c okxStepContext, sc StrategyConfig, check okxCheckFunc) (out ok
 			logger.Warn("Notional cap: %s signal suppressed — new opens blocked, exits continue (#1344)", signalStr)
 			result.Signal = 0
 		}
-		if why := sr.holdEntry(sc, result.Signal, result.CloseFraction, okxPosQty, okxPosSide, allowsLong, allowsShort); why != "" {
-			logger.Warn("Price hold: %s signal suppressed — %s; closes, stops, ratchet and protection continue (#2329)", signalStr, why)
-			result.Signal = 0
+		priceHold, holdCloses := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, okxPosQty, okxPosSide, allowsLong, allowsShort)
+		if priceHold != "" {
+			logPriceHold(logger, signalStr, priceHold, holdCloses)
 		}
 		if persistenceHold && pausedBlocksSignal(result.Signal, result.CloseFraction, okxPosQty, okxPosSide, allowsLong, allowsShort) {
 			logger.Warn("Persistence hold: %s signal suppressed — the %s scope has an unacknowledged state save failure, so no new exposure is taken; exits, stops, ratchet and protection continue (#1523)", signalStr, scopeLabel(stratScope))
@@ -170,7 +170,7 @@ func runOKXStep(c okxStepContext, sc StrategyConfig, check okxCheckFunc) (out ok
 		}
 		logEntryAdmission(entryAdm, signalStr, logger)
 		applyEntryAdmission(entryAdm, &result.Signal, &result.CloseFraction)
-		result.CloseReduceOnly = entryAdm.CloseOnly
+		result.CloseReduceOnly = entryAdm.CloseOnly || holdCloses
 		if okxIsLive(sc.Args) && stratState.OKXProtection.holdsNewExposure() && result.Signal != 0 && result.CloseFraction == 0 && !result.CloseReduceOnly {
 			logger.Warn("OKX stop: %s held — protection %s is unresolved", signalStr, stratState.OKXProtection.AlgoClientID)
 			result.Signal = 0

@@ -1019,6 +1019,13 @@ func (a *quoteAdmission) submitReserved(ctx context.Context, q *quoteOwnerState,
 	a.refreshOwner()
 }
 
+func (a *quoteAdmission) capMarksWait() time.Duration {
+	if a.sc.Quote == nil {
+		return priceViewWait
+	}
+	return min(priceViewWait, time.Duration(a.sc.Quote.RequestExpiryMs)*time.Millisecond/4)
+}
+
 func (a *quoteAdmission) capMarks(px float64) marksWithOwn {
 	if a.capPeers == nil {
 		a.mu.RLock()
@@ -1026,7 +1033,7 @@ func (a *quoteAdmission) capMarks(px float64) marksWithOwn {
 		a.mu.RUnlock()
 		a.capPeers = &markBook{}
 		if plan != nil {
-			a.capPeers = readPriceViews(plan)
+			a.capPeers = readPriceViewsWithin(plan, a.capMarksWait())
 		}
 	}
 	return marksWithOwn{strategyMarks: a.capPeers, id: a.sc.ID, prices: map[string]float64{a.coin(): px}}

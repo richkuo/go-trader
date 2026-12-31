@@ -76,6 +76,7 @@ func (r *priceReads) store(lane markLane, marks map[string]mark) {
 		if !ok {
 			m = failedMark(lane.Venue, "the source returned no price")
 		}
+		m.Reason = priceReason(m.Reason)
 		r.marks[i] = m
 		r.logMark(i, m)
 	}
@@ -258,13 +259,19 @@ func (r *priceReads) startFutures() {
 		out := make(map[string]mark, len(symbols))
 		for _, symbol := range symbols {
 			if err != nil {
-				out[symbol] = failedMark(markVenueTopStep, "%v", err)
+				out[symbol] = failedMark(markVenueTopStep, "the TopStep price helper failed; the scheduler log has the cause")
 			} else if price, ok := prices[symbol]; ok {
 				out[symbol] = mark{Price: price, Source: markVenueTopStep, ReceivedAt: now}
 				if mode == FuturesMarkModePaperFallback {
 					out[symbol] = mark{Price: price, Source: "yfinance futures", Fallback: true, Degraded: true, ReceivedAt: now}
 				}
 			}
+		}
+		if err != nil {
+			why := priceReason(err.Error())
+			logOnChangef("price-mark|futures-error|"+string(r.class()), why, "[WARN] TopStep price helper: %s\n", why)
+		} else {
+			logChanges.changed("price-mark|futures-error|"+string(r.class()), "")
 		}
 		if mode == FuturesMarkModePaperFallback {
 			logOnChangef("price-mark|futures-mode|"+string(r.class()), mode, "[WARN] fetch_futures_marks: live mode init failed, degraded to paper (yfinance); these prices are shown and are not used for risk — check TopStepX creds and network\n")
@@ -352,8 +359,12 @@ func startPriceViews(plan *pricePlan) *priceReads {
 }
 
 func readPriceViews(plan *pricePlan) *markBook {
+	return readPriceViewsWithin(plan, priceViewWait)
+}
+
+func readPriceViewsWithin(plan *pricePlan, limit time.Duration) *markBook {
 	r := startPriceViews(plan)
-	r.waitWithin(priceViewWait, plan.lanes()...)
+	r.waitWithin(limit, plan.lanes()...)
 	return r.book()
 }
 

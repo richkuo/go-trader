@@ -251,10 +251,9 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 			x.journal.noteControlHold(sc.ID, controlNotional, "notional cap: "+signalStr+" signal suppressed")
 			result.Signal = 0
 		}
-		if why := sr.holdEntry(sc, result.Signal, result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); why != "" {
-			logger.Warn("Price hold: %s signal suppressed — %s; closes, stops, ratchet and protection continue (#2329)", signalStr, why)
+		if why, closes := sr.holdEntry(sc, &result.Signal, &result.CloseFraction, hlPosQty, hlPosSide, PerpsAllowsLong(sc), PerpsAllowsShort(sc)); why != "" {
+			logPriceHold(logger, signalStr, why, closes)
 			x.journal.noteControlLane(sc.ID, controlBreakPriceHold)
-			result.Signal = 0
 		}
 		mu.RLock()
 		atrConflict := liveATRStopConflictHold(stratState, result.Symbol)

@@ -101,6 +101,62 @@ func poPerps(id, coin string) map[string]any {
 		"capital": 1000, "leverage": 2, "max_drawdown_pct": 90, "allow_no_edge": true}
 }
 
+func (f *bnDaemonFixture) sellHyperliquid(h *hlReadsVenue) {
+	f.t.Helper()
+	f.env = append(f.env, "PYTHONPATH="+hlReadsPythonDir(f.t), "HL_READS_TEST_URL="+h.srv.URL, "HL_READS_TEST_LOG="+f.launches)
+	h.set(func() {
+		h.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			if r.Type != "candleSnapshot" {
+				return false
+			}
+			rows := []any{}
+			step := time.Hour.Milliseconds()
+			last := time.Now().UnixMilli() / step * step
+			for open := last - 220*step; open <= last; open += step {
+				closes := "2000"
+				switch (last - open) / step {
+				case 1:
+					closes = "2010"
+				case 0:
+					closes = "1960"
+				}
+				rows = append(rows, map[string]any{"t": open, "T": open + step - 1, "s": r.Coin, "i": "1h", "o": "2000", "h": "2012", "l": "1955", "c": closes, "v": "5", "n": 3})
+			}
+			_ = json.NewEncoder(w).Encode(rows)
+			return true
+		}
+	})
+}
+
+func poReversal(id, coin string) map[string]any {
+	sc := poPerps(id, coin)
+	sc["args"], sc["direction"] = []any{"sma_crossover", coin, "1h", "--mode=paper"}, "both"
+	return sc
+}
+
+func (f *bnDaemonFixture) wantOneClose(cfg *Config, id, reopened string) {
+	f.t.Helper()
+	env := openEntryTestEnv(f.t, cfg)
+	defer env.store.Close()
+	s := env.strat(id)
+	closes := 0
+	for _, trade := range s.TradeHistory {
+		if trade.IsClose && trade.PositionID == "seed-"+id && trade.Quantity == 1 {
+			closes++
+		}
+	}
+	side, trades := "", 2
+	for _, pos := range s.Positions {
+		side = pos.Side
+	}
+	if reopened != "" {
+		trades++
+	}
+	if side != reopened || closes != 1 || len(s.TradeHistory) != trades {
+		f.t.Errorf("%s: open side %q, %d closes of the long, %d trades, want the side %q, one close and %d trades", id, side, closes, len(s.TradeHistory), reopened, trades)
+	}
+}
+
 func (f *bnDaemonFixture) binanceUSReads() []string {
 	f.v.mu.Lock()
 	defer f.v.mu.Unlock()
@@ -217,6 +273,48 @@ func pvCaseVenueOwnedPrices(t *testing.T) {
 		}
 		if t.Failed() {
 			t.Logf("%s\n%s", out, again)
+		}
+	})
+
+	t.Run("a_missing_peer_price_keeps_the_close_of_a_reversal", func(t *testing.T) {
+		t.Parallel()
+		f, yahoo, hl := poFixture(t)
+		f.sellHyperliquid(hl)
+		yahoo.scene("live", rhYahooScene{fixture: rhYahooBuyRows, fault: func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}})
+		f.writeChecks("go", nil, rhYahooEntry("rh-held", "hold", "ETH", "1h", nil), poReversal("hl-flip", "BTC"))
+		f.editConfig(func(doc map[string]any) { doc["portfolio_risk"] = map[string]any{"max_drawdown_pct": 25} })
+		cfg := f.seedLongs(map[string]string{"rh-held": "ETH", "hl-flip": "BTC"})
+		out, code := f.once()
+		if q := f.quantities(cfg); code != 0 || q["rh-held"] != 1 || !strings.Contains(out, "Price hold: the SELL reversal only closes") {
+			t.Errorf("exit %d, books %v, or no line for the reversal", code, q)
+		}
+		f.wantOneClose(cfg, "hl-flip", "")
+		if t.Failed() {
+			t.Logf("%s", out)
+		}
+	})
+
+	t.Run("a_reversal_that_waits_for_a_slow_venue_closes_one_time", func(t *testing.T) {
+		t.Parallel()
+		f, yahoo, hl := poFixture(t)
+		f.sellHyperliquid(hl)
+		yahoo.scene("live", rhYahooScene{fixture: rhYahooBuyRows, fault: func(http.ResponseWriter, *http.Request) bool {
+			time.Sleep(8 * time.Second)
+			return false
+		}})
+		f.writeChecks("go", nil, rhYahooEntry("rh-held", "hold", "ETH", "1h", nil), poReversal("hl-flip", "BTC"), bnStrategy("bn-buy", "sma_crossover", "A/USDT", nil))
+		cfg := f.seedLongs(map[string]string{"rh-held": "ETH", "hl-flip": "BTC"})
+		out, code := f.once()
+		closed, decided := strings.Index(out, "Price hold: the SELL reversal only closes"), strings.Index(out, "the portfolio risk decision is made")
+		if q := f.quantities(cfg); code != 0 || q["rh-held"] != 1 || q["bn-buy"] <= 0 || closed < 0 || decided < closed {
+			t.Errorf("exit %d, books %v, reversal at %d, second pass at %d", code, q, closed, decided)
+		}
+		f.wantOneClose(cfg, "hl-flip", "short")
+		if t.Failed() {
+			t.Logf("%s", out)
 		}
 	})
 

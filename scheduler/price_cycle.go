@@ -8,16 +8,44 @@ import (
 
 var errPriceWaitEnded = errors.New("no Binance US reply before the wait of this cycle ended")
 
-func (sr *scopeCycleRisk) holdEntry(sc StrategyConfig, signal int, closeFraction, posQty float64, posSide string, allowsLong, allowsShort bool) string {
-	why := sr.entryHoldFor(sc.ID)
-	if why == "" || !pausedBlocksSignal(signal, closeFraction, posQty, posSide, allowsLong, allowsShort) {
-		return ""
+func (sr *scopeCycleRisk) holdEntry(sc StrategyConfig, signal *int, closeFraction *float64, posQty float64, posSide string, allowsLong, allowsShort bool) (why string, closes bool) {
+	if sr == nil || !pausedBlocksSignal(*signal, *closeFraction, posQty, posSide, allowsLong, allowsShort) {
+		return "", false
 	}
-	reverses := posQty <= 0 || signal > 0 == (posSide == "short")
-	if sr.Pending != "" && (reverses || sc.AllowScaleIn || sc.ScaleIn != nil) {
+	why = sr.entryHoldFor(sc.ID)
+	if posQty > 0 && *signal > 0 == (posSide == "short") {
+		if why == "" && sc.Type != "futures" && len(sr.ExposureCapStatus.Gaps) > 0 {
+			why = exposureCapGapDetail(sr.ExposureCapStatus)
+		}
+		if why == "" {
+			return "", false
+		}
+		*closeFraction = 1
+		if sr.Pending != "" {
+			sr.reversedByPending = append(sr.reversedByPending, sc.ID)
+		}
+		return why, true
+	}
+	if why == "" {
+		return "", false
+	}
+	if sr.Pending != "" && (posQty <= 0 || sc.AllowScaleIn || sc.ScaleIn != nil) {
 		sr.heldByPending = append(sr.heldByPending, sc.ID)
 	}
-	return why
+	*signal = 0
+	return why, false
+}
+
+func (sr *scopeCycleRisk) runsAgain(sc StrategyConfig, s *StrategyState) bool {
+	return slices.Contains(sr.heldByPending, sc.ID) || slices.Contains(sr.reversedByPending, sc.ID) && !strategyHasOpenPositions(s)
+}
+
+func logPriceHold(logger *StrategyLogger, signalStr, why string, closes bool) {
+	if closes {
+		logger.Warn("Price hold: the %s reversal only closes the open position, and the new entry waits — %s (#2329)", signalStr, why)
+		return
+	}
+	logger.Warn("Price hold: %s signal suppressed — %s; closes, stops, ratchet and protection continue (#2329)", signalStr, why)
 }
 
 type partitionDecisions struct {

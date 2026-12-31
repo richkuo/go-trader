@@ -10,6 +10,8 @@ import (
 const (
 	markFreshLimit = 5 * time.Minute
 	markClockSkew  = time.Minute
+
+	priceReasonLimit = 300
 )
 
 type mark struct {
@@ -26,6 +28,14 @@ type mark struct {
 
 func failedMark(source, format string, args ...any) mark {
 	return mark{Source: source, Reason: fmt.Sprintf(format, args...)}
+}
+
+func priceReason(text string) string {
+	text = maskHLKeyLike(rhRedact(strings.Join(strings.Fields(text), " ")))
+	if short := truncateRunes(text, priceReasonLimit); short != text {
+		return short + "..."
+	}
+	return text
 }
 
 func (m mark) unusable() string {

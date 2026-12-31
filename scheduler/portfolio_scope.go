@@ -141,7 +141,8 @@ type scopeCycleRisk struct {
 	OwnGaps      map[string][]string
 	markValued   []string
 
-	heldByPending []string
+	heldByPending     []string
+	reversedByPending []string
 
 	ValuationComplete    bool
 	ValuationGap         string

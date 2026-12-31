@@ -192,7 +192,7 @@ Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyper
   - `/info` ONLY `hlInfoPost`,weight held pre-send(shared:durable,no heap fallback;must-send exempt),refund ONLY `settle`;candle window<=5000 rows;429=host pause,no retry,`rate_limited` til post-pause fetch,not unhealthy
   - `*_client` unset=`go`,hold=Python+reason,no Python fallback;publish pre-read
   - `hyperliquid_{read,order}*.go`:1 op+engine/operation;unreadable=error,not empty
-  - `price_*.go`:1 plan+book/cycle,1 lane/source;read ONLY `view(id)`;gap=partition entry hold,peak|latch kept;cycle skip ONLY if all Binance US
+  - `price_*.go`:1 plan+book/cycle,1 lane/source;read ONLY `view(id)`;gap=partition entry hold(flip closes),peak|latch kept,15m DM;cycle skip ONLY if all Binance US
   - `binanceus_*.go`:1 reader/price batch,no split,pinned per cycle|command;unpriced=omitted+logged;429|418=no send til `Retry-After`;status+summary stop at half budget,candles leave 2 batches;candles(`venue_candles.go`):1 read/key/cycle,late=dropped
   - IBKR options+RH `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action,unknown=hold;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel

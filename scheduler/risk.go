@@ -565,7 +565,7 @@ func checkPortfolioRiskWithCompleteness(prs *PortfolioRiskState, cfg *PortfolioR
 	if equityAvailable && !equityComplete && prs.PeakValue <= 0 && marginComplete {
 		equityAvailable = false
 	}
-	if equityAvailable && !equityComplete || !equityAvailable && !marginComplete {
+	if portfolioDrawdownUnread(equityAvailable, equityComplete, marginComplete) {
 		if cfg.MaxNotionalUSD > 0 && totalNotional > cfg.MaxNotionalUSD {
 			return true, true, false, notionalCapHoldDetail(totalNotional, cfg.MaxNotionalUSD)
 		}
