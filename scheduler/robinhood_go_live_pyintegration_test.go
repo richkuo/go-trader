@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -224,10 +225,16 @@ func rhGoLoginMatchesTheReference(t *testing.T) {
 		if !slices.Equal(names, wantNames) || values.Encode() != wantValues.Encode() {
 			t.Errorf("Go fields %v\nPython fields %v, equal values %v", names, wantNames, values.Encode() == wantValues.Encode())
 		}
-		for _, name := range []string{"Accept", "Accept-Language", "Content-Type", "User-Agent", "X-Robinhood-API-Version", "Authorization"} {
-			if got, want := requests[false].Header.Values(name), requests[true].Header.Values(name); !slices.Equal(got, want) {
-				t.Errorf("header %s: Go %q, Python %q", name, got, want)
+		differences := map[string][2]string{}
+		for _, name := range slices.Concat(slices.Collect(maps.Keys(requests[false].Header)), slices.Collect(maps.Keys(requests[true].Header))) {
+			got, want := strings.Join(requests[false].Header.Values(name), "|"), strings.Join(requests[true].Header.Values(name), "|")
+			if got != want {
+				differences[name] = [2]string{got, want}
 			}
+		}
+		listed := map[string][2]string{"Accept-Encoding": {"gzip", "gzip,deflate,br"}, "Connection": {"close", "keep-alive"}}
+		if !maps.Equal(differences, listed) {
+			t.Errorf("headers that differ, Go then Python: %q, want %q", differences, listed)
 		}
 	})
 

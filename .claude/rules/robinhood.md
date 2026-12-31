@@ -7,7 +7,7 @@ paths:
   - "scheduler/agent_info.go"
   - "scripts/*robinhood*"
   - "scripts/update_helpers.sh"
-  - "scripts/migrate-service-layout.py"
+  - "scripts/*migrate*"
   - "systemd/**"
 ---
 
