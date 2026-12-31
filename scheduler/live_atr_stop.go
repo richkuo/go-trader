@@ -75,7 +75,7 @@ func stopBasisATR(pos *Position) float64 {
 }
 
 func admitLiveATRStopAtOpen(sc StrategyConfig, method string, pos *Position) {
-	if pos == nil || pos.Quantity <= 0 || !liveATRStopActive(sc) {
+	if pos == nil || pos.Quantity <= 0 || pos.StopOverride != nil || !liveATRStopActive(sc) {
 		return
 	}
 	if pos.LiveATRStop != nil && pos.LiveATRStop.PositionID == pos.TradePositionID {
@@ -1128,6 +1128,10 @@ func liveATRStopInspectLines(sc StrategyConfig, state *AppState) []string {
 	lines = append(lines, fmt.Sprintf("    owner:             %s (%s)", owner, eligible))
 	for _, pos := range liveATRStopInspectPositions(sc, state) {
 		st := pos.LiveATRStop
+		if st == nil && pos.StopOverride != nil {
+			lines = append(lines, fmt.Sprintf("    %s: not applied; the position has its own percent stop", pos.Symbol))
+			continue
+		}
 		if st == nil {
 			lines = append(lines, fmt.Sprintf("    %s: no state (opened before the policy or not admitted); the stop stays frozen until flat", pos.Symbol))
 			continue
@@ -1156,6 +1160,10 @@ func liveATRStopInspectJSON(sc StrategyConfig, state *AppState) map[string]inter
 	positions := map[string]interface{}{}
 	for _, pos := range liveATRStopInspectPositions(sc, state) {
 		st := pos.LiveATRStop
+		if st == nil && pos.StopOverride != nil {
+			positions[pos.Symbol] = map[string]interface{}{"state": "none", "hold_reason": "percent_stop"}
+			continue
+		}
 		if st == nil {
 			positions[pos.Symbol] = map[string]interface{}{"state": "none", "hold_reason": "not_admitted"}
 			continue

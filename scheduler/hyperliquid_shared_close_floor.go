@@ -760,7 +760,7 @@ func rearmScalarStopAfterFailedClose(sc StrategyConfig, stratState *StrategyStat
 	}
 	mu.RLock()
 	pos := stratState.Positions[symbol]
-	if pos == nil || pos.Quantity <= 0 || effectiveTrailingStopPct(sc, pos) > 0 {
+	if pos == nil || pos.Quantity <= 0 || stopOverrideHold(pos) != "" || effectiveTrailingStopPct(sc, pos) > 0 {
 		mu.RUnlock()
 		return 0, "", hlStopRearmResult{}
 	}

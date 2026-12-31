@@ -8,6 +8,9 @@ import (
 )
 
 func manualSLAutoManaged(sc StrategyConfig, pos *Position) (bool, string) {
+	if pos != nil && pos.StopOverride != nil {
+		return false, ""
+	}
 	if plan, ok := buildHyperliquidProtectionPlan(sc, pos, 0); ok && plan.StopLossATRMult > 0 {
 		return true, fmt.Sprintf("an ATR stop-loss is armed (effective stop_loss_atr_mult=%g)", plan.StopLossATRMult)
 	}

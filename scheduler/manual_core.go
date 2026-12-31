@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -9,8 +10,9 @@ import (
 )
 
 type manualOutputLine struct {
-	stderr bool
-	text   string
+	stderr  bool
+	warning bool
+	text    string
 }
 
 type manualCoreResult struct {
@@ -26,10 +28,14 @@ func (r *manualCoreResult) errf(format string, args ...interface{}) {
 	r.lines = append(r.lines, manualOutputLine{stderr: true, text: fmt.Sprintf(format, args...)})
 }
 
+func (r *manualCoreResult) warnf(format string, args ...interface{}) {
+	r.lines = append(r.lines, manualOutputLine{stderr: true, warning: true, text: fmt.Sprintf(format, args...)})
+}
+
 func (r *manualCoreResult) uiMessage() string {
 	var out []string
 	for _, l := range r.lines {
-		if !l.stderr {
+		if !l.stderr || l.warning {
 			out = append(out, l.text)
 		}
 	}
@@ -697,6 +703,21 @@ func validateManualSizing(cfg *Config, size, notional, margin float64, recordOnl
 	return margin, defaulted, nil
 }
 
+func validateManualOpenStop(in manualOpenInputs, side string) error {
+	if in.RecordOnly || in.SLPct == 0 {
+		return nil
+	}
+	switch {
+	case math.IsNaN(in.SLPct) || math.IsInf(in.SLPct, 0) || in.SLPct < 0:
+		return manualUsagef("error: the percent stop must be a positive number, got %v; no order was sent", in.SLPct)
+	case side == "long" && in.SLPct >= 100:
+		return manualUsagef("error: a percent stop of %v is not possible for a long position; it must be below 100; no order was sent", in.SLPct)
+	case in.SLATRMult != 0:
+		return manualUsagef("error: give a percent stop or an ATR multiple; both were given (percent %v, ATR multiple %v); no order was sent", in.SLPct, in.SLATRMult)
+	}
+	return nil
+}
+
 func (d manualCoreDeps) tuningActivationRefusal(cmd, strategyID string) error {
 	if d.tuningHold == nil {
 		return nil
@@ -724,6 +745,10 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 	if err != nil {
 		return res, err
 	}
+	if err := validateManualOpenStop(in, side); err != nil {
+		return res, err
+	}
+	ownStop := in.SLPct > 0 && !in.RecordOnly
 
 	margin, marginDefaulted, err := validateManualSizing(cfg, in.Size, in.Notional, in.Margin, in.RecordOnly)
 	if err != nil {
@@ -864,6 +889,8 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 
 	var resolvedFillPrice, fillQty, fillFee float64
 	var exchangeOID string
+	var stopOverride *manualStopOverride
+	var stop manualStopVerdict
 
 	if in.DryRun {
 		prefix := "[dry-run]"
@@ -888,10 +915,11 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		if err := manualCheckEntryAdmission(d, "manual-open", strategyID, "before placement", regimeAdmitted); err != nil {
 			return res, err
 		}
+		request := &PendingManualAction{
+			StrategyID: strategyID, Action: "open", Symbol: sc.Symbol, Side: side, EntryATR: entryATR, ATRMethod: resolveATRMethod(sc, cfg),
+			RegimeSnapshots: entryRegimeSnapshots(entryRegime.measured(), cfg.Regime), RegimeOverride: cloneRegimeOverrideApplied(entryRegime.Override)}
 		execResult, execStderr, execErr := d.execute(
-			d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteExecute), sc, hlIntentManual, hlSendRequest{Manual: &PendingManualAction{
-				StrategyID: strategyID, Action: "open", Symbol: sc.Symbol, Side: side, EntryATR: entryATR, ATRMethod: resolveATRMethod(sc, cfg),
-				RegimeSnapshots: entryRegimeSnapshots(entryRegime.measured(), cfg.Regime), RegimeOverride: cloneRegimeOverrideApplied(entryRegime.Override)}}), script, sc.Symbol, openSide,
+			d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteExecute), sc, hlIntentManual, hlSendRequest{Manual: request}), script, sc.Symbol, openSide,
 			resolvedOrderSize,
 			effectiveSLPct, 0, 0, sc.MarginMode, sc.Leverage, hlCloseModeNone,
 			hlExecuteSnapshot{},
@@ -902,7 +930,16 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		execResult, execErr = confirmHyperliquidExecuteFill(execResult, execErr)
 		if execErr != nil {
 			reconcileManualExecuteProtection(d, res, strategyID, sc.Symbol, execResult, nil)
+			if ownStop && manualSendUnrecorded(execResult) {
+				msg := fmt.Sprintf("CRITICAL: [%s] %s: the outcome of this open is unknown and no order record is saved. The entry (client order %s) and its percent stop (client order %s) can exist on Hyperliquid, and the scheduler does not track them. Check the position and the open orders there before the next open.",
+					strategyID, sc.Symbol, execResult.ClientOrderID, execResult.StopClientOrderID)
+				res.warnf("%s", msg)
+				warnNotifier(d.notifier, msg)
+			}
 			return res, manualFailf("error placing order: %v", execErr)
+		}
+		if ownStop {
+			stopOverride, stop = manualStopFromExecute(execResult, sc.Symbol, side, in.SLPct)
 		}
 
 		fill := execResult.Execution
@@ -931,8 +968,14 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		effectiveATRMult = *sc.StopLossATRMult
 	}
 
+	stopNeedsATR := effectiveATRMult > 0
+	if ownStop {
+		stopNeedsATR = stopNeedsATR || (strategyUsesTrailingTPRatchetClose(sc) && sc.TrailingStopATRMultRegime.IsConfigured())
+		effectiveATRMult = 0
+	}
+
 	ratchetFallbackNormalizePending := false
-	if effectiveATRMult == 0 && !in.RecordOnly && strategyUsesTrailingTPRatchetClose(sc) &&
+	if effectiveATRMult == 0 && !ownStop && !in.RecordOnly && strategyUsesTrailingTPRatchetClose(sc) &&
 		sc.TrailingStopATRMultRegime != nil && sc.TrailingStopATRMultRegime.IsConfigured() {
 		label := entryRegime.Label(resolveStrategyRegimeWindow(sc, "atr", cfg.Regime), cfg.Regime)
 		mult, fellBack := manualRatchetOpeningTrailOrFallback(sc.TrailingStopATRMultRegime, label, cfg.resolveManualRatchetFallbackATRMult())
@@ -946,7 +989,7 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 	}
 
 	if !in.RecordOnly && entryATR == 0 && !d.requireExplicitATR {
-		needsATRProtection := effectiveATRMult > 0 || strategyUsesTieredTPATRClose(sc)
+		needsATRProtection := effectiveATRMult > 0 || stopNeedsATR || strategyUsesTieredTPATRClose(sc)
 		if needsATRProtection {
 			fetched, fetchErr, fetchedOK := fetchManualEntryATR(sc, cfg)
 			if fetchedOK {
@@ -965,6 +1008,10 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 					warnNotifier(notifier, fmt.Sprintf(
 						"[manual-open] %s %s: ATR auto-fetch failed (%s); using fallback ATR=%.6f (0.1*%.4f/%.2f lev) — pass --atr explicitly for accuracy",
 						strategyID, sc.Symbol, fetchErr, fb, resolvedFillPrice, sc.Leverage))
+				} else if ownStop {
+					warnNotifier(notifier, fmt.Sprintf(
+						"[manual-open] %s %s: ATR auto-fetch failed (%s) and leverage<=0, so there is no fallback ATR; no ATR-based take-profit is placed. The percent stop does not use the ATR",
+						strategyID, sc.Symbol, stopDetailText(fetchErr)))
 				} else {
 					warnNotifier(notifier, fmt.Sprintf(
 						"[manual-open] %s %s: ATR auto-fetch failed (%s) and leverage<=0 — cannot compute fallback; position is NAKED (no ATR-based SL/TP)",
@@ -1000,13 +1047,22 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		}
 	}
 
+	if ownStop {
+		stopLossOID, stopLossTriggerPx = manualStopBookFields(stopOverride, stop)
+		reportManualOpenStop(res, notifier, strategyID, sc.Symbol, stopOverride, stop)
+	}
+
 	var tpOIDs []int64
-	if !in.RecordOnly && strategyUsesTieredTPATRClose(sc) && entryATR > 0 {
+	if !in.RecordOnly && strategyUsesTieredTPATRClose(sc) && entryATR > 0 && (!ownStop || stop.Outcome == manualStopResting || stop.Outcome == manualStopRefused) {
 		oids, warn, err := placeManualProtectionInline(d.engine, sc, side, fillQty, resolvedFillPrice, entryATR, effectiveATRMult, stopLossOID)
 		if err != nil || warn != "" {
+			held := "position open with SL only"
+			if ownStop && stop.Outcome != manualStopResting {
+				held = "position open with no stop"
+			}
 			warnNotifier(notifier, fmt.Sprintf(
-				"[manual-open] %s %s: TP placement issue (position open with SL only): err=%v warn=%s",
-				strategyID, sc.Symbol, err, warn))
+				"[manual-open] %s %s: TP placement issue (%s): err=%v warn=%s",
+				strategyID, sc.Symbol, held, err, warn))
 		}
 		tpOIDs = oids
 		if len(oids) > 0 {
@@ -1030,6 +1086,7 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		RegimeOverride:                  cloneRegimeOverrideApplied(entryRegime.Override),
 		ATRMethod:                       resolveATRMethod(sc, cfg),
 		TPOIDs:                          tpOIDs,
+		StopOverride:                    stopOverride,
 		RatchetFallbackNormalizePending: ratchetFallbackNormalizePending && stopLossOID > 0 && stopLossTriggerPx > 0,
 		CreatedAt:                       time.Now().UTC(),
 	}
@@ -1040,21 +1097,44 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		if in.RecordOnly {
 			return res, manualFailf("error queuing action: %v", err)
 		}
+		if ownStop && stop.Outcome == manualStopFilledFull {
+			next := "The saved order record books both fills on the next scheduler cycle."
+			if stopOverride.EntryCloid == "" || !d.ordersRecorded(strategyID, sc.Symbol) {
+				next = "No order record is saved, so the scheduler does not book them. Record both fills by hand."
+			}
+			msg := fmt.Sprintf("CRITICAL: [%s] %s: the entry filled %v at $%.4f (order %s) and its percent stop closed %v at $%.4f (order %d), but the open could not be queued. No close was sent, because the account holds no size from this open. %s",
+				strategyID, sc.Symbol, fillQty, resolvedFillPrice, exchangeOID, stop.FillQty, stop.FillAvgPx, stop.OrderID, next)
+			res.warnf("%s", msg)
+			warnNotifier(notifier, msg)
+			return res, manualFailf("error queuing action: %v", err)
+		}
+		cleanupQty, stopUnproven := fillQty, ""
+		if ownStop {
+			cleanupQty -= stop.FillQty
+			if stop.Outcome == manualStopUnresolved || stop.Outcome == manualStopFilledPartial {
+				stopUnproven = stopHoldLabel(stopOverride)
+			}
+		}
 		res.errf("CRITICAL: queue insert failed (%v); on-chain position is open but the scheduler cannot adopt it. Attempting cleanup...", err)
 		cleanupView, cleanupViewErr := d.loadState(strategyID, sc.Symbol)
 		cleanedUp, cleanupMsg := attemptManualOpenCleanup(manualOpenCleanupInput{
 			StrategyID:  strategyID,
 			Symbol:      sc.Symbol,
 			Side:        side,
-			FillQty:     fillQty,
+			FillQty:     cleanupQty,
 			StopLossOID: stopLossOID,
 			TPOIDs:      tpOIDs,
+			StopUnknown: stopUnproven,
 			View:        cleanupView,
 			ViewKnown:   cleanupViewErr == nil,
 			Refetch:     d.fetchOnChainView,
 			Cfg:         cfg,
-			Auth:        d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteClose), sc, hlIntentClose, hlSendRequest{BookQty: fillQty}),
+			Auth:        d.recorded(d.strategyAuth(sc, sc.Symbol, hlWriteClose), sc, hlIntentClose, hlSendRequest{BookQty: cleanupQty}),
 		})
+		if ownStop {
+			cleanupMsg = truncHLAgentText(maskHLKeyLike(strings.Join(strings.Fields(cleanupMsg), " ")), manualCleanupTextLimit)
+			res.warnf("[manual-open] %s %s: the open could not be queued; cleanup: %s", strategyID, sc.Symbol, cleanupMsg)
+		}
 		if cleanedUp {
 			dropFlattenedHLSends(d.stateDB, strategyID, sc.Symbol)
 			warnNotifier(notifier, fmt.Sprintf(
@@ -1063,7 +1143,7 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		} else {
 			warnNotifier(notifier, fmt.Sprintf(
 				"[manual-open] %s %s: queue insert failed (%v) AND auto-flatten failed: %s — MANUAL INTERVENTION REQUIRED on HL UI (side=%s qty=%.6f sl_oid=%d tp_oids=%v)",
-				strategyID, sc.Symbol, err, cleanupMsg, side, fillQty, stopLossOID, tpOIDs))
+				strategyID, sc.Symbol, err, cleanupMsg, side, cleanupQty, stopLossOID, tpOIDs))
 		}
 		return res, manualFailf("error queuing action: %v", err)
 	}
@@ -1071,6 +1151,51 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 	res.queued = true
 	res.outf("Queued: %s position will appear in the dashboard after the next scheduler cycle.", strategyID)
 	return res, nil
+}
+
+const manualCleanupTextLimit = 1200
+
+func manualSendUnrecorded(res *HyperliquidExecuteResult) bool {
+	if res == nil || res.Recorded || res.ClientOrderID == "" {
+		return false
+	}
+	return res.OrderOutcome != hlOrderOutcomeNotSent && res.OrderOutcome != "rejected"
+}
+
+func (d manualCoreDeps) ordersRecorded(strategyID, coin string) bool {
+	if d.stateDB == nil {
+		return false
+	}
+	rows, err := d.stateDB.unresolvedHLSendIntents()
+	if err != nil {
+		return false
+	}
+	for _, in := range rows {
+		if in.StrategyID == strategyID && in.Coin == coin && in.Kind == hlIntentManual {
+			return true
+		}
+	}
+	return false
+}
+
+func reportManualOpenStop(res *manualCoreResult, notifier *MultiNotifier, strategyID, symbol string, o *manualStopOverride, v manualStopVerdict) {
+	alert := func(format string, args ...interface{}) {
+		msg := fmt.Sprintf("CRITICAL: [%s] %s: ", strategyID, symbol) + fmt.Sprintf(format, args...)
+		res.warnf("%s", msg)
+		warnNotifier(notifier, msg)
+	}
+	switch v.Outcome {
+	case manualStopResting:
+		res.outf("Stop-loss armed at $%.4f (OID=%d)", v.TriggerPx, v.OrderID)
+	case manualStopFilledFull:
+		res.outf("The percent stop filled at once: %v at $%.4f (OID=%d). The scheduler books the open and its close on the next cycle.", v.FillQty, v.FillAvgPx, v.OrderID)
+	case manualStopRefused:
+		alert("the position is open, but its %v%% stop did not rest: %s. The position has NO stop and none is placed automatically. After the next scheduler cycle, set one with `go-trader manual-update-sl %s --trigger %.4f` or close the position.", o.Pct, v.Reason, strategyID, o.RequestedTriggerPx)
+	case manualStopFilledPartial:
+		alert("the %v%% stop (%s) filled %v at $%.4f, and the state of the rest is not proven. The scheduler books the proven part and looks up the rest; no second stop is placed.", o.Pct, stopHoldLabel(o), v.FillQty, v.FillAvgPx)
+	default:
+		alert("the position is open, but the outcome of its %v%% stop (%s) is unknown: %s. The position may have NO stop. The scheduler looks the stop up each minute; no second stop is placed.", o.Pct, stopHoldLabel(o), v.Reason)
+	}
 }
 
 type manualAddInputs struct {
@@ -1502,6 +1627,11 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 		}
 	}
 
+	if intentFullClose && hyperliquidIsLive(sc.Args) && stopOverrideHold(pos) == stopHoldUnresolved {
+		if why := settleStopHoldForClose(res, sc, pos); why != "" {
+			return res, manualFailf("error: %s", why)
+		}
+	}
 	cancelOID := int64(0)
 	if intentFullClose {
 		cancelOID = pos.StopLossOID
@@ -1565,6 +1695,7 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 		PreSend:         preSend,
 		AvgCost:         pos.AvgCost,
 		EntryATR:        pos.EntryATR,
+		StopHold:        stopOverrideHold(pos),
 	}
 
 	execResult, stderr, execErr := d.execute(
@@ -1589,6 +1720,11 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 	if execResult.CancelStopLossError != "" {
 		res.errf("warning: manual close cancel failed (non-fatal) for %s/%s: %s (sl_oid=%d tp_oids=%v) — verify HL on-chain triggers",
 			strategyID, sc.Symbol, execResult.CancelStopLossError, cancelOID, extraCancelOIDs)
+	}
+	if o := pos.StopOverride; o != nil && cancelOID > 0 && !containsInt64(hyperliquidExecuteSucceededCancelOIDs(execResult, []int64{cancelOID}), cancelOID) {
+		msg := fmt.Sprintf("CRITICAL: [%s] %s: the close was sent, but the cancel of the percent stop (order %d) is not confirmed. It may still rest on Hyperliquid. Check the open orders and cancel it there.", strategyID, sc.Symbol, cancelOID)
+		res.warnf("%s", msg)
+		notifyCloseRearm(d.notifier, msg)
 	}
 
 	fill := execResult.Execution
@@ -1633,6 +1769,7 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 		ExchangeOrderID: exchangeOID,
 		RealizedPnL:     realizedPnL,
 		IsFullClose:     actualFullClose,
+		StopOverride:    pos.StopOverride,
 		CreatedAt:       time.Now().UTC(),
 	}
 	queueErr := d.stateDB.InsertPendingManualAction(action)
@@ -2221,6 +2358,10 @@ func manualUpdateSLCore(d manualCoreDeps, sc StrategyConfig, in manualSLInputs) 
 		return res, nil
 	}
 
+	if err := settleStopHoldForEdit(res, sc, pos, "manual-update-sl"); err != nil {
+		return res, err
+	}
+
 	slResult, slStderr, slErr := d.updateSL(d.strategyAuth(sc, symbol, hlWriteStop), sc.Script, symbol, pos.Side, placeQty, in.Trigger, pos.StopLossOID)
 	if slStderr != "" {
 		res.errf("SL update stderr: %s", slStderr)
@@ -2287,6 +2428,11 @@ func manualCancelSLCore(d manualCoreDeps, sc StrategyConfig, in manualSLInputs) 
 		return res, err
 	}
 
+	if !in.DryRun {
+		if err := settleStopHoldForEdit(res, sc, pos, "manual-cancel-sl"); err != nil {
+			return res, err
+		}
+	}
 	if pos.StopLossOID == 0 {
 		return res, manualFailf("error: no resting stop-loss to cancel for %s/%s", strategyID, symbol)
 	}
@@ -2319,6 +2465,9 @@ func manualCancelSLCore(d manualCoreDeps, sc StrategyConfig, in manualSLInputs) 
 		Symbol:     symbol,
 		Side:       pos.Side,
 		CreatedAt:  time.Now().UTC(),
+	}
+	if pos.StopOverride != nil {
+		action.StopOverride = pos.StopOverride.operatorEdited(pos, stopHoldOperatorCancelled, "the operator cancelled the stop")
 	}
 	if err := d.stateDB.InsertPendingManualAction(action); err != nil {
 		return res, manualFailf("CRITICAL: stop-loss cancelled on-chain but queue insert failed (%v); the position is now UNPROTECTED and the scheduler still tracks the old OID. Re-arm protection or restart immediately.", err)

@@ -94,6 +94,7 @@ type manualOpenCleanupInput struct {
 	FillQty     float64
 	StopLossOID int64
 	TPOIDs      []int64
+	StopUnknown string
 	View        manualStateView
 	ViewKnown   bool
 	Refetch     func() (hlOnChainCoinView, error)
@@ -204,6 +205,9 @@ func attemptManualOpenCleanup(in manualOpenCleanupInput) (bool, string) {
 	cancelled := hyperliquidSucceededCancelOIDs(result, req.CancelOIDs)
 	if len(cancelled) < len(req.CancelOIDs) {
 		return false, fmt.Sprintf("position closed (%.6f %s) but the cancel of the orphan triggers was not confirmed (requested %v, confirmed %v: %s) — cancel them on the Hyperliquid UI", filled, operatorSizedCloseLabel(plan.Mode), req.CancelOIDs, cancelled, result.CancelStopLossError)
+	}
+	if in.StopUnknown != "" {
+		return false, fmt.Sprintf("position closed (%.6f %s), but the cancel of its percent stop (%s) is not proven — check the open orders on the Hyperliquid UI and cancel it there", filled, operatorSizedCloseLabel(plan.Mode), in.StopUnknown)
 	}
 	return true, fmt.Sprintf("position flattened (%.6f %s) and orphan triggers cancelled", filled, operatorSizedCloseLabel(plan.Mode))
 }

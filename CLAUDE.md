@@ -36,12 +36,12 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
   - `portfolio_risk.paper`/`paper_sources[].portfolio_risk`:evaluators via `partitionRiskConfig`;nested `paper` rejected
   - `portfolio_warning.go`:paused off Top Contributors ONLY if flat(`Quantity==0` regular+option)
   - Live `type: options` refused everywhere(`optionsLiveModeConfigError`)
-  - HL perps `trailing_stop_pct:0` beside positive `stop_loss_pct`/`stop_loss_margin_pct`/`trailing_stop_atr_mult`=refused(loader+backtester `UNSUPPORTED_STOP_OWNER`);beside `stop_loss_atr_mult` valid
+  - HL perps `trailing_stop_pct:0` with >0 `stop_loss_pct`/`stop_loss_margin_pct`/`trailing_stop_atr_mult`=refused(loader+backtester `UNSUPPORTED_STOP_OWNER`);with `stop_loss_atr_mult` valid
 - `close_{defaults,profiles}.go`:system>user>1st-match profile>strategy;explicit `tp_tiers`/stop wins;profiles+`applyUserCloseDefaultRatchetRegimeTrails` pre scalar ATR-stop default;profile exit changes=flat-only(reload+restart)
 - `PortfolioScope` from `isLiveArgs`=SOLE mode classifier;`RiskPartition{Scope,Source}`(`live`/`paper`/`paper:<id>`;`paper_source`=`paper_sources` id,never live)=SOLE risk+storage owner.New surface:`activePartitions`,`filterStatesByPartition`/`strategiesInPartition`,never roster.Paper nice ONLY `checkChildPriority`/`hlBatchGroupPriority`;CPU drop-in ONLY `paper_only`
 - State:SQLite-only,idempotent migrations.`AppState.PortfolioRisk`/`CorrelationSnapshot`=per-`RiskPartition` maps,read only via `partitionRisk(IfPresent)`/`partitionCorrelation`;`initial_capital` only via `SetInitialCapital`
 - Storage:identity map immutable;1 distinct file/partition;lock+save primary>paper>sources by id
-  - EVERY DB caller via `StateStore`(`dbForStrategy`,live-only `liveFile`);ids translate INSIDE `StateDB`;load maps(file,scope)->partition;diagnostics route by `SourceRole`,NEVER scope
+  - EVERY DB caller via `StateStore`(`dbForStrategy`,live-only `liveFile`);ids translate INSIDE `StateDB`;load maps(file,scope)->partition;diagnostics by `SourceRole`,NEVER scope
   - New table=SKILL.md Storage Ownership
   - `settings_journal*`:no trade/save gate;writes=companion file ONLY;seal ONLY `SaveAllCycle`;prune=expired
   - Manual acks by ROW ID in-tx,NEVER high-water;book+queued row=ONE tx;failing rows end;unknown ownership errs pre mutation;combined reads fail whole
@@ -56,21 +56,22 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
   - `notional_cap.go`:hold-only via `pausedBlocksSignal`,never skips cycle,restart-required
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
-- Paper HL book changes ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
+- Paper HL book ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
 - `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,RH,paper BinanceUS|IBKR options ONLY;own>root>`go`(RH:no setting);unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
 - `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
-  - Trade-alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
-  - Span windows(`regime_window_span.go`):`regimeConfigForStrategy` resolves pre any period read;check scripts get period-only specs;HL candle sources ONLY;reload in place ONLY if each consumer resolves the same spec;span directional window needs cert entry `window`
+  - Alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
+  - Span windows(`regime_window_span.go`):`regimeConfigForStrategy` resolves pre any period read;check scripts get period-only specs;HL candle sources ONLY;reload in place ONLY if consumers resolve one spec;span directional window needs cert entry `window`
 - `trailing_tp_ratchet*`:NO on-chain TP;HL perps+`manual`;it+`hedge.go` reload-blocked if open;hedge backtester-rejected
 - `hurst_gate.go`:DEFAULT-OFF,no shipped threshold;holds pos-increasing only,fail-closed FLAT-ONLY;`metrics["hurst"]` ONLY from composite classifier;stays in `run_backtest.py` `stop_keys`
-- LLM entry analysis:advisory-only;`spawnPythonProcess` NEVER `runPython*`;sole `trade_diagnostics.llm_verdict` writer
+- LLM entry:advisory-only;`spawnPythonProcess` NEVER `runPython*`;sole `trade_diagnostics.llm_verdict` writer
 - `di_momentum_*`:advisory,DEFAULT-OFF,HL perps+`manual`(symbol=args coin),no trade/stop/feed/save effect;reserve pre-send,send once
 - Trade marks(`trade_review*.go`,`trade_feedback_analysis*.go`):append-only,no config write;recheck under `configWriteMu`;paid call never retried
 - Marks:own venue,never `AvgCost`;gap=no paper close(`unpriced_book`)
 - `removeStrategyGuarded` refuses with pos rows,unpaused,mirror,queued row;`tradeActionMu`>`configWriteMu`>`mu`
 - `scale_in.go`:geometry frozen via `RiskAnchorPrice`,never blended `AvgCost`
 - `manual*.go`:kill-switch+CB gated;SL edits queue `PendingManualAction`(book written ONLY by re-arm/restore);rejected close never assumes unconfirmed cancel spared trigger;verify-first SL+cancelled-TP restore,NEVER 2nd placement path;unverified=CRITICAL;adopted SL edits never gate;`force-close` live HL perps only
+  - `StopOverride`(percent open)=SOLE stop owner,moves tighter-only;`Hold`=no auto stop;fill ONLY by own OID
 - Paper manual(`portfolioScopeFor`):venue cmds+dashboard refuse pre-state via `manualPaperVenueActionRefusal`;record-only+paper-close book;cycle close=`queuePaperManualCycleClose`,never an order.HL writes need `hlWriteAuth`(zero=deny):strategy/hedge/account-recovery ONLY.`paper_only`=no side-effect write;read-only launch never carries write argv
 - Paper manual limit row(`paperManualLimitRowOwner`):ALWAYS due for orphan cancel lane,live script ONLY;no live script=`orphanLimitStateUnscripted`+`operator_required_since` once(clear:`manual-clear-limit-row --flattened`);startup WARN+DM per row
 - CLI `manual-open`/`manual-add` order:`admitManualEntry` pre-store in ALL feed modes,owner marker+witnesses or standalone locks,else REFUSE;waited regime pending rechecks gates
@@ -88,10 +89,10 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - Pool budgeting:2+ live HL/OKX perps omit capital fields,`margin_per_trade_usd`>0;allocated-pool flat-only
 - Kill switch:`planKillSwitchClose`>`OnChainConfirmedFlat`;HL/OKX perps flat ONLY via strict account-bound read after last close attempt(any nonzero row blocks,closer reply=report);reset prompt single-flight;cancel each `pending_limit_orders` ROW pre-flatten;never gate `reconcilePendingLimitOrders` on kill-switch;cancel!=adoption,never auto-delete unadopted fill
 - Orphan limit cancel:cancel-only lane,status-FIRST finalize,books NO fill;`orphanLimitCancelState`=SSoT(off-book fill=UNTRACKED POSITION)
-- `limitFillExposure*`:books limit fill ONLY once live exposure confirms;per-coin aggregate,never per-row greedy;fail-closed same-dir+contained;`unreadable`/`unbacked` refuse book+block delete
+- `limitFillExposure*`:books limit fill ONLY once live exposure confirms;per-coin total,never per-row greedy;fail-closed same-dir+contained;`unreadable`/`unbacked` refuse book+block delete
 - Limit rows:`decideLimitRowProof`=SOLE book+delete rule(reconcile,orphan,kill switch,manual close/add);delete ONLY terminal+off-book+proven fills==durable booked,guarded;no proof fields/unknown=hold,NEVER 0;uncertain coin peer holds group;book+trades+watermark ONE tx under try manual lock;marker ONLY terminal off-book evidence;`open_order_oids` raises,never empty on unreadable
   - Positive watermark proven ONLY by `fill_proof_binding`(in `CommitLimitFillAdoption` tx),never trade totals/version;unproven|ineligible-owner positive row=kept+marker,never deleted.Live persistence hold covers startup queue pass,unreadable queue,failed fill commit;saves clear only save failures
-  - Unproven/ineligible-owner positive row holds its coin:new limit open refused pre-send under manual-action lock(`limitCoinOperatorHold`),eligible-owner resting orders on it cancel-queued;operator text states no booked size
+  - Unproven/ineligible-owner positive row holds its coin:new limit open refused pre-send in manual-action lock(`limitCoinOperatorHold`),eligible-owner resting orders on it cancel-queued;texts state no booked size
 - `platforms/<name>/adapter.py`:platform-qualified imports;options=`shared_tools/option_types.py`;HL `_sz_decimals()`=`name_to_asset`
 - `shared_strategies/`:open SSoT `open/registry.py`(required `style`);`open/{spot,futures}/strategies.py`=shims,no edits.Close:`close/registry.py` via `from close_registry_loader import ..`,no bare `import registry`.HL tier parity:`tp_model: resting_limit` evaluators=`buildHyperliquidProtectionPlan`(SSoT `tp_tier_parity.json`);`close_tier_fill_price` paper-only;ladder load=`validateTPTierLadders`
 
@@ -107,7 +108,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - `dueStrategies` value-copied:update `cfg.Strategies` first
 - Owner=`OwnerStrategyID`;shared-coin reconcile non-destructive;SL attribution by OID+qty,else `hl_sync_external`
 - Trades:`is_close`/`realized_pnl`;`#T` counts opens by `(strategy_id,position_id)`
-- HL kill-switch shared-coin fill split fail-closed;close side short=buy else sell
+- HL kill-switch shared-coin fill split fail-closed;close short=buy,else sell
 - Invert:composer ONLY(`invert_open_signal`+echo);same-side close zeroed
 - Output:`sort.Strings(keys)`
 - Regime:`adx` default,`composite` opt-in;bare `ranging_directional` covers `_up`/`_down` for gating,certs exact-match
@@ -118,7 +119,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 
 ## PRs/issues
 - Best solution:cost/time/code never narrow;branch+PR,issue-claim vs code,destructive safety win.ETAs:runs only;complexity=scope+risk
-- No bare `#N` in lists;verification after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
+- No bare `#N` in lists;proof after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
 - Old PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
 
 ## Deploy

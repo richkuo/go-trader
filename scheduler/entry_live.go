@@ -41,6 +41,8 @@ type entryIntentRequest struct {
 	AlgoClientID       string  `json:"algo_client_id,omitempty"`
 }
 
+const entryStopNotPlaced = "not_placed"
+
 type entryIntentEvidence struct {
 	Outcome        string  `json:"outcome"`
 	Detail         string  `json:"detail,omitempty"`
@@ -52,6 +54,11 @@ type entryIntentEvidence struct {
 	StopOrderID    string  `json:"stop_order_id,omitempty"`
 	StopStatus     string  `json:"stop_status,omitempty"`
 	StopTriggerPx  float64 `json:"stop_trigger_px,omitempty"`
+	StopSize       float64 `json:"stop_size,omitempty"`
+	StopFilledQty  float64 `json:"stop_filled_qty,omitempty"`
+	StopAvgPx      float64 `json:"stop_avg_px,omitempty"`
+	StopFee        float64 `json:"stop_fee,omitempty"`
+	StopUnproven   bool    `json:"stop_unproven,omitempty"`
 	ObservedAtMs   int64   `json:"observed_at_ms"`
 	RecoveredAfter bool    `json:"recovered_after_restart,omitempty"`
 

@@ -1078,6 +1078,7 @@ func runPostTPStopLossAdjustment(
 	crossLabelDone := unified && unifiedCrossLabelDone(pos, consumptionLabel)
 	currentOID := pos.StopLossOID
 	armed := hlBookArmed(pos)
+	ownStop, stopHold := pos.StopOverride != nil, stopOverrideHold(pos)
 	var peers []hlShareBook
 	var opp float64
 	if share != nil {
@@ -1125,7 +1126,7 @@ func runPostTPStopLossAdjustment(
 		return false, 0, ""
 	}
 
-	if currentOID == 0 {
+	if currentOID == 0 || stopHold != "" {
 		return false, 0, ""
 	}
 
@@ -1165,6 +1166,22 @@ func runPostTPStopLossAdjustment(
 		return false, 0, ""
 	}
 
+	if ownStop && !hlTriggerStrictlyTighter(side, restPx, currentTrigger) {
+		mu.Lock()
+		if p, ok := stratState.Positions[symbol]; ok && p != nil {
+			if unified {
+				completeBookedConsumptionGroup(p, consumptionLabel, false)
+			} else if p.SLAdjustedTiersProcessed <= clearedIdx {
+				p.SLAdjustedTiersProcessed = clearedIdx + 1
+			}
+		}
+		mu.Unlock()
+		if logger != nil {
+			logger.Info("post-TP SL for %s is not tighter than the percent stop at $%.4f; completing tier %d without a stop replace", symbol, currentTrigger, clearedIdx)
+		}
+		return false, 0, ""
+	}
+
 	liqPx := hlLiquidationPxForSide(hlLiquidationPx, hlNetSideByCoin, symbol, side)
 	clampTriggered := false
 	clampAction := hlLiquidationActionReplaceDeferred
@@ -1177,7 +1194,11 @@ func runPostTPStopLossAdjustment(
 		triggerPx = clamped
 		clampTriggered = true
 		defer func() {
-			notifyHLStopPastLiquidation(sc, symbol, side, clampOffendingPx, clamped, liqPx, clampAction, notifier, logger, time.Now().UTC())
+			recovery := hlLiquidationUnprotectedRecovery(sc)
+			if ownStop {
+				recovery = hlPercentStopRecovery
+			}
+			notifyHLStopPastLiquidationAs(sc, symbol, side, clampOffendingPx, clamped, liqPx, clampAction, recovery, notifier, logger, time.Now().UTC())
 		}()
 	}
 
@@ -1335,7 +1356,7 @@ func runPostTPStopLossAdjustment(
 				}
 			}
 			noteMovedStopTrigger(cur)
-			if rule.Kind == "trail_from_here" && rule.TrailATRMult > 0 {
+			if rule.Kind == "trail_from_here" && rule.TrailATRMult > 0 && !ownStop {
 				mult := rule.TrailATRMult
 				cur.PostTPTrailingATRMult = &mult
 				transitionedToTrailing = true
@@ -1401,8 +1422,12 @@ func runPostTPStopLossAdjustment(
 			logger.Error("CRITICAL: post-TP SL for %s cancelled OID=%d but the replacement at $%.4f did not rest: the position has NO exchange-side stop (%s)",
 				symbol, currentOID, triggerPx, reason)
 		}
-		msg = fmt.Sprintf("**HL POST-TP SL PROTECTION LOST** [%s] %s %s: the old stop OID %d was cancelled but the replacement at $%.4f did NOT rest, so the position has no exchange-side stop right now. The next protection sync re-arms the stop (at the preserved trigger if an earlier rule moved it, else the label stop), and the post-%s stop rule runs again once a stop OID exists. Error: %s",
-			sc.ID, symbol, side, currentOID, triggerPx, tpTierLabel(clearedIdx), reason)
+		rearm := "The next protection sync re-arms the stop (at the preserved trigger if an earlier rule moved it, else the label stop)"
+		if ownStop {
+			rearm = hlPercentStopRecovery
+		}
+		msg = fmt.Sprintf("**HL POST-TP SL PROTECTION LOST** [%s] %s %s: the old stop OID %d was cancelled but the replacement at $%.4f did NOT rest, so the position has no exchange-side stop right now. %s, and the post-%s stop rule runs again once a stop OID exists. Error: %s",
+			sc.ID, symbol, side, currentOID, triggerPx, rearm, tpTierLabel(clearedIdx), reason)
 	default:
 		if logger != nil {
 			logger.Warn("post-TP SL for %s not applied (tier %d kept for retry): no confirmed replacement", symbol, clearedIdx)

@@ -1224,13 +1224,19 @@ func manualOpenRequiresATR(sc StrategyConfig, in manualOpenInputs) bool {
 	if mult == 0 && sc.StopLossATRMult != nil {
 		mult = *sc.StopLossATRMult
 	}
-	if mult > 0 || strategyUsesTieredTPATRClose(sc) {
+	if strategyUsesTieredTPATRClose(sc) {
+		return true
+	}
+	if in.SLPct > 0 {
+		return false
+	}
+	if mult > 0 {
 		return true
 	}
 	if strategyUsesTrailingTPRatchetClose(sc) && sc.TrailingStopATRMultRegime.IsConfigured() {
 		return true
 	}
-	return strategyRegimeStopDependent(sc) && in.SLPct <= 0
+	return strategyRegimeStopDependent(sc)
 }
 
 func manualLimitRequiresATR(sc StrategyConfig) bool {

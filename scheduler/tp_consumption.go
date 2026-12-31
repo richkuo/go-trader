@@ -263,10 +263,13 @@ func clearRecordedStopLoss(pos *Position) {
 }
 
 func noteMovedStopTrigger(pos *Position) {
-	if pos == nil || !pos.SLAfterMoved || pos.StopLossOID <= 0 {
+	if pos == nil || pos.StopLossOID <= 0 || !finitePositive(pos.StopLossTriggerPx) {
 		return
 	}
-	if finitePositive(pos.StopLossTriggerPx) {
+	if o := pos.StopOverride; o != nil && o.Hold == "" && o.LastTriggerPx != pos.StopLossTriggerPx {
+		pos.StopOverride = o.adopted(pos.StopLossOID, pos.StopLossTriggerPx)
+	}
+	if pos.SLAfterMoved {
 		pos.SLAfterTriggerPx = pos.StopLossTriggerPx
 	}
 }

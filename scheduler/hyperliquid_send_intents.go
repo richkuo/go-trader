@@ -616,18 +616,24 @@ func (r *hlSendRecord) bookRecovered(cfg *Config, sc StrategyConfig, s *Strategy
 			r.hold(in, "the saved manual action is missing")
 			return
 		}
-		view, err := hlOnChainRefetcher(hyperliquidAccountAddress())()
-		held := hlCloseViewOf(view, in.Coin, hlCloseViewCycleStart)
-		if in.Side == "sell" {
-			held.Signed = -held.Signed
+		row, stop := recoveredManualAction(cfg, sc, in, req, ev, r.notifier)
+		if open := ev.FilledQty - stop.FillQty; open > hlStopSizeTolerance(ev.FilledQty) {
+			view, err := hlOnChainRefetcher(hyperliquidAccountAddress())()
+			held := hlCloseViewOf(view, in.Coin, hlCloseViewCycleStart)
+			if in.Side == "sell" {
+				held.Signed = -held.Signed
+			}
+			if err != nil || !held.Known || held.Signed < open-hlSharedCloseQtyTolerance {
+				r.hold(in, fmt.Sprintf("the order filled %.8f, but the account position does not show it, so nothing is queued", ev.FilledQty))
+				return
+			}
 		}
-		if err != nil || !held.Known || held.Signed < ev.FilledQty-hlSharedCloseQtyTolerance {
-			r.hold(in, fmt.Sprintf("the order filled %.8f, but the account position does not show it, so nothing is queued", ev.FilledQty))
-			return
-		}
-		if err := r.store.InsertPendingManualAction(recoveredManualAction(cfg, sc, *req.Manual, ev, r.notifier)); err != nil {
+		if err := r.store.InsertPendingManualAction(row); err != nil {
 			r.hold(in, "the recovered fill could not be queued: "+err.Error())
 			return
+		}
+		if row.StopOverride != nil && stop.Outcome != manualStopResting && stop.Outcome != manualStopFilledFull {
+			r.criticalOnce(in.ID+"|stop", "[%s] %s: the recovered open is queued, but its percent stop (%s) is %s: %s. No second stop is placed.", in.StrategyID, in.Coin, stopHoldLabel(row.StopOverride), row.StopOverride.Hold, stop.Reason)
 		}
 		r.notifyRecovered(in, ev, fmt.Sprintf("%.8f at $%.4f is queued and books next cycle", ev.FilledQty, ev.AvgPx))
 		return
@@ -729,16 +735,23 @@ func (r *hlSendRecord) applyRecovered(cfg *Config, sc StrategyConfig, s *Strateg
 	return ""
 }
 
-func recoveredManualAction(cfg *Config, sc StrategyConfig, a PendingManualAction, ev entryIntentEvidence, notifier *MultiNotifier) PendingManualAction {
+func recoveredManualAction(cfg *Config, sc StrategyConfig, in *hlSendIntent, req hlSendRequest, ev entryIntentEvidence, notifier *MultiNotifier) (PendingManualAction, manualStopVerdict) {
+	a := *req.Manual
 	a.Quantity, a.FillPrice, a.FillFee, a.ExchangeOrderID, a.CreatedAt = ev.FilledQty, ev.AvgPx, ev.Fee, ev.VenueOrderID, time.Now().UTC()
 	if a.Action != "open" {
-		return a
+		return a, manualStopVerdict{}
 	}
 	a.EntryATR = resolveLimitFillEntryATR(sc, cfg, a.EntryATR, ev.AvgPx, notifier)
 	if oid, err := strconv.ParseInt(ev.StopOrderID, 10, 64); err == nil && oid > 0 && ev.StopStatus != "filled" {
 		a.StopLossOID, a.StopLossTriggerPx = oid, ev.StopTriggerPx
 	}
-	return a
+	if req.Entry.StopLossPct <= 0 {
+		return a, manualStopVerdict{}
+	}
+	var stop manualStopVerdict
+	a.StopOverride, stop = manualStopFromRecovery(newManualStopOverride(a.Symbol, a.Side, req.Entry.StopLossPct), in, ev)
+	a.StopLossOID, a.StopLossTriggerPx = manualStopBookFields(a.StopOverride, stop)
+	return a, stop
 }
 
 func strategyHasTradeForOID(s *StrategyState, oid string) bool {

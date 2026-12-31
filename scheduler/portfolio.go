@@ -67,6 +67,7 @@ type Position struct {
 	PaperSimProof                   string                    `json:"-"`
 	PaperWarningReceipts            []paperWarningReceipt     `json:"-"`
 	RegimeOverrideAtOpen            *regimeOverrideApplied    `json:"regime_override_at_open,omitempty"`
+	StopOverride                    *manualStopOverride       `json:"stop_override,omitempty"`
 	LiveATRStop                     *liveATRStopState         `json:"-"`
 }
 
@@ -115,6 +116,7 @@ type ClosedOptionPosition struct {
 }
 
 func recordClosedPosition(s *StrategyState, pos *Position, closePrice, realizedPnL float64, reason string, closedAt time.Time) {
+	noteStopHoldClosed(s.ID, pos)
 	var duration int64
 	if !pos.OpenedAt.IsZero() {
 		duration = int64(closedAt.Sub(pos.OpenedAt).Seconds())
@@ -468,8 +470,9 @@ type Trade struct {
 	TPOIDs            []int64 `json:"tp_oids,omitempty"`
 	Manual            bool    `json:"manual,omitempty"`
 
-	StopLossATRMult *float64 `json:"stop_loss_atr_mult,omitempty"`
-	TPTiersJSON     string   `json:"tp_tiers_json,omitempty"`
+	StopLossATRMult *float64            `json:"stop_loss_atr_mult,omitempty"`
+	TPTiersJSON     string              `json:"tp_tiers_json,omitempty"`
+	StopOverride    *manualStopOverride `json:"stop_override,omitempty"`
 
 	ReferencePrice        *float64 `json:"reference_price,omitempty"`
 	ReferenceSource       string   `json:"reference_source,omitempty"`
@@ -2015,10 +2018,39 @@ func executeFuturesSignalWithFillFee(s *StrategyState, signal int, symbol string
 	return tradesExecuted, nil
 }
 
+func stampOpenTradeStopOverride(s *StrategyState, db *StateDB, pos *Position) {
+	if s == nil || db == nil || pos == nil || pos.StopOverride == nil || pos.TradePositionID == "" {
+		return
+	}
+	found := false
+	var stale []*Trade
+	for i := range s.TradeHistory {
+		t := &s.TradeHistory[i]
+		if t.PositionID != pos.TradePositionID || t.IsClose || t.StopOverride == nil {
+			continue
+		}
+		found = true
+		if *t.StopOverride != *pos.StopOverride || t.StopLossOID != pos.StopLossOID || t.StopLossTriggerPx != pos.StopLossTriggerPx {
+			stale = append(stale, t)
+		}
+	}
+	if found && len(stale) == 0 {
+		return
+	}
+	if err := db.UpdateOpenTradeStopOverride(s.ID, pos.TradePositionID, pos.StopLossOID, pos.StopLossTriggerPx, pos.StopOverride); err != nil {
+		fmt.Printf("[WARN] %s %s: the stop record of the opening trade could not be saved: %v\n", s.ID, pos.Symbol, err)
+		return
+	}
+	for _, t := range stale {
+		t.StopOverride, t.StopLossOID, t.StopLossTriggerPx = pos.StopOverride, pos.StopLossOID, pos.StopLossTriggerPx
+	}
+}
+
 func stampOpenTradeFromPosition(s *StrategyState, db *StateDB, symbol string, pos *Position) {
 	if pos == nil {
 		return
 	}
+	stampOpenTradeStopOverride(s, db, pos)
 	for i := len(s.TradeHistory) - 1; i >= 0; i-- {
 		t := &s.TradeHistory[i]
 		if t.Symbol != symbol || t.TradeType == TradeTypeFunding {

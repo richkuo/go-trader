@@ -221,6 +221,7 @@ func hyperliquidProtectionPositionSnapshot(pos *Position) *Position {
 		TPConsumptions:                  cloneTPConsumptions(pos.TPConsumptions),
 		RatchetFallbackNormalizePending: pos.RatchetFallbackNormalizePending,
 		LiveATRStop:                     pos.LiveATRStop,
+		StopOverride:                    pos.StopOverride,
 	}
 	if pos.PostTPTrailingATRMult != nil {
 		v := *pos.PostTPTrailingATRMult
@@ -246,7 +247,7 @@ func effectiveTrailingStopPct(sc StrategyConfig, pos *Position) float64 {
 }
 
 func effectiveTrailingStopPctBasis(sc StrategyConfig, pos *Position, basisATR float64) float64 {
-	if sc.Platform != "hyperliquid" {
+	if sc.Platform != "hyperliquid" || (pos != nil && pos.StopOverride != nil) {
 		return 0
 	}
 	switch sc.Type {

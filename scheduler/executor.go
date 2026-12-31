@@ -120,7 +120,10 @@ type HyperliquidExecuteResult struct {
 	OrderOutcome                string                `json:"order_outcome,omitempty"`
 	ClientOrderID               string                `json:"client_order_id,omitempty"`
 	StopClientOrderID           string                `json:"stop_client_order_id,omitempty"`
+	StopLoss                    *hlStopEvidence       `json:"stop_loss,omitempty"`
 	Recorded                    bool                  `json:"-"`
+	SubmittedAtMs               int64                 `json:"-"`
+	StopExpiresAfterMs          int64                 `json:"-"`
 }
 
 type HyperliquidStopLossUpdateResult struct {
@@ -616,13 +619,37 @@ func RunHyperliquidExecute(auth hlWriteAuth, script, symbol, side string, size, 
 			MarginMode: marginMode, Leverage: leverage, CloseMode: closeMode, Snapshot: snapshot})
 		return res, warnings, nil
 	}
+	tags := hlEntryOrderTags{}
+	var submittedAt time.Time
+	if auth.record != nil && auth.record.kind == hlIntentManual && stopLossPct > 0 && closeMode == hlCloseModeNone && snapshot.Entry.Cloid == "" && !hlReadScriptCustom(script) {
+		var err error
+		if tags.Cloid, err = newHyperliquidCloid(); err == nil {
+			tags.StopCloid, err = newHyperliquidCloid()
+		}
+		if err != nil {
+			return &HyperliquidExecuteResult{Platform: "hyperliquid", Timestamp: hlOrderTimestamp(), Error: err.Error(), OrderOutcome: hlOrderOutcomeNotSent}, "", nil
+		}
+		submittedAt = tradingNow()
+		tags.ExpiresAfterMs, tags.StopExpiresAfterMs = submittedAt.Add(hlEntryOrderExpiry).UnixMilli(), submittedAt.Add(hlEntryStopExpiry).UnixMilli()
+		tagged := snapshot
+		tagged.Entry = tags
+		args = buildHyperliquidExecuteArgs(symbol, side, size, stopLossPct, cancelStopLossOID, prevPosQty, marginMode, leverage, closeMode, tagged, extraCancelOIDs...)
+	}
 	stdout, stderr, err := runPythonSideEffect(script, args)
 	if isVenueWriteRefused(err) {
 		return nil, "", err
 	}
 	observeHLAgentScriptOutput(stdout, stderr)
 	hlNoteCoinSubmission(symbol)
-	return parseHyperliquidExecuteOutput(stdout, string(stderr), err)
+	res, warnings, err := parseHyperliquidExecuteOutput(stdout, string(stderr), err)
+	if tags.Cloid != "" {
+		if res == nil {
+			res = &HyperliquidExecuteResult{Platform: "hyperliquid", Timestamp: hlOrderTimestamp(), OrderOutcome: hlOrderOutcomeUnknown}
+		}
+		res.ClientOrderID, res.StopClientOrderID = tags.Cloid, tags.StopCloid
+		res.SubmittedAtMs, res.StopExpiresAfterMs = submittedAt.UnixMilli(), tags.StopExpiresAfterMs
+	}
+	return res, warnings, err
 }
 
 var runHyperliquidExecuteFn = RunHyperliquidExecute

@@ -297,38 +297,64 @@ const (
 
 var hlFeeLookupDelay = 500 * time.Millisecond
 
+type hlOrderFills struct {
+	Qty      float64
+	Notional float64
+	Fee      float64
+}
+
+func (f hlOrderFills) avgPx() float64 {
+	if !(f.Qty > 0) {
+		return 0
+	}
+	return f.Notional / f.Qty
+}
+
 func (op *hlOrderOp) lookupFee(oid, sinceMs int64) (float64, bool) {
+	fills, ok := op.lookupOrderFills(oid, sinceMs, 0)
+	return fills.Fee, ok
+}
+
+func (op *hlOrderOp) lookupOrderFills(oid, sinceMs int64, want float64) (hlOrderFills, bool) {
 	read := op.withReason(feedRestHLFeeLookup)
+	var best hlOrderFills
+	seen := false
 	for try := 1; ; try++ {
 		fills, err := read.userFills(sinceMs, nil)
 		if err == nil {
-			total, matched := 0.0, false
+			total, matched := hlOrderFills{}, false
 			for _, f := range fills {
 				if f.OID != oid {
 					continue
 				}
-				_, _, fee, ferr := hlFillFloats(f)
+				size, px, fee, ferr := hlFillFloats(f)
 				if ferr != nil {
 					op.warnf("the fill history returned malformed fill data for order %d: %v", oid, ferr)
-					return 0, false
+					return hlOrderFills{}, false
 				}
-				total, matched = total+fee, true
+				total.Qty, total.Notional, total.Fee, matched = total.Qty+size, total.Notional+float64(size*px), total.Fee+fee, true
 			}
 			if matched {
-				return total, true
+				if best, seen = total, true; total.Qty >= want-hlStopSizeTolerance(want) {
+					return best, true
+				}
 			}
 		} else if feedRateLimitErr(err) || errors.Is(err, errFeedBudgetExhausted) {
 			op.warnf("the fill fee lookup of order %d is not repeated: %v", oid, err)
-			return 0, false
+			return best, seen
 		}
 		if try == hlFeeLookupTries || op.remaining() < hlExchangeMinTimeout {
-			op.warnf("the fill fee lookup found no fill of order %d (last error: %v)", oid, err)
-			return 0, false
+			if seen {
+				op.warnf("the fill history shows %v of the %v expected for order %d", best.Qty, want, oid)
+			} else {
+				op.warnf("the fill fee lookup found no fill of order %d (last error: %v)", oid, err)
+			}
+			return best, seen
 		}
 		select {
 		case <-op.ctx.Done():
 			op.warnf("the fill fee lookup of order %d ended: %v", oid, op.failure(op.ctx.Err()))
-			return 0, false
+			return best, seen
 		case <-time.After(hlFeeLookupDelay):
 		}
 	}

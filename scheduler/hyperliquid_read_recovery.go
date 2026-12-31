@@ -247,6 +247,12 @@ func (r *hlRecoveryScan) fillOrder(out *entryRecoveryOrder, reply hlOrderReply) 
 			return err
 		}
 	}
+	switch reply.Order["side"] {
+	case "B":
+		out.Side = "buy"
+	case "A":
+		out.Side = "sell"
+	}
 	out.Found, out.Status, out.OrderID = true, reply.Status, strconv.FormatInt(reply.OID, 10)
 	out.OrigSz, out.RemainingSz, out.ExecutedSz = orig, remaining, orig-remaining
 	if reply.Status == "filled" {
