@@ -331,17 +331,17 @@ func (c *binanceUSClient) lastPrice(ctx context.Context, id string, class venueR
 }
 
 func (c *binanceUSClient) klines(ctx context.Context, id, timeframe string, rows int) ([]candleRow, *binanceUSReadError) {
-	return c.readKlines(ctx, url.Values{"symbol": {id}, "interval": {timeframe}, "limit": {strconv.Itoa(min(rows, binanceUSKlinesMaxRows))}})
+	return c.readKlines(ctx, url.Values{"symbol": {id}, "interval": {timeframe}, "limit": {strconv.Itoa(min(rows, binanceUSKlinesMaxRows))}}, venueRequestCandle)
 }
 
-func (c *binanceUSClient) klinesFrom(ctx context.Context, id, timeframe string, startMs int64, rows int) ([]candleRow, *binanceUSReadError) {
-	return c.readKlines(ctx, url.Values{"symbol": {id}, "interval": {timeframe}, "startTime": {strconv.FormatInt(startMs, 10)}, "limit": {strconv.Itoa(rows)}})
+func (c *binanceUSClient) klinesFrom(ctx context.Context, id, timeframe string, startMs int64, rows int, class venueRequestClass) ([]candleRow, *binanceUSReadError) {
+	return c.readKlines(ctx, url.Values{"symbol": {id}, "interval": {timeframe}, "startTime": {strconv.FormatInt(startMs, 10)}, "limit": {strconv.Itoa(rows)}}, class)
 }
 
-func (c *binanceUSClient) readKlines(ctx context.Context, query url.Values) ([]candleRow, *binanceUSReadError) {
+func (c *binanceUSClient) readKlines(ctx context.Context, query url.Values, class venueRequestClass) ([]candleRow, *binanceUSReadError) {
 	const path = "/api/v3/klines"
 	var raw []json.RawMessage
-	if err := c.get(ctx, path, query, binanceUSKlinesWeight, venueRequestCandle, binanceUSKlinesMaxBody, &raw); err != nil {
+	if err := c.get(ctx, path, query, binanceUSKlinesWeight, class, binanceUSKlinesMaxBody, &raw); err != nil {
 		return nil, err
 	}
 	if raw == nil {

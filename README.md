@@ -224,9 +224,9 @@ Generate via `./go-trader init` or `--json`. Skeleton:
 Go is the default for each part that has a Go version, so these parts start no Python process:
 
 - Hyperliquid checks, reads, orders, stops, cancels and closes, live and paper
-- Binance US prices and paper spot checks
+- Binance US prices, paper spot checks and the candles of trade diagnostics
 - IBKR paper options checks, marks and settlement reads
-- Robinhood crypto, live and paper: login, checks, regime labels, account reads, orders and closes, with no setting to go back to Python
+- Robinhood crypto, live and paper: login, checks, regime labels, account reads, orders, closes and the candles of trade diagnostics, with no setting to go back to Python
 - Robinhood paper stock options: checks, marks, settlement and regime labels, with no setting to go back to Python
 - Strategy lists and metadata: `go-trader init`, exit profiles, the entry style of opening trades, the close strategy lists on Discord and the dashboard, and the defaults in the dashboard strategy settings, with no setting to go back to Python
 
@@ -442,6 +442,12 @@ findings and the exact backtest command to validate each one. Read-only against
 the state DB; never blocks or alters a close. Net PnL is the position's whole
 ledger (opening and closing fees and booked funding); an old row with no
 position ledger keeps its own recorded result and the report says how many do.
+
+A background worker reads the candles of each trade. Go reads them for Binance
+US, Robinhood coins and Hyperliquid, and Python for the other platforms, for
+Robinhood stock and when the reads of a venue are set to `"python"`. For Binance
+US and Robinhood coins MFE, MAE and capture ratio are saved only when no candle
+of the trade is missing (SKILL.md § Trade Diagnostics).
 
 The dashboard's **Trade attribution** panel (`GET /api/attribution`) groups
 closed positions by strategy, exit reason, entry regime or entry style and shows

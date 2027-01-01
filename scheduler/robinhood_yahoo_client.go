@@ -42,7 +42,9 @@ type yahooClient struct {
 }
 
 func newYahooClient(base string) *yahooClient {
-	return &yahooClient{base: base, budget: newVenueRequestBudget(yahooRequestLimit), requestTimeout: yahooRequestTimeout, batchTimeout: yahooBatchTimeout}
+	budget := newVenueRequestBudget(yahooRequestLimit)
+	budget.setTradingDemand(0)
+	return &yahooClient{base: base, budget: budget, requestTimeout: yahooRequestTimeout, batchTimeout: yahooBatchTimeout}
 }
 
 var yahooVenue = newYahooClient(yahooAPIURL)

@@ -205,8 +205,9 @@ def _range_output(args):
     invalid = 0
     for row in rows:
         candle = _range_row_to_candle(row)
-        if candle is None:
+        if candle is None or int(row[0]) % 1000:
             invalid += 1
+        if candle is None:
             continue
         t_ms = candle["time"] * 1000
         if t_ms < start_ms or t_ms > end_ms:

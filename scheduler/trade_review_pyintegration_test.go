@@ -134,6 +134,12 @@ func TestTradeReviewRealCandleScriptRangeContract(t *testing.T) {
 			}
 		})
 	}
+	t.Run("diagnostics_metrics_match_python", tdMetricsMatchPython)
+	t.Run("diagnostics_window_faults", tdWindowFaults)
+	t.Run("diagnostics_request_faults", tdRequestFaults)
+	t.Run("diagnostics_range_evidence", tdRangeEvidence)
+	t.Run("diagnostics_probes", tdProbes)
+	t.Run("diagnostics_daemon", tdDaemon)
 }
 
 func TestCandleArchivePublisherGoldenParity(t *testing.T) {
