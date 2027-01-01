@@ -75,6 +75,9 @@ jobs:
       - name: Start the live strategy engine switch test
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips live-engine-switch -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestLiveEngineSwitch[A-Za-z]*$' ./...
 
+      - name: Start the Hyperliquid order daemon and engine parity tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-orders-daemon -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHLOrdersSchedulerProcessTrace|TestHLOrdersFlowsMatchPython)$' ./...
+
       - name: Start the feed process and dashboard candle tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips feed-candles -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestFeedWeightSharedProcesses|TestDashboardCandleIsolation[A-Za-z]*)$' ./...
 
@@ -256,9 +259,6 @@ jobs:
           GO_TRADER_TEST_PREBUILD: pyintegration
           GO_TRADER_TEST_BIN_DIR: ${{ runner.temp }}/ci-test-bins
         run: go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./...
-
-      - name: Start the Hyperliquid order daemon and engine parity tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-orders-daemon -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHLOrdersSchedulerProcessTrace|TestHLOrdersFlowsMatchPython)$' ./...
 
       - name: Start the Robinhood order tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood-orders -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestRobinhoodLiveOrder[A-Za-z]*$' ./...
