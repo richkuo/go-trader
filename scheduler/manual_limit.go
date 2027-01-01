@@ -106,6 +106,7 @@ func RunHyperliquidLimitOpen(auth hlWriteAuth, script, symbol, side string, size
 	if err := auth.check(hlWriteLimitOpen, symbol, 0); err != nil {
 		return nil, "", err
 	}
+	auth = auth.withEngine(pinHLEngine())
 	args := buildHyperliquidLimitOpenArgs(symbol, side, size, limitPx, tif, marginMode, leverage, snapshot)
 	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
 		return nil, "", err

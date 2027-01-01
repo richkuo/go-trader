@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"trading-scheduler/internal/ordersafety"
 	"trading-scheduler/strategyengine"
 )
 
 const (
-	rhSendAttempts       = 3
 	rhCancelReserve      = 12 * time.Second
 	rhCancelReserveShare = 0.4
 	rhFinalMargin        = time.Second
@@ -36,6 +36,8 @@ var (
 	rhRefusalStatuses = []int{400, 401, 403, 404, 422}
 	rhRefusalKeys     = []string{"detail", "non_field_errors"}
 )
+
+var rhOrderRules = ordersafety.Rules{SendsBeforeConnection: 3}
 
 type rhOrderResult struct {
 	outcome, detail string
@@ -81,13 +83,14 @@ type rhOrderOp struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	deadline time.Time
+	engine   ordersafety.Engine
 	result   rhOrderResult
 }
 
 func beginRHOrderOp(session *rhSession, refID string) *rhOrderOp {
 	sideEffectWG.Add(1)
 	limit := min(time.Duration(robinhoodOrderBudgetMs())*time.Millisecond, robinhoodOrderScriptTimeout)
-	op := &rhOrderOp{session: session, deadline: time.Now().Add(limit), result: rhOrderResult{refID: refID}}
+	op := &rhOrderOp{session: session, deadline: time.Now().Add(limit), engine: ordersafety.EngineGo, result: rhOrderResult{refID: refID}}
 	op.ctx, op.stop = context.WithDeadline(shutdownSideEffectCtx, op.deadline.Add(-rhWatchdogMargin))
 	return op
 }
@@ -103,15 +106,7 @@ func (op *rhOrderOp) login() error {
 	return err
 }
 
-type rhSendClass uint8
-
-const (
-	rhSendNotSent rhSendClass = iota
-	rhSendUnknown
-	rhSendAnswered
-)
-
-func (op *rhOrderOp) post(ctx context.Context, address string, payload []byte) (rhReply, rhSendClass, string) {
+func (op *rhOrderOp) post(ctx context.Context, address string, payload []byte) (rhReply, ordersafety.Send, string) {
 	contentType := rhFormContent
 	if payload != nil {
 		contentType = rhJSONContent
@@ -121,27 +116,25 @@ func (op *rhOrderOp) post(ctx context.Context, address string, payload []byte) (
 		op.session.refuse(op.token)
 	}
 	if failed == nil {
-		return reply, rhSendAnswered, ""
+		return reply, ordersafety.Answered, ""
 	}
-	if !failed.connected {
-		return reply, rhSendNotSent, failed.class
-	}
-	return reply, rhSendUnknown, failed.class
+	return reply, ordersafety.TransportFailure(failed.connected), failed.class
 }
 
 func (op *rhOrderOp) ordersURL() string { return op.client.nummus.base + "/orders/" }
 
 func (op *rhOrderOp) orderURL(id string) string { return op.ordersURL() + url.PathEscape(id) + "/" }
 
-func (op *rhOrderOp) sendOrder(payload []byte) (rhReply, rhSendClass, string) {
-	class, detail := rhSendNotSent, "no budget"
-	for attempt := 0; attempt < rhSendAttempts && op.ctx.Err() == nil; attempt++ {
-		var reply rhReply
-		if reply, class, detail = op.post(op.ctx, op.ordersURL(), payload); class != rhSendNotSent {
-			return reply, class, detail
-		}
+func (op *rhOrderOp) sendOrder(payload []byte) (rhReply, ordersafety.Send, string) {
+	var reply rhReply
+	class, detail := ordersafety.NotSent, "no budget"
+	if op.engine != ordersafety.EngineGo {
+		return reply, class, "the operation has no order engine"
 	}
-	return rhReply{}, rhSendNotSent, detail
+	for sends := 0; rhOrderRules.SendAgain(class, false, sends) && op.ctx.Err() == nil; sends++ {
+		reply, class, detail = op.post(op.ctx, op.ordersURL(), payload)
+	}
+	return reply, class, detail
 }
 
 func (op *rhOrderOp) reserve() time.Duration {
@@ -261,10 +254,11 @@ func (op *rhOrderOp) place(symbol, side string, budget float64, sell rhSell, exp
 	result.requested = order.quantity
 	reply, class, detail := op.sendOrder(order.body(result.refID, side))
 	switch class {
-	case rhSendNotSent:
+	case ordersafety.Answered:
+	case ordersafety.NotSent:
 		result.end(robinhoodOutcomeNotSent, "every order submit failed before the request was sent (%s)", detail)
 		return
-	case rhSendUnknown:
+	default:
 		result.end(robinhoodOutcomeUnknown, "order submit failed after the request was sent (%s); the outcome is unknown", detail)
 		return
 	}
@@ -458,7 +452,7 @@ func (op *rhOrderOp) follow(id, side string, requested float64, first map[string
 	reply, class, detail := op.post(ctx, op.orderURL(id)+"cancel/", nil)
 	cancel()
 	switch {
-	case class != rhSendAnswered:
+	case class != ordersafety.Answered:
 		result.cancel.Detail = fmt.Sprintf("cancel request failed (%s)", detail)
 	case reply.status < 200 || reply.status > 299:
 		result.cancel.Detail = fmt.Sprintf("HTTP status %d", reply.status)

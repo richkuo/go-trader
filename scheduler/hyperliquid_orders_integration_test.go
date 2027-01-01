@@ -528,6 +528,28 @@ func TestHLOrdersSendOnceWithUniqueNonces(t *testing.T) {
 		}
 	})
 
+	t.Run("reload during one close", func(t *testing.T) {
+		v := newHLOrdersVenue(t, true)
+		useHLOrders(t, hlReadsGo, v)
+		v.stop(41, "ETH", "A", "0.7", "1900")
+		v.set(func() { v.position = hlReadsPosition("ETH", "0.7") })
+		v.script = func(_ hlSentAction, nth int, _ http.ResponseWriter) bool {
+			if nth == 1 {
+				publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsPython}})
+			}
+			return false
+		}
+		size := 0.3
+		auth := hlOrdersRecord(openTestStore(t, newLimitTestStateDB(t)), sc, hlIntentClose, 0.7, hlWriteClose)
+		res, _, err := RunHyperliquidClose(auth, hyperliquidLiveCloseScript, "ETH", &size, []int64{41})
+		if err != nil || res.OrderOutcome != "filled" || strings.Join(v.sentTypes(), " ") != "cancel order" || v.sent[0].Nonce >= v.sent[1].Nonce || v.size("ETH") != 0.4 {
+			t.Fatalf("the close sent %v with result %+v err=%v, venue %v", v.sentTypes(), res, err, v.size("ETH"))
+		}
+		if _, inGo := routeHLOrder(auth, hyperliquidLiveCloseScript); inGo {
+			t.Fatal("the next operation ignores the accepted selection")
+		}
+	})
+
 	t.Run("used nonce", func(t *testing.T) {
 		prev := hlUsedNonceEvidence
 		t.Cleanup(func() { hlUsedNonceEvidence = prev })
@@ -1238,6 +1260,20 @@ func TestHLOrdersRestartSettlesEachSendOnce(t *testing.T) {
 			}
 			if err := arrive(); err == nil || v.size("ETH") != -0.6 {
 				t.Fatalf("the venue took the expired first close: err=%v, venue %v", err, v.size("ETH"))
+			}
+		})
+		t.Run(name+" close keeps its engine when a reload lands in the proof of an earlier one", func(t *testing.T) {
+			sc, env, v, clock, _ := start(t)
+			advance(t, clock, hlEntryOrderExpiry+entryRecoveryGrace+time.Second)
+			hlReadBudgetState.Store(newHLReadBudget(nil))
+			v.fault = func(r hlReadsRequest, _ int, _ http.ResponseWriter) bool {
+				if r.Type == "orderStatus" {
+					publishHLReadSelection(&Config{HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsGo, Orders: hlReadsPython}})
+				}
+				return false
+			}
+			if outcome, size := send(env, sc, hlCloseModeCross); outcome != "filled" || size != 0.3 || len(v.sent) != 2 || currentHLReadSelection().ordersInGo() {
+				t.Fatalf("outcome %q size %v after %d sends, selection %+v", outcome, size, len(v.sent), currentHLReadSelection())
 			}
 		})
 		for _, skew := range []time.Duration{2 * time.Minute, -10 * time.Minute} {

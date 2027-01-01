@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -364,6 +365,14 @@ func rhWith(base rhRoutes, extra rhRoutes) rhRoutes {
 
 func rhOrderURL(id string) string { return rhTestOrders + id + "/" }
 
+func rhFailSaves(t *testing.T, run func()) {
+	t.Helper()
+	prev := storeCommitHook
+	defer func() { storeCommitHook = prev }()
+	storeCommitHook = func(storageRole) error { return errors.New("disk full") }
+	run()
+}
+
 func TestRobinhoodLiveOrderSignalOutcomes(t *testing.T) {
 	t.Run("GoSendFaultsSendOneOrder", rhGoSendFaults)
 	t.Run("BuyBooksTheConfirmedVenueFill", func(t *testing.T) {
@@ -444,6 +453,21 @@ func TestRobinhoodLiveOrderSignalOutcomes(t *testing.T) {
 		pos := e.state.Strategies["rh-btc"].Positions["BTC"]
 		if pos == nil || math.Abs(pos.Quantity-0.25) > 1e-12 || pos.InitialQuantity != 0.5 {
 			t.Fatalf("position = %+v, want half left", pos)
+		}
+	})
+	t.Run("FailedReservationSendsNothing", func(t *testing.T) {
+		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
+		e.setRoutes(rhWith(rhPrepRoutes(), rhRoutes{
+			"POST " + rhTestOrders:             {rhAccepted("buy")},
+			"GET " + rhOrderURL(rhTestOrderID): {rhOrder("filled", "buy", "9.5", "100.25")},
+		}))
+		trades := 0
+		rhFailSaves(t, func() { trades, _ = e.signal("rh-btc", 1, 0, 100) })
+		if s := e.state.Strategies["rh-btc"]; trades != 0 || s.Cash != 1000 || len(s.Positions) != 0 || len(e.orderPosts()) != 0 || len(e.attemptRows()) != 0 || e.failedAlerts() == 0 {
+			t.Fatalf("a signal with no saved attempt: trades=%d cash=%v positions=%v posts=%d rows=%+v alerts=%d", trades, s.Cash, s.Positions, len(e.orderPosts()), e.attemptRows(), e.failedAlerts())
+		}
+		if trades, _ := e.signal("rh-btc", 1, 0, 100); trades != 1 || len(e.orderPosts()) != 1 || e.onlyAttempt().Status != robinhoodAttemptSettled {
+			t.Fatalf("the next signal after the storage recovers: trades=%d posts=%d rows=%+v", trades, len(e.orderPosts()), e.attemptRows())
 		}
 	})
 	t.Run("DefinitiveNoFillBooksNothingAndReleases", func(t *testing.T) {
@@ -1109,6 +1133,19 @@ func rhSellFilled(cumulative, average string) rhRoutes {
 
 func TestRobinhoodLiveOrderKillSwitch(t *testing.T) {
 	t.Run("HoldingsFaultsKeepTheBook", func(t *testing.T) { rhGoHoldingsFaultsKeepTheBook(t, false) })
+	t.Run("FailedReservationSendsNothing", func(t *testing.T) {
+		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
+		e.setPosition("rh-btc", "BTC", 0.5, 90)
+		held := rhRoutes{"GET " + rhTestHoldings: {rhHoldings(rhAvailable("BTC", "0.5", "0.5"))}}
+		in := e.killSwitchInputs(held, held)
+		in.RHCloser = e.phaseCloser(rhWith(rhSellFilled("0.5", "98"), held), in.RHCloser)
+		var plan KillSwitchClosePlan
+		rhFailSaves(t, func() { plan = planKillSwitchClose(in) })
+		report := plan.RHCloseReport
+		if plan.OnChainConfirmedFlat || report.Errors["BTC"] == nil || !strings.Contains(report.Errors["BTC"].Error(), "nothing was sent") || len(report.ClosedCoins)+len(report.AlreadyFlat) != 0 || len(e.allPostQuantities()) != 0 || len(e.attemptRows()) != 0 || e.bookQty("rh-btc", "BTC") != 0.5 {
+			t.Fatalf("a kill-switch sell with no saved attempt: flat=%t report=%+v posts=%d rows=%+v book=%v", plan.OnChainConfirmedFlat, report, len(e.allPostQuantities()), e.attemptRows(), e.bookQty("rh-btc", "BTC"))
+		}
+	})
 	t.Run("ConfirmsFlatWithAFreshRead", func(t *testing.T) {
 		t.Run("filled_and_verified_flat", func(t *testing.T) {
 			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
@@ -1476,6 +1513,18 @@ func (e *rhLiveEnv) phasedFetcher(phases ...rhRoutes) RobinhoodPositionsFetcher 
 
 func TestRobinhoodLiveOrderCircuitBreaker(t *testing.T) {
 	t.Run("HoldingsFaultsKeepTheBook", func(t *testing.T) { rhGoHoldingsFaultsKeepTheBook(t, true) })
+	t.Run("FailedReservationSendsNothing", func(t *testing.T) {
+		e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))
+		e.setPosition("rh-btc", "BTC", 0.5, 90)
+		e.latchCB("rh-btc")
+		held := rhRoutes{"GET " + rhTestHoldings: {rhHoldings(rhAvailable("BTC", "0.5", "0.5"))}}
+		rhFailSaves(t, func() {
+			runPendingRobinhoodCircuitClosesWithCloser(e, e.phasedFetcher(held, held), rhWith(rhSellFilled("0.5", "97"), held))
+		})
+		if e.pendingRH("rh-btc") == nil || len(e.allPostQuantities()) != 0 || len(e.attemptRows()) != 0 || e.bookQty("rh-btc", "BTC") != 0.5 || len(e.dbTrades("rh-btc")) != 0 {
+			t.Fatalf("a circuit-breaker sell with no saved attempt: pending=%v posts=%d rows=%+v book=%v", e.pendingRH("rh-btc"), len(e.allPostQuantities()), e.attemptRows(), e.bookQty("rh-btc", "BTC"))
+		}
+	})
 	t.Run("KeepsExposureUntilVerifiedFlat", func(t *testing.T) {
 		t.Run("filled_and_flat_clears_pending", func(t *testing.T) {
 			e := newRHLiveEnv(t, rhLiveSpot("rh-btc", "BTC", 1000))

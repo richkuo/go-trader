@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"trading-scheduler/internal/ordersafety"
 )
 
 const (
@@ -85,28 +87,50 @@ type robinhoodOrderAttempt struct {
 }
 
 func (a *robinhoodOrderAttempt) unresolved() bool {
-	if a == nil {
-		return false
+	return a != nil && robinhoodAttemptState(a.Status).Unresolved()
+}
+
+func robinhoodAttemptState(status string) ordersafety.State {
+	switch status {
+	case robinhoodAttemptSubmitting:
+		return ordersafety.Submitting
+	case robinhoodAttemptOpen, robinhoodAttemptUnknown:
+		return ordersafety.Waiting
+	case robinhoodAttemptSettling:
+		return ordersafety.Settling
+	case robinhoodAttemptSettled, robinhoodAttemptNoFill:
+		return ordersafety.Final
 	}
-	switch a.Status {
-	case robinhoodAttemptSubmitting, robinhoodAttemptOpen, robinhoodAttemptUnknown, robinhoodAttemptSettling:
-		return true
-	}
-	return false
+	return ordersafety.StateUnreadable
 }
 
 func robinhoodAttemptStatusRank(status string) int {
-	switch status {
-	case robinhoodAttemptSubmitting:
+	switch robinhoodAttemptState(status) {
+	case ordersafety.Submitting:
 		return 0
-	case robinhoodAttemptOpen, robinhoodAttemptUnknown:
+	case ordersafety.Waiting:
 		return 1
-	case robinhoodAttemptSettling:
+	case ordersafety.Settling:
 		return 2
-	case robinhoodAttemptSettled, robinhoodAttemptNoFill:
+	case ordersafety.Final:
 		return 3
 	}
 	return -1
+}
+
+func robinhoodOrderOperation(side string) ordersafety.Operation {
+	if side == "sell" {
+		return ordersafety.ReduceClose
+	}
+	return ordersafety.Entry
+}
+
+func (a *robinhoodOrderAttempt) admits(side string) bool {
+	prior := ordersafety.PriorClear
+	if a != nil {
+		prior = ordersafety.PriorUnresolved
+	}
+	return rhOrderRules.Admit(robinhoodOrderOperation(side), prior) == ordersafety.Proceed
 }
 
 func robinhoodAttemptSummary(a *robinhoodOrderAttempt) string {
@@ -462,6 +486,18 @@ func (c robinhoodOrderClass) String() string {
 	return "unknown"
 }
 
+func (c robinhoodOrderClass) evidence() ordersafety.Evidence {
+	switch c {
+	case robinhoodOrderConfirmed:
+		return ordersafety.Filled
+	case robinhoodOrderNoFill:
+		return ordersafety.Absent
+	case robinhoodOrderOpen:
+		return ordersafety.Working
+	}
+	return ordersafety.Unproven
+}
+
 func confirmRobinhoodFill(fill *RobinhoodFill, requestedQty float64) error {
 	if fill == nil {
 		return fmt.Errorf("venue returned no confirmed fill")
@@ -675,14 +711,14 @@ func newRobinhoodAttemptRecord(s *StrategyState, symbol, origin, side string, ve
 }
 
 func persistRobinhoodAttemptLocked(store *StateStore, state *AppState, s *StrategyState, a *robinhoodOrderAttempt) error {
-	if prev := robinhoodUnresolvedForCoinLocked(state, a.AccountKey, a.Symbol); prev != nil {
+	if prev := robinhoodUnresolvedForCoinLocked(state, a.AccountKey, a.Symbol); !prev.admits(a.Side) {
 		return fmt.Errorf("Robinhood order attempt %s for %s is still unresolved", prev.AttemptID, a.Symbol)
 	}
 	db, err := store.dbForStrategy(s.ID)
 	if err != nil {
 		return err
 	}
-	if err := db.reserveRobinhoodAttempt(a); err != nil {
+	if err := db.reserveRobinhoodAttempt(a); err != nil && !rhOrderRules.WithoutRecord(robinhoodOrderOperation(a.Side)) {
 		return err
 	}
 	if s.RobinhoodOrders == nil {
@@ -739,7 +775,7 @@ func reserveRobinhoodEmergencyAttempt(store *StateStore, state *AppState, owners
 	currentKey := robinhoodAccountKey()
 	mu.Lock()
 	defer mu.Unlock()
-	if prev := robinhoodUnresolvedForCoinLocked(state, "", symbol); prev != nil {
+	if prev := robinhoodUnresolvedForCoinLocked(state, "", symbol); !prev.admits("sell") {
 		return nil, req, fmt.Errorf("Robinhood attempt %s for %s is unresolved", prev.AttemptID, symbol)
 	}
 	eligible, total := robinhoodEligibleLongBooksLocked(state, owners, symbol, currentKey, expectedAccountID)
@@ -818,8 +854,8 @@ func recordRobinhoodOrderOutcomeLocked(store *StateStore, s *StrategyState, a *r
 	}
 	from := []string{robinhoodAttemptSubmitting, robinhoodAttemptOpen, robinhoodAttemptUnknown}
 	var to string
-	switch class {
-	case robinhoodOrderConfirmed:
+	switch ordersafety.Conclude(ordersafety.SendUnknown, class.evidence()) {
+	case ordersafety.Settle:
 		fill := res.Execution.Fill
 		next.ConfirmedQty = fill.Quantity
 		next.ConfirmedAvgPx = fill.AvgPx
@@ -827,17 +863,22 @@ func recordRobinhoodOrderOutcomeLocked(store *StateStore, s *StrategyState, a *r
 		next.VenueOrderID = fill.OID
 		next.HoldReason = ""
 		to = robinhoodAttemptSettling
-	case robinhoodOrderNoFill:
+	case ordersafety.NoFill:
 		next.HoldReason = ""
 		to = robinhoodAttemptNoFill
-	case robinhoodOrderOpen:
+	case ordersafety.Track:
 		next.HoldReason = detail
 		to = robinhoodAttemptOpen
 	default:
 		next.HoldReason = detail
 		to = robinhoodAttemptUnknown
 	}
-	if err := db.transitionRobinhoodAttempt(&next, from, to); err != nil {
+	if rhOrderRules.May(robinhoodAttemptState(a.Status), robinhoodAttemptState(to)) {
+		err = db.transitionRobinhoodAttempt(&next, from, to)
+	} else {
+		err = fmt.Errorf("robinhood order attempt %s cannot move from %s to %s", a.AttemptID, a.Status, to)
+	}
+	if err != nil {
 		if class != robinhoodOrderConfirmed && class != robinhoodOrderNoFill {
 			a.HoldReason = detail
 		}

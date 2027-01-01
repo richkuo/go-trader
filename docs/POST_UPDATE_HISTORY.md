@@ -2,6 +2,13 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2325: one set of order safety rules for Hyperliquid and Robinhood
+
+Internal change. Restart required. No config key, SQLite schema, status value, ledger export or comparison input change. No migration and no operator action.
+Before this change the Hyperliquid and the Robinhood order clients each decided what a send result means, when a request may leave again, when an order may leave without a saved row and which row change is legal. Now both ask the package `scheduler/internal/ordersafety` (`SKILL.md` § Order safety rules). The rules of each exchange did not change.
+One difference: a Hyperliquid order that first reads open order rows, or the exchange for an earlier close, now fixes its engine before that read. Before this change a config reload during the read could move the order to the other engine.
+Rollback: an older binary reads each row that this release writes.
+
 ### Issue 2323: one Hyperliquid request limit for each host
 
 Runtime default on a host that has a shared weight record. Restart required. Record version 3. New environment variable `GO_TRADER_HL_SHARED_WEIGHT`. No config key, SQLite schema, ledger export or comparison input change.

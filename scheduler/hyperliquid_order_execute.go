@@ -285,7 +285,7 @@ func goHLExecute(auth hlWriteAuth, c hlExecuteCall) (*HyperliquidExecuteResult, 
 				return refuse(op, err)
 			}
 		}
-		send, err := op.openSend(c.Side, plan.order.Cloid, stopCloid, c.StopLossPct, plan.order.Size, c.CloseMode != hlCloseModeReduceOnly)
+		send, err := op.openSend(c.Side, plan.order.Cloid, stopCloid, c.StopLossPct, plan.order.Size, c.CloseMode.operation())
 		if err != nil {
 			return refuse(op, err)
 		}

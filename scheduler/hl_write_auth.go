@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"trading-scheduler/internal/ordersafety"
 )
 
 type hlWriteOp uint8
@@ -49,6 +51,7 @@ type hlWriteAuth struct {
 	account bool
 	script  string
 	engine  *hlReadSelection
+	sender  ordersafety.Engine
 	venue   string
 	cloid   string
 	record  *hlSendRecord
