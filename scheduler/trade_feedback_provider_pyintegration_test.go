@@ -203,7 +203,7 @@ func paidMarksEnginesAgree(t *testing.T) {
 			reply["content"] = paidText(summary(paidEscape(tfaAPISecret, `\u005cu%04x`)))
 		})},
 		{name: "401", status: tradeFeedbackAnalysisFailed, want: "API HTTP 401: " + strings.Repeat("y", 250) + "[redacted]", reply: status(401, strings.Repeat("y", 250)+paidEscape(tfaAPISecret, `\u%04x`))},
-		{name: "429", status: tradeFeedbackAnalysisFailed, want: "API HTTP 429: slow down", reply: status(429, "slow down"), engines: both[1:]},
+		{name: "429", status: tradeFeedbackAnalysisFailed, want: "API HTTP 429: slow down", reply: status(429, "slow down")},
 		{name: "500", status: tradeFeedbackAnalysisFailed, want: "API HTTP 500: broken", reply: status(500, "broken")},
 		{name: "redirect", status: tradeFeedbackAnalysisFailed, want: "API HTTP 307: moved", reply: status(307, "moved")},
 		{name: "refusal", status: tradeFeedbackAnalysisFailed, want: "model refused (category: unspecified)", usage: paidUsage, reply: stop("refusal"), engines: both[1:]},
