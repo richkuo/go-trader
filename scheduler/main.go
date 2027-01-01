@@ -564,6 +564,9 @@ func main() {
 		for _, line := range sendLines {
 			fmt.Println(line)
 		}
+		for _, line := range stopHoldStartupLines(state) {
+			fmt.Println(line)
+		}
 		if err := store.LoadRobinhoodOrderGuards(state, cfg.Strategies); err != nil {
 			msg := fmt.Sprintf("Robinhood order attempts: %v", err)
 			fmt.Fprintf(os.Stderr, "[storage] CRITICAL: refusing to start: %s (exit %d)\n", msg, ExitStorageOwnership)
@@ -1352,6 +1355,8 @@ func main() {
 
 		recoverEntryIntents(cfg, state, store, &mu, notifier, logMgr, tradingNow())
 		recoverHLSendIntents(cfg, state, store, &mu, notifier, logMgr, tradingNow())
+		stopHolds := stopHoldLane{cfg: cfg, state: state, store: store, mu: &mu, notifier: notifier, logMgr: logMgr}
+		stopHolds.run(tradingNow())
 		refreshHLProtectiveDemand(cfg, state, store, &mu)
 		for _, sc := range cfg.Strategies {
 			ss := state.Strategies[sc.ID]
@@ -3203,6 +3208,7 @@ func main() {
 						break
 					}
 					if manualOK && closeFraction > 0 {
+						stopHolds.resolve(sc, sc.Symbol, tradingNow(), true)
 						mu.RLock()
 						pos = stratState.Positions[sc.Symbol]
 						mu.RUnlock()
@@ -3465,6 +3471,8 @@ func main() {
 			}
 			mu.RUnlock()
 		}
+
+		stopHolds.finish()
 
 		mu.Lock()
 		state.LastCycle = time.Now().UTC()

@@ -290,7 +290,7 @@ func goHLExecute(auth hlWriteAuth, c hlExecuteCall) (*HyperliquidExecuteResult, 
 			return refuse(op, err)
 		}
 		if send != nil {
-			res.Recorded = true
+			res.Recorded, res.ClientOrderID, res.SubmittedAtMs, res.StopExpiresAfterMs = true, send.intent.Cloid, send.intent.CreatedAtMs, send.intent.StopExpiresAfterMs
 			c.Snapshot.Entry = hlEntryOrderTags{Cloid: send.intent.Cloid, StopCloid: stopCloid, ExpiresAfterMs: send.intent.ExpiresAfterMs, StopExpiresAfterMs: send.intent.StopExpiresAfterMs}
 			defer func() { send.finish(res.OrderOutcome, res.Error, hyperliquidEntryEvidence(res)) }()
 		}
@@ -319,7 +319,7 @@ func goHLExecute(auth hlWriteAuth, c hlExecuteCall) (*HyperliquidExecuteResult, 
 	fill := &HyperliquidFill{AvgPx: placed.AvgPx, TotalSz: placed.TotalSz, OID: placed.OID, Fee: placed.Fee}
 	res.Execution = &HyperliquidExecution{Action: c.Side, Symbol: c.Symbol, Size: c.Size, Fill: fill}
 	if c.StopLossPct > 0 {
-		op.initialStop(c, plan, res)
+		op.initialStop(c, plan, res, fillsSince)
 	}
 	if fee, ok := op.lookupFee(placed.OID, fillsSince); ok {
 		fill.Fee = fee
@@ -339,7 +339,7 @@ func hlOrderFailureText(p hlPlacement) string {
 	return p.Detail
 }
 
-func (op *hlOrderOp) initialStop(c hlExecuteCall, plan hlExecutePlan, res *HyperliquidExecuteResult) {
+func (op *hlOrderOp) initialStop(c hlExecuteCall, plan hlExecutePlan, res *HyperliquidExecuteResult, fillsSince int64) {
 	fill := res.Execution.Fill
 	size := max(fill.TotalSz-max(c.PrevPosQty, 0), 0)
 	if !(size > 0) {
@@ -354,35 +354,54 @@ func (op *hlOrderOp) initialStop(c hlExecuteCall, plan hlExecutePlan, res *Hyper
 	tags := c.Snapshot.Entry
 	cloid, expiry := tags.StopCloid, int64(0)
 	if cloid != "" {
-		expiry = tags.StopExpiresAfterMs
-		if c.Guarded {
-			res.StopClientOrderID = cloid
-		}
-	} else {
+		expiry, res.StopClientOrderID = tags.StopExpiresAfterMs, cloid
+	}
+	evidence := &hlStopEvidence{Outcome: hlStopNotSent, RequestedSize: size, RequestedTriggerPx: trigger}
+	res.StopLoss = evidence
+	if cloid == "" {
 		var err error
 		if cloid, err = newHyperliquidCloid(); err != nil {
-			res.StopLossError = err.Error()
+			res.StopLossError, evidence.Detail = err.Error(), err.Error()
 			return
 		}
 	}
+	evidence.ClientOrderID = cloid
 	order, err := hlStopOrder(plan.asset, plan.lot, size, trigger, !isLong, cloid)
 	if err != nil {
-		res.StopLossError = err.Error()
+		res.StopLossError, evidence.Detail = err.Error(), err.Error()
 		op.warnf("the initial stop of %s was not sent: %v", c.Symbol, err)
 		return
 	}
+	evidence.RequestedSize = order.Size
 	stop := op.placeResolved(order, hlSendOptions{Reason: feedRestHLSignedStop, ExpiresAfterMs: expiry})
+	evidence.OrderID, evidence.Status = stop.OID, stop.Status
 	switch {
 	case stop.Resting:
+		evidence.Outcome = hlStopResting
 		fill.StopLossOID, fill.StopLossTriggerPx = stop.OID, trigger
 	case stop.Filled:
+		evidence.Outcome = hlStopFilled
+		want := order.Size
+		if stop.TotalSz > 0 {
+			want = min(want, stop.TotalSz)
+		}
+		if proven, ok := op.lookupOrderFills(stop.OID, fillsSince, want); ok {
+			evidence.FillQty, evidence.FillAvgPx, evidence.FillFee, evidence.FillProven = proven.Qty, proven.avgPx(), proven.Fee, true
+		}
 		res.StopLossFilledImmediately, fill.StopLossTriggerPx = true, trigger
 		op.warnf("the stop-loss filled at submit (the price is already through %v)", trigger)
 	default:
 		res.StopLossError = "place_stop_loss: " + stop.Detail
-		if stop.Class == hlSendUnknown {
-			res.StopLossError = "place_stop_loss outcome unknown: " + stop.Detail
+		switch {
+		case stop.Class == hlSendUnknown || stop.Zero:
+			evidence.Outcome = hlStopUnknown
+			if !stop.Zero {
+				res.StopLossError = "place_stop_loss outcome unknown: " + stop.Detail
+			}
+		case stop.Class == hlSendRejected:
+			evidence.Outcome = hlStopRejected
 		}
+		evidence.Detail = stop.Detail
 		op.warnf("%s", res.StopLossError)
 	}
 }

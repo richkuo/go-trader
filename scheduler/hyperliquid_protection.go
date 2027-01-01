@@ -121,6 +121,7 @@ type hlProtectionPlan struct {
 	TPOIDs            []int64
 	TPArmedTiers      []bool
 	ForceSLReplace    bool
+	OwnStop           bool
 	ForceTPReplace    []bool
 	CancelTPOIDs      []int64
 }
@@ -146,13 +147,17 @@ func buildHyperliquidProtectionPlan(sc StrategyConfig, pos *Position, liquidatio
 			slMult = v
 		}
 	}
+	ownStop := pos.StopOverride != nil
+	if ownStop {
+		slMult = 0
+	}
 	tiers := strategyTPTiersForRegime(sc, atrRegime)
 	if slMult <= 0 && len(tiers) == 0 {
 		return hlProtectionPlan{}, false
 	}
 	configuredSLMult := slMult
 	forceSLPastLiquidation := false
-	if liquidationPx > 0 {
+	if liquidationPx > 0 && !ownStop {
 		if clampedMult, clamped := hlClampProtectionSLMult(pos.Side, pos.riskAnchorPrice(), pos.EntryATR, slMult, liquidationPx); clamped {
 			slMult = clampedMult
 			if clampedPx := hlProtectionSLTriggerPx(pos.Side, pos.riskAnchorPrice(), pos.EntryATR, slMult); hlTriggerStrictlyTighter(pos.Side, clampedPx, pos.StopLossTriggerPx) {
@@ -171,6 +176,7 @@ func buildHyperliquidProtectionPlan(sc StrategyConfig, pos *Position, liquidatio
 	tierCount := len(tiers)
 	plan := hlProtectionPlan{
 		ForceSLReplace:  forceSLPastLiquidation,
+		OwnStop:         ownStop,
 		Symbol:          pos.Symbol,
 		Side:            pos.Side,
 		Size:            pos.Quantity,
@@ -924,6 +930,9 @@ func runHyperliquidProtectionSyncCore(
 	}
 	if !syncOK {
 		return false, 0, hlStopRearmResult{}, hlTPRearmResult{}
+	}
+	if plan.OwnStop {
+		plan.ForceSLReplace = false
 	}
 	if hlShareTakeForceTP(sc.ID, symbol) && len(plan.Tiers) > 0 {
 		flags := make([]bool, len(plan.Tiers))

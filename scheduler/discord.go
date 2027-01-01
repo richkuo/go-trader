@@ -1141,6 +1141,9 @@ func collectPositions(sc StrategyConfig, ss *StrategyState, prices map[string]fl
 				extras += fmt.Sprintf(" | SL: $%s (%s)", fmtComma2(pos.StopLossTriggerPx), fmtPnlPct(slPct))
 			}
 		}
+		if hold := pos.StopOverride.statusText(); hold != "" {
+			extras += " | " + hold
+		}
 		tiers := strategyTPTiersForRegime(sc, positionATRRegimeLabel(pos, sc))
 		tps := tieredTPATRPricesFromTiers(tiers, pos.Side, anchor, pos.EntryATR)
 		if len(tps) > 0 {
@@ -1274,6 +1277,9 @@ func tradeAlertExtras(sc StrategyConfig, trade Trade, isClose bool, rc *RegimeCo
 		} else {
 			extras = append(extras, fmt.Sprintf("SL: $%s (%s)", fmtComma2(trade.StopLossTriggerPx), fmtPnlPct(slPct)))
 		}
+	}
+	if hold := trade.StopOverride.statusText(); hold != "" && !isClose {
+		extras = append(extras, hold)
 	}
 	for i, tp := range tps {
 		extras = append(extras, fmt.Sprintf("TP%d: $%s (%gx)", i+1, fmtComma2(tp), tiers[i].Multiple))

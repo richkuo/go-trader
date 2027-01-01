@@ -231,6 +231,7 @@ type hlPlacement struct {
 	AvgPx   float64
 	TotalSz float64
 	Fee     float64
+	Status  string
 	Detail  string
 }
 
@@ -324,16 +325,16 @@ func (op *hlOrderOp) placeResolved(order hlsign.Order, opts hlSendOptions) hlPla
 	switch hlVenueOrderState(found.Status) {
 	case "live":
 		op.warnf("an unreadable placement reply was resolved to resting order %d by its client id", found.OID)
-		return hlPlacement{Class: hlSendAcked, Resting: true, OID: found.OID}
+		return hlPlacement{Class: hlSendAcked, Resting: true, OID: found.OID, Status: found.Status}
 	case "filled", "triggered":
 		op.warnf("an unreadable placement reply was resolved to filled order %d by its client id", found.OID)
-		return hlPlacement{Class: hlSendAcked, Filled: true, OID: found.OID}
+		return hlPlacement{Class: hlSendAcked, Filled: true, OID: found.OID, Status: found.Status}
 	case "rejected", "cancelled":
 		if _, executed, err := hlLimitExecution(found, found.Coin, "cancelled"); err == nil && executed.Sign() == 0 {
-			return hlPlacement{Class: hlSendRejected, Detail: fmt.Sprintf("the venue shows order %d as %s", found.OID, found.Status)}
+			return hlPlacement{Class: hlSendRejected, OID: found.OID, Status: found.Status, Detail: fmt.Sprintf("the venue shows order %d as %s", found.OID, found.Status)}
 		}
 	}
-	out.OID = found.OID
+	out.OID, out.Status = found.OID, found.Status
 	out.Detail += fmt.Sprintf("; the venue shows order %d as %s", found.OID, found.Status)
 	return out
 }

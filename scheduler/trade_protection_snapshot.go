@@ -63,7 +63,7 @@ func stampPositionProtectionSnapshot(pos *Position, sc StrategyConfig) {
 	if pos == nil {
 		return
 	}
-	if pos.StopLossATRMult == nil {
+	if pos.StopLossATRMult == nil && pos.StopOverride == nil {
 		pos.StopLossATRMult = tradeOpenStopLossATRMultForRegime(sc, positionATRRegimeLabel(pos, sc))
 	}
 	if pos.TPTiersJSON == "" {
@@ -78,6 +78,7 @@ func copyPositionOpenSnapshotToTrade(trade *Trade, pos *Position) {
 	trade.EntryATR = pos.EntryATR
 	trade.StopLossOID = pos.StopLossOID
 	trade.StopLossTriggerPx = pos.StopLossTriggerPx
+	trade.StopOverride = pos.StopOverride
 	trade.TPOIDs = cloneInt64s(pos.TPOIDs)
 	if pos.StopLossATRMult != nil {
 		v := *pos.StopLossATRMult

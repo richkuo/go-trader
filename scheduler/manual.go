@@ -480,7 +480,12 @@ func drainPendingManualActions(state *AppState, cfg *Config, store *StateStore) 
 		if applyState := state.Strategies[a.StrategyID]; applyState != nil {
 			historyBefore = len(applyState.TradeHistory)
 		}
+		endDefer := func() {}
+		if applyState := state.Strategies[a.StrategyID]; applyState != nil {
+			endDefer = deferHLTradePersist(applyState)
+		}
 		actionCriticals, err := applyManualActionWithCriticals(state, cfg, scByID, a)
+		endDefer()
 		if err != nil {
 			if !manualActionRetryExpired(a, time.Now().UTC()) {
 				fmt.Printf("[manual] failed to apply action %d (%s %s): %v\n", a.ID, a.Action, a.StrategyID, err)
@@ -654,6 +659,11 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 			pos.ATRMethodAtOpen = resolveATRMethod(sc, cfg)
 		}
 		pos.TradePositionID = newTradePositionID(a.StrategyID, a.Symbol, now)
+		var criticals []string
+		if why := bindManualStopOverride(pos, a); why != "" {
+			fmt.Printf("[manual] %s\n", why)
+			criticals = append(criticals, why)
+		}
 		admitLiveATRStopAtOpen(sc, pos.ATRMethodAtOpen, pos)
 		if paperSimQueueProofHolds(sc, a, "") {
 			pos.PaperSimProof = paperSimPositionProofJSON(pos.TradePositionID)
@@ -685,6 +695,10 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 		ss.Cash -= a.FillFee
 		fmt.Printf("[manual] applied open: %s %s %.6f %s @ $%.4f\n",
 			a.StrategyID, a.Side, a.Quantity, a.Symbol, a.FillPrice)
+		if o := pos.StopOverride; o.boundTo(pos) && bookStopOverrideFill(ss, a.Symbol, nil) {
+			fmt.Printf("[manual] applied percent stop fill: %s %s %.6f @ $%.4f (order %d)\n", a.StrategyID, a.Symbol, o.FillQty, o.FillAvgPx, o.StopOrderID)
+		}
+		return criticals, nil
 
 	case "close":
 		if a.ExchangeOrderID != "" && strategyHasCloseTradeForOID(ss, a.ExchangeOrderID) {
@@ -705,6 +719,9 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 			return nil, fmt.Errorf("position %s/%s is owned by %q, not %q", a.StrategyID, a.Symbol, pos.OwnerStrategyID, a.StrategyID)
 		}
 		closedFull := a.IsFullClose || pos.Quantity-a.Quantity <= 1e-9
+		if closedFull && a.StopOverride.boundTo(pos) {
+			pos.StopOverride = a.StopOverride
+		}
 		keepSimProof := paperSimPositionProofHolds(sc, pos) && paperSimQueueProofHolds(sc, a, pos.TradePositionID)
 		side := closeTradeSide(pos.Side)
 		closeLabel := operatorCloseLabel(sc)
@@ -811,6 +828,9 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 		pos.StopLossOID = a.StopLossOID
 		pos.StopLossTriggerPx = a.StopLossTriggerPx
 		pos.PaperSimProof = ""
+		if pos.StopOverride != nil && a.StopLossOID > 0 && a.StopLossTriggerPx > 0 {
+			pos.StopOverride = pos.StopOverride.operatorEdited(pos, "", "")
+		}
 		noteMovedStopTrigger(pos)
 		fmt.Printf("[manual] applied update-sl: %s %s stop-loss -> $%.4f (OID=%d)\n",
 			a.StrategyID, a.Symbol, a.StopLossTriggerPx, a.StopLossOID)
@@ -824,6 +844,9 @@ func applyManualActionWithCriticalsInner(state *AppState, cfg *Config, scByID ma
 			return nil, fmt.Errorf("position %s/%s is owned by %q, not %q", a.StrategyID, a.Symbol, pos.OwnerStrategyID, a.StrategyID)
 		}
 		clearRecordedStopLoss(pos)
+		if pos.StopOverride != nil && a.StopOverride != nil {
+			pos.StopOverride = pos.StopOverride.operatorEdited(pos, stopHoldOperatorCancelled, "the operator cancelled the stop")
+		}
 		pos.PaperSimProof = ""
 		fmt.Printf("[manual] applied cancel-sl: %s %s (stop-loss removed)\n",
 			a.StrategyID, a.Symbol)

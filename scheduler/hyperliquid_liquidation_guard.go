@@ -204,10 +204,12 @@ const (
 	hlLiquidationActionFilledOnChain    hlLiquidationAlertAction = "SL filled"
 	hlLiquidationActionOutcomeUnknown   hlLiquidationAlertAction = "outcome unknown"
 	hlLiquidationActionPlacementUnknown hlLiquidationAlertAction = "placement unknown"
+	hlLiquidationActionStopRefused      hlLiquidationAlertAction = "percent stop refused"
+	hlLiquidationActionStopUnresolved   hlLiquidationAlertAction = "percent stop unresolved"
 )
 
 func hlLiquidationActionUnprotected(a hlLiquidationAlertAction) bool {
-	return a == hlLiquidationActionProtectionLost || a == hlLiquidationActionRearmFailed
+	return a == hlLiquidationActionProtectionLost || a == hlLiquidationActionRearmFailed || a == hlLiquidationActionStopRefused
 }
 
 func hlLiquidationUnprotectedRecovery(sc StrategyConfig) string {
@@ -220,8 +222,13 @@ func hlLiquidationUnprotectedRecovery(sc StrategyConfig) string {
 	return "This strategy's own stop management re-arms it on its next due manage-only cycle"
 }
 
+const hlPercentStopRecovery = "The liquidation audit sets the percent stop again at its recorded trigger on the next cycle"
+
 func notifyHLStopPastLiquidation(sc StrategyConfig, symbol, side string, triggerPx, clampedPx, liqPx float64, action hlLiquidationAlertAction, notifier *MultiNotifier, logger *StrategyLogger, now time.Time) {
-	recovery := hlLiquidationUnprotectedRecovery(sc)
+	notifyHLStopPastLiquidationAs(sc, symbol, side, triggerPx, clampedPx, liqPx, action, hlLiquidationUnprotectedRecovery(sc), notifier, logger, now)
+}
+
+func notifyHLStopPastLiquidationAs(sc StrategyConfig, symbol, side string, triggerPx, clampedPx, liqPx float64, action hlLiquidationAlertAction, recovery string, notifier *MultiNotifier, logger *StrategyLogger, now time.Time) {
 	_, detail, unprotected := hlLiquidationAlertMessage(triggerPx, clampedPx, liqPx, action, recovery)
 	due := hlLiquidationAlertDue(sc.ID, symbol, action, now)
 	if logger != nil && (due || unprotected) {
@@ -235,14 +242,18 @@ func notifyHLStopPastLiquidation(sc StrategyConfig, symbol, side string, trigger
 		return
 	}
 	if notifier != nil && notifier.HasBackends() {
-		msg := hlLiquidationAlertFullMessage(sc, symbol, side, triggerPx, clampedPx, liqPx, action)
+		msg := hlLiquidationAlertFullMessageAs(sc, symbol, side, triggerPx, clampedPx, liqPx, action, recovery)
 		notifier.SendToAllChannels(msg)
 		notifier.SendOwnerDM(msg)
 	}
 }
 
 func hlLiquidationAlertFullMessage(sc StrategyConfig, symbol, side string, triggerPx, clampedPx, liqPx float64, action hlLiquidationAlertAction) string {
-	headline, detail, _ := hlLiquidationAlertMessage(triggerPx, clampedPx, liqPx, action, hlLiquidationUnprotectedRecovery(sc))
+	return hlLiquidationAlertFullMessageAs(sc, symbol, side, triggerPx, clampedPx, liqPx, action, hlLiquidationUnprotectedRecovery(sc))
+}
+
+func hlLiquidationAlertFullMessageAs(sc StrategyConfig, symbol, side string, triggerPx, clampedPx, liqPx float64, action hlLiquidationAlertAction, recovery string) string {
+	headline, detail, _ := hlLiquidationAlertMessage(triggerPx, clampedPx, liqPx, action, recovery)
 	msg := fmt.Sprintf("%s [%s] %s %s — %s.", headline, sc.ID, symbol, side, detail)
 	if triggerPx > 0 && liqPx > 0 &&
 		action != hlLiquidationActionRearmed &&
@@ -300,6 +311,12 @@ func hlLiquidationAlertMessage(triggerPx, clampedPx, liqPx float64, action hlLiq
 		detail = preamble + fmt.Sprintf(" — the old trigger was CANCELLED and the replacement at $%.4f returned an outcome that could NOT be read: it may be resting untracked. Recorded state is KEPT and no re-place is attempted; verify the order book on Hyperliquid.", clampedPx)
 	case hlLiquidationActionPlacementUnknown:
 		detail = fmt.Sprintf("a fresh stop placement at $%.4f returned an outcome that could NOT be read: it may be resting untracked. Nothing was cancelled and nothing will be re-placed automatically; verify the order book on Hyperliquid.", clampedPx)
+	case hlLiquidationActionStopRefused:
+		headline = "**HL POSITION UNPROTECTED**"
+		detail = "the percent stop of the open did not rest, so the position has NO exchange-side stop. No stop is placed automatically; set one with manual-update-sl or close the position"
+	case hlLiquidationActionStopUnresolved:
+		headline = "**HL PERCENT STOP UNRESOLVED**"
+		detail = "the outcome of the percent stop is not proven: it may rest untracked, or the position may have no stop. No second stop is placed; the scheduler looks it up by its client id each minute"
 	default:
 		detail = preamble
 	}
@@ -404,6 +421,8 @@ type hlLiquidationAuditCandidate struct {
 	Unprotected         bool
 	UnresolvedPlacement bool
 	BookConsistent      bool
+	PercentStop         bool
+	Hold                string
 	Auth                hlWriteAuth
 }
 
@@ -429,7 +448,8 @@ func planHyperliquidLiquidationAudit(candidates []hlLiquidationAuditCandidate) [
 			continue
 		}
 		switch {
-		case c.UnresolvedPlacement:
+		case c.Hold == stopHoldOperatorCancelled:
+		case c.UnresolvedPlacement, c.Hold != "":
 			actions = append(actions, hlLiquidationAuditAction{
 				Candidate: c, Kind: hlAuditReport, ClampedTriggerPx: c.StopLossTriggerPx,
 			})
@@ -553,10 +573,14 @@ func collectHLLiquidationAuditCandidates(
 			}
 			ownersByCoin[symbol]++
 
-			staticScalar := !scaleInLiveProtectionResizable(sc)
+			percentStop, hold := pos.StopOverride != nil, stopOverrideHold(pos)
+			staticScalar := !scaleInLiveProtectionResizable(sc) || percentStop
 			armed := pos.StopLossTriggerPx > 0
 			unprotected := pos.StopLossOID == 0 && pos.StopLossTriggerPx <= 0
-			unresolvedPlacement := pos.StopLossOID == 0 && armed
+			unresolvedPlacement := (pos.StopLossOID == 0 && armed) || hold == stopHoldRefused || hold == stopHoldUnresolved
+			if hold == stopHoldOperatorCancelled && unprotected {
+				continue
+			}
 			if !armed && !unprotected {
 				continue
 			}
@@ -579,6 +603,8 @@ func collectHLLiquidationAuditCandidates(
 					StopLossTriggerPx:   pos.StopLossTriggerPx,
 					StaticScalarOwner:   staticScalar,
 					UnresolvedPlacement: true,
+					PercentStop:         percentStop,
+					Hold:                hold,
 				})
 				snaps = append(snaps, snap)
 				continue
@@ -595,6 +621,9 @@ func collectHLLiquidationAuditCandidates(
 			if unprotected {
 				rearmPx = hlLiquidationScalarRearmTriggerPx(sc, pos.Side, pos.riskAnchorPrice(), liqPx)
 			}
+			if unprotected && percentStop {
+				rearmPx, _ = clampStopInsideLiquidation(pos.Side, pos.StopOverride.LastTriggerPx, liqPx)
+			}
 			out = append(out, hlLiquidationAuditCandidate{
 				StrategyID:        sc.ID,
 				Script:            sc.Script,
@@ -609,6 +638,7 @@ func collectHLLiquidationAuditCandidates(
 				LiquidationPx:     liqPx,
 				StaticScalarOwner: staticScalar,
 				RearmTriggerPx:    rearmPx,
+				PercentStop:       percentStop,
 				Unprotected:       unprotected,
 			})
 			snaps = append(snaps, snap)
@@ -835,6 +865,8 @@ type hlLiquidationPendingAlert struct {
 	liqPx     float64
 	action    hlLiquidationAlertAction
 	logger    *StrategyLogger
+
+	percentStop bool
 }
 
 type hlLiquidationAuditResult struct {
@@ -945,10 +977,17 @@ func runHyperliquidLiquidationAudit(
 			continue
 		}
 		if act.Kind == hlAuditReport {
+			report := hlLiquidationActionPlacementUnknown
+			switch c.Hold {
+			case stopHoldRefused:
+				report = hlLiquidationActionStopRefused
+			case stopHoldUnresolved:
+				report = hlLiquidationActionStopUnresolved
+			}
 			pending = append(pending, hlLiquidationPendingAlert{
 				sc: sc, symbol: c.Symbol, side: c.Side,
 				triggerPx: c.StopLossTriggerPx, clampedPx: act.ClampedTriggerPx, liqPx: c.LiquidationPx,
-				action: hlLiquidationActionPlacementUnknown, logger: logger,
+				action: report, logger: logger, percentStop: c.PercentStop,
 			})
 			continue
 		}
@@ -1070,12 +1109,16 @@ func runHyperliquidLiquidationAudit(
 		pending = append(pending, hlLiquidationPendingAlert{
 			sc: sc, symbol: c.Symbol, side: c.Side,
 			triggerPx: c.StopLossTriggerPx, clampedPx: act.ClampedTriggerPx, liqPx: c.LiquidationPx,
-			action: action, logger: logger,
+			action: action, logger: logger, percentStop: c.PercentStop,
 		})
 	}
 
 	for _, p := range pending {
-		notifyHLStopPastLiquidation(p.sc, p.symbol, p.side, p.triggerPx, p.clampedPx, p.liqPx, p.action, notifier, p.logger, now)
+		recovery := hlLiquidationUnprotectedRecovery(p.sc)
+		if p.percentStop {
+			recovery = hlPercentStopRecovery
+		}
+		notifyHLStopPastLiquidationAs(p.sc, p.symbol, p.side, p.triggerPx, p.clampedPx, p.liqPx, p.action, recovery, notifier, p.logger, now)
 	}
 	return res
 }

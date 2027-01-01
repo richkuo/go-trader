@@ -2,6 +2,18 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2328: a percent stop of `manual-open` is tracked
+
+Runtime default with no opt-out. Restart required. An idempotent SQLite migration adds `stop_override_json` to `positions`, `trades` and `pending_manual_actions`. No config key, ledger export or comparison input change.
+Before this change `manual-open --stop-loss-pct` placed a stop that the book did not record. The strategy default could then place a second stop, and a stop that filled at once was not booked.
+Now the position owns that stop: one order, with its id and trigger in the queue row, the position and the opening trade. No ATR default, regime stop, trail or ratchet replaces it. A liquidation clamp and an `sl_after` rule can only tighten it.
+Affected strategies: each live Hyperliquid `manual` strategy, from the command and from the dashboard, in both order engines. An open without a percentage does not change.
+Refused: a percentage together with an ATR multiple, a negative percentage, and 100 or more on a long position. No order is sent. Before this change the command accepted both stop flags.
+Holds: a stop that the venue refused, or whose outcome is not proven, gives a CRITICAL owner DM and a hold. No stop is placed automatically during a hold (`SKILL.md` § Manual Trading).
+Old positions: a position from before the update has no record and keeps its old behavior. A stop that it left untracked stays untracked.
+Operator action: update with `bash scripts/update.sh --restart`, and do not use a percent stop until the new scheduler runs, because an older scheduler ignores the record and can place an ATR stop. For each manual position that an older release opened with a percent stop, compare the open orders on Hyperliquid with `./go-trader inspect` and cancel each stop that the book does not name.
+Rollback: an older release ignores the record and can place its own stop. Check each open percent position before a rollback.
+
 ### Issue 2329: each position gets its price from its own venue
 
 Runtime default with no opt-out. No config key, SQLite schema, ledger export or comparison input change.

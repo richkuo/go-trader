@@ -475,7 +475,7 @@ func applyTrailingTPRatchet(
 }
 
 func applyTrailingTPRatchetToPosition(sc StrategyConfig, pos *Position, symbol string, mark float64, logger *StrategyLogger) (bool, *RatchetTriggerAlert) {
-	if !strategyUsesTrailingTPRatchetClose(sc) || pos == nil || symbol == "" || mark <= 0 {
+	if !strategyUsesTrailingTPRatchetClose(sc) || pos == nil || pos.StopOverride != nil || symbol == "" || mark <= 0 {
 		return false, nil
 	}
 	if pos.Quantity <= 0 || pos.AvgCost <= 0 || pos.EntryATR <= 0 {

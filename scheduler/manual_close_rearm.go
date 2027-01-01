@@ -24,6 +24,7 @@ type manualCloseProtectionSnapshot struct {
 	PreSend         hlCloseView
 	AvgCost         float64
 	EntryATR        float64
+	StopHold        string
 }
 
 func (s manualCloseProtectionSnapshot) command() string {
@@ -123,6 +124,13 @@ func restoreManualStopLoss(d manualCoreDeps, res *manualCoreResult, sc StrategyC
 	}
 	decision := decideManualCloseRearm(execResult, requestedCancelOIDs, snap)
 	if decision == manualCloseRearmNoCancelRequested {
+		return false, false
+	}
+	if snap.StopHold != "" {
+		msg := fmt.Sprintf("CRITICAL: [%s] %s: the close did not complete, and the percent stop is %s, so no stop was placed again. The position may have NO stop. Check the open orders on Hyperliquid, then set the stop with `go-trader manual-update-sl %s --trigger <price>` or close the position.",
+			strategyID, snap.Symbol, snap.StopHold, strategyID)
+		res.warnf("%s", msg)
+		notifyCloseRearm(d.notifier, msg)
 		return false, false
 	}
 	shortFill := cause == manualCloseRearmAfterShortFill

@@ -588,6 +588,15 @@ func hyperliquidEntryEvidence(er *HyperliquidExecuteResult) entryIntentEvidence 
 		ev.StopStatus = "filled"
 	}
 	ev.StopTriggerPx = f.StopLossTriggerPx
+	if stop := er.StopLoss; stop != nil {
+		ev.StopSize = stop.RequestedSize
+		if stop.FillProven {
+			ev.StopFilledQty, ev.StopAvgPx, ev.StopFee = stop.FillQty, stop.FillAvgPx, stop.FillFee
+			if ev.StopOrderID == "" && stop.OrderID > 0 {
+				ev.StopOrderID = fmt.Sprintf("%d", stop.OrderID)
+			}
+		}
+	}
 	return ev
 }
 

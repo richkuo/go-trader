@@ -4,6 +4,7 @@ import sys
 import os
 import json
 import math
+import re
 import time
 import traceback
 from datetime import datetime, timezone
@@ -1687,6 +1688,72 @@ def _classify_sl_response(sdk_response: dict):
     return ("missing", None)
 
 
+def _venue_order_refusal(sdk_response):
+    if not isinstance(sdk_response, dict):
+        return ""
+    if sdk_response.get("status") == "err":
+        return str(sdk_response.get("response") or "the venue refused the order")
+    response = sdk_response.get("response")
+    data = response.get("data") if isinstance(response, dict) else None
+    statuses = data.get("statuses") if isinstance(data, dict) else None
+    first = statuses[0] if isinstance(statuses, list) and statuses else None
+    if isinstance(first, dict) and "error" in first:
+        return str(first["error"])
+    return ""
+
+
+def _prove_stop_fill(adapter, evidence, oid, size, since_ms):
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.5)
+        try:
+            lookup = adapter.lookup_fill_fee_by_oid(oid, since_ms)
+            qty, notional, fee, count, _ = _aggregate_recovery_fills((lookup or {}).get("fills"), oid=oid)
+        except Exception as fe:
+            print(f"[WARN] the fills of stop order {oid} are unreadable: {fe}", file=sys.stderr)
+            return
+        if count == 0:
+            return
+        evidence.update({"fill_qty": qty, "fill_avg_px": notional / qty, "fill_fee": fee, "fill_proven": True})
+        if qty >= size * (1 - 1e-6):
+            return
+
+
+def _initial_stop_evidence(adapter, sl_resp, size, trigger_px, stop_cloid, since_ms):
+    evidence = {"outcome": "unknown", "requested_size": size, "requested_trigger_px": trigger_px}
+    if stop_cloid:
+        evidence["client_order_id"] = stop_cloid
+    kind, payload = _classify_sl_response(sl_resp) if isinstance(sl_resp, dict) else ("missing", None)
+    refusal = _venue_order_refusal(sl_resp)
+    if refusal:
+        evidence.update({"outcome": "rejected", "detail": refusal})
+        return evidence
+    if kind in ("resting", "filled") and payload and payload > 0:
+        evidence.update({"outcome": kind, "order_id": payload})
+        if kind == "filled":
+            _prove_stop_fill(adapter, evidence, payload, size, since_ms)
+        return evidence
+    if not stop_cloid:
+        return evidence
+    try:
+        found = _order_status_evidence(adapter.query_order_by_cloid(stop_cloid))
+    except Exception as qe:
+        print(f"[WARN] the client id lookup of the stop failed: {qe}", file=sys.stderr)
+        return evidence
+    if not found["found"]:
+        return evidence
+    status = found["status"]
+    evidence.update({"order_id": found["oid"], "status": status})
+    if status == "open" and found["executed_sz"] == 0:
+        evidence["outcome"] = "resting"
+    elif status == "filled":
+        evidence["outcome"] = "filled"
+        _prove_stop_fill(adapter, evidence, found["oid"], size, since_ms)
+    elif found["terminal"] and found["executed_sz"] == 0 and re.search(r"(?i)cancel|reject", status):
+        evidence.update({"outcome": "rejected", "detail": f"the venue shows order {found['oid']} as {status}"})
+    return evidence
+
+
 def _resolve_placement_by_book_diff(adapter, symbol, pre_oids, label="SL"):
     if pre_oids is None:
         return ("unknown", None)
@@ -2548,6 +2615,7 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
 
         sl_err = ""
         sl_filled_immediately = False
+        sl_evidence = None
         net_new_sz = max(fill.get("total_sz", 0) - max(prev_pos_qty, 0.0), 0.0)
         if stop_loss_pct > 0 and fill.get("avg_px", 0) > 0 and net_new_sz > 0:
             entry_px = fill["avg_px"]
@@ -2559,6 +2627,7 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
                 trigger_px = entry_px * (1.0 + stop_loss_pct / 100.0)
                 sl_is_buy = True
             trigger_px = adapter.round_perps_trigger_px(symbol, trigger_px)
+            sl_resp = None
             try:
                 if stop_cloid:
                     sl_resp = adapter.place_stop_loss(symbol, sl_size, trigger_px, sl_is_buy, cloid=stop_cloid)
@@ -2581,6 +2650,17 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
             except Exception as se:
                 sl_err = str(se)
                 print(f"[WARN] place_stop_loss({symbol}, {sl_size}, {trigger_px}) failed: {se}", file=sys.stderr)
+            sl_evidence = _initial_stop_evidence(adapter, sl_resp, sl_size, trigger_px, stop_cloid, fills_since_ms)
+            if sl_err and sl_evidence["outcome"] == "unknown":
+                sl_evidence["detail"] = sl_err
+            elif sl_evidence["outcome"] == "resting" and not fill.get("stop_loss_oid"):
+                fill["stop_loss_oid"] = sl_evidence["order_id"]
+                fill["stop_loss_trigger_px"] = trigger_px
+                sl_err = ""
+            elif sl_evidence["outcome"] == "filled" and not sl_filled_immediately:
+                sl_filled_immediately = True
+                fill["stop_loss_trigger_px"] = trigger_px
+                sl_err = ""
 
         out = {
             "execution": {
@@ -2604,6 +2684,8 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
             out["stop_loss_error"] = sl_err
         if sl_filled_immediately:
             out["stop_loss_filled_immediately"] = True
+        if sl_evidence:
+            out["stop_loss"] = sl_evidence
         if cloid:
             out["client_order_id"] = cloid
             if stop_cloid:
@@ -2683,8 +2765,10 @@ def _order_status_evidence(resp):
         executed = orig_sz
     else:
         executed = max(orig_sz - remaining_sz, 0.0)
+    side = {"B": "buy", "A": "sell"}.get(order.get("side"))
     return {
         "found": True,
+        **({"side": side} if side else {}),
         "status": status,
         "order_id": str(oid),
         "oid": oid,

@@ -701,13 +701,14 @@ func reconcileSoleOwnerOpenStopFill(
 			return changed, nil
 		}
 		clearRecordedStopLoss(statePos)
+		next := nextStopOwnerText(statePos)
 		if w, ok := pendingHLStopFillWatch(sc.ID, sym); ok && w.oid == syncFilledOID {
-			sendHLStopFillDM(fmt.Sprintf("**HL STOP FILL PENDING** [%s] %s SL OID %s filled on-chain (protection sync) and the book was resynced to the on-chain %.6f. The filled stop is cleared so the next protection sync places a stop for the open position. The fill lookup for the %.6f it closed is still retried; if it does not confirm, or the scheduler restarts first, no stop_loss PnL is booked for that %.6f. Check the realized PnL on Hyperliquid if no SL fill alert follows.",
-				sc.ID, sym, oidStr, onChainAbs, w.qty, w.qty), logger, ownerDMs)
+			sendHLStopFillDM(fmt.Sprintf("**HL STOP FILL PENDING** [%s] %s SL OID %s filled on-chain (protection sync) and the book was resynced to the on-chain %.6f. The filled stop is cleared so %s for the open position. The fill lookup for the %.6f it closed is still retried; if it does not confirm, or the scheduler restarts first, no stop_loss PnL is booked for that %.6f. Check the realized PnL on Hyperliquid if no SL fill alert follows.",
+				sc.ID, sym, oidStr, onChainAbs, next, w.qty, w.qty), logger, ownerDMs)
 			return true, nil
 		}
-		sendHLStopFillDM(fmt.Sprintf("**HL STOP FILL UNBOOKED** [%s] %s SL OID %s filled on-chain (protection sync), but the book already matches the on-chain %.6f, so no stop_loss close is booked for it. The filled stop is cleared and the next protection sync places a stop for the open position. Check the realized PnL on Hyperliquid.",
-			sc.ID, sym, oidStr, onChainAbs), logger, ownerDMs)
+		sendHLStopFillDM(fmt.Sprintf("**HL STOP FILL UNBOOKED** [%s] %s SL OID %s filled on-chain (protection sync), but the book already matches the on-chain %.6f, so no stop_loss close is booked for it. The filled stop is cleared and %s for the open position. Check the realized PnL on Hyperliquid.",
+			sc.ID, sym, oidStr, onChainAbs, next), logger, ownerDMs)
 		return true, nil
 	}
 	lookup, useFillFee := resolveFee(sym, statePos.StopLossOID, statePos.Quantity)
@@ -742,8 +743,8 @@ func reconcileSoleOwnerOpenStopFill(
 		remaining = pos.Quantity
 	}
 	if logger != nil {
-		logger.Warn("hl-sync: %s SL OID %s filled %.6f but the position is still open on-chain (%.6f); booked %.6f as stop_loss and cleared the filled stop so the next protection sync places a stop for the remaining %.6f",
-			sym, oidStr, lookup.FilledQty, onChainPos.Size, closeQty, remaining)
+		logger.Warn("hl-sync: %s SL OID %s filled %.6f but the position is still open on-chain (%.6f); booked %.6f as stop_loss and cleared the filled stop so %s for the remaining %.6f",
+			sym, oidStr, lookup.FilledQty, onChainPos.Size, closeQty, nextStopOwnerText(stratState.Positions[sym]), remaining)
 	}
 	if booked && pendingAlerts != nil {
 		*pendingAlerts = append(*pendingAlerts, ProtectionFillAlert{
@@ -942,9 +943,13 @@ func reconcileHyperliquidPositionsWithResolver(stratState *StrategyState, sym st
 			skipQtyResync := sc.ID != "" &&
 				math.Abs(statePos.Quantity-qty) > 1e-6 &&
 				hyperliquidAllTiersArmedAndCleared(sc, statePos)
+			stopHold := statePos.Side == side && stopHoldBlocksResync(statePos, qty)
 			pendingEntry := limitEntryResyncHeld(sc.ID, sym) && (statePos.Side != side || qty > statePos.Quantity+1e-9)
 			if pendingEntry {
 				logger.Info("hl-sync: %s drift state=%.6f %s on-chain=%.6f %s (not auto-resyncing an increase or side change — a pending limit order owns this strategy's entry fills and books them once proven)",
+					sym, statePos.Quantity, statePos.Side, qty, side)
+			} else if stopHold {
+				logger.Info("hl-sync: %s drift state=%.6f %s on-chain=%.6f %s (not auto-resyncing: the percent stop is unresolved, and its fill is booked once proven)",
 					sym, statePos.Quantity, statePos.Side, qty, side)
 			} else if skipQtyResync {
 				logger.Info("hl-sync: %s qty drift state=%.6f %s on-chain=%.6f %s (not auto-resyncing — all TP tiers armed/cleared, #777)",
@@ -1468,6 +1473,11 @@ func reconcileHyperliquidAccountPositions(dueStrategies, allStrategies []Strateg
 						if pos == nil || pos.Side != closeSide {
 							continue
 						}
+						if stopHoldBlocksResync(pos, pos.Quantity-closeQty) {
+							candidateID, candidateSS, candidatePos = "", nil, nil
+							fmt.Printf("[WARN] hl-sync: %s shared-coin drift of %.6f is not attributed while the percent stop of %s is unresolved\n", coin, closeQty, id)
+							break
+						}
 						sc, ok := strategyByID[id]
 						if !ok {
 							continue
@@ -1614,6 +1624,7 @@ func hyperliquidProtectionCancelOIDs(pos *Position) []int64 {
 	}
 	var oids []int64
 	oids = appendUniquePositiveStopLossOID(oids, pos.StopLossOID)
+	oids = appendUniquePositiveStopLossOID(oids, stopOverrideOrderID(pos))
 	for _, tpOID := range pos.TPOIDs {
 		oids = appendUniquePositiveStopLossOID(oids, tpOID)
 	}

@@ -42,6 +42,10 @@ func pendingManualActionOnSymbol(store *StateStore, symbol string) (bool, error)
 		return false, err
 	}
 	defer unlock()
+	return manualActionQueuedOnSymbol(db, symbol)
+}
+
+func manualActionQueuedOnSymbol(db *StateDB, symbol string) (bool, error) {
 	actions, err := singleFileStore(db).LoadPendingManualActions()
 	if err != nil {
 		return false, err
@@ -137,6 +141,13 @@ func runHyperliquidShareResize(
 		side := pos.Side
 		armed := hlBookArmed(pos)
 		slOID := pos.StopLossOID
+		if stopOverrideHold(pos) != "" {
+			slOID = 0
+		}
+		missingKey := ""
+		if slOID > 0 && pos.StopOverride != nil {
+			missingKey = stopHoldKey(sc.ID, pos)
+		}
 		tpOIDs := cloneInt64s(pos.TPOIDs)
 		peers, opp := share.peers(symbol, sc.ID, side)
 		mu.RUnlock()
@@ -166,6 +177,8 @@ func runHyperliquidShareResize(
 		if slOID > 0 {
 			if order, ok := orders[slOID]; ok {
 				hlShareResizeStop(sc, state, symbol, side, slOID, floorQ, oneLot, haveLot, order, len(peers) > 0 || opp > hlSharedCloseQtyTolerance || share.wasReconciled(sc.ID), mu, notifier)
+			} else if missingKey != "" && floorQ > hlSharedCloseQtyTolerance {
+				notePercentStopMissing(missingKey, slOID)
 			}
 		}
 		hlShareResizeTiers(sc, state, symbol, floorQ, tpOIDs, orders, mu, notifier)
@@ -230,10 +243,14 @@ func hlShareCancelRestingStop(sc StrategyConfig, state *AppState, symbol string,
 	if err == nil && result != nil && result.Cancelled {
 		mu.Lock()
 		recorded := 0.0
+		repair := "No config owner can re-place it. After the book is reconciled, set it again"
 		if ss := state.Strategies[sc.ID]; ss != nil {
 			if pos := ss.Positions[symbol]; pos != nil && pos.StopLossOID == oid {
 				if manualRecordedStopOwner(sc, pos) {
 					recorded = pos.StopLossTriggerPx
+				}
+				if pos.StopOverride != nil {
+					repair = "The liquidation audit sets it again at that trigger when own-side units return. To set it now"
 				}
 				clearRecordedStopLoss(pos)
 			}
@@ -243,8 +260,8 @@ func hlShareCancelRestingStop(sc StrategyConfig, state *AppState, symbol string,
 			fmt.Printf("[INFO] [%s] %s: stop OID %d at trigger $%.4f was cancelled on a flat own side with no peer on the coin; the strategy's own reconcile books the close.\n",
 				sc.ID, symbol, oid, recorded)
 		} else if recorded > 0 {
-			hlSendShareCritical(notifier, fmt.Sprintf("CRITICAL: [%s] %s: stop OID %d at trigger $%.4f was cancelled because no own-side chain units back this book. No config owner can re-place it. After the book is reconciled, set it again with `go-trader manual-update-sl %s --symbol %s`.",
-				sc.ID, symbol, oid, recorded, sc.ID, symbol))
+			hlSendShareCritical(notifier, fmt.Sprintf("CRITICAL: [%s] %s: stop OID %d at trigger $%.4f was cancelled because no own-side chain units back this book. %s, use `go-trader manual-update-sl %s --symbol %s`.",
+				sc.ID, symbol, oid, recorded, repair, sc.ID, symbol))
 		}
 		return
 	}

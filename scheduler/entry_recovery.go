@@ -39,6 +39,7 @@ type entryRecoveryOrder struct {
 	ExecutedSz    float64 `json:"executed_sz"`
 	Terminal      bool    `json:"terminal"`
 	TriggerPx     float64 `json:"trigger_px,omitempty"`
+	Side          string  `json:"side,omitempty"`
 	FillQty       float64 `json:"fill_qty"`
 	FillNotional  float64 `json:"fill_notional"`
 	FillFee       float64 `json:"fill_fee"`
@@ -203,6 +204,13 @@ func classifyEntryRecovery(in *entryIntent, req entryIntentRequest, res *entryRe
 	ev.Fee = o.FillFee
 	if in.Provider == entryProviderHyperliquid && req.StopLossPct > 0 && in.InitialStopClientID != "" {
 		s := res.Stop
+		if s != nil && s.Found {
+			ev.StopSize = s.OrigSz
+			if s.FillsComplete && finitePositive(s.FillQty) && finitePositive(s.FillAvgPx) {
+				ev.StopFilledQty, ev.StopAvgPx, ev.StopFee = s.FillQty, s.FillAvgPx, s.FillFee
+			}
+			ev.StopUnproven = ev.StopFilledQty == 0 && (s.ExecutedSz > 0 || s.FillQty > 0)
+		}
 		switch {
 		case s == nil:
 			return entryRecoveryVerdict{Kind: entryRecoveryHold, Reason: "the initial stop lookup returned no evidence"}
@@ -222,7 +230,7 @@ func classifyEntryRecovery(in *entryIntent, req entryIntentRequest, res *entryRe
 		case s.FillQty > 0:
 			return entryRecoveryVerdict{Kind: entryRecoveryHold, Reason: "the venue reports fills for the initial stop client id but no order"}
 		case req.StopExpiresAfterMs > 0 && now.UnixMilli() > req.StopExpiresAfterMs+entryRecoveryGrace.Milliseconds():
-			ev.StopStatus = "not_placed"
+			ev.StopStatus = entryStopNotPlaced
 		default:
 			return entryRecoveryVerdict{Kind: entryRecoveryHold, Reason: "the initial stop deadline has not passed"}
 		}

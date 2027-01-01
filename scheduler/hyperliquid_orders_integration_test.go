@@ -293,8 +293,14 @@ func (v *hlOrdersVenue) drop(oid int64) bool {
 
 func (v *hlOrdersVenue) record(oid int64, order map[string]any, coin, status, left string) {
 	at := hlNonceNow().UnixMilli()
+	triggerPx := any("0.0")
+	if kind, _ := order["t"].(map[string]any); kind != nil {
+		if trigger, ok := kind["trigger"].(map[string]any); ok {
+			triggerPx = trigger["triggerPx"]
+		}
+	}
 	reply := map[string]any{"status": "order", "order": map[string]any{"status": status, "statusTimestamp": at, "order": map[string]any{
-		"oid": oid, "cloid": order["c"], "coin": coin, "side": hlTestSide(order), "limitPx": order["p"], "sz": left, "origSz": order["s"], "timestamp": at, "triggerPx": "0.0", "isTrigger": false}}}
+		"oid": oid, "cloid": order["c"], "coin": coin, "side": hlTestSide(order), "limitPx": order["p"], "sz": left, "origSz": order["s"], "timestamp": at, "triggerPx": triggerPx, "isTrigger": triggerPx != "0.0"}}}
 	v.statuses[strconv.FormatInt(oid, 10)] = reply
 	if cloid, _ := order["c"].(string); cloid != "" {
 		v.statuses[strings.ToLower(cloid)] = reply
@@ -962,6 +968,7 @@ func hlOrdersUntilCrash(run func()) (crashed bool) {
 }
 
 func TestHLOrdersRestartSettlesEachSendOnce(t *testing.T) {
+	t.Run("manual percent stop", hlCaseManualPctStop)
 	type bookedState struct {
 		position        float64
 		side            string

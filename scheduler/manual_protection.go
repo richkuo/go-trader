@@ -94,6 +94,7 @@ type manualOpenCleanupInput struct {
 	FillQty     float64
 	StopLossOID int64
 	TPOIDs      []int64
+	StopUnknown string
 	View        manualStateView
 	ViewKnown   bool
 	Refetch     func() (hlOnChainCoinView, error)
@@ -152,7 +153,7 @@ func manualOpenCleanupPlanInputs(in manualOpenCleanupInput) (posQty, peerSame, p
 	return posQty, peerSame, peerOpp, ""
 }
 
-func attemptManualOpenCleanup(in manualOpenCleanupInput) (bool, string) {
+func attemptManualOpenCleanup(in manualOpenCleanupInput) (clean, closed bool, msg string) {
 	cancelOIDs := make([]int64, 0, 1+len(in.TPOIDs))
 	if in.StopLossOID > 0 {
 		cancelOIDs = append(cancelOIDs, in.StopLossOID)
@@ -162,8 +163,8 @@ func attemptManualOpenCleanup(in manualOpenCleanupInput) (bool, string) {
 			cancelOIDs = append(cancelOIDs, oid)
 		}
 	}
-	unresolved := func(remaining float64, why string) (bool, string) {
-		return false, fmt.Sprintf("%s — %.6f of the %.6f %s fill that was never queued is NOT proven closed; its protection %v was not cancelled", why, remaining, in.FillQty, in.Side, cancelOIDs)
+	unresolved := func(remaining float64, why string) (bool, bool, string) {
+		return false, false, fmt.Sprintf("%s — %.6f of the %.6f %s fill that was never queued is NOT proven closed; its protection %v was not cancelled", why, remaining, in.FillQty, in.Side, cancelOIDs)
 	}
 	posQty, peerSame, peerOpp, reason := manualOpenCleanupPlanInputs(in)
 	if reason != "" {
@@ -199,13 +200,17 @@ func attemptManualOpenCleanup(in manualOpenCleanupInput) (bool, string) {
 	if plan.Capped && len(cancelOIDs) > 0 {
 		why := fmt.Sprintf("the %s close filled %.6f of the %.6f fill after it was capped to %.6f by the on-chain position (%s); a capped close does not cancel protection",
 			operatorSizedCloseLabel(plan.Mode), filled, in.FillQty, plan.Size, plan.Reason)
-		return unresolved(in.FillQty-filled, why)
+		_, _, msg := unresolved(in.FillQty-filled, why)
+		return false, true, msg
 	}
 	cancelled := hyperliquidSucceededCancelOIDs(result, req.CancelOIDs)
 	if len(cancelled) < len(req.CancelOIDs) {
-		return false, fmt.Sprintf("position closed (%.6f %s) but the cancel of the orphan triggers was not confirmed (requested %v, confirmed %v: %s) — cancel them on the Hyperliquid UI", filled, operatorSizedCloseLabel(plan.Mode), req.CancelOIDs, cancelled, result.CancelStopLossError)
+		return false, true, fmt.Sprintf("position closed (%.6f %s) but the cancel of the orphan triggers was not confirmed (requested %v, confirmed %v: %s) — cancel them on the Hyperliquid UI", filled, operatorSizedCloseLabel(plan.Mode), req.CancelOIDs, cancelled, result.CancelStopLossError)
 	}
-	return true, fmt.Sprintf("position flattened (%.6f %s) and orphan triggers cancelled", filled, operatorSizedCloseLabel(plan.Mode))
+	if in.StopUnknown != "" && in.StopLossOID <= 0 {
+		return false, true, fmt.Sprintf("position closed (%.6f %s), but the state of its percent stop (%s) is not proven: it can still rest, and then it can close units of another strategy or of a later position on this coin — check the open orders on the Hyperliquid UI and cancel it there", filled, operatorSizedCloseLabel(plan.Mode), in.StopUnknown)
+	}
+	return true, true, fmt.Sprintf("position flattened (%.6f %s) and orphan triggers cancelled", filled, operatorSizedCloseLabel(plan.Mode))
 }
 
 func warnNotifier(notifier *MultiNotifier, msg string) {
