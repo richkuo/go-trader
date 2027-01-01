@@ -40,8 +40,8 @@ func (p Params) clone() Params {
 }
 
 type Variant struct {
-	Description   string `json:"description"`
-	DefaultParams Params `json:"default_params"`
+	Description   *string `json:"description"`
+	DefaultParams Params  `json:"default_params"`
 }
 
 type Entry struct {
@@ -151,15 +151,27 @@ func (e *Entry) SupportsPlatform(platform string) bool {
 	return false
 }
 
+func (e *Entry) Metadata(platform string) (string, Params, error) {
+	if !e.SupportsPlatform(platform) {
+		return "", nil, fmt.Errorf("%s: not registered for platform %q (registered: %s)", e.ID, platform, strings.Join(e.Platforms, ", "))
+	}
+	description, defaults := e.Description, e.DefaultParams.clone()
+	variant := e.Variants[platform]
+	if variant.Description != nil {
+		description = *variant.Description
+	}
+	for k, v := range variant.DefaultParams {
+		defaults[k] = v
+	}
+	return description, defaults, nil
+}
+
 // Resolve merges defaults, the platform variant and overrides, then checks the registry constraints only.
 // The registry param_validator callbacks are Python code and are not in the catalog.
 func (e *Entry) Resolve(platform string, overrides Params) (Params, error) {
-	if !e.SupportsPlatform(platform) {
-		return nil, fmt.Errorf("%s: not registered for platform %q (registered: %s)", e.ID, platform, strings.Join(e.Platforms, ", "))
-	}
-	out := e.DefaultParams.clone()
-	for k, v := range e.Variants[platform].DefaultParams {
-		out[k] = v
+	_, out, err := e.Metadata(platform)
+	if err != nil {
+		return nil, err
 	}
 	for k, v := range overrides {
 		out[k] = v

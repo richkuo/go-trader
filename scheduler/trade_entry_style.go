@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -16,12 +17,18 @@ type entryStyleSnapshot struct {
 	catalog    *openStrategyCatalog
 }
 
-type entryStyleRegistry struct {
-	mu         sync.RWMutex
+type entryStyleCandidate struct {
 	generation uint64
-	snapshot   *entryStyleSnapshot
-	fetch      func() (*openStrategyCatalog, error)
-	warn       func(string)
+	catalog    *openStrategyCatalog
+	err        error
+}
+
+type entryStyleRegistry struct {
+	mu       sync.RWMutex
+	reserved uint64
+	active   entryStyleSnapshot
+	fetch    func() (*openStrategyCatalog, error)
+	warn     func(string)
 }
 
 var globalEntryStyles = &entryStyleRegistry{
@@ -31,44 +38,42 @@ var globalEntryStyles = &entryStyleRegistry{
 	},
 }
 
-func (r *entryStyleRegistry) begin(validated *openStrategyCatalog) (uint64, <-chan struct{}) {
+func (r *entryStyleRegistry) prepare() entryStyleCandidate {
 	r.mu.Lock()
-	r.generation++
-	gen := r.generation
-	r.snapshot = nil
-	fetch, warn := r.fetch, r.warn
+	r.reserved++
+	candidate := entryStyleCandidate{generation: r.reserved}
 	r.mu.Unlock()
-	done := make(chan struct{})
-	if validated != nil {
-		r.publish(gen, validated)
-		close(done)
-		return gen, done
+	var catalog *openStrategyCatalog
+	var err error
+	if r.fetch != nil {
+		catalog, err = r.fetch()
 	}
-	go func() {
-		defer close(done)
-		cat, err := fetch()
-		if err != nil {
-			if warn != nil {
-				warn(fmt.Sprintf("entry style refresh for config generation %d failed; new opening rows record an empty style until a later refresh succeeds: %v", gen, err))
-			}
-			return
-		}
-		r.publish(gen, cat)
-	}()
-	return gen, done
+	switch {
+	case err != nil:
+		candidate.err = err
+	case catalog == nil:
+		candidate.err = errors.New("strategy catalog: no data")
+	default:
+		candidate.catalog = catalog
+	}
+	return candidate
 }
 
-func (r *entryStyleRegistry) publish(gen uint64, cat *openStrategyCatalog) bool {
-	if cat == nil {
-		return false
-	}
+func (r *entryStyleRegistry) commit(candidate entryStyleCandidate) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if gen != r.generation {
+	if candidate.generation <= r.active.generation {
 		return false
 	}
-	r.snapshot = &entryStyleSnapshot{generation: gen, catalog: cat}
+	r.active = entryStyleSnapshot{generation: candidate.generation, catalog: candidate.catalog}
 	return true
+}
+
+func (r *entryStyleRegistry) reportFailure(candidate entryStyleCandidate) {
+	if candidate.err == nil || r.warn == nil {
+		return
+	}
+	r.warn(fmt.Sprintf("the strategy catalog of this binary is unusable, so new opening rows of config generation %d record an empty entry style: %v", candidate.generation, candidate.err))
 }
 
 func (r *entryStyleRegistry) styleFor(sc StrategyConfig) string {
@@ -77,13 +82,9 @@ func (r *entryStyleRegistry) styleFor(sc StrategyConfig) string {
 		return ""
 	}
 	r.mu.RLock()
-	snap := r.snapshot
-	gen := r.generation
+	catalog := r.active.catalog
 	r.mu.RUnlock()
-	if snap == nil || snap.generation != gen {
-		return ""
-	}
-	style, ok := snap.catalog.styleFor(tag, effectiveOpenStrategy(sc))
+	style, ok := catalog.styleFor(tag, effectiveOpenStrategy(sc))
 	if !ok {
 		return ""
 	}

@@ -2,6 +2,18 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2343: exit profiles, entry styles and strategy lists come from the binary
+
+Internal change. Restart required. No config key, SQLite schema, ledger export or comparison input change, and no migration.
+Before this change five reads started Python: the styles of `user_defaults.close_profiles`, the entry styles of opening trades, the close strategy lists, `go-trader init` and the defaults in the dashboard strategy settings. A Python failure could reject a valid config, hide setup choices or leave an opening trade without a style.
+Now the binary reads its embedded strategy lists (`SKILL.md` § Strategy Reference). The values are the same as from a working Python with the same registries. Exit settings, their sources and the refusals do not change.
+The first automatic opening trade after a start or an accepted reload now has its style. Before this change a trade could open before the background read finished. Existing rows do not change.
+`go-trader init` no longer has built-in second lists. It stops and writes no file when a required list is unusable.
+One difference: a local edit under `shared_strategies/` reaches these readers only after `uv run --no-sync python scripts/strategy_catalog_file.py --write`, a rebuild and a restart. Before this change the next config load or process start read it.
+The startup probes of the Python scripts do not change.
+Operator action: none, unless the host has local registry edits. In that case regenerate the files before the update builds the binary.
+Rollback: an older binary reads each row that this release writes.
+
 ### Issue 2325: one set of order safety rules for Hyperliquid and Robinhood
 
 Internal change. Restart required. No config key, SQLite schema, status value, ledger export or comparison input change. No migration and no operator action.

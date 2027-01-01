@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"trading-scheduler/optionengine"
 )
 
 type asset struct {
@@ -331,52 +333,6 @@ func deriveShortName(id string) string {
 	return sb.String()
 }
 
-var defaultSpotStrategies = []stratDef{
-	{ID: "anchored_vwap", ShortName: "avwap"},
-	{ID: "anchored_vwap_channel", ShortName: "avwapch"},
-	{ID: "anchored_vwap_reversion", ShortName: "avwaprev"},
-	{ID: "chart_pattern", ShortName: "cpat"},
-	{ID: "liquidity_sweeps", ShortName: "liqsw"},
-	{ID: "momentum_pro", ShortName: "mompro"},
-	{ID: "mean_reversion_pro", ShortName: "mrpro"},
-	{ID: "atr_band_revert", ShortName: "abr"},
-	{ID: "regime_adaptive_htf", ShortName: "rahtf"},
-}
-
-var defaultOptionsStrategies = []stratDef{
-	{ID: "vol_mean_reversion", ShortName: "vol"},
-	{ID: "momentum_options", ShortName: "mom"},
-	{ID: "protective_puts", ShortName: "pput"},
-	{ID: "covered_calls", ShortName: "ccall"},
-}
-
-var defaultPerpsStrategies = []stratDef{
-	{ID: "chart_pattern", ShortName: "cpat"},
-	{ID: "liquidity_sweeps", ShortName: "liqsw"},
-	{ID: "anchored_vwap", ShortName: "avwap"},
-	{ID: "anchored_vwap_channel", ShortName: "avwapch"},
-	{ID: "anchored_vwap_reversion", ShortName: "avwaprev"},
-	{ID: "delta_neutral_funding", ShortName: "dnf"},
-	{ID: "momentum_pro", ShortName: "mompro"},
-	{ID: "mean_reversion_pro", ShortName: "mrpro"},
-	{ID: "atr_band_revert", ShortName: "abr"},
-	{ID: "regime_adaptive_htf", ShortName: "rahtf"},
-}
-
-var defaultFuturesStrategies = []stratDef{
-	{ID: "breakout", ShortName: "bo"},
-	{ID: "anchored_vwap", ShortName: "avwap"},
-	{ID: "anchored_vwap_channel", ShortName: "avwapch"},
-	{ID: "anchored_vwap_reversion", ShortName: "avwaprev"},
-	{ID: "chart_pattern", ShortName: "cpat"},
-	{ID: "liquidity_sweeps", ShortName: "liqsw"},
-	{ID: "delta_neutral_funding", ShortName: "dnf"},
-	{ID: "momentum_pro", ShortName: "mompro"},
-	{ID: "mean_reversion_pro", ShortName: "mrpro"},
-	{ID: "atr_band_revert", ShortName: "abr"},
-	{ID: "regime_adaptive_htf", ShortName: "rahtf"},
-}
-
 var supportedFuturesSymbols = []string{"ES", "NQ", "MES", "MNQ", "CL", "GC"}
 
 var supportedStockSymbols = []string{"SPY", "QQQ", "AAPL", "MSFT", "AMZN", "GOOGL", "TSLA", "META"}
@@ -388,68 +344,41 @@ var (
 	futuresStrategies []stratDef
 )
 
-type stratListEntry struct {
-	ID          string `json:"id"`
-	Description string `json:"description"`
-}
-
-func discoverPythonStrategies(script string) []stratDef {
-	stdout, _, err := RunPythonScript(script, []string{"--list-json"})
-	if err != nil {
-		return nil
-	}
-	var entries []stratListEntry
-	if err := json.Unmarshal(stdout, &entries); err != nil {
-		return nil
-	}
-	strats := make([]stratDef, 0, len(entries))
-	for _, e := range entries {
-		strats = append(strats, stratDef{
-			ID:        e.ID,
-			ShortName: deriveShortName(e.ID),
-		})
-	}
-	return strats
-}
-
 var (
 	researchPerpsStrategies []stratDef
 	strategyCatalogEntries  []catalogEntry
-	strategyCatalogNote     string
 )
 
 func discoverStrategies() error {
-	spotStrategies = defaultSpotStrategies
-	optionsStrategies = defaultOptionsStrategies
-	perpsStrategies = defaultPerpsStrategies
-	futuresStrategies = defaultFuturesStrategies
-	researchPerpsStrategies = nil
-	strategyCatalogEntries = nil
-	strategyCatalogNote = ""
+	spotStrategies, optionsStrategies, perpsStrategies, futuresStrategies = nil, nil, nil, nil
+	researchPerpsStrategies, strategyCatalogEntries = nil, nil
 
-	if discovered := discoverPythonStrategies("shared_strategies/options/strategies.py"); len(discovered) > 0 {
-		optionsStrategies = discovered
+	setup, err := optionengine.SetupStrategies()
+	if err != nil {
+		return err
 	}
 	entries, err := fetchStrategyCatalog("open")
 	if err != nil {
-		if errors.Is(err, errStrategyCatalogEnvironment) {
-			strategyCatalogNote = "strategy catalog unavailable (" + err.Error() + "); using the built-in default strategy lists"
-			fmt.Fprintln(os.Stderr, "[init] "+strategyCatalogNote)
-			return nil
-		}
 		return fmt.Errorf("canonical strategy catalog: %w", err)
 	}
-	strategyCatalogEntries = entries
 	discoverable := func(e catalogEntry) bool {
 		return e.Role == catalogRoleScalarOpen && e.EdgeStatus != edgeStatusNoEdge
 	}
-	if spot := catalogStratDefs(entries, "spot", func(e catalogEntry) bool { return discoverable(e) && e.ID != "pairs_spread" }); len(spot) > 0 {
-		spotStrategies = spot
+	spot := catalogStratDefs(entries, "spot", func(e catalogEntry) bool { return discoverable(e) && e.ID != "pairs_spread" })
+	if len(spot) == 0 {
+		return errors.New("canonical strategy catalog: no spot strategies for setup")
 	}
-	if fut := catalogStratDefs(entries, "futures", discoverable); len(fut) > 0 {
-		futuresStrategies = fut
-		perpsStrategies = fut
+	futures := catalogStratDefs(entries, "futures", discoverable)
+	if len(futures) == 0 {
+		return errors.New("canonical strategy catalog: no futures strategies for setup")
 	}
+	options := make([]stratDef, 0, len(setup))
+	for _, s := range setup {
+		options = append(options, stratDef{ID: s.ID, ShortName: deriveShortName(s.ID)})
+	}
+	strategyCatalogEntries = entries
+	spotStrategies, optionsStrategies = spot, options
+	futuresStrategies, perpsStrategies = futures, futures
 	researchPerpsStrategies = catalogStratDefs(entries, "futures", func(e catalogEntry) bool {
 		if e.Role != catalogRoleScalarOpen || !e.ProductionRefused || e.PaperExecution.Status != "available" {
 			return false

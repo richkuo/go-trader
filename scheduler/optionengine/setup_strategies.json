@@ -1,0 +1,18 @@
+[
+ {
+  "id": "momentum_options",
+  "description": "Momentum Options — use ROC momentum to trade calls/puts (30-45 DTE)"
+ },
+ {
+  "id": "vol_mean_reversion",
+  "description": "Volatility Mean Reversion — trade IV rank with straddles/strangles"
+ },
+ {
+  "id": "protective_puts",
+  "description": "Protective Puts — hedge spot holdings with OTM puts"
+ },
+ {
+  "id": "covered_calls",
+  "description": "Covered Calls — sell OTM calls against spot holdings for income"
+ }
+]

@@ -178,8 +178,8 @@ func TestPaperResearchSchedulerCatalogConsumers(t *testing.T) {
 	if err := discoverStrategies(); err != nil {
 		t.Fatalf("the canonical catalog must load: %v", err)
 	}
-	if strategyCatalogNote != "" || len(strategyCatalogEntries) == 0 {
-		t.Fatalf("the wizard must read the real catalog, not the built-in lists: %q", strategyCatalogNote)
+	if len(strategyCatalogEntries) == 0 {
+		t.Fatal("the wizard must read the canonical catalog")
 	}
 	research := map[string]bool{}
 	for _, s := range researchPerpsStrategies {

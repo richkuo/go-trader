@@ -857,7 +857,9 @@ func main() {
 	tradeDiagnosticsEnqueue = diagWorker.Enqueue
 	go diagWorker.run(shutdownReadOnlyCtx)
 	if !readOnlyReport {
-		globalEntryStyles.begin(cfg.openCatalog)
+		if entryStyles := globalEntryStyles.prepare(); globalEntryStyles.commit(entryStyles) {
+			globalEntryStyles.reportFailure(entryStyles)
+		}
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -1172,6 +1174,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: %s; keeping previous config: %v\n", reloadErrorVerb(err), err)
 			return err
 		}
+		entryStyles := globalEntryStyles.prepare()
 		settingsJournalRun.beginAdoption()
 		mu.Lock()
 		reloadCashBefore := snapshotStrategyCash(state)
@@ -1191,11 +1194,14 @@ func main() {
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		publishHLReadSelection(cfg)
 		publishBinanceUSReadSelection(cfg)
+		entryStylesCommitted := globalEntryStyles.commit(entryStyles)
 		mu.Unlock()
+		if entryStylesCommitted {
+			globalEntryStyles.reportFailure(entryStyles)
+		}
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 		settingsJournalRun.finishAdoption(cfg, true)
 		recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "fixed_capital_reload")
-		globalEntryStyles.begin(nextCfg.openCatalog)
 		for _, line := range paperFundingSyncLines {
 			fmt.Println("[reload] " + line)
 		}
