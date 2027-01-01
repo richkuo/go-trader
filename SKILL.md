@@ -279,8 +279,8 @@ After a service-layout migration the folder moves with the config, so the first 
 
 ### Robinhood candles
 
-Robinhood crypto candles come only from Yahoo, for the primary timeframe, the higher-timeframe (HTF) filter, the regime producer and the chart (#1822).
-Live and paper checks and their regime labels read Yahoo in Go (§ Robinhood checks and orders in Go). Options and their stock regime labels read Yahoo in Go too. Charts and checks that Go cannot run read it through yfinance (`_get_yahoo_ohlcv` in `platforms/robinhood/adapter.py`). Both use the rules below.
+Robinhood crypto candles come only from Yahoo, for the primary timeframe, the higher-timeframe (HTF) filter, the regime producer and trade diagnostics (#1822).
+Live and paper checks and their regime labels read Yahoo in Go (§ Robinhood checks and orders in Go). Options and their stock regime labels read Yahoo in Go too, and so do the trade diagnostics of a Robinhood coin (§ Trade Diagnostics). Checks that Go cannot run and the trade diagnostics of a Robinhood stock read it through yfinance (`_get_yahoo_ohlcv` in `platforms/robinhood/adapter.py`). Both use the rules below.
 `ROBINHOOD_TIMEFRAMES` in the adapter is the only mapping from a go-trader timeframe to a Yahoo interval; Go `robinhoodTimeframes` (`scheduler/robinhood_timeframes.go`) mirrors its keys, Yahoo intervals and stock (session) intervals, Go `robinhoodYahooCryptoMap` mirrors `YAHOO_CRYPTO_MAP`, and `TestRobinhoodTimeframeTablesMatchThePythonAdapter` (`pyintegration`) fails on any drift.
 The lookup is exact and case-sensitive with no trimming: `1M` is one month and `1m` is one minute, and any other name raises `unsupported Robinhood timeframe '<name>'` with the sorted list instead of returning an empty frame.
 
@@ -309,7 +309,7 @@ A Robinhood symbol has no class of its own: `type: spot` is always a crypto coin
 - **Adapter.** `RobinhoodExchangeAdapter(asset_class=...)` takes `crypto`, `stock` or nothing; an invalid value fails before login. With no class only order, holdings and order-resolution methods work (execute, close, position and resolve scripts). Every market-data method needs a class and validates the symbol before any provider call: crypto accepts only an exact table key (`robinhood_crypto_yahoo_ticker`, `UnsupportedRobinhoodSymbol` otherwise); stock (`robinhood_stock_yahoo_ticker`) accepts a 1 to 6 character ticker starting with a letter with an optional `.X`/`-X` share class, keeps its spelling, and refuses `/` and `-USD`/`-USDT`/`-USDC` pairs. Crypto prices use only `rh.crypto` and fall back only to the table ticker; stock prices use `rh.stocks` and the stock ticker. Volatility, expiry, strike, premium, option-mark and settlement reads need the stock class (`require_stock_underlying`). Class is never inferred from table membership or a ticker suffix.
 - **Callers.** The Go spot check uses the crypto class only (`yahooCandles.Key`), and Go options use the stock class only (`yahooStockCandles.Key`). `check_robinhood.py` validates the coin before it builds the adapter (one JSON error and exit 1 with no login, quote or Yahoo request) and passes `crypto`; `fetch_candles.py` maps spot to `crypto` and options to `stock` and refuses other Robinhood types, also under `--probe-only`; `check_options.py` and `fetch_option_marks.py` pass `stock` (the options check validates the underlying first).
   `check_regime.py` requires `--asset-class crypto|stock` for Robinhood, refuses it elsewhere, checks it before the `--probe-only` return, validates the symbol before the adapter and echoes `asset_class`; `llm_review.py` builds a Robinhood adapter only for spot (`crypto`) or options (`stock`) after the symbol check and stays advisory. For Robinhood, the options check's candle helper and the regime worker never retry on Binance.US, also with `--allow-spot-fallback`; other platforms keep their fallback.
-- **Regime identity.** `regimeBundleKey.AssetClass` is `crypto` or `stock` for Robinhood and empty elsewhere; it is part of request de-duplication, both sort orders, the worker argv, the output check (a missing or other `asset_class` refuses the bundle) and the identity text (`robinhood:crypto/LTC/4h`). Robinhood options regime requests no longer allow the spot fallback. Startup probes run the regime worker with `--asset-class crypto` for any Robinhood spot strategy and `--asset-class stock` when a Robinhood options strategy keeps Python (plus the matching chart probe for each class), so an older worker fails before a cycle.
+- **Regime identity.** `regimeBundleKey.AssetClass` is `crypto` or `stock` for Robinhood and empty elsewhere; it is part of request de-duplication, both sort orders, the worker argv, the output check (a missing or other `asset_class` refuses the bundle) and the identity text (`robinhood:crypto/LTC/4h`). Robinhood options regime requests no longer allow the spot fallback. Startup probes run the regime worker with `--asset-class crypto` for any Robinhood spot strategy and `--asset-class stock` when a Robinhood options strategy keeps Python, and the candle script with `--type options` for any Robinhood options strategy, so an older worker fails before a cycle.
 - **Stored identity.** `regime_window_history`, `regime_window_transitions` and `regime_reversal_alerts` carry `asset_class TEXT NOT NULL DEFAULT ''`, added by `migrateRegimeAssetClassSchema` in one transaction (§ Storage Ownership). Earlier Robinhood rows keep an empty class: the status note, API and dashboard show them as `robinhood:unclassified`, and they never seed crypto or stock debounce or reversal state. Retention still prunes them by `ts` under the effective history retention (§ Regime history and transition alerts (issue 2212)).
 - **Unmeasured.** The table was proven with public reads only; an authenticated `currency_pairs` read was not run. A bare Robinhood coin is never sent to Binance US; its price comes from Robinhood or Yahoo (§ Cycle prices by venue).
 
@@ -2057,6 +2057,38 @@ Paper Hyperliquid `perps` and `manual` strategies (partition not `live`) pay or 
 
 Every full close eagerly inserts a `trade_diagnostics` row at close time; a background worker fills in MFE, MAE, and capture ratio from hold-window OHLCV afterwards.
 That worker never blocks or alters a close — a failure just leaves those columns NULL and downgrades `metrics_status`.
+
+**Who reads the candles (issue 2344).** One reader serves a whole row, chosen when its read starts. A SIGHUP changes the reader of the next row only. A failed Go read is final: no Python child repeats it.
+
+| Closed position | Reader | Window check |
+| --- | --- | --- |
+| Binance US spot, `binanceus_client.reads` `"go"` (the default) | Go, `/api/v3/klines` in pages of 1,000 rows, 16 pages at most | strict |
+| Binance US spot, `"python"` or a proxy hold (§ Go defaults) | `fetch_candles.py` | strict, plus the range evidence |
+| Robinhood coin, live and paper | Go, one Yahoo read | strict |
+| Robinhood stock (shares that a covered call closes) | `fetch_candles.py --type options` | loose |
+| Hyperliquid, `hyperliquid_client.reads` `"go"` | Go | loose |
+| Hyperliquid with `"python"`, OKX, TopStep and the other platforms | `fetch_candles.py` | loose |
+
+- **Strict check.** Metrics are saved only when exactly one valid candle opens at each expected time, from the bar that holds the entry through the bar that holds the close. A close on a boundary includes the bar that opens there. A valid candle has finite prices above zero, a high and a low that fit the open and the close, and a finite volume of zero or more.
+  Weeks open on Monday and months on the first day, 00:00 UTC. Names are exact: `1M` is a month. Binance US `3d` and `1mo` and any unknown name have no verified boundaries, so the row gets `window_uncovered` and no request is sent.
+  A `30m`, `2h`, `4h`, `6h`, `8h` or `12h` Robinhood bar also needs each Yahoo source bar (`15m` or `1h`) through the close, and each later source bar of the last bar that is complete at the read.
+- **Loose check.** Only a first candle that opens more than one bar late is refused. A gap inside the window is not found and can still give `ok`. A Python range that reports `truncated` or `stalled` is refused on every route.
+- **Range evidence.** With the Python reader a Binance US row also needs readable range data that names the same symbol, start and end, both flags `false` and no invalid row.
+- **Priority.** The Go reads use the request budget and the pause of the venue that the trading reads use. Binance US diagnostics get only the weight that is left after the most that trading can send in one minute (each run of each strategy priced as its own cycle), and never more than half of the limit in use. Without that number they get nothing.
+  A roster whose possible trading reads fill the limit therefore gets `fetch_failed` for each row; the log line names the share. A 429 or 418 on a diagnostics read pauses every Go read of that venue, as for any other read.
+  A diagnostics read joins a market list load of trading. Trading never waits for a list load of diagnostics.
+
+| `metrics_status` | Meaning |
+| --- | --- |
+| `ok` | The metrics are saved |
+| `pending` | Not read yet, or left after a full queue or a stop. No later start reads it again |
+| `fetch_failed` | The request, the reply, the page limit, the range evidence, a pause or the request budget failed |
+| `window_uncovered` | The source does not hold the whole window, the window has more than 1,498 bars, or the timeframe has no verified boundaries |
+| `no_candles` | The source answered with no rows. The Python reader also gives this when Binance US holds only newer rows |
+| `bad_inputs` | The row has no usable entry price or times, or (strict routes) its symbol is not the one that the strategy trades |
+| `no_strategy_meta` | The strategy is not in the config |
+
+No status except `ok` stores metrics. A row gets its status once; older rows are not read again and keep their values.
 The report opens the state DB read-only and reads every owned file through the shared attribution reader (one read transaction per file; `--db` stays a single-file path).
 Since #2182 a row whose position has fill rows in its file reports the **position ledger** net: the sum of `tradeLedgerDelta` over every applicable row of that (file, strategy, position) key, so opening fees, closing fees and booked funding are included once.
 A row with no position ledger keeps the old diagnostics-row `realized_pnl` fallback, and the report prints how many positions use each basis and the fallback's share of the net; a duplicate diagnostics row of a counted position is skipped.
@@ -2112,8 +2144,8 @@ Each save adds a row; there is no update or delete path.
 
 `shared_scripts/fetch_candles.py` with `--from` now reads the requested range before it filters: Hyperliquid through the public-only `get_ohlcv_range` (opening time `t`), and ccxt platforms through `fetch_ohlcv_range`, each with a finite request budget and a stall stop. Invalid rows are dropped and counted.
 OKX, TopStep and Robinhood have no historical range read: they return their latest window marked `:latest`. Without `--from` the request is unchanged.
-The diagnostics worker and the startup probes keep this script and its contract; the dashboard chart, the tuner preview and trade review no longer call it (§ Dashboard Candle Sources).
-The diagnostics worker passes `--from`, so it receives these range reads (Hyperliquid bars keyed by opening time); its metrics and status policy are unchanged and terminal rows are not retried.
+The diagnostics worker uses this script only for the routes that § Trade Diagnostics names, and the probes check it only for those routes; the dashboard chart, the tuner preview and trade review no longer call it (§ Dashboard Candle Sources).
+The diagnostics worker passes `--from`, so it receives these range reads (Hyperliquid bars keyed by opening time). Terminal rows are not retried. `range.invalid_rows` also includes a row whose opening time is not a whole second.
 
 Chart failure policy (#2093): the page fills the actual result, fills, saved annotations, both bar lists and the legend before it draws the chart, and builds its bar map only from `review.candles`.
 A missing chart script or bundle, a failed setup, or any failed draw (bars, markers, average, MFE/MAE or preferred lines) shows the reason above the chart and turns `chartAvailable` off.
@@ -2828,7 +2860,7 @@ It is the default for Hyperliquid checks (paper #2246, live #2283), Binance US p
 
 ### Go defaults
 
-- **What a missing value means.** Go reads, orders and checks for Hyperliquid, live included; Go prices for Binance US; Go checks for Binance US paper spot, IBKR paper options and Robinhood paper crypto. Robinhood has no engine setting. Its live checks and options, and Deribit, OKX, Luno and TopStep, have no Go version of these parts.
+- **What a missing value means.** Go reads, orders and checks for Hyperliquid, live included; Go prices and trade diagnostics candles for Binance US; Go trade diagnostics candles for Robinhood coins; Go checks for Binance US paper spot, IBKR paper options and Robinhood paper crypto. Robinhood has no engine setting. Its live checks and options, and Deribit, OKX, Luno and TopStep, have no Go version of these parts.
 - **State of the evidence.** Go had not sent a real Hyperliquid order at the time of this change. Watch the first live order: the fill, the stop on the exchange, and `storage-inspect` with no open `hl_send_intents` row.
 - **Opt-out.** Set `"python"` in `hyperliquid_client.reads`, `hyperliquid_client.orders`, `binanceus_client.reads`, the root `strategy_engine` or one strategy, and send SIGHUP. Positions and resting orders can stay open. A missing `orders` follows `reads: "python"`.
 - **Python stays for a setup that Go cannot serve.** The startup output, `inspect` and `/status` (`default_hold_reason`, `exceptions` or `fallback_reason`) give the reason. An explicit `"go"` skips the first three rules.
@@ -3869,6 +3901,7 @@ By default a Binance US paper spot strategy reads its candles, runs its check an
 - **Log and status.** When the last candle read of a cycle ends, the log gets one `[binanceus-candles]` line with the keys, the failures, the used weight and the time, and one `WARN` line for each failed key. `/status` and `inspect` show the engine as they do for Hyperliquid.
 - **Compare the engines (optional).** `go-trader binanceus-read-compare --checks [--catalog] [--config <path>]` reads the candles once in Go and gives the same replies to the Python scripts. It compares each check, flat and with a test position, and each regime bundle. `--catalog` adds every spot strategy on each configured symbol and timeframe. It sends no order.
   Exit 0 means every case is `EQUAL`. The `candles` lines give the row count and the age of the newest candle; a large age shows a market without trades.
+- **Trade diagnostics.** They read candles through the same client with `binanceus_client.reads` `"go"`, whatever `strategy_engine` is, in the weight that trading leaves (§ Trade Diagnostics).
 - **Rollback.** Set `strategy_engine` to `"python"` and send SIGHUP. Positions, stops and history do not change.
 - **Code.** `venue_candles.go` (one read for each key and cycle), `strategy_engine_spot.go` (check), `strategy_engine_market.go` (venue profile), `binanceus_check_compare.go` and `shared_scripts/replay_binanceus_checks.py` (comparison). A change to `check_strategy.py` or `check_regime.py` needs the same change in Go.
 
@@ -4958,7 +4991,8 @@ Ship Go and Python from one commit with `bash scripts/update.sh --restart`.
 ### Probes, diagnostics, alerts, commands
 
 - `version_probe.go`/`probe_cmd.go`/`exit_codes.go`: every unique check script runs with `--probe-only` at startup; `probeFailureScriptMissing` detects `"can't open file"`; a failure logs, DMs the owner, and exits 78 (`EX_CONFIG`).
-- `trade_diagnostics*.go`: eager insert in `recordClosedPosition`; MFE/MAE computed async outside `mu`.
+  `candleScriptProbes` names the probes of `fetch_candles.py`: the generic one when a strategy keeps a Python candle route for diagnostics, and the stock one for any Robinhood options strategy. A reload runs a probe that the new config adds before it changes anything; a failure keeps the previous config and does not exit.
+- `trade_diagnostics*.go`: eager insert in `recordClosedPosition`; MFE/MAE computed async outside `mu`. `_window.go` has the strict window, `_readers.go` the Binance US and Yahoo reads, and `binanceUSTradingDemand` the weight that trading keeps.
 - `hyperliquid_agent_status.go`: sole owner of the Hyperliquid API wallet alerts (see Hyperliquid API wallet lifetime): one in-memory state behind its own mutex, never `mu`; inputs are the startup and hourly checks (`runPythonWithTimeout`, read-only), `observeHLAgentScriptOutput` right after each signed HL runner (`executor.go`, `manual_limit.go`), and `notifyLiveExecFailure` for `platform: hyperliquid`; only a check that started after the last rejection clears the CRITICAL.
 - `agent_info.go`: read-only dump.
 - `logger.go`: `log_level` gate. A new per-cycle or per-check line uses `logger.Debug`/`logDebugf` or an on-change form (`InfoOnChange`, `logOnChangef`, keyed on a stable state value, never on a price or balance); errors, warnings, trades and non-HOLD signals stay unconditional. Event-driven protection sync lines (after a trade, a limit fill, a failed-close re-arm) stay `logger.Info`.
@@ -5180,7 +5214,7 @@ The other lanes:
 - `settings-journal` (`go-python-integration`): `TestSettingsJournalRealScheduler*`, which waits on a real daemon's cycles, so it runs beside the `main` lane and not inside it. The lane took 91 to 113 s in three runs. It skips `TestSettingsJournalRealSchedulerSplit*`.
 - `backtest-drift` (`go-python-integration`): `TestBacktestDriftReal*` and `TestLedgerEngineReplay*`, which start the real drift children.
 - `settings-journal-file` (`go-python-integration`): `TestSettingsJournalRealSchedulerSplit*`, which mostly waits. It uses the commit-stamped program that this job builds. Run 52338237447 had it in the `go` job beside `merge-paper-instance`; that job then took 377 seconds, so issue 2295 moved it here. A step mounts a 1 GiB ext4 volume first and names it in `SETTINGS_JOURNAL_TEST_VOLUME`; without that variable the full disk test fails in CI. The image is in `/dev/shm`, so about 1 GB of writes do not load the runner disk.
-- `robinhood-orders` (`go-python-integration-paper-manual`): `TestRobinhoodLiveOrder*`.
+- `robinhood-orders` (`go-python-integration-paper-manual`): `TestRobinhoodLiveOrder*` and, since issue 2344, `TestTradeReviewRealCandleScript*`, which holds the trade diagnostics cases.
 - `merge-paper-instance` (`shell-suites`, since issue 2295; the only Python-backed lane of that job): only `TestMergePaperInstance`, under the step-level `merge_paper` gate. The suite runs its three sections (single paper fold, several sources, new target) at the same time, each with its own directory.
 - `feed-candles` (`go`): `TestFeedWeightSharedProcesses`, which mostly waits, and `TestDashboardCandleIsolation*`.
 - `regime-gates` (`go`): `TestRegimeReadinessContractIntegration`, `TestRegimeSide*` and `TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop`.

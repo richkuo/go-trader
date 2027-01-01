@@ -27,6 +27,10 @@ _log = os.environ.get("BN_TEST_LOG", "")
 if _log:
     with open(_log, "a") as fh:
         fh.write(json.dumps(sys.orig_argv[1:]) + "\n")
+_refuse = os.environ.get("BN_TEST_REFUSE_CANDLES", "")
+if _refuse and os.path.exists(_refuse) and "--probe-only" in sys.orig_argv and any("fetch_candles.py" in a for a in sys.orig_argv):
+    os.write(2, b"the fixture refuses the candle probe\n")
+    os._exit(3)
 import requests
 _send = requests.Session.request
 def _request(self, method, url, *args, **kwargs):

@@ -361,11 +361,17 @@ func startEgressFakeVenue(t *testing.T, ca *egressTestCA) *egressFakeVenue {
 			_, _ = io.WriteString(w, `{"symbol":"BTCUSDT","lastPrice":"65000.5"}`)
 		}
 	})
+	mux.HandleFunc("/api/v3/klines", func(w http.ResponseWriter, r *http.Request) {
+		v.mu.Lock()
+		v.hits = append(v.hits, r.Host+r.URL.Path)
+		v.mu.Unlock()
+		_, _ = io.WriteString(w, `[[1767225600000,"100","102","99","101","5"]]`)
+	})
 	mux.HandleFunc(yahooChartPath, func(w http.ResponseWriter, r *http.Request) {
 		v.mu.Lock()
 		v.hits = append(v.hits, r.Host+r.URL.Path)
 		v.mu.Unlock()
-		_, _ = io.WriteString(w, `{"chart":{"error":null,"result":[{"meta":{"exchangeTimezoneName":"UTC"},"timestamp":[1767225600],"indicators":{"quote":[{"open":[1],"high":[2],"low":[1],"close":[65000.5],"volume":[3]}]}}]}}`)
+		_, _ = io.WriteString(w, `{"chart":{"error":null,"result":[{"meta":{"exchangeTimezoneName":"UTC"},"timestamp":[1767225600],"indicators":{"quote":[{"open":[1],"high":[70000],"low":[1],"close":[65000.5],"volume":[3]}]}}]}}`)
 	})
 	for route, reply := range map[string]string{
 		"api.robinhood.com/oauth2/token/":                     `{"access_token":"fixture-access","token_type":"Bearer","refresh_token":"fixture-refresh"}`,
@@ -404,6 +410,21 @@ func useEgressRobinhood(t *testing.T) {
 	previous := robinhoodSession
 	robinhoodSession = newRHSession(newRHClient("https://"+robinhoodAPIHost, "https://"+robinhoodNummusHost))
 	t.Cleanup(func() { robinhoodSession = previous })
+}
+
+func egressDiagnosticsRanges(t *testing.T) (ranges map[string][]UICandle, errs map[string]error) {
+	t.Helper()
+	previous := yahooVenue
+	defer func() { yahooVenue = previous }()
+	yahooVenue = newYahooClient(yahooAPIURL)
+	useBinanceUSReads(t, binanceUSReadsGo, binanceUSAPIURL).budget.setTradingDemand(0)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ranges, errs = map[string][]UICandle{}, map[string]error{}
+	for platform, symbol := range map[string]string{"binanceus": "BTC/USDT", "robinhood": "BTC"} {
+		sc := StrategyConfig{ID: "diag-" + platform, Platform: platform, Type: "spot", Args: []string{"hold", symbol, "1d", "--mode=paper"}}
+		ranges[platform], _, errs[platform] = FetchUICandles(UICandleRequest{Strategy: sc, From: day, To: day.Add(5 * time.Hour), Limit: 3, Diagnostics: true})
+	}
+	return ranges, errs
 }
 
 func TestEgressRouting(t *testing.T) {
@@ -451,6 +472,13 @@ func TestEgressRouting(t *testing.T) {
 					t.Fatalf("Yahoo candles through the proxy: %v %v", chart, err)
 				}
 
+				ranges, errs := egressDiagnosticsRanges(t)
+				for platform, err := range errs {
+					if err != nil || len(ranges[platform]) != 1 {
+						t.Fatalf("%s diagnostics candles through the proxy: %v %v", platform, ranges[platform], err)
+					}
+				}
+
 				d := egressWebsocketDialer(5 * time.Second)
 				d.TLSClientConfig = &tls.Config{RootCAs: ca.pool}
 				ws, _, err := d.Dial("wss://api.hyperliquid.xyz/ws", nil)
@@ -495,8 +523,8 @@ func TestEgressRouting(t *testing.T) {
 						t.Fatalf("proxy never saw %s; records %+v", target, recs)
 					}
 				}
-				if got := len(venue.seen()) - before; got < 4 {
-					t.Fatalf("venue saw %d requests, want 4", got)
+				if got := len(venue.seen()) - before; got < 7 {
+					t.Fatalf("venue saw %d requests, want 7", got)
 				}
 				st := processEgress.status()
 				if st.Mode != egressModeProxy || st.Tunnels == 0 || st.LastSuccessAt == nil {
@@ -592,6 +620,12 @@ func TestEgressRouting(t *testing.T) {
 				}
 				if _, err := newYahooClient(yahooAPIURL).chart(t.Context(), yahooAsk{Ticker: "BTC-USD", Interval: "1h", Range: "1mo"}); err == nil || !strings.Contains(err.Error(), tc.expect) || strings.Contains(err.Error(), sentinel) {
 					t.Fatalf("Yahoo candles through a failing proxy: %v", err)
+				}
+				_, errs := egressDiagnosticsRanges(t)
+				for platform, err := range errs {
+					if err == nil || !strings.Contains(err.Error(), tc.expect) || strings.Contains(err.Error(), sentinel) {
+						t.Fatalf("%s diagnostics candles through a failing proxy: %v", platform, err)
+					}
 				}
 				useEgressRobinhood(t)
 				robinhoodSession.adopt(&rhToken{Type: "Bearer", Access: "fixture-access"})

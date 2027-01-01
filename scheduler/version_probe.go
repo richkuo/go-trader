@@ -252,10 +252,6 @@ var checkRegimeRobinhoodStockProbeArgv = []string{
 	"--probe-only",
 }
 
-var fetchCandlesRobinhoodCryptoProbeArgv = []string{
-	"--platform=robinhood", "--type=spot", "--symbol=BTC", "--timeframe=1h", "--limit=1", "--probe-only",
-}
-
 var fetchCandlesRobinhoodStockProbeArgv = []string{
 	"--platform=robinhood", "--type=options", "--symbol=SPY", "--timeframe=1d", "--limit=1", "--probe-only",
 }
@@ -374,7 +370,7 @@ func probeCheckScripts(cfg *Config) error {
 		}
 	}
 	if len(scripts) > 0 {
-		if err := probeOneCheckScriptFn("shared_scripts/fetch_candles.py", fetchCandlesProbeArgv); err != nil {
+		if err := probeCandleScript(candleScriptProbes(cfg)); err != nil {
 			return err
 		}
 		if err := probeOneCheckScriptFn("shared_scripts/strategy_tuner_schema.py", strategyTunerSchemaProbeArgv); err != nil {
@@ -390,21 +386,53 @@ func probeCheckScripts(cfg *Config) error {
 			if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeRobinhoodCryptoProbeArgv); err != nil {
 				return err
 			}
-			if err := probeOneCheckScriptFn("shared_scripts/fetch_candles.py", fetchCandlesRobinhoodCryptoProbeArgv); err != nil {
-				return err
-			}
 		}
 		if anyRobinhoodOptionsInPython(cfg) {
 			if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeRobinhoodStockProbeArgv); err != nil {
 				return err
 			}
 		}
-		if anyRobinhoodOptions(cfg) {
-			if err := probeOneCheckScriptFn("shared_scripts/fetch_candles.py", fetchCandlesRobinhoodStockProbeArgv); err != nil {
-				return err
-			}
-		}
 		if err := probeOneCheckScriptFn("shared_scripts/simulate_strategy.py", simulateStrategyProbeArgv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func candleScriptProbes(cfg *Config) [][]string {
+	if len(uniqueCheckScripts(cfg)) == 0 {
+		return nil
+	}
+	var out [][]string
+	if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return diagnosticsUsesCandleScript(cfg, sc) }) {
+		out = append(out, fetchCandlesProbeArgv)
+	}
+	if anyRobinhoodOptions(cfg) {
+		out = append(out, fetchCandlesRobinhoodStockProbeArgv)
+	}
+	return out
+}
+
+func diagnosticsUsesCandleScript(cfg *Config, sc StrategyConfig) bool {
+	switch {
+	case sc.Platform == markVenueHyperliquid:
+		return hyperliquidClientReads(cfg) != hlReadsGo
+	case strategyEngineSpot(sc):
+		return binanceUSClientReads(cfg) != binanceUSReadsGo
+	}
+	return !strategyEngineRobinhood(sc)
+}
+
+func addedCandleScriptProbes(cfg, next *Config) [][]string {
+	current := candleScriptProbes(cfg)
+	return slices.DeleteFunc(candleScriptProbes(next), func(argv []string) bool {
+		return slices.ContainsFunc(current, func(known []string) bool { return slices.Equal(known, argv) })
+	})
+}
+
+func probeCandleScript(probes [][]string) error {
+	for _, argv := range probes {
+		if err := probeOneCheckScriptFn(uiCandlesScript, argv); err != nil {
 			return err
 		}
 	}

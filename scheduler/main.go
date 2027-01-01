@@ -850,6 +850,9 @@ func main() {
 	server.Start(statusBindHost, statusPort)
 	server.StartDashboardCandles(shutdownReadOnlyCtx)
 
+	mu.RLock()
+	binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, buildPricePlan(cfg.Strategies, state, currentBinanceUSReadSelection())))
+	mu.RUnlock()
 	diagWorker := newTradeDiagnosticsWorker(FetchUICandles, store.UpdateTradeDiagnosticsMetrics)
 	diagWorker.splitStorage = store.Split()
 	diagWorker.UpdateStrategies(cfg.Strategies)
@@ -1174,6 +1177,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: %s; keeping previous config: %v\n", reloadErrorVerb(err), err)
 			return err
 		}
+		mu.RLock()
+		candleProbes := addedCandleScriptProbes(cfg, nextCfg)
+		mu.RUnlock()
+		if err := probeCandleScript(candleProbes); err != nil {
+			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: the candle script probe failed: %v\n", err)
+			return err
+		}
 		entryStyles := globalEntryStyles.prepare()
 		settingsJournalRun.beginAdoption()
 		mu.Lock()
@@ -1193,7 +1203,7 @@ func main() {
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		publishHLReadSelection(cfg)
-		publishBinanceUSReadSelection(cfg)
+		binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, buildPricePlan(cfg.Strategies, state, publishBinanceUSReadSelection(cfg))))
 		entryStylesCommitted := globalEntryStyles.commit(entryStyles)
 		mu.Unlock()
 		if entryStylesCommitted {
@@ -1547,6 +1557,7 @@ func main() {
 
 		mu.RLock()
 		plan := buildPricePlan(cfg.Strategies, state, currentBinanceUSReadSelection())
+		binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, plan))
 		mu.RUnlock()
 		if debugLogging() {
 			fmt.Println(plan.logLine())

@@ -312,7 +312,7 @@ func (p *optionReadPlan) readWindow(ctx context.Context, key optionWindowKey) (f
 		_, id, err := p.marketID(ctx, symbol)
 		if err == nil {
 			var failure *binanceUSReadError
-			if rows, failure = p.client.klinesFrom(ctx, id, optionWindowTF, key.startMs, int(optionWindowLength/time.Minute)); failure != nil {
+			if rows, failure = p.client.klinesFrom(ctx, id, optionWindowTF, key.startMs, int(optionWindowLength/time.Minute), venueRequestCandle); failure != nil {
 				err = venueReadCause(failure)
 			}
 		}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -295,6 +297,9 @@ func (w *tradeDiagnosticsWorker) computeRowMetrics(row TradeDiagnosticsRow) (str
 	if tf == "" {
 		tf = diagDefaultTimeframe
 	}
+	if strictDiagnosticsRoute(sc) {
+		return w.computeStrictRowMetrics(row, sc, tf)
+	}
 	tfDur, ok := diagTimeframeDuration(tf)
 	if !ok {
 		tfDur, tf = time.Hour, diagDefaultTimeframe
@@ -313,10 +318,11 @@ func (w *tradeDiagnosticsWorker) computeRowMetrics(row TradeDiagnosticsRow) (str
 		return diagMetricsWindowUncovered, tf, nil
 	}
 	candles, _, err := w.fetchCandles(UICandleRequest{
-		Strategy: sc,
-		From:     from,
-		To:       to,
-		Limit:    bars,
+		Strategy:    sc,
+		From:        from,
+		To:          to,
+		Limit:       bars,
+		Diagnostics: true,
 	})
 	if err != nil {
 		log.Printf("[diagnostics] candle fetch for %s %s: %v", row.StrategyID, row.Symbol, err)
@@ -328,6 +334,49 @@ func (w *tradeDiagnosticsWorker) computeRowMetrics(row TradeDiagnosticsRow) (str
 	first := time.Unix(candles[0].Time, 0).UTC()
 	if first.After(from.Add(tfDur)) {
 		return diagMetricsWindowUncovered, tf, nil
+	}
+	m, ok := computeTradeQuality(candles, row.Side, row.EntryPrice, row.ExitPrice)
+	if !ok {
+		return diagMetricsBadInputs, tf, nil
+	}
+	return diagMetricsOK, tf, &m
+}
+
+func strictDiagnosticsRoute(sc StrategyConfig) bool {
+	return strategyEngineSpot(sc) || sc.Platform == regimePlatformRobinhood && sc.Type == "spot"
+}
+
+func (w *tradeDiagnosticsWorker) computeStrictRowMetrics(row TradeDiagnosticsRow, sc StrategyConfig, tf string) (string, string, *tradeQualityMetrics) {
+	fail := func(status string, err error) (string, string, *tradeQualityMetrics) {
+		log.Printf("[diagnostics] %s for %s %s: %v", status, row.StrategyID, row.Symbol, err)
+		return status, tf, nil
+	}
+	if traded := spotSymbol(sc.Args); row.Symbol == "" || row.Symbol != traded {
+		return fail(diagMetricsBadInputs, fmt.Errorf("the strategy trades %q", traded))
+	}
+	to := row.ClosedAt.UTC()
+	window, err := newDiagnosticsWindow(sc.Platform, tf, row.OpenedAt.UTC(), to)
+	switch {
+	case errors.Is(err, errDiagnosticsWindowReversed):
+		return fail(diagMetricsBadInputs, err)
+	case err != nil:
+		return fail(diagMetricsWindowUncovered, err)
+	}
+	sc.Symbol, sc.Timeframe = row.Symbol, tf
+	candles, _, err := w.fetchCandles(UICandleRequest{Strategy: sc, From: window.from(), To: to, Limit: len(window.opens) + 2, Diagnostics: true})
+	if err == nil && len(candles) == 0 {
+		return diagMetricsNoCandles, tf, nil
+	}
+	if err == nil {
+		candles, err = window.verify(candles)
+	}
+	var coverage *candleCoverageError
+	switch {
+	case errors.As(err, &coverage):
+		return fail(diagMetricsWindowUncovered, err)
+	case err != nil:
+		log.Printf("[diagnostics] candle fetch for %s %s: %v", row.StrategyID, row.Symbol, err)
+		return diagMetricsFetchFailed, tf, nil
 	}
 	m, ok := computeTradeQuality(candles, row.Side, row.EntryPrice, row.ExitPrice)
 	if !ok {

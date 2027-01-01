@@ -2,6 +2,19 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2344: trade quality results of Binance US and Robinhood coins without Python
+
+Runtime default. Restart required. No config key, SQLite schema, status word, ledger export or comparison input change. No migration and no operator action.
+Before this change each full close of a Binance US spot or Robinhood coin position started `fetch_candles.py`. The result was saved as `ok` also when a candle inside the trade was missing, repeated or invalid.
+Now Go reads these candles. Binance US follows `binanceus_client.reads`, its proxy hold included; Robinhood coins have no setting. On these two routes, the Python reader of Binance US included, metrics are saved only for a complete window (`SKILL.md` § Trade Diagnostics).
+Expect more rows with `window_uncovered`. Two causes are common: a close shortly after a bar boundary, when the venue has not published the new bar, and hours without a price in the Yahoo data.
+Binance US `3d` and `1mo` timeframes get `window_uncovered`, because their bar boundaries are not verified. A symbol that the strategy does not trade gives `bad_inputs`.
+Hyperliquid, OKX, TopStep, the other platforms and Robinhood stock keep their earlier window check, which does not find a gap inside the window. A Python read that reports a cut or stalled range is now `fetch_failed` on every route.
+Diagnostics use only the request weight that Binance US trading leaves. On a large roster this can be none, and the rows get `fetch_failed`.
+The start and `probe` check `fetch_candles.py` only when a configured strategy still uses it. A reload that needs it again checks it first and keeps the previous config when the check fails.
+Old rows keep their values and are not read again. Some old `ok` rows can hold metrics from an incomplete window.
+Rollback: an older binary reads each row that this release writes.
+
 ### Issue 2343: exit profiles, entry styles and strategy lists come from the binary
 
 Internal change. Restart required. No config key, SQLite schema, ledger export or comparison input change, and no migration.

@@ -138,6 +138,49 @@ func publishBinanceUSReadSelection(cfg *Config) binanceUSReadSelection {
 	return next
 }
 
+func binanceUSTradingDemand(cfg *Config, state *AppState, plan *pricePlan) int {
+	priced := binanceUSTickerWeight * len(plan.symbols(laneBinanceUS))
+	cycles, candles := 0, 0
+	for _, sc := range cfg.Strategies {
+		runs := binanceUSRunsPerWindow(configuredStrategyIntervalSeconds(sc, cfg.IntervalSeconds))
+		cycles += runs
+		candles += runs * binanceUSCheckWeight(sc, cfg.Regime, state)
+	}
+	cycles = max(cycles, binanceUSRunsPerWindow(int(skippedCycleRetryDelay/time.Second)))
+	return binanceUSPriceReserve(priced) + cycles*priced + candles
+}
+
+func binanceUSPriceReserve(pricedWeight int) int { return binanceUSMarketsWeight + 2*pricedWeight }
+
+func binanceUSRunsPerWindow(intervalSeconds int) int {
+	return int(venueBudgetWindow/time.Second)/max(1, intervalSeconds) + 1
+}
+
+func binanceUSCheckWeight(sc StrategyConfig, rc *RegimeConfig, state *AppState) int {
+	if !strategyEngineVenueInGo(sc, rc) {
+		return 0
+	}
+	weight := 0
+	switch {
+	case strategyEngineSpot(sc):
+		weight = binanceUSKlinesWeight * len(spotCandleNeeds(sc, rc).needs())
+	case strategyEngineIBKROptions(sc):
+		var legs []optionLegRequest
+		options := newOptionReadPlan(tradingNow())
+		if state != nil {
+			legs = collectOptionLegRequests(state.Strategies[sc.ID], sc.Platform, options.at)
+		}
+		options.add(sc, legs)
+		weight = binanceUSKlinesWeight*len(options.needs()) + len(optionQuoteSuffixes)*(binanceUSTickerWeight*len(options.quotes)+binanceUSKlinesWeight*len(options.windows))
+	default:
+		return 0
+	}
+	if _, ok := strategyRegimeBundleRequest(sc, rc); ok {
+		weight += binanceUSKlinesWeight
+	}
+	return weight
+}
+
 func (sel binanceUSReadSelection) FetchPrices(symbols []string, class venueRequestClass) (map[string]float64, error) {
 	prices, _, err := sel.FetchPricesWithReasons(symbols, class)
 	return prices, err

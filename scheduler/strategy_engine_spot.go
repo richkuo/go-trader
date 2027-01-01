@@ -195,7 +195,7 @@ func (c *marketFeedContext) startSpotCandles(due []StrategyConfig, cfg *Config) 
 
 func (c *marketFeedContext) readSpotCandles(needs []candleNeed, pricedSymbols int) {
 	client := binanceUSVenue
-	client.budget.setReserve(binanceUSMarketsWeight + 2*binanceUSTickerWeight*pricedSymbols)
+	client.budget.setReserve(binanceUSPriceReserve(binanceUSTickerWeight * pricedSymbols))
 	source := binanceUSCandles{client}
 	if c.prices == nil || c.prices.batchEnded() {
 		c.spot = newVenueEngineCycle(spotEngineMarket, startCandleCycle(shutdownReadOnlyCtx, source, needs, client.budget.now(), client.batchTimeout))
