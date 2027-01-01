@@ -33,6 +33,7 @@ func TestTradeFeedbackAnalysisRealAPIProviderOutcomes(t *testing.T) {
 	e, stub := newTFAAPIEnv(t)
 	e.mgr.shutdown()
 	e.mgr = startTradeFeedbackAnalysisForTest(t, e, runTradeFeedbackValidator)
+	yahoo := newRHYahooServer(t)
 	t.Chdir(root)
 	db := e.store.primary()
 	e.seedDefault()
@@ -169,6 +170,7 @@ func TestTradeFeedbackAnalysisRealAPIProviderOutcomes(t *testing.T) {
 	if !strings.Contains(listRaw, "[redacted]") {
 		t.Fatalf("the echoed credential was not replaced in the stored error")
 	}
+	t.Run("EntryReviewEnginesAgree", func(t *testing.T) { entryReviewEnginesAgree(t, logs, yahoo) })
 }
 
 func (e *tfaEnv) waitTerminalWithin(sid, requestID string, limit time.Duration) tradeFeedbackAnalysisView {

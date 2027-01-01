@@ -230,6 +230,9 @@ func main() {
 	binanceUSReads := publishBinanceUSReadSelection(cfg)
 	fmt.Printf("[binanceus-reads] mode=%s generation=%d\n", hlHeldText(binanceUSReads.Mode, binanceUSClientDefaultHold(cfg)), binanceUSReads.Generation)
 	fmt.Printf("[support-jobs] di_momentum=%s\n", publishDIMomentumEngine(cfg).view())
+	for _, line := range publishModelCallsSelection(cfg).lines(cfg.Strategies) {
+		fmt.Println("[support-jobs] " + line)
+	}
 	fmt.Println(strategyEngineStartupLine(cfg))
 	for _, line := range strategyEngineRobinhoodStartupLines(cfg) {
 		fmt.Println(line)
@@ -885,7 +888,7 @@ func main() {
 	server.SetNotifier(notifier)
 
 	llmWorker := newLLMEntryAnalysisWorker(
-		runLLMEntryAnalysisScript,
+		runEntryAnalysis,
 		func(job llmEntryAnalysisJob, verdict string) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1180,10 +1183,17 @@ func main() {
 		}
 		mu.RLock()
 		candleProbes := addedCandleScriptProbes(cfg, nextCfg)
+		reviewProbe := modelCallsNeedReviewScript(nextCfg) && !modelCallsNeedReviewScript(cfg)
 		mu.RUnlock()
 		if err := probeCandleScript(candleProbes); err != nil {
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: the candle script probe failed: %v\n", err)
 			return err
+		}
+		if reviewProbe {
+			if err := probeOneCheckScriptFn(llmEntryAnalysisScript, llmReviewProbeArgv); err != nil {
+				fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: the entry review script probe failed: %v\n", err)
+				return err
+			}
 		}
 		entryStyles := globalEntryStyles.prepare()
 		settingsJournalRun.beginAdoption()
@@ -1204,6 +1214,7 @@ func main() {
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		publishHLReadSelection(cfg)
+		publishModelCallsSelection(cfg)
 		publishDIMomentumEngine(cfg)
 		binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, buildPricePlan(cfg.Strategies, state, publishBinanceUSReadSelection(cfg))))
 		entryStylesCommitted := globalEntryStyles.commit(entryStyles)

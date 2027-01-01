@@ -2,6 +2,17 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2346: the entry review can run in Go, and a failed funding read is no longer zero
+
+Bugfix in both engines plus an opt-in engine. Hot-reloadable. New optional key `support_jobs.model_calls` with the values `"python"` and `"go"`. A missing value means `"python"`. No SQLite schema, ledger export or comparison input change. No migration and no operator action.
+Before this change each review of `llm_entry_analysis` started `llm_review.py`. A failed or missing funding read on Hyperliquid and OKX gave the model a rate of exactly zero, and the derivatives step gave advice on that false value.
+Now both engines send a rate only when the venue gives a finite number. Without one, the derivatives step does not run, so that review has one paid request less.
+With `"go"` the reviews of Hyperliquid, Binance US and Robinhood run in the scheduler process. Other platforms, Hyperliquid with Python reads, and a host where only `ALL_PROXY` names a proxy keep Python, and the start, `/status` and `inspect` give the reason.
+Each step sends at most one request in both engines. Python now also refuses redirects, a reply above 4 MiB, an invalid key and a reply that contains the key, and it uses no stale candles on Hyperliquid and Robinhood crypto.
+The outcome line of each review now ends with `engine=`. A log filter that matches the end of that line needs an edit.
+In Go the market reads share the request budget and the pause of trading reads, so a 429 on a review read pauses them too.
+Rollback: set `"python"` or remove the key, and send SIGHUP. An older binary ignores the key and reads each saved verdict.
+
 ### Issue 2345: the momentum warning and its outcome records can calculate in Go
 
 Opt-in. Hot-reloadable. New optional root key `support_jobs.di_momentum` with the values `"python"` and `"go"`. A missing value means `"python"`, so nothing changes without the key. No SQLite schema, rule version, digest, ledger export or comparison input change. No migration and no operator action.

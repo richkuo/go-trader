@@ -64,6 +64,7 @@ func TestCloseProfileCatalogSharesEntryStyles(t *testing.T) {
 		t.Parallel()
 		catalogStylesReachOpeningRows(t, root)
 	})
+	entryReviewDaemonCases(t)
 }
 
 func catalogReadersMatchRegistries(t *testing.T, root string) {

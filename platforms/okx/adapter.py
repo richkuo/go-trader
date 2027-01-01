@@ -297,6 +297,16 @@ class OKXExchangeAdapter:
         except Exception:
             return []
 
+    def get_review_funding(self, symbol: str, days: int) -> tuple:
+        import funding_evidence
+
+        now_ms = int(time.time() * 1000)
+        pair = f"{symbol}/USDT:USDT"
+        return funding_evidence.review_funding(
+            days, now_ms, lambda: self._exchange.fetch_funding_rate(pair)["fundingRate"],
+            lambda start_ms: self._exchange.fetch_funding_rate_history(pair, since=start_ms),
+            "fundingRate", "timestamp")
+
     FUNDING_PAGE_MAX = 400
     FUNDING_REQUESTS_MAX = 64
     FUNDING_INST = re.compile(r"^[A-Z0-9]+-USDT-SWAP$")

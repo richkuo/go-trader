@@ -364,7 +364,7 @@ func probeCheckScripts(cfg *Config) error {
 			return err
 		}
 	}
-	if anyStrategyUsesLLMEntryAnalysis(cfg) {
+	if modelCallsNeedReviewScript(cfg) {
 		if err := probeOneCheckScriptFn(llmEntryAnalysisScript, llmReviewProbeArgv); err != nil {
 			return err
 		}

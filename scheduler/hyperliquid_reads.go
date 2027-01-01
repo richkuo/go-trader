@@ -43,12 +43,20 @@ func (cfg *Config) enforcesEgressProxy() bool {
 	return processEgress.isActive() || cfg.egress().ProxyRequired || os.Getenv(egresspolicy.EnvProxy) != "" || os.Getenv(egresspolicy.EnvMode) == egresspolicy.ModeProxy
 }
 
+func allProxyOnlyHold(cfg *Config) string {
+	if !cfg.enforcesEgressProxy() && firstNonEmpty(os.Getenv("ALL_PROXY"), os.Getenv("all_proxy")) != "" && firstNonEmpty(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")) == "" {
+		return "only ALL_PROXY names a proxy, and Go requests do not use it; set HTTPS_PROXY too"
+	}
+	return ""
+}
+
 func hyperliquidClientDefaultHold(cfg *Config) string {
+	proxyHold := allProxyOnlyHold(cfg)
 	switch set := cfg.hyperliquidClient(); {
 	case set.Reads == hlReadsPython, set.Orders == hlReadsGo, set.Reads != "" && set.Orders != "":
 		return ""
-	case !cfg.enforcesEgressProxy() && firstNonEmpty(os.Getenv("ALL_PROXY"), os.Getenv("all_proxy")) != "" && firstNonEmpty(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")) == "":
-		return "only ALL_PROXY names a proxy, and Go requests do not use it; set HTTPS_PROXY too"
+	case proxyHold != "":
+		return proxyHold
 	case anyHyperliquidLive(cfg):
 		return hlReadBudgetShortfall(cfg, hlProtectiveDemandOf(cfg, hlProtectiveLoad{}))
 	}

@@ -107,7 +107,7 @@ class TestUsageAccounting:
         server, seen = _serve(reply_for)
         url = f"http://127.0.0.1:{server.server_port}/v1/messages"
         real = mod.build_llm_call
-        monkeypatch.setattr(mod, "build_llm_call", lambda model, usage=None: real(model, api_url=url, usage=usage))
+        monkeypatch.setattr(mod, "build_llm_call", lambda model, **kwargs: real(model, api_url=url, **kwargs))
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
         monkeypatch.setattr(sys, "argv", [SCRIPT])
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**CTX, "platform": "nonexistent"})))

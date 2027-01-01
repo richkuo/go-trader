@@ -383,7 +383,7 @@ func (c *check) score(a Action) (float64, string) {
 	} else {
 		add(0.3, "different expiry")
 	}
-	held := pythonSum(deltas)
+	held := PythonSum(deltas)
 	combined := held + a.Greeks.Delta
 	switch {
 	case math.Abs(combined) > math.Abs(held) && math.Abs(combined) > 0.5:
@@ -392,7 +392,7 @@ func (c *check) score(a Action) (float64, string) {
 		add(0.2, "delta balancing %+.2f", combined)
 	}
 	if a.Action == "sell" && len(soldPremiums) > 0 {
-		average := pythonSum(soldPremiums) / float64(len(soldPremiums))
+		average := PythonSum(soldPremiums) / float64(len(soldPremiums))
 		if a.PremiumUSD > average*1.1 {
 			add(0.1, "better premium")
 		}

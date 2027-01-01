@@ -18,6 +18,8 @@ import (
 const telegramAPIBase = "https://api.telegram.org/bot"
 const telegramMaxMessageLen = 4096
 
+var telegramBaseURL = telegramAPIBase
+
 type TelegramNotifier struct {
 	botToken    string
 	ownerChatID string
@@ -34,7 +36,7 @@ func NewTelegramNotifier(botToken, ownerChatID string) (*TelegramNotifier, error
 		botToken:    botToken,
 		ownerChatID: ownerChatID,
 		client:      egressHTTPClient(35 * time.Second),
-		baseURL:     telegramAPIBase,
+		baseURL:     telegramBaseURL,
 	}
 
 	resp, err := t.apiCall("getMe", nil)

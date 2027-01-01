@@ -537,7 +537,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		DashboardCandles:     ss.dashboardCandlesStatus(),
 		HyperliquidClient:    hlReadsStatus(cfgStrategies),
 		BinanceUSClient:      binanceUSReadsStatus(),
-		SupportJobs:          supportJobsStatusView{DIMomentum: currentDIMomentumEngine().view()},
+		SupportJobs:          supportJobsStatusView{DIMomentum: currentDIMomentumEngine().view(), ModelCalls: currentModelCalls().status(cfgStrategies)},
 		StateDiskSpace:       ss.stateDisk.status(time.Now()),
 	}
 	if ss.settingsJournal != nil {

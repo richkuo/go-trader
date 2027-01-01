@@ -142,7 +142,7 @@ type Volatility struct {
 	Reason  string
 }
 
-func pythonSum(values []float64) float64 {
+func PythonSum(values []float64) float64 {
 	sum, lost := 0.0, 0.0
 	for _, v := range values {
 		total := sum + v
@@ -161,12 +161,12 @@ func pythonSum(values []float64) float64 {
 
 func deviation(returns []float64) float64 {
 	n := float64(len(returns))
-	mean := pythonSum(returns) / n
+	mean := PythonSum(returns) / n
 	squares := make([]float64, len(returns))
 	for i, r := range returns {
 		squares[i] = float64((r - mean) * (r - mean))
 	}
-	return math.Sqrt(pythonSum(squares) / n)
+	return math.Sqrt(PythonSum(squares) / n)
 }
 
 func MeasuredVolatility(closes []float64, periodsPerYear float64) Volatility {

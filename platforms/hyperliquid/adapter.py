@@ -741,6 +741,15 @@ class HyperliquidExchangeAdapter:
             _save_ohlcv_cache(result, cache_path, timing)
         return result, timing
 
+    def get_review_ohlcv(self, symbol: str, interval: str, limit: int) -> list:
+        interval_ms = self._OHLCV_INTERVAL_MS.get(interval)
+        if interval_ms is None:
+            return []
+        rows, timing = self.get_ohlcv_with_timing(symbol, interval, limit)
+        if not timing or int(time.time() * 1000) - timing["bars"][-1][0] >= 2 * interval_ms:
+            return []
+        return rows
+
     RANGE_MAX_PAGES = 16
 
     def get_ohlcv_range(self, symbol: str, interval: str, start_ms: int, end_ms: int, max_pages: int = RANGE_MAX_PAGES) -> dict:
@@ -847,6 +856,20 @@ class HyperliquidExchangeAdapter:
             ]
         except Exception:
             return []
+
+    def get_review_funding(self, symbol: str, days: int) -> tuple:
+        import funding_evidence
+
+        now_ms = int(time.time() * 1000)
+
+        def read_rate():
+            meta, contexts = self._info.meta_and_asset_ctxs()[:2]
+            names = [asset["name"] for asset in meta["universe"]]
+            return contexts[names.index(symbol)]["funding"]
+
+        return funding_evidence.review_funding(
+            days, now_ms, read_rate, lambda start_ms: self._info.funding_history(symbol, start_ms, now_ms),
+            "fundingRate", "time")
 
     def get_funding_history_range(self, symbol: str, start_ms: int,
                                   end_ms: int = None) -> list:
