@@ -84,6 +84,9 @@ jobs:
       - name: Start the live strategy engine tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips live-engine -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestLiveEngine[A-Za-z]*$' -skip '^TestLiveEngineSwitch[A-Za-z]*$' ./...
 
+      - name: Start the Hyperliquid account read test
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-account-reads -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestHLAccountReadsSchedulerProcessTrace$' ./...
+
       - name: Start the remaining Go tests
         run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
 
@@ -180,9 +183,6 @@ jobs:
       - name: Start the check script tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips check-scripts -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHTFFilterIntegration[A-Za-z]*|TestTunerPreview[A-Za-z]*|TestClosedBarEntryAllowanceMatchesBacktesterWithRealCheckScript|TestFeedFundingProofRealCheckScript|TestChartPatternHTFGate[A-Za-z]*|TestOptionsLiveModeRealCheckScript[A-Za-z]*|TestQuoteVenuePython[A-Za-z]*|TestQuoteReplayPython[A-Za-z]*|TestHLReads[A-Za-z]*|TestHLOrders[A-Za-z]*|TestRestingTPRuleGoAndCheckScanAcrossChecks|TestPaperOnlyConfig[A-Za-z]*|TestPaperResearchScheduler[A-Za-z]*)$' -skip '^(TestHLOrdersSchedulerProcessTrace|TestHLOrdersFlowsMatchPython)$' ./...
 
-      - name: Start the Hyperliquid order daemon and engine parity tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-orders-daemon -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHLOrdersSchedulerProcessTrace|TestHLOrdersFlowsMatchPython)$' ./...
-
       - name: Start the Robinhood tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRobinhoodAccountBinding[A-Za-z]*|TestRobinhoodScriptStdout[A-Za-z]*|TestRobinhoodTimeframe[A-Za-z]*|TestRobinhoodSpotCoinAdmission[A-Za-z]*|TestRobinhoodRegimeClasses[A-Za-z]*)$' ./...
 
@@ -223,9 +223,6 @@ jobs:
       - name: Start the process cycle tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips process-cycles -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestRegimeReadinessContractProcesses$' ./...
 
-      - name: Start the Hyperliquid account read test
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-account-reads -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestHLAccountReadsSchedulerProcessTrace$' ./...
-
       - name: Start the quote precision tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips quote-precision -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestCheckQuotePrecision[A-Za-z]*$' ./...
 
@@ -259,6 +256,9 @@ jobs:
           GO_TRADER_TEST_PREBUILD: pyintegration
           GO_TRADER_TEST_BIN_DIR: ${{ runner.temp }}/ci-test-bins
         run: go -C scheduler test -v -count=1 -tags pyintegration -run '^$' ./...
+
+      - name: Start the Hyperliquid order daemon and engine parity tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-orders-daemon -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestHLOrdersSchedulerProcessTrace|TestHLOrdersFlowsMatchPython)$' ./...
 
       - name: Start the Robinhood order tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips robinhood-orders -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestRobinhoodLiveOrder[A-Za-z]*$' ./...
