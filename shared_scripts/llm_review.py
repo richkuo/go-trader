@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import math
 import os
 import sys
 
@@ -21,6 +22,9 @@ MAX_TOKENS_PER_CALL = 16000
 EFFORT = "low"
 DEFAULT_MODEL = "claude-opus-5-5"
 OHLCV_LIMIT = 100
+FUNDING_DAYS = 3
+MAX_REPLY_BYTES = 4 << 20
+REDACTED = "[redacted]"
 
 VALID_VERDICTS = ("bullish", "bearish", "mixed")
 
@@ -61,7 +65,7 @@ def summarize_ohlcv(candles):
             closes.append(float(row[4]))
         except (TypeError, ValueError, IndexError):
             return None
-    if len(closes) < 5:
+    if len(closes) < 5 or not all(map(math.isfinite, highs + lows + closes)):
         return None
 
     def pct_change(n):
@@ -125,16 +129,16 @@ def gather_market_context(ctx):
     funding = None
     if adapter is not None:
         try:
-            if hasattr(adapter, "get_ohlcv"):
-                ohlcv_summary = summarize_ohlcv(adapter.get_ohlcv(coin, timeframe, OHLCV_LIMIT))
+            read_ohlcv = getattr(adapter, "get_review_ohlcv", None) or getattr(adapter, "get_ohlcv", None)
+            if read_ohlcv is not None:
+                ohlcv_summary = summarize_ohlcv(read_ohlcv(coin, timeframe, OHLCV_LIMIT))
         except Exception:
             ohlcv_summary = None
         try:
-            if hasattr(adapter, "get_funding_rate"):
-                funding = {"current_rate": adapter.get_funding_rate(coin)}
-                if hasattr(adapter, "get_funding_history"):
-                    hist = adapter.get_funding_history(coin, 3) or []
-                    rates = [h.get("rate") for h in hist if isinstance(h, dict) and h.get("rate") is not None]
+            if hasattr(adapter, "get_review_funding"):
+                rate, rates = adapter.get_review_funding(coin, FUNDING_DAYS)
+                if rate is not None:
+                    funding = {"current_rate": rate}
                     if rates:
                         funding["avg_rate_3d"] = sum(rates) / len(rates)
                         funding["samples_3d"] = len(rates)
@@ -166,8 +170,53 @@ def new_session():
     return egress_policy.pin_requests_session(requests.Session())
 
 
+def key_forms(key):
+    forms = {key, key.strip(), json.dumps(key)[1:-1], repr(key)[1:-1]} - {""}
+    return sorted(forms, key=len, reverse=True) if key.strip() else []
+
+
+def redact_key(text):
+    text = str(text)
+    for form in key_forms(os.environ.get(API_KEY_ENV, "")):
+        text = text.replace(form, REDACTED)
+    return text
+
+
+def build_entry_call(model, usage):
+    key = os.environ.get(API_KEY_ENV, "")
+    if key and not all("!" <= c <= "~" for c in key):
+        raise RuntimeError(f"{API_KEY_ENV} holds a character that a request header cannot carry; nothing was sent")
+    call = build_llm_call(model, usage=usage, allow_redirects=False, max_reply_bytes=MAX_REPLY_BYTES, redact=redact_key)
+
+    def entry_call(system, user, schema=None):
+        text = call(system, user, schema=schema)
+        refuse_key_echo(text)
+        return text
+
+    return entry_call
+
+
+def refuse_key_echo(text):
+    key = os.environ.get(API_KEY_ENV, "")
+    if key and key in text:
+        raise RuntimeError("the model reply contains the API key")
+
+
+def reply_content(resp, max_reply_bytes):
+    if max_reply_bytes is None:
+        return resp.content
+    chunks, size = [], 0
+    for chunk in resp.iter_content(65536):
+        size += len(chunk)
+        if size > max_reply_bytes:
+            raise RuntimeError(f"API reply is larger than {max_reply_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def build_llm_call(model, api_url=ANTHROPIC_API_URL, timeout=PER_CALL_TIMEOUT_S, usage=None,
-                   effort=EFFORT, max_tokens=MAX_TOKENS_PER_CALL, reply_info=None):
+                   effort=EFFORT, max_tokens=MAX_TOKENS_PER_CALL, reply_info=None,
+                   allow_redirects=True, max_reply_bytes=None, redact=str):
     api_key = os.environ.get(API_KEY_ENV, "")
     if not api_key:
         raise RuntimeError(f"{API_KEY_ENV} is not set")
@@ -188,10 +237,12 @@ def build_llm_call(model, api_url=ANTHROPIC_API_URL, timeout=PER_CALL_TIMEOUT_S,
             "content-type": "application/json",
             "x-api-key": api_key,
             "anthropic-version": ANTHROPIC_VERSION,
-        })
-        if not 200 <= resp.status_code < 300:
-            raise RuntimeError(f"API HTTP {resp.status_code}: {api_error_message(resp)}") from None
-        body = json.loads(resp.content.decode("utf-8"))
+        }, allow_redirects=allow_redirects, stream=max_reply_bytes is not None)
+        with resp:
+            if not 200 <= resp.status_code < 300:
+                raise RuntimeError(f"API HTTP {resp.status_code}: {api_error_message(resp, max_reply_bytes, redact)}") from None
+            content = reply_content(resp, max_reply_bytes)
+        body = json.loads(content.decode("utf-8"))
         if not isinstance(body, dict):
             raise RuntimeError("API response is not a JSON object")
         record_usage(usage, body.get("usage"))
@@ -216,12 +267,12 @@ def build_llm_call(model, api_url=ANTHROPIC_API_URL, timeout=PER_CALL_TIMEOUT_S,
     return llm_call
 
 
-def api_error_message(resp):
+def api_error_message(resp, max_reply_bytes=None, redact=str):
     try:
-        body = json.loads(resp.content.decode("utf-8"))
+        body = json.loads(reply_content(resp, max_reply_bytes).decode("utf-8"))
         message = body["error"]["message"]
         if isinstance(message, str) and message.strip():
-            return message.strip()[:300]
+            return redact(message.strip())[:300]
     except Exception:
         pass
     return str(resp.reason or "request failed")
@@ -330,14 +381,15 @@ def main():
         word_cap = int(ctx.get("word_cap") or DEFAULT_WORD_CAP)
         rounds = ctx.get("max_debate_rounds")
         rounds = DEFAULT_MAX_DEBATE_ROUNDS if rounds is None else int(rounds)
+        llm_call = build_entry_call(model, usage)
         market = gather_market_context(ctx)
-        llm_call = build_llm_call(model, usage=usage)
         out = run_pipeline(ctx, market, llm_call, max_debate_rounds=rounds, word_cap=word_cap)
+        refuse_key_echo(out["rationale"])
         out["usage"] = dict(usage)
         print(json.dumps(out))
         return 0
     except Exception as e:
-        print(json.dumps({"error": egress_policy.redact(f"{type(e).__name__}: {e}"), "usage": dict(usage)}))
+        print(json.dumps({"error": egress_policy.redact(redact_key(f"{type(e).__name__}: {e}")), "usage": dict(usage)}))
         return 1
 
 

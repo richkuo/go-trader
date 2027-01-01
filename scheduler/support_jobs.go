@@ -13,6 +13,7 @@ const (
 	supportJobEngineGo     = "go"
 
 	supportJobsDefaultDIMomentum = supportJobEnginePython
+	supportJobsDefaultModelCalls = supportJobEnginePython
 
 	supportJobSourceConfig  = "config"
 	supportJobSourceDefault = "default"
@@ -20,6 +21,7 @@ const (
 
 type SupportJobsConfig struct {
 	DIMomentum string `json:"di_momentum,omitempty"`
+	ModelCalls string `json:"model_calls,omitempty"`
 }
 
 var supportJobsFields = []struct {
@@ -27,6 +29,7 @@ var supportJobsFields = []struct {
 	Values []string
 }{
 	{Name: "di_momentum", Values: []string{supportJobEngineGo, supportJobEnginePython}},
+	{Name: "model_calls", Values: []string{supportJobEngineGo, supportJobEnginePython}},
 }
 
 type supportJobView struct {
@@ -41,6 +44,7 @@ func (v supportJobView) String() string {
 
 type supportJobsStatusView struct {
 	DIMomentum supportJobView `json:"di_momentum"`
+	ModelCalls modelCallsView `json:"model_calls"`
 }
 
 func (cfg *Config) diMomentumEngine() supportJobView {
@@ -48,6 +52,13 @@ func (cfg *Config) diMomentumEngine() supportJobView {
 		return supportJobView{Engine: supportJobsDefaultDIMomentum, Source: supportJobSourceDefault}
 	}
 	return supportJobView{Engine: cfg.SupportJobs.DIMomentum, Source: supportJobSourceConfig}
+}
+
+func (cfg *Config) modelCallsEngine() supportJobView {
+	if cfg == nil || cfg.SupportJobs == nil || cfg.SupportJobs.ModelCalls == "" {
+		return supportJobView{Engine: supportJobsDefaultModelCalls, Source: supportJobSourceDefault}
+	}
+	return supportJobView{Engine: cfg.SupportJobs.ModelCalls, Source: supportJobSourceConfig}
 }
 
 type jsonObjectField struct {

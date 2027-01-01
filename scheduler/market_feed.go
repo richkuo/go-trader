@@ -555,6 +555,7 @@ const (
 	feedRestHLQuoteRead          feedRestReason = "hl_quote_read"
 	feedRestHLFillHistory        feedRestReason = "hl_fill_history"
 	feedRestHLDiagnosticsCandles feedRestReason = "hl_diagnostics_candles"
+	feedRestHLEntryReview        feedRestReason = "hl_entry_review"
 
 	feedRestHLKillSwitchStatus feedRestReason = "hl_kill_switch_status"
 	feedRestHLCloseStatus      feedRestReason = "hl_close_status"

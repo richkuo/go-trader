@@ -4,10 +4,15 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -119,6 +124,66 @@ sys.exit(0 if os.environ.get("GO_TRADER_EGRESS_MODE") == "proxy" and os.environ.
 
 		if err := egressPythonPolicyCheck(context.Background(), []string{"ccxt", "hyperliquid", "requests", "yfinance"}); err != nil {
 			t.Fatalf("python client policy check: %v", err)
+		}
+	})
+	t.Run("GoEntryReviewUsesOnlyTheProxy", func(t *testing.T) {
+		const key = "sk-ant-egress-fixture-90f1"
+		t.Setenv(llmEntryAnalysisAPIKeyEnv, key)
+		ca := newEgressTestCA(t)
+		var hostsMu sync.Mutex
+		var hosts []string
+		requests := func() []string {
+			hostsMu.Lock()
+			defer hostsMu.Unlock()
+			return slices.Clone(hosts)
+		}
+		site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hostsMu.Lock()
+			hosts = append(hosts, r.Host+r.URL.Path+" "+r.Header.Get("x-api-key"))
+			hostsMu.Unlock()
+			var body struct {
+				Output map[string]any `json:"output_config"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Output["format"] != nil {
+				entryReviewReply(w, entryReviewJudged)
+				return
+			}
+			entryReviewReply(w, entryReviewText)
+		}))
+		site.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.anthropic.com")}}
+		site.StartTLS()
+		t.Cleanup(site.Close)
+		sentinel := egressSentinel(t)
+		anthropicTestUseProductionURL = true
+		t.Cleanup(func() { anthropicTestUseProductionURL = false })
+		rounds := 0
+		job := llmEntryAnalysisJob{StrategyID: "bn-a", Symbol: "BTC/USDT", Platform: markVenueBinanceUS, StratType: "spot", Side: "long", EntryPrice: 100, Timeframe: "1h", Engine: supportJobEngineGo,
+			Params: resolveLLMEntryAnalysisParams(StrategyConfig{LLMEntryAnalysis: &LLMEntryAnalysisConfig{Enabled: true, MaxDebateRounds: &rounds}})}
+		job.Input, job.InputErr = llmEntryAnalysisInput(job, nil)
+		for name, forward := range map[string]string{"open": site.Listener.Addr().String(), "refused": "127.0.0.1:9"} {
+			t.Run(name, func(t *testing.T) {
+				before := len(requests())
+				proxy := startEgressTestProxy(t, "http", egressTestUser, sentinel, forward, nil)
+				installTestEgress(t, proxy.url("localhost"), ca.pool, nil)
+				res, err := runEntryAnalysis(context.Background(), job)
+				records, sent := proxy.records(), requests()[before:]
+				if name == "refused" {
+					if err == nil || len(sent) != 0 || len(records) != 1 || records[0].Target != "api.anthropic.com:443" || strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), key) {
+						t.Fatalf("a refused proxy gave %+v, %v after the targets %+v", res, err, records)
+					}
+					return
+				}
+				want := "api.anthropic.com/v1/messages " + key
+				if err != nil || res.Verdict != "mixed" || !slices.Equal(sent, []string{want, want}) || len(records) == 0 {
+					t.Fatalf("the review gave %+v, %v with the requests %q and the targets %+v", res, err, sent, records)
+				}
+				for _, r := range records {
+					if r.Target != "api.anthropic.com:443" || !r.Domain || !r.AuthOK {
+						t.Fatalf("proxy record %+v", r)
+					}
+				}
+			})
 		}
 	})
 	t.Run("ChildFailsClosedWithoutPolicy", func(t *testing.T) {

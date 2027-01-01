@@ -1903,6 +1903,19 @@ class RobinhoodExchangeAdapter:
     def get_ohlcv(self, symbol: str, interval: str = "1h", limit: int = 200) -> list:
         return self._get_yahoo_ohlcv(symbol, interval, limit)
 
+    def get_review_ohlcv(self, symbol: str, interval: str, limit: int) -> list:
+        rows = self._get_yahoo_ohlcv(symbol, interval, limit)
+        if not rows or self._asset_class != ASSET_CLASS_CRYPTO:
+            return rows
+        entry, newest = robinhood_timeframe(interval), rows[-1][0]
+        if entry.yahoo_interval == "1mo":
+            opened = datetime.fromtimestamp(newest / 1000, timezone.utc)
+            months = opened.year * 12 + opened.month + 1
+            stale_at = opened.replace(year=months // 12, month=months % 12 + 1).timestamp() * 1000
+        else:
+            stale_at = newest + 2 * (entry.resample_hours * _HOUR_MS or _YAHOO_INTERVAL_MS[entry.yahoo_interval])
+        return [] if time.time() * 1000 >= stale_at else rows
+
     def get_ohlcv_closes(self, symbol: str, timeframe: str = "4h", limit: int = 100, min_len: int = 30) -> list:
         candles = self._get_yahoo_ohlcv(symbol, timeframe, limit)
         if not candles or len(candles) < min_len:

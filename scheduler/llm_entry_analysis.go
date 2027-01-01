@@ -134,8 +134,11 @@ type llmEntryAnalysisJob struct {
 	Timeframe   string
 	Regime      string
 	IsLive      bool
-	Indicators  map[string]interface{}
 	Params      llmEntryAnalysisParams
+	Engine      string
+	HLReads     hlReadSelection
+	Input       []byte
+	InputErr    error
 }
 
 var llmEntryAnalysisEnqueue func(job llmEntryAnalysisJob) bool
@@ -152,6 +155,7 @@ func queueLLMEntryAnalysisIfOpened(sc StrategyConfig, s *StrategyState, symbol s
 		return
 	}
 	pos.LLMAnalysisRequested = true
+	engine, _ := currentModelCalls().route(sc.Platform)
 	job := llmEntryAnalysisJob{
 		StrategyID:  s.ID,
 		Symbol:      symbol,
@@ -167,9 +171,11 @@ func queueLLMEntryAnalysisIfOpened(sc StrategyConfig, s *StrategyState, symbol s
 		Timeframe:   llmEntryAnalysisTimeframe(sc),
 		Regime:      pos.Regime,
 		IsLive:      isLiveArgs(sc.Args),
-		Indicators:  indicators,
 		Params:      resolveLLMEntryAnalysisParams(sc),
+		Engine:      engine,
+		HLReads:     currentHLReadSelection(),
 	}
+	job.Input, job.InputErr = llmEntryAnalysisInput(job, indicators)
 	if !llmEntryAnalysisEnqueue(job) {
 		log.Printf("[WARN] [llm-analysis] queue full, dropping analysis for %s %s (advisory only, no trade impact)", s.ID, symbol)
 	}
@@ -247,7 +253,7 @@ func llmEntryAnalysisStderrLine(stderr []byte) string {
 		}
 		kept = append(kept, line)
 	}
-	return firstLine([]byte(strings.Join(kept, "\n")))
+	return firstLine([]byte(redactModelCallText(strings.Join(kept, "\n"))))
 }
 
 type llmEntryAnalysisFailure struct {
@@ -353,8 +359,8 @@ type llmReviewInput struct {
 	WordCap         int                    `json:"word_cap"`
 }
 
-func runLLMEntryAnalysisScript(ctx context.Context, job llmEntryAnalysisJob) (*LLMEntryAnalysisResult, error) {
-	stdin, err := json.Marshal(llmReviewInput{
+func llmEntryAnalysisInput(job llmEntryAnalysisJob, indicators map[string]interface{}) ([]byte, error) {
+	input, err := json.Marshal(llmReviewInput{
 		StrategyID:      job.StrategyID,
 		Symbol:          job.Symbol,
 		Platform:        job.Platform,
@@ -367,7 +373,7 @@ func runLLMEntryAnalysisScript(ctx context.Context, job llmEntryAnalysisJob) (*L
 		Timeframe:       job.Timeframe,
 		Regime:          job.Regime,
 		IsLive:          job.IsLive,
-		Indicators:      job.Indicators,
+		Indicators:      indicators,
 		Model:           job.Params.Model,
 		MaxDebateRounds: job.Params.MaxDebateRounds,
 		WordCap:         llmEntryAnalysisWordCap,
@@ -375,7 +381,21 @@ func runLLMEntryAnalysisScript(ctx context.Context, job llmEntryAnalysisJob) (*L
 	if err != nil {
 		return nil, fmt.Errorf("marshal input: %w", err)
 	}
-	stdout, stderr, runErr := spawnPythonProcess(ctx, llmEntryAnalysisScript, nil, stdin, job.Params.Timeout)
+	return input, nil
+}
+
+func runEntryAnalysis(ctx context.Context, job llmEntryAnalysisJob) (*LLMEntryAnalysisResult, error) {
+	if job.InputErr != nil {
+		return nil, job.InputErr
+	}
+	if job.Engine == supportJobEngineGo {
+		return runGoEntryAnalysis(ctx, job)
+	}
+	return runLLMEntryAnalysisScript(ctx, job)
+}
+
+func runLLMEntryAnalysisScript(ctx context.Context, job llmEntryAnalysisJob) (*LLMEntryAnalysisResult, error) {
+	stdout, stderr, runErr := spawnPythonProcess(ctx, llmEntryAnalysisScript, nil, job.Input, job.Params.Timeout)
 	res, parseErr := parseLLMEntryAnalysisOutput(stdout)
 	var failErr error
 	switch {
@@ -453,12 +473,21 @@ func (w *llmEntryAnalysisWorker) run(ctx context.Context) {
 }
 
 func (w *llmEntryAnalysisWorker) process(ctx context.Context, job llmEntryAnalysisJob) {
+	step, known := "analysis", "; "+formatLLMEntryAnalysisUsage(nil)
+	defer func() {
+		if caught := recover(); caught != nil {
+			log.Printf("[llm-analysis] %s %s: %s failed: panic: %s%s; engine=%s", job.StrategyID, job.Symbol, step, modelCallLogText(fmt.Sprint(caught)), known, job.Engine)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, job.Params.Timeout)
+	defer cancel()
 	res, err := w.runner(ctx, job)
 	if err != nil || res == nil {
-		log.Printf("[llm-analysis] %s %s: analysis failed: %v; %s", job.StrategyID, job.Symbol, err, formatLLMEntryAnalysisUsage(llmEntryAnalysisFailureUsage(err)))
+		log.Printf("[llm-analysis] %s %s: analysis failed: %s; %s; engine=%s", job.StrategyID, job.Symbol, modelCallLogText(fmt.Sprint(err)), formatLLMEntryAnalysisUsage(llmEntryAnalysisFailureUsage(err)), job.Engine)
 		return
 	}
-	log.Printf("[llm-analysis] %s %s: verdict %s; %s", job.StrategyID, job.Symbol, res.Verdict, formatLLMEntryAnalysisUsage(res.Usage))
+	log.Printf("[llm-analysis] %s %s: verdict %s; %s; engine=%s", job.StrategyID, job.Symbol, res.Verdict, formatLLMEntryAnalysisUsage(res.Usage), job.Engine)
+	step, known = "digest", ""
 	if w.stampVerdict != nil {
 		w.stampVerdict(job, res.Verdict)
 	}

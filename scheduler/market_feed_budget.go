@@ -697,7 +697,7 @@ func feedWeightRequiredReason(reason string) bool {
 	switch feedRestReason(reason) {
 	case feedRestCorrection, feedRestCorrectionRetry, feedRestLotMeta, feedRestKillSwitch, feedRestTuningFlat, feedRestDrift,
 		feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills, feedRestHLEntryRecovery,
-		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles,
+		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles, feedRestHLEntryReview,
 		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
 		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck,
 		feedRestHLCycleState, feedRestHLCloseSizing, feedRestHLCircuitClose, feedRestHLLiquidationAudit, feedRestHLCapitalBasis,

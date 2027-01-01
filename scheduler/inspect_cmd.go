@@ -556,6 +556,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if diMomentumPlatform(sc) {
 		fmt.Fprintf(&b, "  di_momentum_engine:  %s\n", cfg.diMomentumEngine())
 	}
+	if sc.LLMEntryAnalysisEnabled() {
+		fmt.Fprintf(&b, "  model_calls:         %s\n", formatModelCallsInspect(sc, cfg))
+	}
 	if binanceUSReadingStrategy(sc) {
 		use := ""
 		if sc.Platform == markVenueRobinhood {
@@ -816,6 +819,10 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	if diMomentumPlatform(sc) {
 		v := cfg.diMomentumEngine()
 		out["di_momentum_engine"], out["di_momentum_engine_source"] = v.Engine, v.Source
+	}
+	if sc.LLMEntryAnalysisEnabled() {
+		view, effective, reason := modelCallsInspect(sc, cfg)
+		out["model_calls"], out["model_calls_source"], out["model_calls_effective"], out["model_calls_reason"] = view.Engine, view.Source, effective, reason
 	}
 	out["mark_sources"] = strategyMarkSources(sc)
 	if binanceUSReadingStrategy(sc) {

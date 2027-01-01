@@ -492,6 +492,9 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	if cur, nxt := cfg.diMomentumEngine(), next.diMomentumEngine(); cur != nxt {
 		addChange("support_jobs.di_momentum: %s -> %s (a queued warning batch and an outcome pass in progress keep their engine)", cur, nxt)
 	}
+	if cur, nxt := cfg.modelCallsEngine(), next.modelCallsEngine(); cur != nxt {
+		addChange("support_jobs.model_calls: %s -> %s (a queued or running entry review keeps its engine)", cur, nxt)
+	}
 	cfg.SupportJobs = next.SupportJobs
 
 	sort.Strings(changes)

@@ -33,6 +33,8 @@ const (
 	okxTestURLEnv               = "GO_TRADER_TEST_OKX_URL"
 	deribitTestURLEnv           = "GO_TRADER_TEST_DERIBIT_URL"
 	stockQuoteTestClockEnv      = "GO_TRADER_TEST_STOCK_QUOTE_CLOCK"
+	telegramTestURLEnv          = "GO_TRADER_TEST_TELEGRAM_URL"
+	entryReviewTestFaultEnv     = "GO_TRADER_TEST_ENTRY_REVIEW_FAULT_DIR"
 
 	manualEntryTestLimitOrigSize    = 0.01
 	manualEntryTestLimitLotDecimals = 5
@@ -99,6 +101,17 @@ func limitQueueTestInstallFault(dir string) {
 			return fmt.Errorf("controlled limit queue read failure")
 		}
 		return nil
+	}
+}
+
+func entryReviewTestInstallFault(dir string) {
+	var mu sync.Mutex
+	entryReviewReplyFault = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if os.Remove(filepath.Join(dir, "panic")) == nil {
+			panic("controlled entry review panic with " + os.Getenv(llmEntryAnalysisAPIKeyEnv))
+		}
 	}
 }
 
@@ -172,6 +185,16 @@ func init() {
 			os.Exit(1)
 		}
 		stockQuoteClock = func() time.Time { return at }
+	}
+	if u := os.Getenv(telegramTestURLEnv); u != "" {
+		if !loopbackTestURL(u) {
+			fmt.Fprintf(os.Stderr, "%s must be an http URL with a loopback IP address and a port\n", telegramTestURLEnv)
+			os.Exit(1)
+		}
+		telegramBaseURL = u
+	}
+	if dir := os.Getenv(entryReviewTestFaultEnv); dir != "" {
+		entryReviewTestInstallFault(dir)
 	}
 	robinhoodVenue := os.Getenv(robinhoodTestURLEnv)
 	if robinhoodVenue == "" {
