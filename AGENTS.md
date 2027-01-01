@@ -68,7 +68,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - `hurst_gate.go`:DEFAULT-OFF,no shipped threshold;holds pos-increasing only,fail-closed FLAT-ONLY;`metrics["hurst"]` ONLY from composite classifier;stays in `run_backtest.py` `stop_keys`
 - LLM entry:advisory;`spawnPythonProcess` NEVER `runPython*`;paid send NEVER resent;sole `llm_verdict` writer
 - `di_momentum_*`:advisory,DEFAULT-OFF,HL perps+`manual`(args coin),no trade/stop/feed/save effect;reserve>send once;no engine retry
-- Trade marks(`trade_review*.go`,`trade_feedback_analysis*.go`):append-only,no config write;recheck under `configWriteMu`;paid call never retried
+- Trade marks(`trade_review*.go`,`trade_feedback*.go`):append-only,no config write;recheck under `configWriteMu`;paid call:check first,no retry
 - Marks:own venue,never `AvgCost`;gap=no paper close(`unpriced_book`)
 - `removeStrategyGuarded` refuses with pos rows,unpaused,mirror,queued row;`tradeActionMu`>`configWriteMu`>`mu`
 - `scale_in.go`:geometry frozen via `RiskAnchorPrice`,never blended `AvgCost`

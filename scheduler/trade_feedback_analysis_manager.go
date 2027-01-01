@@ -33,6 +33,8 @@ type tradeFeedbackAnalysisJob struct {
 	BundleSHA256 string
 	Deadline     time.Time
 	Settings     tradeFeedbackAnalysisSettings
+	ConfigPath   string
+	ConfigSHA256 string
 	db           *StateDB
 
 	validator      tradeFeedbackValidator
@@ -282,7 +284,11 @@ func (m *tradeFeedbackAnalysisManager) finish(job *tradeFeedbackAnalysisJob, ter
 		log.Printf("%s %s %s: outcome write failed; the accepted request stays unresolved for restart recovery: %v", prefix, job.StrategyID, job.RequestID, err)
 		return
 	}
-	log.Printf("%s %s %s: %s", prefix, job.StrategyID, job.RequestID, term.Status)
+	engine := ""
+	if job.Admission.Engine != "" {
+		engine = "; engine=" + job.Admission.Engine
+	}
+	log.Printf("%s %s %s: %s%s", prefix, job.StrategyID, job.RequestID, term.Status, engine)
 }
 
 func runTradeFeedbackValidator(ctx context.Context, bundle []byte, result json.RawMessage, timeout time.Duration) ([]byte, string, error) {

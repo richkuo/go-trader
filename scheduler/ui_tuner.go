@@ -83,6 +83,7 @@ func (ss *StatusServer) SetConfigContext(configPath string, cfg *Config) {
 	}
 	ss.configPath = configPath
 	ss.regime = cfg.Regime
+	modelCalls := modelCallsSelectionFor(cfg)
 	ss.strategiesMu.Lock()
 	ss.uiCfg = cfg
 	ss.intervalSeconds = cfg.IntervalSeconds
@@ -91,6 +92,7 @@ func (ss *StatusServer) SetConfigContext(configPath string, cfg *Config) {
 	ss.feedbackAnalysisSettings = cfg.tradeFeedbackAnalysisSettings()
 	ss.feedbackAnalysisAPI = cfg.tradeFeedbackAPISettings()
 	ss.improvementSettings = cfg.strategyImprovementSettings()
+	ss.modelCalls = modelCalls
 	ss.diMomentumOutcome = cfg.diMomentumOutcomePolicy()
 	ss.strategiesMu.Unlock()
 }

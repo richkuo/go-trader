@@ -7,11 +7,14 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
+	"time"
 )
 
 const (
 	anthropicTestURLEnv         = "GO_TRADER_TEST_ANTHROPIC_URL"
 	anthropicTestUnreachableURL = "http://127.0.0.1:9/v1/messages"
+	anthropicTestEntryLimitEnv  = "GO_TRADER_TEST_ANTHROPIC_ENTRY_LIMIT_MS"
 )
 
 var anthropicTestUseProductionURL bool
@@ -23,6 +26,13 @@ func loopbackTestURL(raw string) bool {
 	}
 	at, err := netip.ParseAddrPort(u.Host)
 	return err == nil && at.Port() != 0 && at.Addr().IsLoopback() && at.Addr().Zone() == ""
+}
+
+func anthropicEntryTimeout() time.Duration {
+	if ms, err := strconv.Atoi(os.Getenv(anthropicTestEntryLimitEnv)); err == nil && ms > 0 {
+		return min(time.Duration(ms)*time.Millisecond, anthropicCallTimeout)
+	}
+	return anthropicCallTimeout
 }
 
 func anthropicMessagesURL() (string, error) {

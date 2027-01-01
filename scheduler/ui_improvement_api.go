@@ -168,7 +168,11 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 		writeJSONError(w, http.StatusConflict, fmt.Sprintf("partition %s already has an analysis waiting for its provider outcome; nothing was started", p))
 		return
 	}
-	settings := ss.currentImprovementSettings()
+	settings, engine := ss.currentImprovementConfig()
+	if settings.APIModel == "" {
+		writeJSONError(w, http.StatusConflict, fmt.Sprintf("provider %s is unavailable: %s; nothing was started", improvementProvider, strategyImprovementUnavailableReason(settings)))
+		return
+	}
 	build, rerr := ss.buildImprovementBundle(r.Context(), p, settings, time.Time{})
 	if rerr != nil {
 		writeJSONError(w, rerr.Status, rerr.Msg+"; nothing was started")
@@ -179,6 +183,10 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": fmt.Sprintf("no strategy in partition %s is eligible; nothing was started", p),
 			"evidence_cutoff": build.bundle.EvidenceCutoff, "exclusions": build.bundle.Exclusions})
+		return
+	}
+	if reason := paidAnalysisBundleRefusal(build.bundleJSON); reason != "" {
+		writeJSONError(w, http.StatusConflict, reason+"; nothing was started")
 		return
 	}
 	now := time.Now().UTC()
@@ -258,9 +266,9 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 	}
 	job := &tradeFeedbackAnalysisJob{
 		RequestID: requestID, StrategyID: p.String(), Provider: improvementProvider, Adapter: svc.provider,
-		Admission: tradeFeedbackAdmission{Model: settings.APIModel, Effort: settings.APIEffort},
+		Admission: tradeFeedbackAdmission{Model: settings.APIModel, Effort: settings.APIEffort, Engine: engine},
 		Bundle:    build.bundleJSON, BundleSHA256: build.digest(), Deadline: now.Add(time.Duration(settings.TimeoutS) * time.Second),
-		Settings: tradeFeedbackAnalysisSettings{TimeoutS: settings.TimeoutS}, db: db,
+		Settings: tradeFeedbackAnalysisSettings{TimeoutS: settings.TimeoutS}, ConfigPath: ss.configPath, ConfigSHA256: build.configSHA256, db: db,
 		validator: svc.validator(ss.configPath, build.configSHA256), terminalWriter: svc.outcomeWriter(p, *ev),
 		logPrefix: "[strategy-improvement]",
 	}

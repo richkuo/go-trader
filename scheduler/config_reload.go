@@ -467,17 +467,6 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	cfg.ConfigVersion = next.ConfigVersion
 	cfg.Platforms = next.Platforms
 
-	rebuildReplayLiveSources(cfg)
-
-	if notifier != nil {
-		notifier.ReloadConfig(cfg)
-	}
-	if server != nil {
-		server.UpdateStrategies(cfg.Strategies)
-		server.UpdatePaperSources(cfg.PaperSources)
-		server.SetConfigContext(server.configPath, cfg)
-	}
-
 	if cur, nxt := hyperliquidClientReads(cfg), hyperliquidClientReads(next); cur != nxt {
 		addChange("hyperliquid_client.reads: %s -> %s (a read in progress keeps its engine)", cur, nxt)
 	}
@@ -495,7 +484,21 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 	if cur, nxt := cfg.modelCallsEngine(), next.modelCallsEngine(); cur != nxt {
 		addChange("support_jobs.model_calls: %s -> %s (a queued or running entry review keeps its engine)", cur, nxt)
 	}
+	if cur, nxt := modelCallsSelectionFor(cfg).dashboard(), modelCallsSelectionFor(next).dashboard(); cur != nxt {
+		addChange("support_jobs.model_calls for the dashboard analyses: %s -> %s (applies to analyses admitted after this reload)", cur, nxt)
+	}
 	cfg.SupportJobs = next.SupportJobs
+
+	rebuildReplayLiveSources(cfg)
+
+	if notifier != nil {
+		notifier.ReloadConfig(cfg)
+	}
+	if server != nil {
+		server.UpdateStrategies(cfg.Strategies)
+		server.UpdatePaperSources(cfg.PaperSources)
+		server.SetConfigContext(server.configPath, cfg)
+	}
 
 	sort.Strings(changes)
 	return changes, nil

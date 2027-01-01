@@ -113,6 +113,11 @@ func entryReviewTestInstallFault(dir string) {
 			panic("controlled entry review panic with " + os.Getenv(llmEntryAnalysisAPIKeyEnv))
 		}
 	}
+	paidAnalysisReplyFault = func() {
+		if os.Remove(filepath.Join(dir, "dashboard-panic")) == nil {
+			panic("controlled dashboard analysis panic with " + os.Getenv(tradeFeedbackAPIKeyEnv))
+		}
+	}
 }
 
 func manualRegimeTestInstallGate(dir string) {

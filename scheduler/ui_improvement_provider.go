@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -39,46 +38,9 @@ func (a *improvementAPIAdapter) Prepare(req tradeFeedbackAnalysisSubmit, build *
 }
 
 func (a *improvementAPIAdapter) Run(ctx context.Context, job *tradeFeedbackAnalysisJob) (tradeFeedbackProviderOutput, error) {
-	budget := tradeFeedbackAPIProviderBudget(job.Deadline)
-	if budget <= 0 {
-		return tradeFeedbackProviderOutput{}, fmt.Errorf("no time left before the analysis deadline; the API was not called")
-	}
-	args := []string{"--model", job.Admission.Model, "--effort", job.Admission.Effort,
-		"--timeout-s", strconv.FormatFloat(budget.Seconds(), 'f', 3, 64)}
-	if tradeFeedbackAPIURLOverride != "" {
-		args = append(args, "--api-url", tradeFeedbackAPIURLOverride)
-	}
-	stdout, stderr, runErr := spawnPythonProcessWithEnvLimited(ctx, improvementScript, args, job.Bundle, budget, nil,
-		pythonOutputLimits{Stdout: tradeFeedbackAPIStdoutLimit, Stderr: tradeFeedbackAPIStderrLimit})
-	var resp struct {
-		Error         string          `json:"error"`
-		ResultText    *string         `json:"result_text"`
-		ModelReported string          `json:"model_reported"`
-		Usage         json.RawMessage `json:"usage"`
-	}
-	parseErr := json.Unmarshal(stdout, &resp)
-	var overflow *pythonOutputOverflowError
-	switch {
-	case errors.As(runErr, &overflow):
-		return tradeFeedbackProviderOutput{}, runErr
-	case parseErr == nil && resp.Error != "":
-		return tradeFeedbackProviderOutput{Usage: tradeFeedbackAPIBilledUsage(resp.Usage)}, errors.New(resp.Error)
-	case runErr != nil:
-		return tradeFeedbackProviderOutput{}, fmt.Errorf("%v (stderr: %s)", runErr, firstLine(stderr))
-	case parseErr != nil:
-		return tradeFeedbackProviderOutput{}, fmt.Errorf("unreadable provider output: %v", parseErr)
-	case resp.ResultText == nil:
-		return tradeFeedbackProviderOutput{}, fmt.Errorf("the provider output has no result_text")
-	}
-	verification := "the service reported no model id"
-	if reported := strings.TrimSpace(resp.ModelReported); reported != "" {
-		verification = "service reported " + truncateUTF8(tradeFeedbackRedact(reported, a.ss.statusToken), tradeFeedbackAPIModelLabelLimit)
-	}
-	out := tradeFeedbackProviderOutput{Result: json.RawMessage(*resp.ResultText), Model: job.Admission.Model, ModelVerification: verification}
-	if len(resp.Usage) > 0 && json.Valid(resp.Usage) && strings.TrimSpace(string(resp.Usage)) != "null" {
-		out.Usage = resp.Usage
-	}
-	return out, nil
+	return runPaidAnalysis(ctx, job, paidAnalysisSpec{Script: improvementScript,
+		CheckArgs: []string{paidAnalysisReadyArg, "--config", job.ConfigPath, "--expected-config-sha256", job.ConfigSHA256},
+		Prompt:    func(p paidAnalysisPromptSet) string { return p.Improvement }, StatusToken: a.ss.statusToken})
 }
 
 type improvementValidatorFactory func(configPath, configSHA256 string) tradeFeedbackValidator

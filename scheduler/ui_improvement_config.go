@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -191,14 +190,18 @@ func strategyImprovementUnavailableReason(s strategyImprovementSettings) string 
 		return fmt.Sprintf("%s.api_model is not a supported model id", strategyImprovementConfigKey)
 	case !tradeFeedbackAPIEffortSupported(s.APIEffort):
 		return fmt.Sprintf("%s.api_effort must be one of %s", strategyImprovementConfigKey, strings.Join(tradeFeedbackAPIEfforts, ", "))
-	case strings.TrimSpace(os.Getenv(tradeFeedbackAPIKeyEnv)) == "":
-		return tradeFeedbackAPIKeyEnv + " is not set in the scheduler environment"
 	}
-	return ""
+	return paidAnalysisKeyReason()
 }
 
 func (ss *StatusServer) currentImprovementSettings() strategyImprovementSettings {
+	settings, _ := ss.currentImprovementConfig()
+	return settings
+}
+
+func (ss *StatusServer) currentImprovementConfig() (settings strategyImprovementSettings, engine string) {
 	ss.strategiesMu.RLock()
 	defer ss.strategiesMu.RUnlock()
-	return ss.improvementSettings.resolved()
+	engine, _ = ss.modelCalls.engineWithoutVenue()
+	return ss.improvementSettings.resolved(), engine
 }

@@ -52,7 +52,7 @@ func TestTradeFeedbackAnalysisRealAPIProviderOutcomes(t *testing.T) {
 		{mode: "ok", result: tfaAPIResult(999999, ""), status: tradeFeedbackAnalysisInvalid},
 		{mode: "refusal", status: tradeFeedbackAnalysisFailed, errPart: "model refused (category: cyber)"},
 		{mode: "max_tokens", status: tradeFeedbackAnalysisFailed, errPart: "cut off at max_tokens=32000"},
-		{mode: "block", status: tradeFeedbackAnalysisFailed, errPart: "imeout", timeoutS: 4},
+		{mode: "block", status: tradeFeedbackAnalysisFailed, errPart: "imeout", timeoutS: 8},
 		{mode: "echo", status: tradeFeedbackAnalysisFailed, errPart: "API HTTP 401"},
 	}
 	for i, c := range cases {

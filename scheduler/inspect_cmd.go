@@ -559,6 +559,7 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if sc.LLMEntryAnalysisEnabled() {
 		fmt.Fprintf(&b, "  model_calls:         %s\n", formatModelCallsInspect(sc, cfg))
 	}
+	fmt.Fprintf(&b, "  dashboard_analyses:  %s\n", modelCallsSelectionFor(cfg).dashboard())
 	if binanceUSReadingStrategy(sc) {
 		use := ""
 		if sc.Platform == markVenueRobinhood {
@@ -824,6 +825,8 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 		view, effective, reason := modelCallsInspect(sc, cfg)
 		out["model_calls"], out["model_calls_source"], out["model_calls_effective"], out["model_calls_reason"] = view.Engine, view.Source, effective, reason
 	}
+	dashboard := modelCallsSelectionFor(cfg).dashboard()
+	out["dashboard_analyses_engine"], out["dashboard_analyses_engine_reason"] = dashboard.Engine, dashboard.Reason
 	out["mark_sources"] = strategyMarkSources(sc)
 	if binanceUSReadingStrategy(sc) {
 		out["binanceus_client_reads"] = binanceUSClientReads(cfg)

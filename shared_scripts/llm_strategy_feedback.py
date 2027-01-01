@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -245,13 +246,6 @@ def api_url_arg(raw, default_url):
     return raw
 
 
-def redact_credential(text, api_key):
-    text = str(text)
-    if api_key and len(api_key) >= 8:
-        text = text.replace(api_key, "[redacted]")
-    return text
-
-
 def strip_reply_fence(text):
     lines = text.strip().splitlines()
     if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
@@ -267,21 +261,15 @@ def system_prompt(schema):
     )
 
 
-def run_api_provider(raw_bundle, model, effort, timeout_s, api_url, build_call=None):
+def run_api_provider(raw_bundle, model, effort, timeout_s, api_url, contract=bundle_contract,
+                     prompt=lambda: system_prompt(load_schema())):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import llm_review
 
-    if build_call is None:
-        build_call = llm_review.build_llm_call
-    api_key = os.environ.get(llm_review.API_KEY_ENV, "")
     usage = llm_review.new_usage()
     reply = {}
     try:
-        try:
-            bundle = strict_loads(raw_bundle)
-        except ValueError as exc:
-            raise InputError(f"standard input is not a valid bundle: {_clip(exc)}")
-        bundle_contract(bundle)
+        contract(frozen_bundle(raw_bundle))
         if not API_MODEL_RE.match(model or ""):
             raise InputError("--model is not a supported model label")
         if effort not in API_EFFORTS:
@@ -289,43 +277,74 @@ def run_api_provider(raw_bundle, model, effort, timeout_s, api_url, build_call=N
         if timeout_s is None or not math.isfinite(timeout_s) or timeout_s <= 0:
             raise InputError("--timeout-s must be a positive number")
         url = api_url_arg(api_url, llm_review.ANTHROPIC_API_URL)
-        call = build_call(model, api_url=url, timeout=timeout_s, usage=usage, effort=effort,
-                          max_tokens=API_MAX_TOKENS, reply_info=reply)
-        text = call(system_prompt(load_schema()), raw_bundle.strip())
+        llm_review.require_header_key()
+        call = llm_review.build_llm_call(model, api_url=url, timeout=timeout_s, usage=usage, effort=effort,
+                                         max_tokens=API_MAX_TOKENS, reply_info=reply, allow_redirects=False,
+                                         max_reply_bytes=llm_review.MAX_REPLY_BYTES, redact=llm_review.redact_secrets)
+        text = call(prompt(), raw_bundle.strip())
         reported = reply.get("model")
         out = {
-            "result_text": redact_credential(strip_reply_fence(text), api_key),
-            "model_reported": redact_credential(reported, api_key)[:API_REPORTED_MODEL_CHARS] if isinstance(reported, str) else "",
+            "result_text": llm_review.redact_secrets(strip_reply_fence(text)),
+            "model_reported": llm_review.redact_secrets(reported)[:API_REPORTED_MODEL_CHARS] if isinstance(reported, str) else "",
             "usage": dict(usage),
         }
         return out, 0
     except Exception as exc:
         prefix = "" if isinstance(exc, InputError) else type(exc).__name__ + ": "
-        message = llm_review.egress_policy.redact(redact_credential(prefix + str(exc), api_key))
-        return {"error": redact_credential(_clip(message), api_key), "usage": dict(usage)}, 1
+        return {"error": _clip(llm_review.redact_secrets(prefix + str(exc))), "usage": dict(usage)}, 1
+
+
+def ready_report(prompt):
+    return {"status": "ready", "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
+
+
+def frozen_bundle(raw):
+    try:
+        return strict_loads(raw)
+    except ValueError as exc:
+        raise InputError(f"standard input is not a valid bundle: {_clip(exc)}")
+
+
+def check_ready(raw):
+    from jsonschema import Draft202012Validator
+
+    _, _, strategy_type = bundle_contract(frozen_bundle(raw))
+    schema = load_schema()
+    Draft202012Validator.check_schema(schema)
+    prompt = system_prompt(schema)
+    int((schema.get("x-go-trader-limits") or {}).get("max_result_bytes", 524288))
+    registry = load_open_registry(strategy_type)
+    if not isinstance(registry.STRATEGY_REGISTRY, dict) or not callable(registry.validate_param_value):
+        raise InputError(f"the {strategy_type} open-strategy registry cannot check parameter values")
+    return ready_report(prompt)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the Anthropic API provider on one frozen bundle, or with --validate-only validate one result against the shared contract.")
-    parser.add_argument("--validate-only", action="store_true")
+    parser = argparse.ArgumentParser(description="Run the Anthropic API provider on one frozen bundle, with --check-ready check the bundle, the schema and the validator without a model call, or with --validate-only validate one result against the shared contract.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--validate-only", action="store_true")
+    mode.add_argument("--check-ready", action="store_true")
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--timeout-s", type=float)
     parser.add_argument("--api-url")
     args = parser.parse_args(argv)
-    if not args.validate_only:
+    if not args.validate_only and not args.check_ready:
         out, code = run_api_provider(sys.stdin.read(), args.model, args.effort, args.timeout_s, args.api_url)
         print(json.dumps(out, sort_keys=True))
         return code
     try:
         raw = sys.stdin.read()
-        try:
-            envelope = strict_loads(raw)
-        except ValueError as exc:
-            raise InputError(f"standard input is not valid JSON: {_clip(exc)}")
-        if not isinstance(envelope, dict) or set(envelope) != {"bundle", "result"}:
-            raise InputError("standard input must be an object with exactly bundle and result")
-        out = validate(envelope["bundle"], envelope["result"], load_schema())
+        if args.check_ready:
+            out = check_ready(raw)
+        else:
+            try:
+                envelope = strict_loads(raw)
+            except ValueError as exc:
+                raise InputError(f"standard input is not valid JSON: {_clip(exc)}")
+            if not isinstance(envelope, dict) or set(envelope) != {"bundle", "result"}:
+                raise InputError("standard input must be an object with exactly bundle and result")
+            out = validate(envelope["bundle"], envelope["result"], load_schema())
     except InputError as exc:
         print(json.dumps({"error": str(exc)}))
         return 1
