@@ -87,9 +87,6 @@ jobs:
       - name: Start the live strategy engine tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips live-engine -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestLiveEngine[A-Za-z]*$' -skip '^TestLiveEngineSwitch[A-Za-z]*$' ./...
 
-      - name: Start the Hyperliquid account read test
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-account-reads -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestHLAccountReadsSchedulerProcessTrace$' ./...
-
       - name: Start the remaining Go tests
         run: bash scripts/ci_lane.sh start --ram-tmp go -- go -C "$RUNNER_TEMP/go-only/scheduler" test -skip '^(TestFeedWeight.*|TestL2BookMixedRecordingKeepsEveryImporter|TestL2BookObservationPipeline|TestOpenInterestObservationPipeline|TestPremiumObservationPipeline|TestQuoteReplayRecordingHarness|TestTradeFlowObservationPipeline|TestV3RecordingSchemaTypesEachKind|TestVolumeProfileObservationPipeline)$' ./...
 
@@ -225,6 +222,9 @@ jobs:
 
       - name: Start the process cycle tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips process-cycles -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestRegimeReadinessContractProcesses$' ./...
+
+      - name: Start the Hyperliquid account read test
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-account-reads -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestHLAccountReadsSchedulerProcessTrace$' ./...
 
       - name: Start the quote precision tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips quote-precision -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestCheckQuotePrecision[A-Za-z]*$' ./...
