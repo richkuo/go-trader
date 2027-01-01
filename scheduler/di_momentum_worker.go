@@ -231,22 +231,14 @@ func (w *diMomentumWorker) calculate(ctx context.Context, job diMomentumJob) map
 		}
 		return out
 	}
-	w.children.Add(1)
-	if w.deps.Hook != nil {
-		w.deps.Hook("child", diMomentumProfileKey{})
-	}
-	raw, err := w.deps.RunPython(ctx, stdin)
-	var doc struct {
-		Version     int                    `json:"version"`
-		CalcVersion string                 `json:"calc_version"`
-		Results     []diMomentumCalcResult `json:"results"`
-	}
-	if err == nil {
-		if jerr := json.Unmarshal(raw, &doc); jerr != nil {
-			err = fmt.Errorf("invalid advisory child output: %v", jerr)
-		} else if doc.Version != 1 || doc.CalcVersion != diMomentumCalcVersion {
-			err = fmt.Errorf("advisory child answered version %d/%q", doc.Version, doc.CalcVersion)
-		}
+	var results []diMomentumCalcResult
+	failures := map[string]string{}
+	missing := "the calculation returned no result"
+	if job.Engine.useGo() {
+		results, failures, err = w.runEngine(ctx, stdin, envJobs, frames)
+	} else {
+		missing = "the advisory child returned no result"
+		results, err = w.runChild(ctx, stdin)
 	}
 	if err != nil {
 		for _, ck := range expected {
@@ -256,7 +248,12 @@ func (w *diMomentumWorker) calculate(ctx context.Context, job diMomentumJob) map
 		return out
 	}
 	seen := make(map[string]bool)
-	for _, r := range doc.Results {
+	for id, why := range failures {
+		ck := expected[id]
+		seen[id] = true
+		out[ck] = diMomentumCalc{Reason: why, Provenance: out[ck].Provenance}
+	}
+	for _, r := range results {
 		ck, ok := expected[r.ID]
 		if !ok || seen[r.ID] {
 			continue
@@ -283,10 +280,43 @@ func (w *diMomentumWorker) calculate(ctx context.Context, job diMomentumJob) map
 	for id, ck := range expected {
 		if !seen[id] {
 			prev := out[ck]
-			out[ck] = diMomentumCalc{Reason: "the advisory child returned no result", Provenance: prev.Provenance}
+			out[ck] = diMomentumCalc{Reason: missing, Provenance: prev.Provenance}
 		}
 	}
 	return out
+}
+
+func (w *diMomentumWorker) runChild(ctx context.Context, stdin []byte) ([]diMomentumCalcResult, error) {
+	w.children.Add(1)
+	if w.deps.Hook != nil {
+		w.deps.Hook("child", diMomentumProfileKey{})
+	}
+	raw, err := w.deps.RunPython(ctx, stdin)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Version     int                    `json:"version"`
+		CalcVersion string                 `json:"calc_version"`
+		Results     []diMomentumCalcResult `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("invalid advisory child output: %v", err)
+	}
+	if doc.Version != 1 || doc.CalcVersion != diMomentumCalcVersion {
+		return nil, fmt.Errorf("advisory child answered version %d/%q", doc.Version, doc.CalcVersion)
+	}
+	return doc.Results, nil
+}
+
+func (w *diMomentumWorker) runEngine(ctx context.Context, stdin []byte, jobs []diMomentumEnvelopeJob, frames map[string]diMomentumEnvelopeFrame) ([]diMomentumCalcResult, map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, diMomentumChildTimeout)
+	defer cancel()
+	b := diMomentumEngineBatch{frames: frames, ready: make(map[string]diMomentumEngineFrame), logf: w.deps.Logf}
+	if w.deps.Hook != nil {
+		b.hook = func() { w.deps.Hook("calculation", diMomentumProfileKey{}) }
+	}
+	return b.warnings(ctx, stdin, jobs)
 }
 
 func validateDIMomentumResult(r diMomentumCalcResult, ck diMomentumCalcKey, cutoffMs int64) string {

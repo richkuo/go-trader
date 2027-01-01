@@ -105,6 +105,7 @@ type diMomentumOutcomeLane struct {
 	ev       *diMomentumOutcomeEvidence
 	gate     *diMomentumOutcomeGate
 	policy   DIMomentumOutcomeConfig
+	engine   func() diMomentumEngineSelection
 	childRun func(ctx context.Context, stdin []byte) ([]byte, error)
 	now      func() time.Time
 	logf     func(format string, a ...any)
@@ -141,7 +142,7 @@ func newDIMomentumOutcomeLane(store *diMomentumStore, ev *diMomentumOutcomeEvide
 		logf = func(format string, a ...any) { fmt.Printf(format+"\n", a...) }
 	}
 	return &diMomentumOutcomeLane{
-		store: store, ev: ev, gate: gate, policy: policy, childRun: runDIMomentumChild, now: time.Now, logf: logf,
+		store: store, ev: ev, gate: gate, policy: policy, engine: currentDIMomentumEngine, childRun: runDIMomentumChild, now: time.Now, logf: logf,
 		tick: diMomentumOutcomeTick, passBudget: diMomentumOutcomePassBudget, pageSize: diMomentumOutcomePageSize,
 		maxJobBars: diMomentumOutcomeMaxJobBars, pruneEvery: diMomentumOutcomePruneEvery,
 		cursors: make(map[storageRole]string), lastPrune: make(map[storageRole]time.Time), loggedHolds: make(map[string]string),
@@ -259,6 +260,7 @@ func (l *diMomentumOutcomeLane) owned() (map[storageRole]map[string]string, bool
 }
 
 func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassStats {
+	engine := l.engine()
 	var stats diMomentumOutcomePassStats
 	l.passes.Add(1)
 	deadline := time.Now().Add(l.passBudget)
@@ -366,7 +368,7 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 	stats.Jobs = len(envJobs)
 	budgetHit := false
 	if len(envJobs) > 0 {
-		results, err := l.callChild(ctx, envJobs, frames, deadline)
+		results, failures, err := l.calculate(ctx, engine, envJobs, frames, deadline)
 		if err != nil {
 			budgetHit = true
 			stats.Errors = append(stats.Errors, err.Error())
@@ -377,6 +379,10 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 			}
 			if err != nil {
 				w.childErr = err.Error()
+				continue
+			}
+			if why, failed := failures[w.jobID]; failed {
+				w.childErr = why
 				continue
 			}
 			res, ok := results[w.jobID]
@@ -444,8 +450,8 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 		stats.Pruned = l.prune(owned, gate, contended, present, &stats)
 	}
 	if stats.Advanced+stats.Finalized+stats.Fenced+stats.Stale > 0 || stats.Pruned > 0 || len(stats.Errors) > 0 {
-		l.logf("[di-momentum] outcome pass scanned=%d jobs=%d advanced=%d finalized=%d deferred=%d fenced=%d stale=%d pruned=%d errors=%d",
-			stats.Scanned, stats.Jobs, stats.Advanced, stats.Finalized, stats.Deferred, stats.Fenced, stats.Stale, stats.Pruned, len(stats.Errors))
+		l.logf("[di-momentum] outcome pass scanned=%d jobs=%d advanced=%d finalized=%d deferred=%d fenced=%d stale=%d pruned=%d errors=%d engine=%s",
+			stats.Scanned, stats.Jobs, stats.Advanced, stats.Finalized, stats.Deferred, stats.Fenced, stats.Stale, stats.Pruned, len(stats.Errors), engine.view().Engine)
 		for _, e := range stats.Errors {
 			l.logf("[di-momentum] outcome pass error: %s (trading unaffected)", e)
 		}
@@ -470,16 +476,28 @@ func diMomentumOutcomeFrame(bars []diMomentumEvidenceBar, intervalMs int64) diMo
 	return diMomentumEnvelopeFrame{Rows: rows, Timing: timing}
 }
 
-func (l *diMomentumOutcomeLane) callChild(ctx context.Context, jobs []diMomentumOutcomeEnvelopeJob, frames map[string]diMomentumEnvelopeFrame,
-	deadline time.Time) (map[string]diMomentumOutcomeChildResult, error) {
+func (l *diMomentumOutcomeLane) calculate(ctx context.Context, engine diMomentumEngineSelection, jobs []diMomentumOutcomeEnvelopeJob,
+	frames map[string]diMomentumEnvelopeFrame, deadline time.Time) (map[string]diMomentumOutcomeChildResult, map[string]string, error) {
 	stdin, err := json.Marshal(map[string]any{"version": 1, "jobs": []any{}, "frames": frames, "outcome_jobs": jobs})
 	if err != nil {
-		return nil, fmt.Errorf("outcome envelope could not be built: %v", err)
+		return nil, nil, fmt.Errorf("outcome envelope could not be built: %v", err)
 	}
 	cctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if !engine.useGo() {
+		results, err := l.callChild(cctx, stdin)
+		return results, nil, err
+	}
+	b := diMomentumEngineBatch{frames: frames, ready: make(map[string]diMomentumEngineFrame), logf: l.logf}
+	if l.hook != nil {
+		b.hook = func() { l.hook("calculation") }
+	}
+	return b.outcomes(cctx, stdin, jobs)
+}
+
+func (l *diMomentumOutcomeLane) callChild(ctx context.Context, stdin []byte) (map[string]diMomentumOutcomeChildResult, error) {
 	l.childCalls.Add(1)
-	raw, err := l.childRun(cctx, stdin)
+	raw, err := l.childRun(ctx, stdin)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +583,13 @@ func diMomentumOutcomeIncompleteTerminal(r diMomentumOutcomeRow, c diMomentumOut
 func (l *diMomentumOutcomeLane) decide(w *diMomentumOutcomeWork) (diMomentumOutcomeUpdate, bool) {
 	r := w.row
 	u := diMomentumOutcomeUpdate{Row: r, Cursor: r.Cursor, Hold: w.hold}
+	key := diMomentumOutcomeRowKey(r)
 	if w.childErr != "" {
+		if why := "deferred: " + w.childErr; w.childErr != errDIMomentumOutcomeFenced.Error() && l.loggedHolds[key] != why {
+			l.loggedHolds[key] = why
+			l.logf("[di-momentum] %s event=%s outcome deferred at bar %d/%d, the row stays pending: %s (logged once until the reason changes)", r.ProcID, r.EventID[:12],
+				r.Cursor.BarsDone, r.HorizonBars, w.childErr)
+		}
 		return u, false
 	}
 	if res := w.result; res != nil {
@@ -592,7 +616,6 @@ func (l *diMomentumOutcomeLane) decide(w *diMomentumOutcomeWork) (diMomentumOutc
 				"no publication carried the series after the horizon: the last %d accepted publications in this process omitted it", w.view.Absent))
 		}
 	}
-	key := diMomentumOutcomeRowKey(r)
 	if u.Terminal == nil && u.Cursor.BarsDone == r.Cursor.BarsDone {
 		if u.Hold != "" && l.loggedHolds[key] != u.Hold {
 			l.loggedHolds[key] = u.Hold

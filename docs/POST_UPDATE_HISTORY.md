@@ -2,6 +2,16 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2345: the momentum warning and its outcome records can calculate in Go
+
+Opt-in. Hot-reloadable. New optional root key `support_jobs.di_momentum` with the values `"python"` and `"go"`. A missing value means `"python"`, so nothing changes without the key. No SQLite schema, rule version, digest, ledger export or comparison input change. No migration and no operator action.
+Before this change each cycle with an enabled `di_momentum_alert`, and each outcome pass with new bars, started `di_momentum_eval.py`.
+With `"go"` both calculations run in the scheduler process (`SKILL.md` § Momentum Warning, Calculation engine). The stored values and digests are equal in both engines, so a pending outcome row can move between them.
+A failure of the selected engine never starts the other engine. A failed outcome calculation writes nothing: the row stays pending, also at its horizon, and the log now gives the reason one time for both engines.
+One difference: in Go a failed calculation affects only its own warning or row. In Python it fails the whole batch.
+`/status`, `inspect` and the startup output name the engine and its source.
+Rollback: set `"python"` or remove the key, and send SIGHUP. An older binary ignores the key and reads each row that this release writes.
+
 ### Issue 2344: trade quality results of Binance US and Robinhood coins without Python
 
 Runtime default. Restart required. No config key, SQLite schema, status word, ledger export or comparison input change. No migration and no operator action.

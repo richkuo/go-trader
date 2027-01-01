@@ -212,6 +212,10 @@ func diMomentumEnabled(sc StrategyConfig) bool {
 	return sc.DIMomentumAlert != nil && sc.DIMomentumAlert.Enabled && len(sc.DIMomentumAlert.Profiles) > 0
 }
 
+func diMomentumPlatform(sc StrategyConfig) bool {
+	return sc.Platform == "hyperliquid" && (sc.Type == "perps" || sc.Type == "manual")
+}
+
 func anyStrategyUsesDIMomentum(cfg *Config) bool {
 	if cfg == nil {
 		return false
@@ -297,7 +301,7 @@ func diMomentumRawKeyErrors(entry map[string]json.RawMessage, prefix string) []s
 
 func diMomentumEligibilityError(cfg *Config, sc StrategyConfig) string {
 	switch {
-	case (sc.Type != "perps" && sc.Type != "manual") || sc.Platform != "hyperliquid":
+	case !diMomentumPlatform(sc):
 		return fmt.Sprintf("only Hyperliquid perps or manual strategies are supported, got type %q platform %q", sc.Type, sc.Platform)
 	case strings.TrimSpace(sc.Script) != hyperliquidCheckScript:
 		return fmt.Sprintf("only strategies evaluated by %s are supported, got script %q", hyperliquidCheckScript, sc.Script)

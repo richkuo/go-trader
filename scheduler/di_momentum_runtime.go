@@ -98,7 +98,7 @@ func (rt *diMomentumRuntime) dispatch(cycle int, items []diMomentumItem, src diM
 		}
 	}()
 	frames, cutoffMs := buildDIMomentumFrames(items, src, time.Now)
-	job := diMomentumJob{Cycle: cycle, CutoffMs: cutoffMs, CapturedAt: time.Now().UTC(), Items: items, Frames: frames}
+	job := diMomentumJob{Cycle: cycle, CutoffMs: cutoffMs, CapturedAt: time.Now().UTC(), Engine: currentDIMomentumEngine(), Items: items, Frames: frames}
 	rt.worker.captures.Add(1)
 	fmt.Println(diMomentumCaptureLine(job))
 	rt.worker.enqueue(job)

@@ -553,6 +553,9 @@ func formatStrategyInspection(sc StrategyConfig, explicit map[string]bool, cfg *
 	if line := formatHLOrdersInspect(sc, cfg); line != "" {
 		fmt.Fprintf(&b, "  hyperliquid_orders:  %s\n", line)
 	}
+	if diMomentumPlatform(sc) {
+		fmt.Fprintf(&b, "  di_momentum_engine:  %s\n", cfg.diMomentumEngine())
+	}
 	if binanceUSReadingStrategy(sc) {
 		use := ""
 		if sc.Platform == markVenueRobinhood {
@@ -810,6 +813,10 @@ func strategyScopeInspectJSON(sc StrategyConfig, cfg *Config) map[string]interfa
 	}
 	strategyEngineInspectJSON(sc, cfg, out)
 	hlReadsInspectJSON(sc, cfg, out)
+	if diMomentumPlatform(sc) {
+		v := cfg.diMomentumEngine()
+		out["di_momentum_engine"], out["di_momentum_engine_source"] = v.Engine, v.Source
+	}
 	out["mark_sources"] = strategyMarkSources(sc)
 	if binanceUSReadingStrategy(sc) {
 		out["binanceus_client_reads"] = binanceUSClientReads(cfg)
