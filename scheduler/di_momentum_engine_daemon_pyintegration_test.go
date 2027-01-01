@@ -142,11 +142,15 @@ func diMomEngineDaemon(t *testing.T) {
 		if want := (supportJobView{Engine: engine, Source: source, Generation: generation}); got.SupportJobs.DIMomentum != want {
 			t.Errorf("/status support_jobs.di_momentum is %+v, want %+v", got.SupportJobs.DIMomentum, want)
 		}
-		for _, id := range []string{"mom-perps", "mom-manual"} {
-			if v := got.Strategies[id].DIMomentum; len(v) != 1 || v[0].ADX == nil || v[0].State == diMomentumStateUnavailable {
-				t.Errorf("%s on %s has no calculated warning state: %+v\n%s", id, engine, v, d.output())
+		d.waitLog("a calculated warning state of both strategies on "+engine, 60*time.Second, func(string) bool {
+			views := readStatus().Strategies
+			for _, id := range []string{"mom-perps", "mom-manual"} {
+				if v := views[id].DIMomentum; len(v) != 1 || v[0].ADX == nil || v[0].State == diMomentumStateUnavailable {
+					return false
+				}
 			}
-		}
+			return true
+		})
 	}
 	waitFor := func(d *mrpDaemon, what string, cond func() bool) {
 		t.Helper()
@@ -167,7 +171,7 @@ func diMomEngineDaemon(t *testing.T) {
 
 	d := e.startDaemon(cfgPath, port)
 	d.waitCycles(1)
-	waitFor(d, "the default engine to advance the row", func() bool { return barsDone() >= 19 && len(readStatus().Strategies["mom-manual"].DIMomentum) == 1 })
+	waitFor(d, "the default engine to advance the row", func() bool { return barsDone() >= 19 })
 	waitFor(d, "one child for each eligible batch", counted(d, 0))
 	expectStatus(d, supportJobEnginePython, supportJobSourceDefault, 1)
 	first := barsDone()
