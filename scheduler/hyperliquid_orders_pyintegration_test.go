@@ -593,7 +593,7 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 	dir, site := t.TempDir(), hlReadsPythonDir(t)
 	cfgPath, launches := filepath.Join(dir, "config.json"), filepath.Join(dir, "python.log")
 	const id = "hl-orders-manual"
-	atrDefault := 0.0
+	atrDefault := 1.0
 	write := func(orders string) {
 		t.Helper()
 		blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 2, "db_file": filepath.Join(dir, "state.db"),
@@ -635,24 +635,29 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 		return run(want, append([]string{name, "--config", cfgPath}, args...)...)
 	}
 	port := htfITFreePort(t)
-	d := &mrpDaemon{t: t, port: port, exited: make(chan struct{})}
-	d.cmd = exec.Command(pyintegrationBinary(t), "--config", cfgPath, "--status-port", strconv.Itoa(port))
-	d.cmd.Dir, d.cmd.Env, d.cmd.Stdout, d.cmd.Stderr = root, environ, d, d
-	if err := d.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		d.cmd.Wait()
-		close(d.exited)
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-d.exited:
-		default:
-			d.cmd.Process.Kill()
-			<-d.exited
+	start := func() *mrpDaemon {
+		t.Helper()
+		d := &mrpDaemon{t: t, port: port, exited: make(chan struct{})}
+		d.cmd = exec.Command(pyintegrationBinary(t), "--config", cfgPath, "--status-port", strconv.Itoa(port))
+		d.cmd.Dir, d.cmd.Env, d.cmd.Stdout, d.cmd.Stderr = root, environ, d, d
+		if err := d.cmd.Start(); err != nil {
+			t.Fatal(err)
 		}
-	})
+		go func() {
+			d.cmd.Wait()
+			close(d.exited)
+		}()
+		t.Cleanup(func() {
+			select {
+			case <-d.exited:
+			default:
+				d.cmd.Process.Kill()
+				<-d.exited
+			}
+		})
+		return d
+	}
+	d := start()
 	status := func() (client *hlReadStatusView, body string) {
 		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/status", port), nil)
 		req.Header.Set("Authorization", "Bearer fixture-status-token")
@@ -741,17 +746,50 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 	if out := d.output(); !strings.Contains(out, "[hl-orders] mode=go generation=1") || strings.Contains(out, "HL API WALLET CRITICAL") || v.count("extraAgents", "Go-http-client") == 0 {
 		t.Fatalf("startup in go mode:\n%s", out)
 	}
+	percentOpen := func(engine string, open func()) {
+		t.Helper()
+		sent, earlier := len(v.sentTypes()), read().trades
+		command(2, "manual-open", id, "--side", "long", "--size", "0.5", "--atr", "40", "--stop-loss-pct", "2", "--stop-loss-atr-mult", "1.5")
+		dashboard("open", `{"side":"long","size":0.5,"atr":40,"sl_pct":2,"sl_atr_mult":1.5}`, http.StatusBadRequest)
+		if got := len(v.sentTypes()); got != sent {
+			t.Fatalf("%s: a refused open sent %d requests", engine, got-sent)
+		}
+		open()
+		b := booked(engine+" percent open", 0.5, earlier+1)
+		for range 3 {
+			d.waitFreshCycle()
+		}
+		b = read()
+		if stops := percentStops(v); len(stops) != 1 || b.stop != stops[0] || b.trigger != 1960 {
+			t.Fatalf("%s: the book %+v and the venue stops %v differ", engine, b, stops)
+		}
+		t.Logf("%s engine: one stop %d rests at $%.0f and the book names it after 3 more cycles", engine, b.stop, b.trigger)
+		command(0, "manual-close", id)
+		booked(engine+" percent close", 0, earlier+2)
+		if stops := v.restingStops(); len(stops) != 0 {
+			t.Fatalf("%s: the full close left %v", engine, stops)
+		}
+	}
+	percentOpen(hlReadsGo, func() {
+		command(0, "manual-open", id, "--side", "long", "--size", "0.5", "--atr", "40", "--stop-loss-pct", "2")
+	})
+	d.stop()
+	seen += d.output()
+	atrDefault = 0
+	write(hlReadsGo)
+	d = start()
+	d.waitCycles(1)
 	command(0, "manual-open", id, "--side", "long", "--size", "0.3", "--limit-price", "1950", "--atr", "40")
 	waitFor("the tracked limit order", func() bool { b := read(); return b.limits == 1 && b.unknown == 0 })
 	command(0, "manual-cancel", id)
 	waitFor("the cancelled limit order", func() bool { return read().limits == 0 })
 	command(0, "manual-open", id, "--side", "long", "--size", "0.5", "--atr", "40", "--stop-loss-atr-mult", "1.5")
-	opened := booked("the open", 0.5, 1)
+	opened := booked("the open", 0.5, 3)
 	if stops := v.restingStops(); opened.unknown != 0 || len(stops) == 0 || opened.stop != stops[0] {
 		t.Fatalf("opened book %+v with venue stops %v", opened, stops)
 	}
 	dashboard("add", `{"size":0.1}`)
-	booked("the dashboard add", 0.6, 2)
+	booked("the dashboard add", 0.6, 4)
 	waitFor("the resized stop", func() bool { b := read(); return b.stop != opened.stop && slices.Contains(v.restingStops(), b.stop) })
 	command(0, "manual-update-sl", id, "--trigger", "1912")
 	var moved book
@@ -761,7 +799,7 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 	}
 
 	command(0, "manual-close", id, "--qty", "0.2")
-	before := booked("the partial close", 0.4, 3)
+	before := booked("the partial close", 0.4, 5)
 	launchedInGo, others := hlOrdersPythonLaunches(t, launches)
 	if len(launchedInGo) != 0 || v.count("exchange/order", "python") != 0 || others["probe check_hyperliquid.py"] == 0 || others["check_hyperliquid.py"] == 0 {
 		t.Fatalf("go mode launched Python for moved operations: %v; separate probes and checks: %v", launchedInGo, others)
@@ -774,42 +812,12 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 		t.Fatalf("python mode did not use the Python order path: %v, the venue holds %v", inPython, v.size("ETH"))
 	}
 	waitFor("the full close", func() bool { b := read(); return b.qty == 0 && b.queued == 0 })
-	pctTrades, start := 0, read().trades
-	percentOpen := func(engine string, open func()) {
-		t.Helper()
-		sent := len(v.sentTypes())
-		command(2, "manual-open", id, "--side", "long", "--size", "0.5", "--atr", "40", "--stop-loss-pct", "2", "--stop-loss-atr-mult", "1.5")
-		dashboard("open", `{"side":"long","size":0.5,"atr":40,"sl_pct":2,"sl_atr_mult":1.5}`, http.StatusBadRequest)
-		if got := len(v.sentTypes()); got != sent {
-			t.Fatalf("%s: a refused open sent %d requests", engine, got-sent)
-		}
-		open()
-		b := booked(engine+" percent open", 0.5, start+pctTrades+1)
-		for range 3 {
-			d.waitFreshCycle()
-		}
-		b = read()
-		if stops := percentStops(v); len(stops) != 1 || b.stop != stops[0] || b.trigger != 1960 {
-			t.Fatalf("%s: the book %+v and the venue stops %v differ", engine, b, stops)
-		}
-		t.Logf("%s engine: one stop %d rests at $%.0f and the book names it after 3 more cycles", engine, b.stop, b.trigger)
-		command(0, "manual-close", id)
-		pctTrades += 2
-		booked(engine+" percent close", 0, start+pctTrades)
-		if stops := v.restingStops(); len(stops) != 0 {
-			t.Fatalf("%s: the full close left %v", engine, stops)
-		}
-	}
 	percentOpen(hlReadsPython, func() { dashboard("open", `{"side":"long","size":0.5,"atr":40,"sl_pct":2}`) })
-	atrDefault = 1
 	reload(hlReadsGo, 3)
-	percentOpen(hlReadsGo, func() {
-		command(0, "manual-open", id, "--side", "long", "--size", "0.5", "--atr", "40", "--stop-loss-pct", "2")
-	})
 	_, body := status()
 	d.stop()
 	run(0, "--config", cfgPath, "--once")
-	if after := read(); after.qty != 0 || after.trades != before.trades+1+pctTrades || after.queued != 0 || after.limits != 0 || after.unknown != 0 {
+	if after := read(); after.qty != 0 || after.trades != before.trades+3 || after.queued != 0 || after.limits != 0 || after.unknown != 0 {
 		t.Fatalf("the engine changes altered the history: before %+v after %+v", before, after)
 	}
 
