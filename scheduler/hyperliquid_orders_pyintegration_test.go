@@ -192,6 +192,7 @@ func hlOrdersSignedTrail(v *hlOrdersVenue) []string {
 }
 
 func TestHLOrdersFlowsMatchPython(t *testing.T) {
+	t.Run("manual_percent_stop", hlCaseManualPctStopPython)
 	root := entryOperatorRepoRoot(t)
 	t.Chdir(root)
 	t.Setenv("PYTHONPATH", hlReadsPythonDir(t))
@@ -573,7 +574,6 @@ func hlCaseDefaultEngine(t *testing.T) {
 
 func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 	t.Run("default_engine", hlCaseDefaultEngine)
-	t.Run("manual_percent_stop", hlCaseManualPctStopPython)
 	root := entryOperatorRepoRoot(t)
 	v := newHLOrdersVenue(t, true)
 	useHLOrders(t, hlReadsGo, v)
@@ -596,7 +596,7 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 	atrDefault := 0.0
 	write := func(orders string) {
 		t.Helper()
-		blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 5, "db_file": filepath.Join(dir, "state.db"),
+		blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 2, "db_file": filepath.Join(dir, "state.db"),
 			"log_dir": filepath.Join(dir, "logs"), "auto_update": "off", "status_token": "fixture-status-token",
 			"hyperliquid_client": map[string]any{"reads": hlReadsGo, "orders": orders},
 			"strategies": []any{map[string]any{"id": id, "type": "manual", "platform": "hyperliquid", "script": hyperliquidCheckScript, "symbol": "ETH",
@@ -775,8 +775,6 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 	}
 	waitFor("the full close", func() bool { b := read(); return b.qty == 0 && b.queued == 0 })
 	pctTrades, start := 0, read().trades
-	atrDefault = 1
-	reload(hlReadsGo, 3)
 	percentOpen := func(engine string, open func()) {
 		t.Helper()
 		sent := len(v.sentTypes())
@@ -802,12 +800,12 @@ func TestHLOrdersSchedulerProcessTrace(t *testing.T) {
 			t.Fatalf("%s: the full close left %v", engine, stops)
 		}
 	}
+	percentOpen(hlReadsPython, func() { dashboard("open", `{"side":"long","size":0.5,"atr":40,"sl_pct":2}`) })
+	atrDefault = 1
+	reload(hlReadsGo, 3)
 	percentOpen(hlReadsGo, func() {
 		command(0, "manual-open", id, "--side", "long", "--size", "0.5", "--atr", "40", "--stop-loss-pct", "2")
 	})
-	reload(hlReadsPython, 4)
-	percentOpen(hlReadsPython, func() { dashboard("open", `{"side":"long","size":0.5,"atr":40,"sl_pct":2}`) })
-	reload(hlReadsGo, 5)
 	_, body := status()
 	d.stop()
 	run(0, "--config", cfgPath, "--once")

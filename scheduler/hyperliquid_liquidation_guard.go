@@ -1103,17 +1103,6 @@ func runHyperliquidLiquidationAudit(
 				})
 			}
 		}
-		if act.Kind == hlAuditRearm && c.PercentStop && result != nil && result.StopLossError != "" && result.StopLossOID <= 0 && !result.StopLossFilledImmediately && !result.StopLossOutcomeUnknown {
-			mu.Lock()
-			if ss := state.Strategies[c.StrategyID]; ss != nil {
-				if p := ss.Positions[c.Symbol]; p != nil && p.StopOverride != nil && p.StopLossOID == 0 {
-					p.StopOverride = p.StopOverride.held(stopHoldRefused, result.StopLossError)
-					booked = true
-					action = hlLiquidationActionStopRefused
-				}
-			}
-			mu.Unlock()
-		}
 		if booked && res.StateMutations == mutationsBefore {
 			res.StateMutations++
 		}

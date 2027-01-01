@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -644,20 +645,100 @@ func pctStopTighteningCase(t *testing.T, engine string) {
 		})
 	}
 
-	t.Run("a cancelled stop is set again at its trigger", func(t *testing.T) {
-		b := newPctStopBench(t, engine, pctStopStrategy(2))
-		b.mustOpen("long")
-		b.cycle()
-		b.env.mu.Lock()
-		oid := b.pos().StopLossOID
-		clearRecordedStopLoss(b.pos())
-		b.env.mu.Unlock()
-		b.v.set(func() { b.v.drop(oid) })
-		for range 2 {
-			b.cycle()
+	losses := map[string]string{"a cancelled stop is set again at its trigger": "", "a refused re-arm is tried again": "refused", "an unanswered re-arm is not repeated": "unknown"}
+	if engine == hlReadsGo {
+		losses["an unsent re-arm is tried again"] = "not sent"
+	}
+	for name, reply := range losses {
+		t.Run(name, func(t *testing.T) { pctStopLossCase(t, engine, reply) })
+	}
+}
+
+func pctStopLossCase(t *testing.T, engine, reply string) {
+	b := newPctStopBench(t, engine, pctStopStrategy(2))
+	b.mustOpen("long")
+	b.cycle()
+	b.env.mu.Lock()
+	oid := b.pos().StopLossOID
+	clearRecordedStopLoss(b.pos())
+	b.env.mu.Unlock()
+	cycles, perCycle := 3, 1
+	b.v.set(func() {
+		b.v.drop(oid)
+		switch reply {
+		case "refused":
+			b.v.script = func(a hlSentAction, _ int, w http.ResponseWriter) bool {
+				if !isPctStopOrder(a) {
+					return false
+				}
+				hlExchangeReply(w, "order", map[string]any{"error": "Too many open orders"})
+				return true
+			}
+		case "not sent":
+			cycles, perCycle = 1, 0
+			reads := 0
+			b.v.fault = func(r hlReadsRequest, _ int, _ http.ResponseWriter) bool {
+				if r.Type == "clearinghouseState" {
+					if reads++; reads == 2 {
+						b.v.srv.Listener.Close()
+					}
+				}
+				return false
+			}
+		case "unknown":
+			b.v.script = func(a hlSentAction, _ int, w http.ResponseWriter) bool { return isPctStopOrder(a) && hlTestHangUp(w) }
+			b.v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+				if r.Type == "openOrders" {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				return r.Type == "openOrders"
+			}
 		}
-		b.wantOneStop("after the loss", 0.5, 1960)
 	})
+	sent := b.stopOrders()
+	if reply != "" {
+		for n := 1; n <= cycles; n++ {
+			b.cycle()
+			want := sent + n*perCycle
+			if reply == "unknown" {
+				want = sent + 1
+			}
+			if pos := b.pos(); b.stopOrders() != want || stopOverrideHold(pos) != "" || pos.StopLossOID != 0 || pos.StopOverride.LastTriggerPx != 1960 {
+				t.Fatalf("%s, cycle %d: %d stop orders, want %d; position %+v override %+v", reply, n, b.stopOrders(), want, pos, pos.StopOverride)
+			}
+		}
+		alert := map[string]string{"refused": "the re-arm at $1960.0000 did not rest; the liquidation audit sets the percent stop again", "not sent": "the re-arm at $1960.0000 did not rest; the liquidation audit sets the percent stop again", "unknown": "returned an outcome that could NOT be read"}[reply]
+		if n := b.dms(alert); n != 1 || b.dms("the percent stop of the open did not rest") != 0 {
+			t.Fatalf("%s: %d owner alerts:\n%s", reply, n, b.dmText())
+		}
+		t.Logf("%s: %d cycles sent %d stop orders and one owner alert; hold %q, last trigger $%.0f", reply, cycles, b.stopOrders()-sent, stopOverrideHold(b.pos()), b.pos().StopOverride.LastTriggerPx)
+	}
+	b.v.set(func() { b.v.script, b.v.fault = nil, nil })
+	if reply == "not sent" {
+		again, err := net.Listen("tcp", b.v.srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { again.Close() })
+		go http.Serve(again, b.v.srv.Config.Handler)
+	}
+	if reply != "" {
+		b.restart()
+	}
+	total := b.stopOrders()
+	for range 2 {
+		b.cycle()
+	}
+	if reply == "unknown" {
+		if oids, _, _ := b.slOnVenue(); len(oids) != 0 || b.stopOrders() != total {
+			t.Fatalf("an unread re-arm was repeated: %v", oids)
+		}
+		return
+	}
+	b.wantOneStop("after the loss", 0.5, 1960)
+	if n := b.stopOrders() - total; n != 1 {
+		t.Fatalf("%d stops were sent after the restart, want one", n)
+	}
 }
 
 func pctStopCloseCase(t *testing.T, engine string) {
