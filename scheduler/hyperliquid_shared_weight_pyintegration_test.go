@@ -266,6 +266,55 @@ func hlCaseSharedWeight(t *testing.T) {
 	t.Run("every_program_is_counted_once", swCaseCounts)
 	t.Run("python_orders_in_process", swCasePythonOrders)
 	t.Run("lost_parent", swCaseLostParent)
+	t.Run("demand_of_waiting_schedulers", swCaseWaitingDemand)
+}
+
+func (e *swEnv) daemon(name, mode string, interval int) *fpProc {
+	e.t.Helper()
+	cfg := filepath.Join(e.fp.dir, name+".json")
+	blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": interval, "db_file": filepath.Join(e.fp.dir, name+".db"), "log_dir": filepath.Join(e.fp.dir, name+"-logs"),
+		"auto_update": "off", "status_port": htfITFreePort(e.t), "strategy_engine": hlReadsGo, "hyperliquid_client": map[string]any{"reads": hlReadsGo},
+		"strategies": []any{map[string]any{"id": "sw-" + name, "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript, "allow_no_edge": true, "args": []any{"hold", "ETH", "1h", "--mode=" + mode},
+			"capital": 1000, "leverage": 1, "max_drawdown_pct": 90, "stop_loss_pct": 5}}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, blob, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	return e.fp.launch(name, cfg, e.environ())
+}
+
+func swCaseWaitingDemand(t *testing.T) {
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	e := newSWEnv(t)
+	e.run(0, nil, e.fp.bin, feedWeightInitCommand)
+	candles := []string{"shared_scripts/fetch_candles.py", "--platform=hyperliquid", "--type=perps", "--symbol=ETH", "--timeframe=1h", "--limit=50"}
+
+	paper := e.daemon("paper", "paper", 300)
+	paper.waitFor("Tick interval", 60*time.Second)
+	for _, age := range []time.Duration{61 * time.Second, 299 * time.Second} {
+		e.fp.setOffset(age)
+		e.run(0, nil, e.python(), candles...)
+		if st := e.status(); len(st.StaleDemand) > 0 || !slices.ContainsFunc(st.Members, func(m feedSharedMemberStatus) bool { return m.Active && m.Kind == feedMemberKindScheduler }) {
+			t.Errorf("%s after the start of a paper scheduler: stale %v, members %+v", age, st.StaleDemand, st.Members)
+		}
+	}
+	paper.stop()
+
+	live := e.daemon("live", "live", 300)
+	live.waitFor("Tick interval", 60*time.Second)
+	e.run(0, nil, e.python(), candles...)
+	resume := live.freeze(e.fp.auth)
+	e.nextWindow()
+	if out := e.run(1, nil, e.python(), candles...); !strings.Contains(out, feedWeightCauseSharedHold) {
+		t.Errorf("an ordinary read beside a live scheduler that stopped refreshing its demand: %s", out)
+	}
+	if st := e.status(); len(st.StaleDemand) != 1 {
+		t.Errorf("a stopped live refresher: stale %v", st.StaleDemand)
+	}
+	resume()
 }
 
 func swCaseCounts(t *testing.T) {

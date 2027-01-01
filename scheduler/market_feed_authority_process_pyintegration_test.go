@@ -491,10 +491,15 @@ func fpTail(s string) string {
 
 func (e *fpEnv) start(name, cfg string, extra ...string) *fpProc {
 	e.t.Helper()
+	return e.launch(name, cfg, e.processEnv(name, extra...))
+}
+
+func (e *fpEnv) launch(name, cfg string, env []string) *fpProc {
+	e.t.Helper()
 	p := &fpProc{t: e.t, name: name, exited: make(chan struct{})}
 	p.cmd = exec.Command(e.bin, "--config", cfg)
 	p.cmd.Dir = e.root
-	p.cmd.Env = e.processEnv(name, extra...)
+	p.cmd.Env = env
 	p.cmd.Stdout = p
 	p.cmd.Stderr = p
 	if err := p.cmd.Start(); err != nil {

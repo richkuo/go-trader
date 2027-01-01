@@ -40,6 +40,6 @@ paths:
   - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(leftover ONLY;deferral!=refusal);workers joined pre-freeze
   - Weight recovery DM ONLY if each refused required input passed OWN check;removed=retired
   - Correction:outside `feedMu`,closed bars only,no `LastRecvAt`/seals/readiness
-  - Shared record:EVERY HL request(Go,Python child fd,tool helper)charged pre-send;class ONLY from parent argv;lost channel:close finishes,entry stops pre-order;no record=base,no file;new must-send read:reason+demand
+  - Shared record:EVERY HL send(Go,child fd,tool)charged pre-send;class=parent argv(tool:`hlToolClass`)ONLY;lost channel:close finishes,entry stops pre-order;no record=base,no file;new must-send read:reason+demand
   - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max of ANY owner),lowered ONLY by same key(register|full reload|`feed-weight-release`)
 - `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle

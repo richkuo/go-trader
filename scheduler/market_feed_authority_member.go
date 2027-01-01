@@ -434,7 +434,7 @@ func (t *feedAuthTx) stampActivity() {
 	if me == nil || me.Incarnation != a.incarnation || !me.Active {
 		return
 	}
-	if d := a.currentDemand(); d != nil && !me.Demand.equal(d) {
+	if d := a.currentDemand(); !me.Demand.equal(d) {
 		me.Demand = d
 		t.dirty = true
 	}

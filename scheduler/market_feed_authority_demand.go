@@ -88,11 +88,12 @@ func (d *feedAuthDemand) status(nowNs int64) *feedSharedDemandStatus {
 }
 
 func (a *feedWeightAuthority) setDemand(d *feedAuthDemand) {
-	d = d.clone()
-	if now, err := readFeedBoot(a.clock); err == nil {
-		d.AtNs = now.Ns
-	} else {
-		d.Known = false
+	if d = d.clone(); d != nil {
+		if now, err := readFeedBoot(a.clock); err == nil {
+			d.AtNs = now.Ns
+		} else {
+			d.Known = false
+		}
 	}
 	a.stateMu.Lock()
 	a.demand = d

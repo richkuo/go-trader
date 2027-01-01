@@ -91,6 +91,7 @@ type hlReadBudget struct {
 	killSwitch *feedRequestLedger
 	pauses     *hlHostPauses
 	coverage   string
+	limitRows  atomic.Pointer[[]PendingLimitOrder]
 }
 
 var hlReadBudgetState atomic.Pointer[hlReadBudget]
@@ -281,9 +282,17 @@ func refreshHLProtectiveDemand(cfg *Config, state *AppState, store *StateStore, 
 		rows, err := store.LoadPendingLimitOrders()
 		if err != nil {
 			fmt.Printf("[hl-reads] the protective weight demand keeps its last value: the limit queue could not be read: %v\n", err)
+			demand := &feedAuthDemand{}
+			if last := budget.limitRows.Load(); last != nil {
+				demand = hlHostDemandOf(cfg, hlProtectiveLoadOf(cfg, state, *last, mu, time.Now().UTC()))
+			} else if !anyHyperliquidLive(cfg) {
+				demand = nil
+			}
+			hlWeight.publishDemand(demand)
 			return budget.ledger.protectiveDemand()
 		}
 		orders = rows
+		budget.limitRows.Store(&rows)
 	}
 	load := hlProtectiveLoadOf(cfg, state, orders, mu, time.Now().UTC())
 	demand := hlSelectedProtectiveDemand(cfg, load)
@@ -300,16 +309,14 @@ func hlActionWeightOf(load hlProtectiveLoad) int {
 }
 
 func hlHostDemandOf(cfg *Config, load hlProtectiveLoad) *feedAuthDemand {
-	d := &feedAuthDemand{Known: true}
 	if !anyHyperliquidLive(cfg) {
-		return d
+		return nil
 	}
 	host := feedHostDemand{Protective: int64(hlProtectiveDemandOf(cfg, load)), Action: int64(hlActionWeightOf(load))}
 	if hyperliquidClientOrders(cfg) != hlReadsGo && load.Positions+load.RestingStops+load.RestingTiers > 0 {
 		host.Action += hlPythonClientWeight
 	}
-	d.Hosts = map[string]feedHostDemand{feedHostOf(hlInfoEndpoint()): host}
-	return d
+	return &feedAuthDemand{Known: true, Hosts: map[string]feedHostDemand{feedHostOf(hlInfoEndpoint()): host}}
 }
 
 func keepHLDemandCurrent(ctx context.Context, cfg *Config, state *AppState, store *StateStore, mu *sync.RWMutex) {
