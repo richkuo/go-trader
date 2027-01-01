@@ -67,6 +67,7 @@ type diMomentumJob struct {
 	Cycle      int
 	CutoffMs   int64
 	CapturedAt time.Time
+	Engine     diMomentumEngineSelection
 	Items      []diMomentumItem
 	Frames     map[marketFeedKey]*diMomentumFrameRef
 }
@@ -246,5 +247,5 @@ func diMomentumCaptureLine(job diMomentumJob) string {
 	for _, n := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", n, counts[n]))
 	}
-	return fmt.Sprintf("[di-momentum] cycle=%d capture items=%d frames=%d provenance=%s", job.Cycle, len(job.Items), len(job.Frames), strings.Join(parts, ","))
+	return fmt.Sprintf("[di-momentum] cycle=%d capture items=%d frames=%d provenance=%s engine=%s", job.Cycle, len(job.Items), len(job.Frames), strings.Join(parts, ","), job.Engine.view().Engine)
 }

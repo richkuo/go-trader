@@ -158,6 +158,7 @@ type diMomHarness struct {
 	logs     []string
 	logMu    sync.Mutex
 	children []int
+	engine   diMomentumEngineSelection
 }
 
 func diMomRepoRoot(t *testing.T) {
@@ -216,6 +217,7 @@ func newDIMomHarnessFor(t *testing.T, cfg *Config, discord, telegram notifierBac
 	notifier.ReloadConfig(h.cfg)
 	h.registry = newDIMomentumRegistry(h.cfg)
 	h.views = newDIMomentumViewStore()
+	child := diMomComparedChild(t)
 	h.worker = newDIMomentumWorker(diMomentumDeps{
 		Mu: &h.mu, State: h.state, Config: h.cfg, Store: newDIMomentumStore(h.store), Notifier: notifier, Delivery: newAlertDeliveryService(h.logf),
 		Registry: h.registry, Views: h.views, Now: func() time.Time { return h.now },
@@ -225,7 +227,7 @@ func newDIMomHarnessFor(t *testing.T, cfg *Config, discord, telegram notifierBac
 			}
 			_ = json.Unmarshal(stdin, &env)
 			h.children = append(h.children, len(env.Jobs))
-			return runDIMomentumChild(ctx, stdin)
+			return child(ctx, stdin)
 		},
 		Logf: h.logf,
 	})
@@ -275,7 +277,7 @@ func (h *diMomHarness) cycle(cutoffMs int64) {
 	h.mu.Unlock()
 	snap := h.fx.snapshot(cutoffMs, "ETH")
 	frames, cut := buildDIMomentumFrames(items, diMomentumFrameSource{Snapshot: snap}, time.Now)
-	h.worker.process(context.Background(), diMomentumJob{CutoffMs: cut, Items: items, Frames: frames})
+	h.worker.process(context.Background(), diMomentumJob{CutoffMs: cut, Engine: h.engine, Items: items, Frames: frames})
 }
 
 func (h *diMomHarness) waitSettled() {
@@ -321,7 +323,18 @@ func diMomBackends() (notifierBackend, notifierBackend) {
 	return notifierBackend{notifier: d, service: "discord"}, notifierBackend{notifier: tg, plainText: true, service: "telegram"}
 }
 
+func diMomWithEachEngine(t *testing.T, run func(t *testing.T, engine diMomentumEngineSelection)) {
+	t.Helper()
+	for _, engine := range []diMomentumEngineSelection{diMomPython, diMomGo} {
+		t.Run(engine.Mode, func(t *testing.T) { run(t, engine) })
+	}
+}
+
 func TestDIMomentumRecordedFramesLongShortAndTransitions(t *testing.T) {
+	diMomWithEachEngine(t, diMomRecordedFrames)
+}
+
+func diMomRecordedFrames(t *testing.T, engine diMomentumEngineSelection) {
 	db, tg := diMomBackends()
 	strategies := []StrategyConfig{
 		diMomStrategy("hl-long", "live", "", diMomProfile5m, diMomProfile30m),
@@ -334,6 +347,7 @@ func TestDIMomentumRecordedFramesLongShortAndTransitions(t *testing.T) {
 	globalDIMomentumViews = newDIMomentumViewStore()
 	t.Cleanup(func() { globalDIMomentumViews = prevViews })
 	h := newDIMomHarness(t, strategies, db, tg)
+	h.engine = engine
 	h.views = globalDIMomentumViews
 	h.worker.deps.Views = globalDIMomentumViews
 	h.cfg.Discord = DiscordConfig{DMChannels: map[string]string{"hyperliquid": "900000000000000001"}, Channels: map[string]string{"hyperliquid-paper": "700000000000000001"}}
@@ -422,8 +436,12 @@ func TestDIMomentumRecordedFramesLongShortAndTransitions(t *testing.T) {
 		t.Fatalf("30m_28 on the recorded 30m frame after the open: want neutral below ADX 18, got %+v", v)
 	}
 	h.expectStatus(map[string]string{"hl-long/5m_24": "neutral", "hl-long/30m_28": "neutral"})
-	if n := len(h.children); n != 6 {
-		t.Fatalf("one advisory child per processed cycle: got %d children", n)
+	wantChildren := 6
+	if engine.useGo() {
+		wantChildren = 0
+	}
+	if n := len(h.children); n != wantChildren || int(h.worker.children.Load()) != wantChildren {
+		t.Fatalf("the %s engine must start %d advisory children for 6 processed cycles: got %d", engine.Mode, wantChildren, n)
 	}
 	for i, jobs := range h.children {
 		want := 2
@@ -516,6 +534,7 @@ func TestDIMomentumSuppressedFramesHoldTransitions(t *testing.T) {
 
 func TestDIMomentumFormingRowIsExcluded(t *testing.T) {
 	diMomRepoRoot(t)
+	t.Run("both engines give the same warning values", diMomWarningEnginesAgree)
 	bars := diMomLoadCandles(t, "5m")
 	cut := diMomCutoff(bars, 120)
 	interval := int64(300000)
@@ -560,6 +579,11 @@ func TestDIMomentumRacesRoutesAndReloads(t *testing.T) {
 	t.Run("routes and reloads", diMomRoutesAndReloads)
 	t.Run("a saturated lane", diMomSaturatedLane)
 	t.Run("a restart with unfinished attempts", diMomUnfinishedRestart)
+	t.Run("queued batches and reloads of the engine", diMomQueuedEngine)
+	t.Run("failed Go calculations", diMomGoWarningFailures)
+	t.Run("input limits of both engines", diMomWarningLimits)
+	t.Run("one outcome row through both engines", diMomOneRowThroughBothEngines)
+	t.Run("a real scheduler with both engines", diMomEngineDaemon)
 }
 
 func diMomRoutesAndReloads(t *testing.T) {
@@ -974,6 +998,10 @@ func (h *diMomHarness) bookCopy() map[string]diMomBookCopy {
 }
 
 func TestDIMomentumManualStrategiesBookedIdentityRoutesAndReload(t *testing.T) {
+	diMomWithEachEngine(t, diMomManualStrategies)
+}
+
+func diMomManualStrategies(t *testing.T, engine diMomentumEngineSelection) {
 	setNoEdgeLiveCredentials(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -1044,6 +1072,7 @@ func TestDIMomentumManualStrategiesBookedIdentityRoutesAndReload(t *testing.T) {
 	globalDIMomentumViews = newDIMomentumViewStore()
 	t.Cleanup(func() { globalDIMomentumViews = prevViews })
 	h := newDIMomHarnessFor(t, cfg, db, tg)
+	h.engine = engine
 	h.views = globalDIMomentumViews
 	h.worker.deps.Views = globalDIMomentumViews
 	bars := h.fx.bars["5m"]

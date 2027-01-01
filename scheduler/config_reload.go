@@ -489,6 +489,10 @@ func applyHotReloadConfig(cfg, next *Config, state *AppState, notifier *MultiNot
 		addChange("binanceus_client.reads: %s -> %s (a price batch in progress keeps its reader; a Binance US spot or IBKR options strategy without its own strategy_engine follows it)", cur, nxt)
 	}
 	cfg.BinanceUSClient = next.BinanceUSClient
+	if cur, nxt := cfg.diMomentumEngine(), next.diMomentumEngine(); cur != nxt {
+		addChange("support_jobs.di_momentum: %s -> %s (a queued warning batch and an outcome pass in progress keep their engine)", cur, nxt)
+	}
+	cfg.SupportJobs = next.SupportJobs
 
 	sort.Strings(changes)
 	return changes, nil

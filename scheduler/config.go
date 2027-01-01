@@ -340,6 +340,7 @@ type Config struct {
 	MarketFeedWeightBudget   *feedWeightBudgetConfig      `json:"market_feed_weight_budget,omitempty"`
 	HyperliquidClient        *HyperliquidClientConfig     `json:"hyperliquid_client,omitempty"`
 	BinanceUSClient          *BinanceUSClientConfig       `json:"binanceus_client,omitempty"`
+	SupportJobs              *SupportJobsConfig           `json:"support_jobs,omitempty"`
 	Role                     string                       `json:"role,omitempty"`
 	Feed                     *FeedRoleConfig              `json:"feed,omitempty"`
 	Egress                   *EgressConfig                `json:"egress,omitempty"`
@@ -1276,6 +1277,9 @@ func loadConfigDataOpts(path string, data []byte, skipLiveCredentialChecks bool,
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateDIMomentumOutcomeJSON(data); len(rawErrs) > 0 {
+		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
+	}
+	if rawErrs := validateSupportJobsJSON(data); len(rawErrs) > 0 {
 		return nil, fmt.Errorf("config validation errors:\n  %s", strings.Join(rawErrs, "\n  "))
 	}
 	if rawErrs := validateBacktestDriftJSON(data); len(rawErrs) > 0 {

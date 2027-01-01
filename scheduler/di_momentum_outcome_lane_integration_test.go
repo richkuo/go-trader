@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,7 @@ func diMomOutcomeStatus(t *testing.T, path, eventID string) (string, int, int64)
 }
 
 func TestDIMomentumOutcomeReloadFenceAndWriterIsolation(t *testing.T) {
+	t.Run("a failed calculation writes nothing", diMomOutcomeEngineFailures)
 	cfg := diMomentumTestConfig(t)
 	st := openSplitStore(t, cfg)
 	admitted := diMomentumAllRoles(st)
@@ -255,6 +257,7 @@ type diMomOutcomeBoundRig struct {
 	logs   []string
 	bar    int64
 	events map[string]diMomentumSeriesKey
+	edit   func(d *diMomentumOutcomeDraft)
 	n      int
 }
 
@@ -283,6 +286,9 @@ func (r *diMomOutcomeBoundRig) reserve(sk diMomentumSeriesKey) string {
 	r.t.Helper()
 	d := diMomOutcomeTestDraft(r.bar)
 	d.FeedKey, d.SourceClass = sk.Key, sk.Class
+	if r.edit != nil {
+		r.edit(d)
+	}
 	r.n++
 	res, err := r.s.commit(diMomOutcomeRequest(r.cfg, "hl-live", fmt.Sprintf("pos-%03d", r.n), r.bar, diMomentumAllRoles(r.s.st), d))
 	if err != nil || res.Event == nil || !res.Event.OutcomeRecorded {
@@ -332,6 +338,207 @@ func diMomOutcomeFeedKeys(sks []diMomentumSeriesKey) []marketFeedKey {
 		out = append(out, sk.Key)
 	}
 	return out
+}
+
+func (r *diMomOutcomeBoundRig) storedRow(eventID string) string {
+	r.t.Helper()
+	rows, err := diMomentumRawFile(r.t, r.cfg.DBFile).Query(`SELECT bars_done, running_atr, stop_reached, last_open_ms, last_bar_sha256, evidence_sha256, hold_reason, status, move_atr,
+ stop_result, stop_reason, terminal_reason, terminal_bars, revision FROM di_momentum_outcomes WHERE event_id = ?`, eventID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	cells := make([]any, 14)
+	for i := range cells {
+		cells[i] = new(any)
+	}
+	if !rows.Next() {
+		r.t.Fatalf("no outcome row %s", eventID)
+	}
+	if err := rows.Scan(cells...); err != nil {
+		r.t.Fatal(err)
+	}
+	out := make([]string, len(cells))
+	for i, c := range cells {
+		out[i] = fmt.Sprintf("%v", *c.(*any))
+		if f, ok := (*c.(*any)).(float64); ok {
+			out[i] = fmt.Sprintf("%016x", math.Float64bits(f))
+		}
+	}
+	return strings.Join(out, "|")
+}
+
+func (r *diMomOutcomeBoundRig) deferrals(text string) int {
+	n := 0
+	for _, l := range r.logs {
+		if strings.Contains(l, "the row stays pending") && strings.Contains(l, text) {
+			n++
+		}
+	}
+	return n
+}
+
+func diMomOutcomeEngineFailures(t *testing.T) {
+	const fresh = "0|0000000000000000|0|0||||pending|<nil>|||" + "|0|0"
+	goEngine := func() diMomentumEngineSelection { return diMomentumEngineSelection{Mode: supportJobEngineGo} }
+	keys := []diMomentumSeriesKey{{feedKeyFor("ETH", "5m"), diMomentumSourceEmbedded}, {feedKeyFor("SOL", "5m"), diMomentumSourceEmbedded}}
+	atHorizon := func(t *testing.T, edit func(d *diMomentumOutcomeDraft)) (*diMomOutcomeBoundRig, []string) {
+		r := newDIMomOutcomeBoundRig(t)
+		r.lane.engine = goEngine
+		r.lane.childRun = func(context.Context, []byte) ([]byte, error) {
+			t.Error("the Go engine started a child")
+			return nil, errors.New("no child")
+		}
+		ids := []string{r.reserve(keys[0])}
+		r.edit = edit
+		ids = append(ids, r.reserve(keys[1]))
+		r.at(r.horizonEnd())
+		r.lane.pass(context.Background())
+		r.evd.observe(diMomentumPublication{Snapshot: diMomOutcomeEvidenceSnap(r.horizonEnd(), diMomOutcomeFeedKeys(keys), r.bar, 12, 0)})
+		return r, ids
+	}
+	unchanged := func(t *testing.T, r *diMomOutcomeBoundRig, ids []string, what string) {
+		t.Helper()
+		for _, id := range ids {
+			if got := r.storedRow(id); got != fresh {
+				t.Errorf("%s changed the row: %s", what, got)
+			}
+		}
+	}
+	finishes := func(t *testing.T, r *diMomOutcomeBoundRig, ids []string) {
+		t.Helper()
+		r.lane.hook = nil
+		r.lane.pass(context.Background())
+		for _, id := range ids {
+			if status, _, rev := diMomOutcomeStatus(t, r.cfg.DBFile, id); status != diMomentumOutcomeExpired || rev != 1 {
+				t.Errorf("the next pass must finish the row in one write: %s revision %d", status, rev)
+			}
+		}
+		if r.lane.childCalls.Load() != 0 || r.lane.off.Load() {
+			t.Errorf("child calls %d, lane off %v", r.lane.childCalls.Load(), r.lane.off.Load())
+		}
+	}
+
+	t.Run("a panic in one row at its horizon", func(t *testing.T) {
+		r, ids := atHorizon(t, nil)
+		for round := range 2 {
+			calls := 0
+			r.lane.hook = func(stage string) {
+				if stage == "calculation" {
+					if calls++; calls == 1 {
+						panic("injected")
+					}
+				}
+			}
+			st := r.lane.safePass(context.Background())
+			if st.Deferred != 1 || st.Finalized != 1-round || r.lane.off.Load() {
+				t.Fatalf("round %d: one row defers and the other one is written: %+v, lane off %v", round, st, r.lane.off.Load())
+			}
+		}
+		if n := r.deferrals("calculation failed: panic: injected"); n != 1 {
+			t.Errorf("the deferral is logged %d times, want once: %v", n, r.logs)
+		}
+		pending := ids[:0:0]
+		for _, id := range ids {
+			if r.storedRow(id) == fresh {
+				pending = append(pending, id)
+			}
+		}
+		if len(pending) != 1 {
+			t.Fatalf("one row must stay unchanged, got %d", len(pending))
+		}
+		finishes(t, r, pending)
+	})
+	t.Run("a pass that is stopped or out of time", func(t *testing.T) {
+		r, ids := atHorizon(t, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		r.lane.hook = func(stage string) {
+			if stage == "calculation" {
+				if calls++; calls == 2 {
+					cancel()
+				}
+			}
+		}
+		if st := r.lane.pass(ctx); calls != 2 || st.Deferred != 2 || len(st.Errors) != 1 || !strings.Contains(st.Errors[0], "calculation stopped: context canceled") {
+			t.Errorf("a stop after the last calculation discards every result: %d calls, %+v", calls, st)
+		}
+		r.lane.hook, r.lane.passBudget = nil, 0
+		if st := r.lane.pass(context.Background()); st.Deferred != 2 || len(st.Errors) != 1 || !strings.Contains(st.Errors[0], "calculation stopped: context deadline exceeded") {
+			t.Errorf("an empty budget defers the pass: %+v", st)
+		}
+		unchanged(t, r, ids, "a stopped pass")
+		r.lane.passBudget = diMomentumOutcomePassBudget
+		finishes(t, r, ids)
+	})
+	t.Run("a result that is not finite defers its own row", func(t *testing.T) {
+		r, ids := atHorizon(t, func(d *diMomentumOutcomeDraft) { d.ClosePx, d.ATR = 1600, 1e-310 })
+		if st := r.lane.pass(context.Background()); st.Deferred != 1 || st.Finalized != 1 {
+			t.Errorf("only the other row is written: %+v", st)
+		}
+		r.lane.pass(context.Background())
+		if n := r.deferrals("invalid outcome result: running excursion is not finite"); n != 1 {
+			t.Errorf("the deferral is logged %d times, want once: %v", n, r.logs)
+		}
+		unchanged(t, r, ids[1:], "an invalid result")
+	})
+	t.Run("a child failure at the horizon", func(t *testing.T) {
+		r, ids := atHorizon(t, nil)
+		r.lane.engine = func() diMomentumEngineSelection { return diMomentumEngineSelection{} }
+		r.lane.hook = func(stage string) {
+			if stage == "calculation" {
+				t.Error("the Python engine calculated in Go")
+			}
+		}
+		r.lane.childRun = func(context.Context, []byte) ([]byte, error) { return nil, errors.New("injected child failure") }
+		if st := r.lane.pass(context.Background()); st.Deferred != 2 || len(st.Errors) != 1 {
+			t.Errorf("the pass defers: %+v", st)
+		}
+		r.lane.childRun = func(context.Context, []byte) ([]byte, error) {
+			return []byte(`{"version":1,"calc_version":"di_momentum.v1","outcome_results":[]}`), nil
+		}
+		for range 2 {
+			r.lane.pass(context.Background())
+		}
+		if n := r.deferrals("the advisory child returned no outcome result"); n != 2 {
+			t.Errorf("each row logs its deferral once, got %d: %v", n, r.logs)
+		}
+		unchanged(t, r, ids, "a child failure")
+		r.lane.childCalls.Store(0)
+		r.lane.engine = goEngine
+		finishes(t, r, ids)
+	})
+	t.Run("a disable during the calculation", func(t *testing.T) {
+		r, ids := atHorizon(t, nil)
+		off := *r.cfg
+		off.Strategies = append([]StrategyConfig(nil), r.cfg.Strategies...)
+		off.Strategies[0].DIMomentumAlert = nil
+		r.lane.hook = func(stage string) {
+			if stage == "calculation" {
+				r.lane.gate.rebuild(&off)
+			}
+		}
+		if st := r.lane.pass(context.Background()); st.Fenced != 2 || st.Finalized != 0 {
+			t.Errorf("a disable fences the writes: %+v", st)
+		}
+		unchanged(t, r, ids, "a fenced write")
+		r.lane.gate.rebuild(r.cfg)
+		finishes(t, r, ids)
+	})
+	t.Run("input limits", func(t *testing.T) {
+		r, _ := atHorizon(t, nil)
+		r.lane.hook = func(stage string) { t.Error("an input above a limit was calculated") }
+		jobs := make([]diMomentumOutcomeEnvelopeJob, diMomentumEngineMaxJobs+1)
+		_, _, err := r.lane.calculate(context.Background(), goEngine(), jobs, nil, time.Now().Add(time.Minute))
+		if err == nil || !strings.Contains(err.Error(), "input has 257 outcome jobs, above 256") {
+			t.Errorf("257 jobs: %v", err)
+		}
+		frames := map[string]diMomentumEnvelopeFrame{"f": {Rows: make([][6]float64, diMomentumEngineMaxBytes/13)}}
+		_, _, err = r.lane.calculate(context.Background(), goEngine(), jobs[:1], frames, time.Now().Add(time.Minute))
+		if err == nil || !strings.Contains(err.Error(), "input is larger than the limit") {
+			t.Errorf("a large envelope: %v", err)
+		}
+	})
 }
 
 func TestDIMomentumOutcomeEvidenceBoundRotationAndModeChange(t *testing.T) {

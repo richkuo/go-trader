@@ -229,6 +229,7 @@ func main() {
 	}
 	binanceUSReads := publishBinanceUSReadSelection(cfg)
 	fmt.Printf("[binanceus-reads] mode=%s generation=%d\n", hlHeldText(binanceUSReads.Mode, binanceUSClientDefaultHold(cfg)), binanceUSReads.Generation)
+	fmt.Printf("[support-jobs] di_momentum=%s\n", publishDIMomentumEngine(cfg).view())
 	fmt.Println(strategyEngineStartupLine(cfg))
 	for _, line := range strategyEngineRobinhoodStartupLines(cfg) {
 		fmt.Println(line)
@@ -1203,6 +1204,7 @@ func main() {
 		drawdownWarnThresholdPct = configuredDrawdownWarnThresholdPct(cfg)
 		paperFundingSyncLines := syncPaperFundingEligibility(state, cfg.Strategies, paperFundingClock())
 		publishHLReadSelection(cfg)
+		publishDIMomentumEngine(cfg)
 		binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, buildPricePlan(cfg.Strategies, state, publishBinanceUSReadSelection(cfg))))
 		entryStylesCommitted := globalEntryStyles.commit(entryStyles)
 		mu.Unlock()

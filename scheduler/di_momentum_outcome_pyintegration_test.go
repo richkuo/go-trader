@@ -82,6 +82,7 @@ func diMomOutcomeRows(t *testing.T, path string) []diMomOutcomeRow {
 }
 
 func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
+	t.Run("both engines give the same outcome values", diMomOutcomeEnginesAgree)
 	study := diMomReachRunStudy(t)
 	strategies := []StrategyConfig{
 		diMomStrategy("hl-long", "live", "", diMomReachProfile),
@@ -96,10 +97,12 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 	r.h.worker.deps.Outcome = &policy
 	r.h.cfg.DIMomentumOutcome = &policy
 
+	child := diMomComparedChild(t)
 	newLane := func(st *StateStore) *diMomentumOutcomeLane {
 		ev := newDIMomentumOutcomeEvidence(func(string, ...any) {})
 		l := newDIMomentumOutcomeLane(newDIMomentumStore(st), ev, newDIMomentumOutcomeGate(r.h.cfg), policy, func(f string, a ...any) { r.h.worker.deps.Logf(f, a...) })
 		l.now = func() time.Time { return r.h.now }
+		l.childRun = child
 		return l
 	}
 	lane := newLane(r.h.store)
@@ -344,6 +347,10 @@ func TestDIMomentumOutcomeResolveRestartAndOfflineParity(t *testing.T) {
 }
 
 func TestDIMomentumManualReachAndOutcomeAfterManualClose(t *testing.T) {
+	diMomWithEachEngine(t, diMomManualOutcomes)
+}
+
+func diMomManualOutcomes(t *testing.T, engine diMomentumEngineSelection) {
 	setNoEdgeLiveCredentials(t)
 	paperEntry := diMomManualEntry("hl-man-paper", "paper", diMomReachProfile)
 	paperEntry["direction"] = "both"
@@ -353,6 +360,7 @@ func TestDIMomentumManualReachAndOutcomeAfterManualClose(t *testing.T) {
 	}
 	study := diMomReachRunStudy(t)
 	r := newDIMomReachRig(t, cfg.Strategies, study, nil)
+	r.h.engine = engine
 	root, _ := os.Getwd()
 	bars := diMomOutcomeStudyBars(t, root)
 	r.bars = bars
@@ -363,6 +371,7 @@ func TestDIMomentumManualReachAndOutcomeAfterManualClose(t *testing.T) {
 	ev := newDIMomentumOutcomeEvidence(func(string, ...any) {})
 	lane := newDIMomentumOutcomeLane(newDIMomentumStore(r.h.store), ev, newDIMomentumOutcomeGate(r.h.cfg), policy, func(f string, a ...any) { r.h.worker.deps.Logf(f, a...) })
 	lane.now = func() time.Time { return r.h.now }
+	lane.engine, lane.childRun = func() diMomentumEngineSelection { return engine }, diMomComparedChild(t)
 	cycle := func(i int) {
 		cut := diMomCutoff(bars, i)
 		r.setStops(i)
@@ -372,7 +381,7 @@ func TestDIMomentumManualReachAndOutcomeAfterManualClose(t *testing.T) {
 		r.h.mu.Unlock()
 		lane.ev.observe(diMomentumPublication{Snapshot: r.h.fx.snapshot(cut, "ETH")})
 		frames, c := buildDIMomentumFrames(items, diMomentumFrameSource{Snapshot: r.h.fx.snapshot(cut, "ETH")}, time.Now)
-		r.h.worker.process(context.Background(), diMomentumJob{CutoffMs: c, Items: items, Frames: frames})
+		r.h.worker.process(context.Background(), diMomentumJob{CutoffMs: c, Engine: engine, Items: items, Frames: frames})
 		r.h.waitSettled()
 		lane.pass(context.Background())
 	}
@@ -437,6 +446,9 @@ func TestDIMomentumManualReachAndOutcomeAfterManualClose(t *testing.T) {
 	}
 	if len(closed) != len(cases) || pending() != 0 {
 		t.Fatalf("scenario incomplete: closed=%v pending=%d", closed, pending())
+	}
+	if children := r.h.worker.children.Load() + lane.childCalls.Load(); (children == 0) != engine.useGo() {
+		t.Fatalf("the %s engine started %d children", engine.Mode, children)
 	}
 	for _, c := range cases {
 		if _, ok := r.h.registry.lookup(diMomentumProfileKey{StrategyID: c.id, Profile: "5m_5"}); !ok {
