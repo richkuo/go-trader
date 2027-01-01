@@ -3,12 +3,19 @@ import argparse
 import http.server
 import json
 import math
+import os
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
+
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shared_tools"))
+
+import hl_request_channel
+
+hl_request_channel.install()
 
 USAGE = """Count Hyperliquid /info requests per process to measure a REST request baseline.
 

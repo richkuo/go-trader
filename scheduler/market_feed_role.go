@@ -671,10 +671,14 @@ func runFeedRole(configPath string, statusPortFlag int, once bool, summary strin
 	fmt.Printf("[feed] %s\n", formatFeedBudgetConfig(cfg.Feed.Source, cfg.Feed.RequestBudget))
 	fmt.Printf("[feed] %s\n", hlWeightTableLine())
 	printFeedDemandWarnings("[feed]", union, cfg.Feed)
+	hlWeight.configure(feedAuthorityRoleFeed, feedMemberKindFeed, configPath, true, feedLogf)
+	hlWeight.join(ledger)
+	defer hlWeight.stop()
 	var authority *feedWeightAuthority
 	if policy := cfg.Feed.RequestBudget.weightPolicy(); policy != nil {
 		authority = newFeedWeightAuthority(feedAuthorityRoleFeed, configPath, feedLogf)
 		authority.attach(ledger)
+		hlWeight.adopt(authority)
 		fmt.Printf("[feed] %s\n", feedAuthorityStartupLine(authority))
 		if code := startFeedAuthority(authority, policy, notifier, "[feed]"); code != 0 {
 			cleanupNotifier()
@@ -682,7 +686,8 @@ func runFeedRole(configPath string, statusPortFlag int, once bool, summary strin
 		}
 		go authority.runHeartbeat(baseCtx)
 	} else {
-		fmt.Printf("[feed] shared weight: coverage=%q (no weight policy; this owner's reads are outside the shared host record)\n", feedSharedCoverageNoPolicy)
+		hlWeight.start(baseCtx)
+		fmt.Printf("[feed] %s\n", hlWeightStartupLine())
 	}
 
 	owner := newMarketFeedOwner(nil, feedLogf)
@@ -821,6 +826,7 @@ func runFeedRole(configPath string, statusPortFlag int, once bool, summary strin
 			if stopAuthority != nil {
 				stopAuthority.stop()
 			}
+			hlWeight.stop()
 			fmt.Println("[feed] shutdown complete")
 			return 0
 		case <-hupCh:
@@ -934,18 +940,26 @@ func (rt *feedRuntime) applyBudget(next *Config) error {
 		apply()
 		return nil
 	}
-	a = newFeedWeightAuthority(feedAuthorityRoleFeed, rt.configPath, feedLogf)
-	a.ledger = rt.ledger
+	a, joined := hlWeight.sharing(), true
+	if a == nil {
+		a, joined = newFeedWeightAuthority(feedAuthorityRoleFeed, rt.configPath, feedLogf), false
+		a.ledger = rt.ledger
+	}
 	if err := a.register(rt.ctx, nextPolicy); err != nil {
 		return err
 	}
-	a.attach(rt.ledger)
+	if !joined {
+		a.attach(rt.ledger)
+		hlWeight.adopt(a)
+	}
 	apply()
 	rt.mu.Lock()
 	rt.authority = a
 	rt.mu.Unlock()
 	fmt.Printf("[reload] %s\n", feedAuthorityStartupLine(a))
-	go a.runHeartbeat(rt.ctx)
+	if !joined {
+		go a.runHeartbeat(rt.ctx)
+	}
 	return nil
 }
 
@@ -1107,7 +1121,9 @@ func runFeedProbe(configPath, identity string) int {
 			return ExitProbeFailure
 		}
 	} else {
-		fmt.Printf("probe: shared weight: coverage=%q\n", feedSharedCoverageNoPolicy)
+		for _, line := range forecastHLWeightMembership(feedMemberKindFeed) {
+			fmt.Printf("probe: %s\n", line)
+		}
 	}
 	for _, key := range union.Order {
 		fmt.Printf("probe: key %s lookback=%d cadences=%s\n", key.PayloadID(), union.Keys[key], formatCadences(union.KeyCadences[key]))

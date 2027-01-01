@@ -2,6 +2,19 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2323: one Hyperliquid request limit for each host
+
+Runtime default on a host that has a shared weight record. Restart required. Record version 3. New environment variable `GO_TRADER_HL_SHARED_WEIGHT`. No config key, SQLite schema, ledger export or comparison input change.
+Before this change only a feed or a websocket scheduler with a complete weight policy used the record. Every other scheduler, report, command, backfill, Python child and standalone tool had its own limit or none.
+Now each Hyperliquid HTTP request of these programs is reserved in the record before it is sent (`SKILL.md` § One request limit for each host). A host with no record keeps its behavior and gets no new file.
+Ordinary requests that do not fit are not sent and name the cause. Closes, stops, take-profits, cancels and the reads they need are always sent, also when the record is full, locked or damaged, and their weight is added as debt. A 429 stops every program on the host for that network for 60 seconds, the Python engine included.
+An entry of the Python engine that is refused before its order reports `not_sent`. A close that was refused after it cancelled its stop now goes through the stop restore path. Before this change that stop stayed cancelled.
+Migration: the first start moves a version 1 or version 2 record to version 3 and holds ordinary requests for 60 seconds. An older policy owner on the host then holds its reads until it is updated.
+Accounts: a program under another account than the record gets no ordinary requests. The update checks the unit user before the swap.
+Operator action: update every deployment in one window, run `go-trader feed-weight-status` as the service account, and check that each program is listed. Lower `weight_reserve` only after that.
+Not covered: other hosts and volumes behind the same public address, other software, websocket connections, and the studies with their own senders that `SKILL.md` names.
+Rollback: an older binary refuses a version 3 record. Use the recovery text of the update: move `authority.json` aside and keep `policies/` and the lock files.
+
 ### Issue 2322: each Hyperliquid account read uses the request limit and the selected network
 
 Runtime default with no opt-out. Restart required. No config key, SQLite schema, ledger export or comparison input change.

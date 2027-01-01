@@ -463,7 +463,7 @@ func (v *quoteLiveVenue) sideEffect(args []string) (quoteOrderOutcome, error) {
 }
 
 func (v *quoteLiveVenue) read(ctx context.Context, args []string) (quoteScriptOutput, error) {
-	stdout, stderr, err := runPythonWithTimeout(ctx, v.script, args, nil, quoteVenueScriptTimeout)
+	stdout, stderr, err := runPythonWithTimeout(withHLChildClass(ctx, hlChildClassNamed(hlChildQuoteRead)), v.script, args, nil, quoteVenueScriptTimeout)
 	return parseQuoteScriptOutput(stdout, stderr, err)
 }
 

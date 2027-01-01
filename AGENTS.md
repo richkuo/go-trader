@@ -166,6 +166,7 @@ Source .claude/rules/deploy.md. Scope: scripts/update*, scripts/install-service.
 
 - `migrate-service-layout.py`/`shared-feed-convert.sh`:opt-in,NEVER run by update.Layout:enable-intent target authoritative,recovery NEVER restarts source from stale snapshot;feed:failed switch restores byte copy
 - Root git via `update_git`(py:exact-tree `-c`),never `*`/config;foreign-owned tree:confined units,Go only from `git archive`,probe as owner;give-back fd-pinned,no hardlinks;root `uv sync` copy-mode;uv/go via `update_resolve_tool`
+- Pre-swap:`update_feed_weight_grant_check`(grant+account);update never edits the weight record
 
 ## Discord
 
@@ -176,7 +177,7 @@ Source .claude/rules/discord.md. Scope: scheduler/discord*.go, scheduler/config*
 
 ## Hedge
 
-Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_balance.go, scheduler/hyperliquid_fills.go, scheduler/hyperliquid_liquidation_guard.go, scheduler/hyperliquid_own_share.go, scheduler/hyperliquid_send_intents*.go, scheduler/hyperliquid_paper_funding_eligibility.go, scheduler/hyperliquid_share_resize.go, scheduler/hyperliquid_step_trade_alerts.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual*.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/price_plan.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state.go, scheduler/state_store.go, scheduler/trade_*.go
+Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go, scheduler/db.go, scheduler/discord_commands.go, scheduler/hl_perps_step.go, scheduler/hl_write_auth.go, scheduler/hyperliquid_*.go, scheduler/inspect_cmd.go, scheduler/kill_switch_close.go, scheduler/main.go, scheduler/tuning_apply_typed.go, scheduler/manual*.go, scheduler/model_only_reconcile.go, scheduler/paper_close.go, scheduler/portfolio.go, scheduler/price_plan.go, scheduler/quote_config.go, scheduler/regime_side.go, scheduler/risk.go, scheduler/server.go, scheduler/settings_journal_projection.go, scheduler/shared_wallet_reconcile.go, scheduler/state*.go, scheduler/trade_*.go
 
 
 - `hyperliquidPublicTradeAlertRow`:hedge-leg rows private
@@ -184,7 +185,7 @@ Source .claude/rules/hedge.md. Scope: scheduler/hedge*.go, scheduler/config*.go,
 
 ## Market feed
 
-Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_*.go, scheduler/binanceus_*.go, scheduler/venue_*.go, scheduler/price_*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/*feed*, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/hl_request_ledger/**
+Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyperliquid_*.go, scheduler/binanceus_*.go, scheduler/venue_*.go, scheduler/price_*.go, scheduler/tuning_activation_guard.go, scheduler/main.go, scheduler/agent_info.go, scheduler/config*.go, scheduler/egress*.go, scheduler/probe*.go, scheduler/server.go, shared_scripts/**, platforms/hyperliquid/**, scripts/*feed*, scripts/fixtures/shared_feed_*, scripts/update_helpers.sh, scripts/migrate-service-layout.py, scripts/hl_request_ledger/**, shared_tools/hl_*
 
 
 - `market_feed_*.go`:`role: feed` runs pre-`LoadConfig`(no DB/lock/probe)
@@ -203,7 +204,8 @@ Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyper
   - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(leftover ONLY;deferral!=refusal);workers joined pre-freeze
   - Weight recovery DM ONLY if each refused required input passed OWN check;removed=retired
   - Correction:outside `feedMu`,closed bars only,no `LastRecvAt`/seals/readiness
-  - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max reserve of ANY owner),lowered ONLY by same key(register|full-policy reload|`feed-weight-release`)
+  - Shared record:EVERY HL send(Go,child fd,tool)charged pre-send;class=parent argv(tool:`hlToolClass`)ONLY;lost channel:close finishes,entry stops pre-order;no record=base,no file;new must-send read:reason+demand
+  - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max of ANY owner),lowered ONLY by same key(register|full reload|`feed-weight-release`)
 - `shared_scripts/`:check scripts take `--regime-payload-json`,probed at start.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle
 
 ## Merge paper

@@ -442,6 +442,8 @@ cli_sh "mkdir -p /data/feed-weight/policies && chmod 700 /data/feed-weight /data
 documented_restore "stopped container"
 [[ "$(cli_sh 'cat /data/feed-weight/policies/00000000000000000000000000000001.json' | tr -d '\r')" == "$held_policy" ]] || fail "an in-place restore lost the current feed weight policy evidence"
 cli_sh 'test -f /data/feed-weight/authority.json && test ! -e /data/.feed-weight-current' || fail "an in-place restore did not put the current feed weight record back"
+cli feed-weight-status >"$work/fw-status.json" || { cat "$work/fw-status.json" >&2; fail "feed-weight-status beside the service failed"; }
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["state"] == "shared" and d["directory"] == "/data/feed-weight" and any(m["kind"] == "scheduler" and m["active"] for m in d["shared"]["members"]), d' "$work/fw-status.json" || fail "the cli container does not see the service as a member of the shared weight record"
 edit_config interval_seconds=900
 cli_sh 'echo later >/data/later.txt'
 compose down >/dev/null 2>&1

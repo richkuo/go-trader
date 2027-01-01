@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -90,6 +91,7 @@ type hlReadBudget struct {
 	killSwitch *feedRequestLedger
 	pauses     *hlHostPauses
 	coverage   string
+	limitRows  atomic.Pointer[[]PendingLimitOrder]
 }
 
 var hlReadBudgetState atomic.Pointer[hlReadBudget]
@@ -115,6 +117,7 @@ func installHLReadBudget(feed *feedRequestLedger) {
 	}
 	budget := newHLReadBudget(feed)
 	if hlReadBudgetState.CompareAndSwap(nil, budget) {
+		hlWeight.join(budget.ledger, budget.killSwitch, hlLotMetadata.requestLedger())
 		hlLotMetadata.requestLedger().joinHostPauses(budget.pauses)
 	}
 }
@@ -124,6 +127,13 @@ func hlProcessHostPauses() *hlHostPauses {
 		return budget.pauses
 	}
 	return nil
+}
+
+func (b *hlReadBudget) coverageText() string {
+	if b.ledger.sharedAuthority() != nil {
+		return feedSharedCoverageShared
+	}
+	return b.coverage
 }
 
 func (b *hlReadBudget) active() bool {
@@ -147,7 +157,7 @@ func (b *hlReadBudget) view() *hlReadBudgetView {
 	}
 	st := b.ledger.status()
 	return &hlReadBudgetView{
-		Coverage:         b.coverage,
+		Coverage:         b.coverageText(),
 		WeightPerMinute:  st.Weight.PerMinute,
 		Used:             st.Weight.SteadyUsed,
 		ProtectiveDemand: b.ledger.protectiveDemand(),
@@ -172,7 +182,7 @@ func hlActionDemandOf(cfg *Config, load hlProtectiveLoad) int {
 	if hyperliquidClientOrders(cfg) != hlReadsGo {
 		return 0
 	}
-	return load.Positions*(2+hlActionCloseReadWeight+hlActionStopReadWeight) + load.RestingStops + 2*load.RestingTiers
+	return hlActionWeightOf(load)
 }
 
 func hlActionKeepCap(perMinute int) int {
@@ -272,15 +282,63 @@ func refreshHLProtectiveDemand(cfg *Config, state *AppState, store *StateStore, 
 		rows, err := store.LoadPendingLimitOrders()
 		if err != nil {
 			fmt.Printf("[hl-reads] the protective weight demand keeps its last value: the limit queue could not be read: %v\n", err)
+			demand := &feedAuthDemand{}
+			if last := budget.limitRows.Load(); last != nil {
+				demand = hlHostDemandOf(cfg, hlProtectiveLoadOf(cfg, state, *last, mu, time.Now().UTC()))
+			} else if !anyHyperliquidLive(cfg) {
+				demand = nil
+			}
+			hlWeight.publishDemand(demand)
 			return budget.ledger.protectiveDemand()
 		}
 		orders = rows
+		budget.limitRows.Store(&rows)
 	}
 	load := hlProtectiveLoadOf(cfg, state, orders, mu, time.Now().UTC())
 	demand := hlSelectedProtectiveDemand(cfg, load)
 	budget.ledger.setProtectiveDemand(demand)
 	budget.ledger.setActionDemand(min(hlActionDemandOf(cfg, load), hlActionKeepCap(hlReadWeightPerMinute(cfg))))
+	hlWeight.publishDemand(hlHostDemandOf(cfg, load))
 	return demand
+}
+
+const hlPythonClientWeight = 40
+
+func hlActionWeightOf(load hlProtectiveLoad) int {
+	return load.Positions*(2+hlActionCloseReadWeight+hlActionStopReadWeight) + load.RestingStops + 2*load.RestingTiers
+}
+
+func hlHostDemandOf(cfg *Config, load hlProtectiveLoad) *feedAuthDemand {
+	if !anyHyperliquidLive(cfg) {
+		return nil
+	}
+	host := feedHostDemand{Protective: int64(hlProtectiveDemandOf(cfg, load)), Action: int64(hlActionWeightOf(load))}
+	if hyperliquidClientOrders(cfg) != hlReadsGo && load.Positions+load.RestingStops+load.RestingTiers > 0 {
+		host.Action += hlPythonClientWeight
+	}
+	return &feedAuthDemand{Known: true, Hosts: map[string]feedHostDemand{feedHostOf(hlInfoEndpoint()): host}}
+}
+
+func keepHLDemandCurrent(ctx context.Context, cfg *Config, state *AppState, store *StateStore, mu *sync.RWMutex) {
+	ticker := time.NewTicker(feedDemandRefreshEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if hlWeight.sharing() == nil {
+			continue
+		}
+		mu.RLock()
+		view := *cfg
+		view.Strategies = slices.Clone(cfg.Strategies)
+		mu.RUnlock()
+		if anyHyperliquidLive(&view) {
+			refreshHLProtectiveDemand(&view, state, store, mu)
+		}
+	}
 }
 
 func hlReadWeightPerMinute(cfg *Config) int {
@@ -316,7 +374,7 @@ func reportHLReadBudget(cfg *Config, demand int) {
 		return
 	}
 	if b := hlReadBudgetState.Load(); b != nil {
-		fmt.Printf("[hl-reads] coverage=%q weight_per_minute=%d protective_demand=%d\n", b.coverage, hlReadWeightPerMinute(cfg), demand)
+		fmt.Printf("[hl-reads] coverage=%q weight_per_minute=%d protective_demand=%d\n", b.coverageText(), hlReadWeightPerMinute(cfg), demand)
 	}
 	for _, w := range hlReadBudgetWarnings(cfg, demand) {
 		fmt.Printf("[hl-reads] WARN: %s\n", w)

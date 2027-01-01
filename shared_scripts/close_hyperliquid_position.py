@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "platforms", "hyperliquid"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared_tools"))
 
+import hl_request_channel
 from hl_user_fills import apply_user_fills_lookup
 
 
@@ -78,6 +79,8 @@ def main():
         }))
         sys.exit(1)
 
+    hl_request_channel.declare_operation("close")
+    sent_before = hl_request_channel.order_mark()
     if args.close_mode:
         run_sized_close(args)
         return
@@ -109,6 +112,7 @@ def main():
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
         _emit_error(args.symbol, str(e), cancel_err=cancel_err, cancel_succeeded=cancel_succeeded,
+                    order_outcome="not_sent" if hl_request_channel.not_sent(e, sent_before) else "",
                     cancel_succeeded_oids=cancel_succeeded_oids, cancel_failed_oids=cancel_failed_oids,
                     cancel_unacknowledged_oids=cancel_unacknowledged_oids)
         return
@@ -353,6 +357,7 @@ def run_sized_close(args):
         return
 
     fills_since_ms = int(time.time() * 1000) - 10_000
+    sent_before = hl_request_channel.order_mark()
     try:
         close_kwargs = {"reduce_only": (args.close_mode == "reduce_only")}
         if getattr(args, "cloid", ""):
@@ -360,7 +365,8 @@ def run_sized_close(args):
         result = adapter.market_close_sized(symbol, is_buy, submitted_sz, px, **close_kwargs)
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
-        _emit_error(symbol, str(e), order_outcome="unknown", submitted_sz=submitted_sz)
+        outcome = "not_sent" if hl_request_channel.not_sent(e, sent_before) else "unknown"
+        _emit_error(symbol, str(e), order_outcome=outcome, submitted_sz=submitted_sz)
         return
 
     fill, fill_error, order_outcome = _extract_sized_close_fill(result)

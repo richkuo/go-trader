@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 )
 
 func runProbe(args []string) int {
@@ -35,6 +36,10 @@ func runProbe(args []string) int {
 	if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil && cfg.marketFeedWebsocketEnabled() {
 		if !printFeedAuthorityForecast(feedAuthorityRoleEmbedded, identity, policy) {
 			return ExitProbeFailure
+		}
+	} else if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return sc.Platform == "hyperliquid" }) {
+		for _, line := range forecastHLWeightMembership(feedMemberKindScheduler) {
+			fmt.Printf("probe: %s\n", line)
 		}
 	}
 

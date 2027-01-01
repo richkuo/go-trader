@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -54,7 +55,7 @@ func decideManualCloseRearm(execResult *HyperliquidExecuteResult, requestedCance
 	if snap.StopLossOID <= 0 || !containsInt64(requestedCancelOIDs, snap.StopLossOID) {
 		return manualCloseRearmNoCancelRequested
 	}
-	if execResult != nil && execResult.OrderOutcome == "not_sent" {
+	if execResult != nil && execResult.OrderOutcome == "not_sent" && !hlUnsentCloseTouched(execResult, requestedCancelOIDs, snap.StopLossOID) {
 		return manualCloseRearmNoCancelRequested
 	}
 	if !hlExecuteFillOutcome(execResult, nil, snap.Quantity).Known {
@@ -64,6 +65,11 @@ func decideManualCloseRearm(execResult *HyperliquidExecuteResult, requestedCance
 		return manualCloseRearmStopCancelled
 	}
 	return manualCloseRearmCancelNotConfirmed
+}
+
+func hlUnsentCloseTouched(res *HyperliquidExecuteResult, requested []int64, oids ...int64) bool {
+	touched := append(slices.Clone(hyperliquidExecuteSucceededCancelOIDs(res, requested)), res.CancelStopLossFailedOIDs...)
+	return slices.ContainsFunc(oids, func(oid int64) bool { return containsInt64(touched, oid) })
 }
 
 func containsInt64(haystack []int64, needle int64) bool {

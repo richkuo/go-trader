@@ -72,6 +72,7 @@ type feedKeepCtxKey struct{}
 type feedKeepWeightCtxKey struct{}
 type feedInputCtxKey struct{}
 type feedTurnCtxKey struct{}
+type feedOpCtxKey struct{}
 
 type feedTurn struct {
 	ready <-chan struct{}
@@ -151,6 +152,7 @@ type feedWeightCharge struct {
 
 	protective bool
 	action     bool
+	id         string
 }
 
 type feedWeightBound struct {
@@ -336,7 +338,7 @@ type feedWeightRefusal struct {
 func (e *feedWeightRefusal) Error() string {
 	switch e.Cause {
 	case feedWeightCauseSharedExhausted, feedWeightCauseSharedHold, feedWeightCauseSharedStorage,
-		feedWeightCauseSharedClock, feedWeightCauseSharedVersion, feedWeightCauseSharedOwner:
+		feedWeightCauseSharedClock, feedWeightCauseSharedVersion, feedWeightCauseSharedOwner, feedWeightCauseSharedSlots:
 		return fmt.Sprintf("%v (%s): %s (reason %s, %s, input %s)", errFeedWeightRefused, e.Cause, e.Detail, e.Reason, e.ReqType, e.Input)
 	case feedWeightCauseUnpriced, feedWeightCauseBound:
 		return fmt.Sprintf("%v (%s): %s (reason %s, %s, input %s)", errFeedWeightRefused, e.Cause, e.Detail, e.Reason, e.ReqType, e.Input)
@@ -479,6 +481,7 @@ type feedAcquireSpec struct {
 	keep       int
 	keepWeight int
 	rows       int
+	op         *hlChildOp
 }
 
 func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWeight, nextReads int) (int, int) {
@@ -698,7 +701,7 @@ func feedWeightRequiredReason(reason string) bool {
 		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
 		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck,
 		feedRestHLCycleState, feedRestHLCloseSizing, feedRestHLCircuitClose, feedRestHLLiquidationAudit, feedRestHLCapitalBasis,
-		feedRestHLFillEvidence, feedRestHLBalanceReport, feedRestHLAccountJournal:
+		feedRestHLFillEvidence, feedRestHLBalanceReport, feedRestHLAccountJournal, feedRestHLPythonRead, feedRestHLTool:
 		return false
 	}
 	return reason != "other"
@@ -710,7 +713,7 @@ func (l *feedRequestLedger) enforcesSharedWeight() bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.weight != nil && l.authority != nil
+	return l.weight != nil && l.authority != nil && !l.authority.isMember()
 }
 
 func (l *feedRequestLedger) countWeightRefusalLocked(spec feedAcquireSpec, cause string, now time.Time) {
@@ -801,6 +804,9 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 			cost, priceCause = atCap, ""
 		}
 	}
+	if mustSend && priceCause == feedWeightCauseUnpriced && l.authority != nil {
+		cost, priceCause = hlMaxRequestWeight(), ""
+	}
 	useStartup := spec.reason == string(feedRestBootstrap) && l.startupLeft > 0
 	if !useStartup {
 		l.demand = pushFeedDemand(l.demand, now, len(l.window)+spec.keep+1)
@@ -813,7 +819,7 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	}
 	var startupPart int
 	if priceCause != "" {
-		if l.weight != nil {
+		if l.weight != nil || l.authority != nil {
 			refusal := &feedWeightRefusal{Cause: priceCause, Reason: spec.reason, ReqType: spec.reqType, Input: spec.input, Detail: priceDetail}
 			if !silent {
 				l.countWeightRefusalLocked(spec, priceCause, now)
@@ -839,7 +845,7 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	} else {
 		l.window = append(l.window, now)
 	}
-	durable := l.authority != nil && l.weight != nil
+	durable := l.authority != nil
 	protective, action := feedProtectiveReason(spec.reason), feedActionReason(spec.reason)
 	protectiveKeep := l.admissionKeepLocked(spec, cost-startupPart, now)
 	if protective {
@@ -860,7 +866,7 @@ func (l *feedRequestLedger) acquireSpec(spec feedAcquireSpec, silent bool) (*fee
 	}
 	return &feedRequestPermit{l: l, host: spec.host, reason: spec.reason, reqType: spec.reqType, input: spec.input,
 		cost: cost, startupPart: startupPart, epoch: epoch, wState: feedPermitPending, atCap: atCap,
-		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, action: action, mustSend: mustSend, protectiveKeep: protectiveKeep}, nil
+		durable: durable, usedReqStartup: useStartup, reqAt: now, protective: protective, action: action, mustSend: mustSend, protectiveKeep: protectiveKeep, op: spec.op}, nil
 }
 
 func (l *feedRequestLedger) unreserve(p *feedRequestPermit, spec feedAcquireSpec, refusal error) {
@@ -993,9 +999,6 @@ func (l *feedRequestLedger) weightStatusLocked() feedWeightStatus {
 	switch {
 	case l.authority != nil:
 		st.Shared = l.authority.statusView()
-		if l.weight == nil {
-			st.Shared.Coverage = feedSharedCoverageNoPolicy
-		}
 	case l.coverage != "":
 		st.Shared = feedSharedStatus{Coverage: l.coverage, Hosts: []feedSharedHostStatus{}, Owners: []feedSharedOwnerStatus{}}
 	default:
@@ -1164,15 +1167,20 @@ func feedAcquireSpecFrom(ctx context.Context, baseURL, reqType string, rows int)
 	}
 	keep, _ := ctx.Value(feedKeepCtxKey{}).(int)
 	keepWeight, _ := ctx.Value(feedKeepWeightCtxKey{}).(int)
-	return feedAcquireSpec{host: feedHostOf(baseURL), reason: reason, reqType: reqType, input: input, keep: keep, keepWeight: keepWeight, rows: rows}
+	op, _ := ctx.Value(feedOpCtxKey{}).(*hlChildOp)
+	return feedAcquireSpec{host: feedHostOf(baseURL), reason: reason, reqType: reqType, input: input, keep: keep, keepWeight: keepWeight, rows: rows, op: op}
 }
 
 func feedBudgetAcquire(ctx context.Context, baseURL, reqType string) (*feedRequestPermit, error) {
 	return feedBudgetAcquireBounded(ctx, baseURL, reqType, -1)
 }
 
+func feedWeightWaitable(cause string) bool {
+	return cause == feedWeightCauseExhausted || cause == feedWeightCauseSharedExhausted || cause == feedWeightCauseSharedHold || cause == feedWeightCauseSharedSlots
+}
+
 func feedBudgetAcquireBounded(ctx context.Context, baseURL, reqType string, rows int) (*feedRequestPermit, error) {
-	l := feedLedgerFrom(ctx)
+	l := hlWeight.ledgerFor(feedLedgerFrom(ctx))
 	if l == nil {
 		return nil, nil
 	}
@@ -1187,8 +1195,7 @@ func feedBudgetAcquireBounded(ctx context.Context, baseURL, reqType string, rows
 		changed := l.changedCh()
 		permit, err := l.acquireShared(ctx, spec, true)
 		cause := feedWeightRefusalCause(err)
-		waitable := cause == feedWeightCauseExhausted || cause == feedWeightCauseSharedExhausted || cause == feedWeightCauseSharedHold
-		if err == nil || !waitable {
+		if err == nil || !feedWeightWaitable(cause) {
 			if cause != "" && !feedSharedCause(cause) {
 				l.countWeightRefusal(spec, cause)
 			}

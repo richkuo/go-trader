@@ -506,7 +506,7 @@ func TestFeedWeightSharedAuthorityStorage(t *testing.T) {
 		newWTVenue(t, e.clock.Wall)
 		o := e.owner("a", wtPolicy(600, 100, 100))
 		e.settle(o)
-		future := []byte(`{"version":3,"anything":"else"}`)
+		future := []byte(`{"version":4,"anything":"else"}`)
 		if err := os.WriteFile(filepath.Join(e.dir, feedAuthorityRecordName), future, 0o600); err != nil {
 			t.Fatal(err)
 		}

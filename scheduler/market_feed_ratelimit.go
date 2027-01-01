@@ -123,6 +123,7 @@ type feedRequestPermit struct {
 	mustSend       bool
 	unrecorded     bool
 	protectiveKeep int
+	op             *hlChildOp
 }
 
 func (p *feedRequestPermit) rowBound(callBound int) int {
@@ -164,9 +165,15 @@ func (p *feedRequestPermit) beginSend() error {
 		return nil
 	}
 	l := p.l
-	if p.durable {
-		if a := l.sharedAuthority(); a != nil {
+	if a := l.sharedAuthority(); a != nil {
+		if p.durable {
 			return p.beginSendShared(a)
+		}
+		if p.unrecorded {
+			if err := a.beforeUnrecorded(p); err != nil {
+				p.refusePaused(err)
+				return err
+			}
 		}
 	}
 	l.mu.Lock()
@@ -195,6 +202,20 @@ func (p *feedRequestPermit) beginSend() error {
 	return nil
 }
 
+func (p *feedRequestPermit) refusePaused(err error) {
+	l := p.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p.done = true
+	l.releaseLocked(p)
+	var paused *feedHostPausedError
+	if errors.As(err, &paused) {
+		now := l.clock().UTC()
+		l.adoptPauseLocked(p.host, paused.Until, now, "peer")
+		l.pauseRefusalLocked(p.host, p.reason, p.input, now)
+	}
+}
+
 func (p *feedRequestPermit) beginSendShared(a *feedWeightAuthority) error {
 	l := p.l
 	l.mu.Lock()
@@ -219,7 +240,7 @@ func (p *feedRequestPermit) beginSendShared(a *feedWeightAuthority) error {
 	err := a.markSending(context.Background(), p)
 	if err != nil && p.mustSend && feedWeightRefusalCause(err) != "" {
 		a.sendUnrecorded(p, err)
-		err = nil
+		err = a.beforeUnrecorded(p)
 	}
 	if err != nil {
 		l.mu.Lock()
@@ -736,6 +757,12 @@ func schedulerFeedRateLimitView() []feedRateLimitLedgerView {
 		if burst := reads.killSwitch; burst != nil && burst.snapshot().Total > 0 {
 			st := burst.status()
 			out = append(out, feedRateLimitLedgerView{Name: "kill_switch_positions", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
+		}
+	}
+	for name, l := range hlWeight.openLedgers() {
+		if l.snapshot().Total > 0 {
+			st := l.status()
+			out = append(out, feedRateLimitLedgerView{Name: name, Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

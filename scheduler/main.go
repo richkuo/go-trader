@@ -49,6 +49,9 @@ var knownSubcommands = []string{
 	"egress-anchor",
 	"cpu-class",
 	"feed-weight-release",
+	feedWeightInitCommand,
+	feedWeightStatusCommand,
+	hlRequestHelperCommand,
 	"tuning-validate",
 	"tuning-activation",
 	"strategy-eval",
@@ -82,79 +85,86 @@ func main() {
 		if code, stop := gateSubcommandEgress(os.Args[1], os.Args[2:]); stop {
 			os.Exit(code)
 		}
+		configureSubcommandHLWeight(os.Args[1], os.Args[2:])
 		switch os.Args[1] {
+		case hlRequestHelperCommand:
+			os.Exit(finishSubcommand(runHLRequestHelper(os.Args[2:])))
+		case feedWeightInitCommand:
+			os.Exit(runFeedWeightInit(os.Args[2:]))
+		case feedWeightStatusCommand:
+			os.Exit(runFeedWeightStatus(os.Args[2:]))
 		case "notify-broker":
-			os.Exit(runNotifyBroker(os.Args[2:]))
+			os.Exit(finishSubcommand(runNotifyBroker(os.Args[2:])))
 		case "egress-anchor":
-			os.Exit(runEgressAnchor(os.Args[2:]))
+			os.Exit(finishSubcommand(runEgressAnchor(os.Args[2:])))
 		case "init":
-			os.Exit(runInit(os.Args[2:]))
+			os.Exit(finishSubcommand(runInit(os.Args[2:])))
 		case "export":
-			os.Exit(runExport(os.Args[2:]))
+			os.Exit(finishSubcommand(runExport(os.Args[2:])))
 		case "regime-override":
-			os.Exit(runRegimeOverride(os.Args[2:]))
+			os.Exit(finishSubcommand(runRegimeOverride(os.Args[2:])))
 		case "manual-open":
-			os.Exit(runManualOpen(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualOpen(os.Args[2:])))
 		case "manual-add":
-			os.Exit(runManualAdd(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualAdd(os.Args[2:])))
 		case "manual-close":
-			os.Exit(runManualClose(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualClose(os.Args[2:])))
 		case "force-close":
-			os.Exit(runForceClose(os.Args[2:]))
+			os.Exit(finishSubcommand(runForceClose(os.Args[2:])))
 		case "manual-cancel":
-			os.Exit(runManualCancel(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualCancel(os.Args[2:])))
 		case "manual-clear-limit-row":
-			os.Exit(runManualClearLimitRow(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualClearLimitRow(os.Args[2:])))
 		case "manual-clear-send-intent":
-			os.Exit(runManualClearSendIntent(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualClearSendIntent(os.Args[2:])))
 		case "manual-update-sl":
-			os.Exit(runManualUpdateSL(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualUpdateSL(os.Args[2:])))
 		case "manual-cancel-sl":
-			os.Exit(runManualCancelSL(os.Args[2:]))
+			os.Exit(finishSubcommand(runManualCancelSL(os.Args[2:])))
 		case "backfill":
-			os.Exit(runBackfill(os.Args[2:]))
+			os.Exit(finishSubcommand(runBackfill(os.Args[2:])))
 		case "probe":
-			os.Exit(runProbe(os.Args[2:]))
+			os.Exit(finishSubcommand(runProbe(os.Args[2:])))
 		case "inspect":
-			os.Exit(runInspect(os.Args[2:]))
+			os.Exit(finishSubcommand(runInspect(os.Args[2:])))
 		case "storage-inspect":
-			os.Exit(runStorageInspect(os.Args[2:]))
+			os.Exit(finishSubcommand(runStorageInspect(os.Args[2:])))
 		case "settings-journal":
-			os.Exit(runSettingsJournalCommand(os.Args[2:]))
+			os.Exit(finishSubcommand(runSettingsJournalCommand(os.Args[2:])))
 		case "agent-info":
-			os.Exit(runAgentInfo(os.Args[2:]))
+			os.Exit(finishSubcommand(runAgentInfo(os.Args[2:])))
 		case "diagnostics":
-			os.Exit(runDiagnostics(os.Args[2:]))
+			os.Exit(finishSubcommand(runDiagnostics(os.Args[2:])))
 		case "feed-fetch":
-			os.Exit(runFeedFetch(os.Args[2:]))
+			os.Exit(finishSubcommand(runFeedFetch(os.Args[2:])))
 		case "record-observations":
-			os.Exit(runRecordObservations(os.Args[2:]))
+			os.Exit(finishSubcommand(runRecordObservations(os.Args[2:])))
 		case "version", "--version", "-version":
-			os.Exit(runVersion(os.Args[2:]))
+			os.Exit(finishSubcommand(runVersion(os.Args[2:])))
 		case "supervise":
-			os.Exit(runSupervise(os.Args[2:]))
+			os.Exit(finishSubcommand(runSupervise(os.Args[2:])))
 		case "healthcheck":
-			os.Exit(runHealthcheck(os.Args[2:]))
+			os.Exit(finishSubcommand(runHealthcheck(os.Args[2:])))
 		case "quote-replay":
-			os.Exit(runQuoteReplay(os.Args[2:]))
+			os.Exit(finishSubcommand(runQuoteReplay(os.Args[2:])))
 		case "strategy-eval":
-			os.Exit(runStrategyEval(os.Args[2:]))
+			os.Exit(finishSubcommand(runStrategyEval(os.Args[2:])))
 		case "hl-read-compare":
-			os.Exit(runHLReadCompare(os.Args[2:]))
+			os.Exit(finishSubcommand(runHLReadCompare(os.Args[2:])))
 		case "binanceus-read-compare":
-			os.Exit(runBinanceUSReadCompare(os.Args[2:]))
+			os.Exit(finishSubcommand(runBinanceUSReadCompare(os.Args[2:])))
 		case "robinhood-login":
-			os.Exit(runRobinhoodLogin(os.Args[2:]))
+			os.Exit(finishSubcommand(runRobinhoodLogin(os.Args[2:])))
 		case "cpu-class":
-			os.Exit(runCPUClass(os.Args[2:]))
+			os.Exit(finishSubcommand(runCPUClass(os.Args[2:])))
 		case "feed-weight-release":
-			os.Exit(runFeedWeightRelease(os.Args[2:]))
+			os.Exit(finishSubcommand(runFeedWeightRelease(os.Args[2:])))
 		case "tuning-validate":
-			os.Exit(runTuningValidate(os.Args[2:]))
+			os.Exit(finishSubcommand(runTuningValidate(os.Args[2:])))
 		case "tuning-activation":
-			os.Exit(runTuningActivation(os.Args[2:]))
+			os.Exit(finishSubcommand(runTuningActivation(os.Args[2:])))
 		case "candle-archive":
-			os.Exit(runCandleArchiveCommand(os.Args[2:], os.Stdout, os.Stderr))
+			os.Exit(finishSubcommand(runCandleArchiveCommand(os.Args[2:], os.Stdout, os.Stderr)))
 		}
 	}
 
@@ -191,6 +201,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
+
+	// One-shot reporting modes read only: no migration, no startup write, no
+	// ownership lock, so they can run beside a live daemon.
+	readOnlyReport := *summary != "" || *leaderboard
+	configureSchedulerHLWeight(*configPath, *summary, *leaderboard)
 
 	cfg, tuningStartupHolds, tuningStartupNotes, err := loadStartupConfig(*configPath)
 	for _, note := range tuningStartupNotes {
@@ -296,16 +311,13 @@ func main() {
 		fmt.Println(line)
 	}
 
-	// One-shot reporting modes read only: no migration, no startup write, no
-	// ownership lock, so they can run beside a live daemon.
-	readOnlyReport := *summary != "" || *leaderboard
-
 	exitStatus := 0
 	defer func() {
 		if exitStatus != 0 {
 			os.Exit(exitStatus)
 		}
 	}()
+	defer hlWeight.stop()
 
 	// The notifier exists before any refusal that RestartPreventExitStatus
 	// keeps down, so the owner is paged instead of reading stderr.
@@ -431,6 +443,9 @@ func main() {
 	var feedLedger *feedRequestLedger
 	var feedAuthority *feedWeightAuthority
 	feedOwnerCtx := shutdownReadOnlyCtx
+	if !readOnlyReport && anyHyperliquidLive(cfg) {
+		hlWeight.publishDemand(&feedAuthDemand{})
+	}
 	var feedReq feedRequirements
 	if websocketFeed && !readOnlyReport {
 		derived, ferr := deriveFeedRequirements(cfg)
@@ -445,6 +460,7 @@ func main() {
 		if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil {
 			feedAuthority = newFeedWeightAuthority(feedAuthorityRoleEmbedded, *configPath, nil)
 			feedAuthority.attach(feedLedger)
+			hlWeight.adopt(feedAuthority)
 			fmt.Printf("[feed] %s\n", feedAuthorityStartupLine(feedAuthority))
 			if code := startFeedAuthority(feedAuthority, policy, notifier, "[feed]"); code != 0 {
 				cleanupNotifier()
@@ -452,12 +468,16 @@ func main() {
 			}
 			go feedAuthority.runHeartbeat(shutdownReadOnlyCtx)
 		} else {
-			fmt.Printf("[feed] shared weight: coverage=%q (no market_feed_weight_budget; embedded reads are outside the shared host record)\n", feedSharedCoverageNoPolicy)
+			hlWeight.join(feedLedger)
 		}
 		feedOwnerCtx = withFeedLedger(shutdownReadOnlyCtx, feedLedger)
 	}
 	installHLReadBudget(feedLedger)
 	if !readOnlyReport {
+		if feedAuthority == nil {
+			hlWeight.start(shutdownReadOnlyCtx)
+		}
+		fmt.Println(hlWeightStartupLine())
 		hlReadBudgetState.Load().ledger.setProtectiveDemand(hlSelectedProtectiveDemand(cfg, hlProtectiveLoad{}))
 	}
 
@@ -750,6 +770,7 @@ func main() {
 
 	if !readOnlyReport {
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
+		go keepHLDemandCurrent(shutdownReadOnlyCtx, cfg, state, store, &mu)
 	}
 
 	if !readOnlyReport {
@@ -999,20 +1020,20 @@ func main() {
 	if *leaderboard {
 		if !notifier.HasBackends() {
 			fmt.Fprintf(os.Stderr, "No notification backends configured\n")
-			os.Exit(1)
+			exitReport(1)
 		}
 		if len(state.Strategies) == 0 {
 			fmt.Fprintln(os.Stderr, "No strategies configured; nothing to post")
-			os.Exit(0)
+			exitReport(0)
 		}
 		book := readPriceViews(planPricesFor(cfg.Strategies, state))
 		sharpeByStrategy := ComputeSharpeByStrategy(LoadClosedPositionsByStrategy(store, cfg), cfg, state)
 		lifetimeStats := loadLifetimeStatsBestEffort(store, "[leaderboard]")
 		if err := PostLeaderboard(cfg, state, book, sharpeByStrategy, lifetimeStats, notifier); err != nil {
 			fmt.Fprintf(os.Stderr, "Leaderboard post failed: %v\n", err)
-			os.Exit(1)
+			exitReport(1)
 		}
-		os.Exit(0)
+		exitReport(0)
 	}
 
 	reloadCh := make(chan struct{}, 1)
@@ -1362,6 +1383,7 @@ func main() {
 		stopHolds := stopHoldLane{cfg: cfg, state: state, store: store, mu: &mu, notifier: notifier, logMgr: logMgr}
 		stopHolds.run(tradingNow())
 		refreshHLProtectiveDemand(cfg, state, store, &mu)
+		reportHLWeightMembership(notifier)
 		for _, sc := range cfg.Strategies {
 			ss := state.Strategies[sc.ID]
 			if ss != nil && ss.OKXProtection.unresolved() {
@@ -1500,7 +1522,7 @@ func main() {
 				}
 			}
 			for _, ev := range feedAuthority.sharedReport() {
-				msg := formatFeedSharedAlert(ev, marketFeedWebsocket, "scheduler", feedAuthority.key)
+				msg := formatFeedSharedAlert(ev, marketFeedWebsocket, "scheduler", feedAuthority.label())
 				fmt.Printf("[feed-weight-shared] evaluation=%s %s\n", evalID, ev.logLine())
 				fmt.Printf("[feed] %s\n", msg)
 				feedAlerts.send(msg)
@@ -3595,7 +3617,7 @@ func main() {
 func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *StateStore, notifier *MultiNotifier) {
 	if !notifier.HasBackends() {
 		fmt.Fprintf(os.Stderr, "No notification backends configured\n")
-		os.Exit(1)
+		exitReport(1)
 	}
 
 	if lcs := findLeaderboardSummariesByChannel(cfg, channelKey); len(lcs) > 0 {
@@ -3605,7 +3627,7 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 
 	if !notifier.HasChannel(channelKey, channelKey) {
 		fmt.Fprintf(os.Stderr, "No channel configured for %q\n", channelKey)
-		os.Exit(1)
+		exitReport(1)
 	}
 
 	var chStrats []StrategyConfig
@@ -3616,7 +3638,7 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 	}
 	if len(chStrats) == 0 {
 		fmt.Fprintf(os.Stderr, "No strategies found for channel %q\n", channelKey)
-		os.Exit(1)
+		exitReport(1)
 	}
 
 	channelStates := &AppState{Strategies: map[string]*StrategyState{}}
@@ -3630,7 +3652,7 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 	if plan.binanceUSOnly(chStrats) {
 		if why := reads.binanceUSFailure(); why != "" {
 			fmt.Fprintln(os.Stderr, why)
-			os.Exit(1)
+			exitReport(1)
 		}
 	}
 	reads.waitWithin(priceViewWait, plan.lanes()...)
@@ -3665,7 +3687,7 @@ func runSummaryAndExit(channelKey string, cfg *Config, state *AppState, sdb *Sta
 	}
 
 	fmt.Printf("-summary=%s: posted, exiting.\n", channelKey)
-	os.Exit(0)
+	exitReport(0)
 }
 
 func spotSymbol(args []string) string {

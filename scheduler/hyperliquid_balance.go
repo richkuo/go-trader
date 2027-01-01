@@ -177,6 +177,10 @@ func newHLKillSwitchPositionReader(ledgerCtx context.Context) HLStrictPositionRe
 		}
 	}
 	return func(ctx context.Context, target hlPositionTarget) (hlStrictPositionSnapshot, error) {
+		ledger := ledger
+		if budget := hlReadBudgetState.Load(); budget != nil && hlWeight.ensure() != nil {
+			ledger = budget.ledger
+		}
 		return readHyperliquidPositionsStrict(withFeedLedger(ctx, ledger), target)
 	}
 }

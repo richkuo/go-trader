@@ -23,6 +23,10 @@ _TOOLS_DIR = os.path.join(_REPO_ROOT, "shared_tools")
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+import hl_request_channel
+
+hl_request_channel.install()
+
 SCHEMA = "offline_candle_manifest/v1"
 SCHEMA_V2 = "offline_candle_manifest/v2"
 SCHEMA_V3 = "offline_candle_manifest/v3"

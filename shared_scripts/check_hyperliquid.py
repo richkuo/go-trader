@@ -56,6 +56,7 @@ from closed_bar import (
     unsupported_open_strategy_reason,
 )
 from hl_user_fills import apply_user_fills_lookup
+import hl_request_channel
 from market_payload import (
     TRADE_FLOW_STRATEGIES,
     MarketPayloadError as MarketPayloadBaseError,
@@ -1719,6 +1720,21 @@ def _prove_stop_fill(adapter, evidence, oid, size, since_ms):
             return
 
 
+def _preflight_entry(adapter, leverage=False, cancels=0, order=True, stop=False):
+    base_url = getattr(adapter, "_base_url", "")
+    info, exchange = f"{base_url}/info", f"{base_url}/exchange"
+    plan = []
+    if leverage:
+        plan.append({"url": exchange, "kind": "exchange", "type": "updateLeverage"})
+    plan.extend({"url": exchange, "kind": "exchange", "type": "cancel", "n": 1} for _ in range(cancels))
+    if order:
+        plan.append({"url": info, "kind": "info", "type": "allMids"})
+    plan.append({"url": exchange, "kind": "exchange", "type": "order", "n": 1})
+    if stop:
+        plan.append({"url": exchange, "kind": "exchange", "type": "order", "n": 1, "reduce_only": True, "trigger": True})
+    hl_request_channel.preflight(plan)
+
+
 def _initial_stop_evidence(adapter, sl_resp, size, trigger_px, stop_cloid, since_ms):
     evidence = {"outcome": "unknown", "requested_size": size, "requested_trigger_px": trigger_px}
     if stop_cloid:
@@ -2038,6 +2054,7 @@ def run_sync_protection(
         "platform": "hyperliquid",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    hl_request_channel.declare_operation("stop")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
@@ -2144,6 +2161,7 @@ def run_sync_protection(
 
             def _place_sl():
                 pre_oids = set(int(o) for o in open_oids) if open_oids is not None else None
+                mark = hl_request_channel.order_mark()
                 try:
                     resp = adapter.place_stop_loss(symbol, size, sl_px, close_is_buy)
                     kind, payload = _classify_sl_response(resp)
@@ -2161,7 +2179,10 @@ def run_sync_protection(
                     else:
                         _resolve_unknown_sl(f"place_stop_loss returned no usable status: {resp}", pre_oids)
                 except Exception as se:
-                    _resolve_unknown_sl(str(se), pre_oids)
+                    if hl_request_channel.not_sent(se, mark):
+                        out["stop_loss_error"] = str(se)
+                    else:
+                        _resolve_unknown_sl(str(se), pre_oids)
 
             if sl_px is None:
                 out["stop_loss_error"] = (
@@ -2253,6 +2274,7 @@ def run_sync_protection(
 
                 def _place_tp(idx, tier_size, rounded_px):
                     pre_oids = _snapshot_open_oids(adapter, symbol)
+                    mark = hl_request_channel.order_mark()
 
                     def _resolve_unknown_tp(reason):
                         kind, oid = _resolve_placement_by_book_diff(
@@ -2283,7 +2305,10 @@ def run_sync_protection(
                                 f"place_take_profit_limit returned no usable status: {resp}"
                             )
                     except Exception as te:
-                        _resolve_unknown_tp(str(te))
+                        if hl_request_channel.not_sent(te, mark):
+                            tp_errors[idx] = str(te)
+                        else:
+                            _resolve_unknown_tp(str(te))
 
                 for idx, ((atr_mult, _cumulative_fraction), tier_size) in enumerate(
                     zip(tiers, tier_sizes)
@@ -2453,12 +2478,15 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
     cancel_succeeded = False
     cancel_succeeded_oids = []
     cancel_failed_oids = []
+    hl_request_channel.declare_operation("close" if close_mode or close_full_position or float(prev_pos_qty or 0) > 0 else "entry")
+    sent_before = hl_request_channel.order_mark()
 
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
 
         is_buy = side.lower() == "buy"
+        preflighted = False
 
         if margin_mode:
             if margin_mode not in ("isolated", "cross"):
@@ -2490,6 +2518,8 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
             if current is not None and current.get("margin_mode") == margin_mode and current.get("leverage") == int(leverage):
                 print(f"update_leverage({symbol}, {leverage}x, mode={margin_mode}) SKIPPED (HL state already matches)", file=sys.stderr)
             else:
+                _preflight_entry(adapter, leverage=True, cancels=len(cancel_oids), stop=stop_loss_pct > 0)
+                preflighted = True
                 try:
                     adapter.update_leverage(int(leverage), symbol, is_cross=(margin_mode == "cross"))
                     print(f"update_leverage({symbol}, {leverage}x, mode={margin_mode}) OK", file=sys.stderr)
@@ -2527,6 +2557,9 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
                     "order_outcome": "not_sent",
                 }, cls=SafeEncoder))
                 sys.exit(1)
+
+        if not preflighted:
+            _preflight_entry(adapter, cancels=len(cancel_oids), order=not close_mode, stop=stop_loss_pct > 0)
 
         if cancel_attempted:
             cancel_errors = []
@@ -2628,6 +2661,8 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
                 sl_is_buy = True
             trigger_px = adapter.round_perps_trigger_px(symbol, trigger_px)
             sl_resp = None
+            sl_unsent = False
+            stop_mark = hl_request_channel.order_mark()
             try:
                 if stop_cloid:
                     sl_resp = adapter.place_stop_loss(symbol, sl_size, trigger_px, sl_is_buy, cloid=stop_cloid)
@@ -2649,8 +2684,14 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
                     print(f"[WARN] {sl_err}", file=sys.stderr)
             except Exception as se:
                 sl_err = str(se)
+                sl_unsent = hl_request_channel.not_sent(se, stop_mark)
                 print(f"[WARN] place_stop_loss({symbol}, {sl_size}, {trigger_px}) failed: {se}", file=sys.stderr)
-            sl_evidence = _initial_stop_evidence(adapter, sl_resp, sl_size, trigger_px, stop_cloid, fills_since_ms)
+            if sl_unsent:
+                sl_evidence = {"outcome": "not_sent", "requested_size": sl_size, "requested_trigger_px": trigger_px, "detail": sl_err}
+                if stop_cloid:
+                    sl_evidence["client_order_id"] = stop_cloid
+            else:
+                sl_evidence = _initial_stop_evidence(adapter, sl_resp, sl_size, trigger_px, stop_cloid, fills_since_ms)
             if sl_err and sl_evidence["outcome"] == "unknown":
                 sl_evidence["detail"] = sl_err
             elif sl_evidence["outcome"] == "resting" and not fill.get("stop_loss_oid"):
@@ -2699,7 +2740,7 @@ def run_execute(symbol, side, size, mode, stop_loss_pct=0.0, cancel_oid=0, prev_
             "platform": "hyperliquid",
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "error": str(e),
-            "order_outcome": "unknown",
+            "order_outcome": "not_sent" if hl_request_channel.not_sent(e, sent_before) else "unknown",
         }
         if cloid:
             err_payload["client_order_id"] = cloid
@@ -3014,6 +3055,7 @@ def run_recover_entry(symbol, cloid, stop_cloid, since_ms, mode, until_ms=0):
         out["error"] = "--recover-entry requires --mode=live"
         print(json.dumps(out, cls=SafeEncoder))
         sys.exit(1)
+    hl_request_channel.declare_operation("entry_recovery")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
@@ -3033,6 +3075,7 @@ def run_recover_entry(symbol, cloid, stop_cloid, since_ms, mode, until_ms=0):
 
 
 def run_list_open_order_oids(symbol=None):
+    hl_request_channel.declare_operation("open_orders")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
@@ -3186,6 +3229,7 @@ def run_update_stop_loss(symbol, side, size, trigger_px, mode, cancel_oid=0):
     sl_filled_externally = False
     resting_oid = 0
     open_order_check_error = ""
+    hl_request_channel.declare_operation("stop")
 
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
@@ -3244,6 +3288,7 @@ def run_update_stop_loss(symbol, side, size, trigger_px, mode, cancel_oid=0):
                 print(f"[WARN] {sl_err}", file=sys.stderr)
                 should_place = False
             else:
+                mark = hl_request_channel.order_mark()
                 try:
                     sl_resp = adapter.modify_stop_loss(symbol, cancel_oid, size, trigger_px, sl_is_buy)
                     if isinstance(sl_resp, dict) and str(sl_resp.get("status")) == "err":
@@ -3277,8 +3322,11 @@ def run_update_stop_loss(symbol, side, size, trigger_px, mode, cancel_oid=0):
                 except Exception as se:
                     sl_err = str(se)
                     print(f"[WARN] modify_stop_loss({symbol}, {cancel_oid}) failed: {se}", file=sys.stderr)
-                    resolved, oid = _resolve_modify_on_book(adapter, symbol, pre_oids, sl_is_buy, size, trigger_px, cancel_oid)
-                    if resolved == "resting":
+                    unsent = hl_request_channel.not_sent(se, mark)
+                    resolved, oid = ("none", 0) if unsent else _resolve_modify_on_book(adapter, symbol, pre_oids, sl_is_buy, size, trigger_px, cancel_oid)
+                    if unsent:
+                        place_unknown = False
+                    elif resolved == "resting":
                         resting_oid = oid
                         modified_in_place = True
                         sl_err = ""
@@ -3288,6 +3336,7 @@ def run_update_stop_loss(symbol, side, size, trigger_px, mode, cancel_oid=0):
                 should_place = False
         if should_place:
             pre_oids = set(int(o) for o in open_oids) if open_oids is not None else _snapshot_open_oids(adapter, symbol)
+            mark = hl_request_channel.order_mark()
             try:
                 sl_resp = adapter.place_stop_loss(symbol, size, trigger_px, sl_is_buy)
                 if isinstance(sl_resp, dict) and str(sl_resp.get("status")) == "err":
@@ -3316,7 +3365,7 @@ def run_update_stop_loss(symbol, side, size, trigger_px, mode, cancel_oid=0):
             except Exception as se:
                 sl_err = str(se)
                 print(f"[WARN] place_stop_loss({symbol}, {size}, {trigger_px}) failed: {se}", file=sys.stderr)
-                resolved, oid = _resolve_sl_placement_by_book_diff(adapter, symbol, pre_oids)
+                resolved, oid = ("none", None) if hl_request_channel.not_sent(se, mark) else _resolve_sl_placement_by_book_diff(adapter, symbol, pre_oids)
                 if resolved == "resting":
                     resting_oid = oid
                 elif resolved == "unknown":
@@ -3394,12 +3443,20 @@ def run_fetch_atr(symbol: str, timeframe: str, period: int, atr_method: str = "s
         print(json.dumps({"error": f"{type(e).__name__}: {e}"}, cls=SafeEncoder))
 
 
+def _mark_unsent(payload, exc, mark):
+    if hl_request_channel.not_sent(exc, mark):
+        payload.update({"status": "error", "order_outcome": "not_sent"})
+    return payload
+
+
 def run_limit_open(symbol, side, size, limit_px, mode, tif="Alo",
                    margin_mode="", leverage=0, account_leverage=0,
                    account_margin_mode=""):
     if mode != "live":
         print(json.dumps({"error": "--limit-open requires --mode=live"}, cls=SafeEncoder))
         sys.exit(1)
+    hl_request_channel.declare_operation("entry")
+    sent_before = hl_request_channel.order_mark()
 
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
@@ -3414,6 +3471,7 @@ def run_limit_open(symbol, side, size, limit_px, mode, tif="Alo",
             }, cls=SafeEncoder))
             sys.exit(1)
         is_buy = side == "buy"
+        preflighted = False
 
         if margin_mode:
             if margin_mode not in ("isolated", "cross"):
@@ -3441,27 +3499,31 @@ def run_limit_open(symbol, side, size, limit_px, mode, tif="Alo",
             if current is not None and current.get("margin_mode") == margin_mode and current.get("leverage") == int(leverage):
                 print(f"update_leverage({symbol}, {leverage}x, mode={margin_mode}) SKIPPED (HL state already matches)", file=sys.stderr)
             else:
+                _preflight_entry(adapter, leverage=True, order=False)
+                preflighted = True
                 try:
                     adapter.update_leverage(int(leverage), symbol, is_cross=(margin_mode == "cross"))
                     print(f"update_leverage({symbol}, {leverage}x, mode={margin_mode}) OK", file=sys.stderr)
                 except Exception as ue:
                     traceback.print_exc(file=sys.stderr)
-                    print(json.dumps({
+                    print(json.dumps(_mark_unsent({
                         "platform": "hyperliquid",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                         "error": f"update_leverage failed (margin_mode={margin_mode}, leverage={leverage}): {ue}",
-                    }, cls=SafeEncoder))
+                    }, ue, sent_before), cls=SafeEncoder))
                     sys.exit(1)
 
+        if not preflighted:
+            _preflight_entry(adapter, order=False)
         try:
             resp = adapter.limit_open(symbol, is_buy, size, limit_px, tif=tif)
         except Exception as oe:
             traceback.print_exc(file=sys.stderr)
-            print(json.dumps({
+            print(json.dumps(_mark_unsent({
                 "platform": "hyperliquid",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "error": f"limit_open failed: {oe}",
-            }, cls=SafeEncoder))
+            }, oe, sent_before), cls=SafeEncoder))
             sys.exit(1)
 
         kind, payload = _classify_sl_response(resp)
@@ -3492,11 +3554,11 @@ def run_limit_open(symbol, side, size, limit_px, mode, tif="Alo",
         raise
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
-        print(json.dumps({
+        print(json.dumps(_mark_unsent({
             "platform": "hyperliquid",
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "error": str(e),
-        }, cls=SafeEncoder))
+        }, e, sent_before), cls=SafeEncoder))
         sys.exit(1)
 
 
@@ -3504,6 +3566,7 @@ def run_limit_status(symbol, oids, mode, since_ms=0):
     if mode != "live":
         print(json.dumps({"error": "--limit-status requires --mode=live"}, cls=SafeEncoder))
         sys.exit(1)
+    hl_request_channel.declare_operation("limit_status")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
@@ -3535,6 +3598,7 @@ def run_cancel_order(symbol, oid, mode):
     if mode != "live":
         print(json.dumps({"error": "--cancel-order requires --mode=live"}, cls=SafeEncoder))
         sys.exit(1)
+    hl_request_channel.declare_operation("cancel")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
@@ -3953,6 +4017,7 @@ def run_quote_place(symbol, side, size, limit_price, trigger_px, tif, cloid, rol
         out["outcome"] = {"status": "rejected", "venue_time_ms": now_ms, "detail": "the request expired before submission; nothing was sent"}
         _quote_print(out)
         return
+    hl_request_channel.declare_operation("stop" if role == "stop" else "close" if reduce_only else "entry")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()
@@ -3970,6 +4035,7 @@ def run_quote_place(symbol, side, size, limit_price, trigger_px, tif, cloid, rol
         out["outcome"] = {"status": "rejected", "venue_time_ms": now_ms, "detail": f"refused before submission: {e}"}
         _quote_print(out)
         return
+    mark = hl_request_channel.order_mark()
     try:
         if role == "stop":
             resp = adapter.place_stop_loss(symbol, float(size), float(trigger_px), is_buy, cloid=cloid, require_exact=True)
@@ -3978,6 +4044,10 @@ def run_quote_place(symbol, side, size, limit_price, trigger_px, tif, cloid, rol
                                       reduce_only=bool(reduce_only), require_exact=True)
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
+        if hl_request_channel.not_sent(e, mark):
+            out["outcome"] = {"status": "rejected", "venue_time_ms": now_ms, "detail": f"refused before submission: {e}"}
+            _quote_print(out)
+            return
         out["error"] = f"quote placement outcome is unknown: {e}"
         out["outcome"] = {"status": "unknown", "venue_time_ms": int(time.time() * 1000), "detail": out["error"]}
         _quote_print(out, 1)
@@ -3991,6 +4061,7 @@ def run_quote_cancel(symbol, cloid, oid, mode):
     if mode != "live":
         out["error"] = "--quote-cancel requires --mode=live"
         _quote_print(out, 1)
+    hl_request_channel.declare_operation("cancel")
     try:
         from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
         adapter = HyperliquidExchangeAdapter()

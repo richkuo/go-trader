@@ -63,16 +63,17 @@ func FetchUICandles(req UICandleRequest) ([]UICandle, string, error) {
 	if sel, use := selectHLBuiltinRead(uiCandlesScript, false); use && sc.Platform == "hyperliquid" && !req.From.IsZero() {
 		return goHyperliquidCandleRange(sel, symbol, timeframe, req.From, req.To)
 	}
-	stdout, stderr, err := runPythonReadOnly(uiCandlesScript, args)
-	if err != nil {
-		return nil, "", fmt.Errorf("fetch_candles: %w (stderr: %s)", err, strings.TrimSpace(string(stderr)))
-	}
+	stdout, stderr, runErr := runPythonReadOnly(uiCandlesScript, args)
 	var resp struct {
 		Candles []UICandle `json:"candles"`
 		Source  string     `json:"source"`
 		Error   string     `json:"error,omitempty"`
 	}
-	if err := json.Unmarshal(stdout, &resp); err != nil {
+	err := json.Unmarshal(stdout, &resp)
+	if runErr != nil {
+		return nil, "", fmt.Errorf("fetch_candles: %w (error: %s; stderr: %s)", runErr, hlChannelDetail(resp.Error), strings.TrimSpace(string(stderr)))
+	}
+	if err != nil {
 		return nil, "", fmt.Errorf("parse candles: %w", err)
 	}
 	if resp.Error != "" {

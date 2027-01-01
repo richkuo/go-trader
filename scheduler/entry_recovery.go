@@ -99,7 +99,7 @@ func RunHyperliquidRecoverEntry(script, symbol, cloid, stopCloid string, sinceMs
 	if sel, use := selectHLRead(script, true); use {
 		return goHyperliquidRecoverEntry(sel, symbol, cloid, stopCloid, sinceMs, untilMs)
 	}
-	stdout, stderr, err := runPythonWithTimeout(shutdownReadOnlyCtx, script, buildHyperliquidRecoverEntryArgs(symbol, cloid, stopCloid, sinceMs, untilMs), nil, entryRecoveryQueryTimeout)
+	stdout, stderr, err := runPythonWithTimeout(withHLChildClass(shutdownReadOnlyCtx, hlChildClassNamed(hlChildEntryRecovery)), script, buildHyperliquidRecoverEntryArgs(symbol, cloid, stopCloid, sinceMs, untilMs), nil, entryRecoveryQueryTimeout)
 	return parseEntryRecoveryOutput(stdout, string(stderr), err)
 }
 

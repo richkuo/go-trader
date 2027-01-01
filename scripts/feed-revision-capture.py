@@ -3,6 +3,7 @@ import argparse
 import heapq
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -10,6 +11,12 @@ import urllib.error
 import urllib.request
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shared_tools"))
+
+import hl_request_channel
+
+hl_request_channel.install()
 
 USAGE = """Measure when Hyperliquid revises a closed candle, from the socket and from REST.
 
@@ -167,10 +174,12 @@ def rest_read(args, writer, budget, coin, iv, close_ms, offset_s):
             rows = json.loads(resp.read())
         record["ok"] = True
         record["bars"] = [bar_of(r) for r in rows]
-    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, hl_request_channel.HLRequestNotSent) as exc:
         if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
             budget.pause()
         record["ok"] = False
+        if isinstance(exc, hl_request_channel.HLRequestNotSent):
+            record["sent"] = False
         record["error"] = str(exc)
     record["resp_ms"] = now_ms()
     writer.write(record)

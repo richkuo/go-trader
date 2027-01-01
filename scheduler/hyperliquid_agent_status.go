@@ -451,7 +451,7 @@ func runHLAgentStatusCheck(timeout time.Duration) (hlAgentReport, error) {
 		return goHLWalletCheck(sel, timeout), nil
 	}
 	args := []string{fmt.Sprintf("--timeout=%g", hlAgentHTTPTimeoutSeconds)}
-	stdout, stderr, err := runPythonWithTimeout(shutdownReadOnlyCtx, hlAgentStatusScript, args, nil, timeout)
+	stdout, stderr, err := runPythonWithTimeout(withHLChildClass(shutdownReadOnlyCtx, hlChildClassNamed(hlChildWallet)), hlAgentStatusScript, args, nil, timeout)
 	return parseHLAgentReport(stdout, stderr, err)
 }
 

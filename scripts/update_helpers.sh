@@ -2094,15 +2094,33 @@ update_feed_weight_binary_capability() {
 UPDATE_FEED_WEIGHT_RECORD_V2_CAPABILITY="go-trader-capability:feed-weight-record-v2"
 UPDATE_FEED_WEIGHT_DIR="${UPDATE_FEED_WEIGHT_DIR:-/var/lib/go-trader/shared/feed-weight}"
 
-update_feed_weight_record_v2_binary() {
-    local bin_path="$1" grep_rc=0
+UPDATE_FEED_WEIGHT_RECORD_V3_CAPABILITY="go-trader-capability:feed-weight-record-v3"
+
+update_feed_weight_marker_binary() {
+    local bin_path="$1" marker="$2" grep_rc=0
     [[ -n "$bin_path" && -f "$bin_path" && -r "$bin_path" ]] || return 2
-    LC_ALL=C grep -aqF -- "$UPDATE_FEED_WEIGHT_RECORD_V2_CAPABILITY" "$bin_path" || grep_rc=$?
+    LC_ALL=C grep -aqF -- "$marker" "$bin_path" || grep_rc=$?
     case "$grep_rc" in
         0) return 0 ;;
         1) return 1 ;;
         *) return 2 ;;
     esac
+}
+
+update_feed_weight_record_v2_binary() {
+    update_feed_weight_marker_binary "$1" "$UPDATE_FEED_WEIGHT_RECORD_V2_CAPABILITY"
+}
+
+update_feed_weight_record_v3_binary() {
+    update_feed_weight_marker_binary "$1" "$UPDATE_FEED_WEIGHT_RECORD_V3_CAPABILITY"
+}
+
+update_feed_weight_evidence() {
+    local dir="${1:-$UPDATE_FEED_WEIGHT_DIR}"
+    [[ -e "$dir" || -L "$dir" ]] || return 1
+    [[ -d "$dir" && ! -L "$dir" && -r "$dir" && -x "$dir" ]] || return 0
+    [[ ! -e "$dir/authority.json" && ! -L "$dir/authority.json" ]] || return 0
+    [[ -n "$(find "$dir/policies" "$dir/owners" "$dir/members" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)" ]]
 }
 
 update_feed_weight_record_version() {
@@ -2121,8 +2139,15 @@ if isinstance(v, int):
 
 update_feed_weight_rollout_notice() {
     local old_bin="$1" new_bin="$2" config="$3" rc=0
-    update_feed_weight_participant "$config" || rc=$?
+    update_feed_weight_participant "$config" "$new_bin" || rc=$?
     [[ "$rc" == "0" ]] || return 0
+    if update_feed_weight_record_v3_binary "$new_bin"; then
+        if update_feed_weight_record_v3_binary "$old_bin"; then
+            return 0
+        fi
+        echo "[update] shared weight: the new binary keeps the shared feed weight record as version 3 and charges every Hyperliquid request of this service, its commands, its Python children and the standalone tools of this checkout to it. The upgrade starts one 60s recovery hold for ordinary requests; stops, closes, cancels and the reads they need are still sent. After this service starts, every weight policy owner on this host that still runs an older binary holds its participating reads (shared_version), and every other older Hyperliquid program stays unseen, so update every program on this host in one window with bash scripts/update.sh --restart. A rollback of this binary holds its participating reads the same way; see the recovery steps that a failed update prints. go-trader feed-weight-status shows each program after the restart."
+        return 0
+    fi
     update_feed_weight_record_v2_binary "$new_bin" || return 0
     if update_feed_weight_record_v2_binary "$old_bin"; then
         return 0
@@ -2131,13 +2156,17 @@ update_feed_weight_rollout_notice() {
 }
 
 update_feed_weight_rollback_notice() {
-    local restored_bin="$1" dir="${2:-$UPDATE_FEED_WEIGHT_DIR}" version rc=0
+    local restored_bin="$1" dir="${2:-$UPDATE_FEED_WEIGHT_DIR}" version marker rc=0
     [[ -f "$dir/authority.json" ]] || return 0
-    update_feed_weight_record_v2_binary "$restored_bin" || rc=$?
-    [[ "$rc" == "1" ]] || return 0
     version=$(update_feed_weight_record_version "$dir")
-    [[ "$version" == "2" ]] || return 0
-    echo "[update] recovery: the restored binary reads only version 1 of the shared feed weight record, but $dir/authority.json is version 2, so this service holds its participating reads (shared_version) until it runs a version 2 binary again. The fastest fix is to update again to a binary with $UPDATE_FEED_WEIGHT_RECORD_V2_CAPABILITY. To run older binaries instead: stop every participant on this host, move $dir/authority.json aside (never delete $dir/policies or any lock file) and start them; one 60s recovery hold follows, and the held reserves in $dir/policies return when a version 2 binary next starts." >&2
+    case "$version" in
+        2) marker="$UPDATE_FEED_WEIGHT_RECORD_V2_CAPABILITY" ;;
+        3) marker="$UPDATE_FEED_WEIGHT_RECORD_V3_CAPABILITY" ;;
+        *) return 0 ;;
+    esac
+    update_feed_weight_marker_binary "$restored_bin" "$marker" || rc=$?
+    [[ "$rc" == "1" ]] || return 0
+    echo "[update] recovery: the restored binary reads only older versions of the shared feed weight record, but $dir/authority.json is version $version. If this service has a complete weight policy it holds its participating reads (shared_version) until it runs a version $version binary again; if it has none, its Hyperliquid requests are not in the record. The fastest fix is to update again to a binary with $marker. To run older binaries instead: stop every participant on this host, move $dir/authority.json aside (never delete $dir/policies or any lock file) and start them; one 60s recovery hold follows, and the held reserves in $dir/policies return when a version $version binary next starts." >&2
 }
 
 update_probe_identity_args() {
@@ -2159,6 +2188,11 @@ except Exception:
     sys.exit(2)
 if not isinstance(doc, dict):
     sys.exit(2)
+if sys.argv[2:] == ["member"]:
+    rows = doc.get("strategies")
+    rows = [s for s in rows if isinstance(s, dict)] if isinstance(rows, list) else []
+    if doc.get("role") == "feed" or doc.get("market_feed") in ("websocket", "shared") or any(s.get("platform") == "hyperliquid" or not s.get("platform") and str(s.get("id", "")).startswith("hl-") for s in rows):
+        sys.exit(0)
 keys = ("weight_per_minute", "weight_startup", "weight_reserve")
 if doc.get("role") == "feed":
     b = (doc.get("feed") or {}).get("request_budget") or {}
@@ -2170,15 +2204,29 @@ sys.exit(0 if isinstance(b, dict) and all(b.get(k) is not None for k in keys) el
 '
 
 update_feed_weight_participant() {
-    local rc=0
-    [[ -f "$1" ]] || return 1
-    python3 -I -c "$UPDATE_FEED_WEIGHT_PARTICIPANT_PY" "$1" || rc=$?
+    local config="$1" new_bin="${2:-}" rc=0
+    local -a mode=()
+    [[ -f "$config" ]] || return 1
+    if [[ -n "$new_bin" ]] && update_feed_weight_record_v3_binary "$new_bin" && update_feed_weight_evidence; then
+        mode=(member)
+    fi
+    python3 -I -c "$UPDATE_FEED_WEIGHT_PARTICIPANT_PY" "$config" ${mode[@]+"${mode[@]}"} || rc=$?
     return "$rc"
 }
 
+update_feed_weight_account_check() {
+    local unit="$1" new_bin="$2" owner have
+    update_feed_weight_record_v3_binary "$new_bin" && update_feed_weight_evidence || return 0
+    have=$(python3 -I -c 'import os, sys; print(os.lstat(sys.argv[1]).st_uid)' "$UPDATE_FEED_WEIGHT_DIR" 2>/dev/null) || return 0
+    owner=$(update_unit_owner "$unit") || return 0
+    [[ "${owner%%:*}" != "$have" ]] || return 0
+    echo "[update] shared weight: $UPDATE_FEED_WEIGHT_DIR belongs to uid $have, but $unit runs as uid ${owner%%:*}; one account owns the shared record, so every ordinary Hyperliquid request of this service would be refused. Run $unit as the account with uid $have (scripts/migrate-service-layout.py, or User= in the unit) before updating" >&2
+    return 1
+}
+
 update_feed_weight_grant_check() {
-    local unit="$1" config="$2" dirs rw protect rc=0 d
-    update_feed_weight_participant "$config" || rc=$?
+    local unit="$1" config="$2" new_bin="${3:-}" dirs rw protect rc=0 d
+    update_feed_weight_participant "$config" "$new_bin" || rc=$?
     if [[ "$rc" == "1" ]]; then
         return 0
     fi
@@ -2190,6 +2238,7 @@ update_feed_weight_grant_check() {
         echo "[update] shared weight: $config participates in the shared feed weight record; no systemd unit is known, so the process user must own /var/lib/go-trader/shared (not checked here)"
         return 0
     fi
+    update_feed_weight_account_check "$unit" "$new_bin" || return 1
     dirs=$(systemctl show -p StateDirectory --value "$unit" 2>/dev/null) \
         && rw=$(systemctl show -p ReadWritePaths --value "$unit" 2>/dev/null) \
         && protect=$(systemctl show -p ProtectSystem --value "$unit" 2>/dev/null) || {

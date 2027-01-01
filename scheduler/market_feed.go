@@ -574,6 +574,8 @@ const (
 	feedRestHLCapitalBasis     feedRestReason = "hl_capital_basis"
 	feedRestHLFillEvidence     feedRestReason = "hl_fill_evidence"
 	feedRestHLBalanceReport    feedRestReason = "hl_balance_report"
+	feedRestHLPythonRead       feedRestReason = "hl_python_read"
+	feedRestHLTool             feedRestReason = "hl_tool"
 	feedRestHLAccountJournal   feedRestReason = "hl_account_journal"
 )
 
