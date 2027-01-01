@@ -430,6 +430,10 @@ func ClearLatchedKillSwitchSharedWallet(state *AppState, strategies []StrategyCo
 			fmt.Printf("[INFO] Shared wallet (%s): kill switch NOT cleared — balance fetch failed: %v\n", plat, err)
 			return false
 		}
+		if math.IsNaN(balance) || math.IsInf(balance, 0) {
+			fmt.Printf("[INFO] Shared wallet (%s): kill switch NOT cleared — the balance is not a finite number\n", plat)
+			return false
+		}
 		totalBalance += balance
 	}
 

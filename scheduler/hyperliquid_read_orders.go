@@ -9,9 +9,6 @@ import (
 )
 
 func (op hlReadOp) lots(coins ...string) (*hlLotSnapshot, error) {
-	if err := op.hostPause(); err != nil {
-		return nil, err
-	}
 	snap, err := hlLotMetadata.ensureFresh(op.ctx, op.Endpoint, coins...)
 	if err != nil {
 		return nil, op.failure(err)

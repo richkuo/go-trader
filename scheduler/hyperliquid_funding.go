@@ -67,7 +67,31 @@ type hlInfoCall struct {
 
 var hlInfoBeforeSendHook func(ctx context.Context, reqType string)
 
+var errHLInfoUnmetered = errors.New("no request ledger meters this account read; it is not sent")
+
+type hlInfoRowBoundError struct {
+	URL   string
+	Type  string
+	Rows  int
+	Bound int
+}
+
+func (e *hlInfoRowBoundError) Error() string {
+	return fmt.Sprintf("%s/info %s returned %d rows, over its %d-row bound; the reservation is kept and the excess is charged as debt", e.URL, e.Type, e.Rows, e.Bound)
+}
+
+func hlInfoAccountRequest(reqType string) bool {
+	switch reqType {
+	case "clearinghouseState", "openOrders", "frontendOpenOrders", "orderStatus", "userFillsByTime", "userFunding", "userNonFundingLedgerUpdates", "userRole", "extraAgents":
+		return true
+	}
+	return false
+}
+
 func hlInfoPost(ctx context.Context, call hlInfoCall) error {
+	if hlInfoAccountRequest(call.Type) && feedLedgerFrom(ctx) == nil {
+		return fmt.Errorf("%s: %w", call.Type, errHLInfoUnmetered)
+	}
 	bound := -1
 	if hlInfoRowCap(call.Type) > 0 {
 		bound = call.RowBound
@@ -133,7 +157,7 @@ func hlInfoPost(ctx context.Context, call hlInfoCall) error {
 	}
 	if bound > 0 && rows > permit.rowBound(bound) {
 		permit.violation(bound, rows)
-		return fmt.Errorf("%s/info %s returned %d rows, over its %d-row bound; the reservation is kept and the excess is charged as debt", call.BaseURL, call.Type, rows, bound)
+		return &hlInfoRowBoundError{URL: call.BaseURL, Type: call.Type, Rows: rows, Bound: bound}
 	}
 	permit.settle(rows)
 	return nil

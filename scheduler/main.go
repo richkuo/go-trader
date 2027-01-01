@@ -422,6 +422,45 @@ func main() {
 	}
 	rebuildReplayLiveSources(cfg)
 
+	initShutdownContexts()
+	context.AfterFunc(shutdownReadOnlyCtx, delivery.cancelAdvisory)
+
+	websocketFeed := cfg.marketFeedWebsocketEnabled()
+	sharedFeed := cfg.marketFeedSharedEnabled()
+	deadlineFeed := cfg.marketFeedDeadlineScheduled()
+	var feedLedger *feedRequestLedger
+	var feedAuthority *feedWeightAuthority
+	feedOwnerCtx := shutdownReadOnlyCtx
+	var feedReq feedRequirements
+	if websocketFeed && !readOnlyReport {
+		derived, ferr := deriveFeedRequirements(cfg)
+		if ferr != nil {
+			fmt.Fprintf(os.Stderr, "[feed] CRITICAL: %v\n", ferr)
+			sendStartupRefusalDM(notifier, "Market feed", ferr.Error())
+			cleanupNotifier()
+			os.Exit(1)
+		}
+		feedReq = derived
+		feedLedger = newFeedRequestLedger(cfg.MarketFeedWeightBudget.budget(), false, nil)
+		if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil {
+			feedAuthority = newFeedWeightAuthority(feedAuthorityRoleEmbedded, *configPath, nil)
+			feedAuthority.attach(feedLedger)
+			fmt.Printf("[feed] %s\n", feedAuthorityStartupLine(feedAuthority))
+			if code := startFeedAuthority(feedAuthority, policy, notifier, "[feed]"); code != 0 {
+				cleanupNotifier()
+				os.Exit(code)
+			}
+			go feedAuthority.runHeartbeat(shutdownReadOnlyCtx)
+		} else {
+			fmt.Printf("[feed] shared weight: coverage=%q (no market_feed_weight_budget; embedded reads are outside the shared host record)\n", feedSharedCoverageNoPolicy)
+		}
+		feedOwnerCtx = withFeedLedger(shutdownReadOnlyCtx, feedLedger)
+	}
+	installHLReadBudget(feedLedger)
+	if !readOnlyReport {
+		hlReadBudgetState.Load().ledger.setProtectiveDemand(hlSelectedProtectiveDemand(cfg, hlProtectiveLoad{}))
+	}
+
 	state, storageOrphans, identityLines, bindingLines, err := prepareStartupStateReport(cfg, store, !readOnlyReport)
 	for _, line := range identityLines {
 		fmt.Println(line)
@@ -457,7 +496,7 @@ func main() {
 		persistedStrategyIDs[id] = true
 	}
 
-	resolveCapitalPct(cfg.Strategies)
+	resolveCapitalPct(cfg.Strategies, feedRestHLCapitalBasis)
 
 	var initialCapitalChangeInfos, initialCapitalChangeErrors []string
 	if !readOnlyReport {
@@ -685,7 +724,7 @@ func main() {
 		fmt.Printf("  Portfolio peak initialized [%s]: $%.0f\n", partitionLabel(part), total)
 	}
 
-	ClearLatchedKillSwitchSharedWallet(state, cfg.Strategies, defaultSharedWalletBalance)
+	ClearLatchedKillSwitchSharedWallet(state, cfg.Strategies, startupSharedWalletBalance)
 
 	logMgr, err := NewLogManager(cfg.LogDir)
 	if err != nil {
@@ -709,41 +748,6 @@ func main() {
 
 	var mu sync.RWMutex
 
-	initShutdownContexts()
-	context.AfterFunc(shutdownReadOnlyCtx, delivery.cancelAdvisory)
-
-	websocketFeed := cfg.marketFeedWebsocketEnabled()
-	sharedFeed := cfg.marketFeedSharedEnabled()
-	deadlineFeed := cfg.marketFeedDeadlineScheduled()
-	var feedLedger *feedRequestLedger
-	var feedAuthority *feedWeightAuthority
-	feedOwnerCtx := shutdownReadOnlyCtx
-	var feedReq feedRequirements
-	if websocketFeed && !readOnlyReport {
-		derived, ferr := deriveFeedRequirements(cfg)
-		if ferr != nil {
-			fmt.Fprintf(os.Stderr, "[feed] CRITICAL: %v\n", ferr)
-			sendStartupRefusalDM(notifier, "Market feed", ferr.Error())
-			cleanupNotifier()
-			os.Exit(1)
-		}
-		feedReq = derived
-		feedLedger = newFeedRequestLedger(cfg.MarketFeedWeightBudget.budget(), false, nil)
-		if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil {
-			feedAuthority = newFeedWeightAuthority(feedAuthorityRoleEmbedded, *configPath, nil)
-			feedAuthority.attach(feedLedger)
-			fmt.Printf("[feed] %s\n", feedAuthorityStartupLine(feedAuthority))
-			if code := startFeedAuthority(feedAuthority, policy, notifier, "[feed]"); code != 0 {
-				cleanupNotifier()
-				os.Exit(code)
-			}
-			go feedAuthority.runHeartbeat(shutdownReadOnlyCtx)
-		} else {
-			fmt.Printf("[feed] shared weight: coverage=%q (no market_feed_weight_budget; embedded reads are outside the shared host record)\n", feedSharedCoverageNoPolicy)
-		}
-		feedOwnerCtx = withFeedLedger(shutdownReadOnlyCtx, feedLedger)
-	}
-	installHLReadBudget(feedLedger)
 	if !readOnlyReport {
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 	}
@@ -1371,9 +1375,9 @@ func main() {
 		runPaperManualPositionWarnings(cfg, state, store, &mu, notifier, paperManualWarnings, ownership != nil)
 
 		tuningActivation.RunBoundary(tuningBoundaryDeps{Cfg: cfg, State: state, Store: store, Mu: &mu, Server: server,
-			Reload: reloadConfigWith, Venue: readHyperliquidFlatEvidence(feedOwnerCtx), Notify: tuningActivationNotify(notifier), Ctx: shutdownReadOnlyCtx})
+			Reload: reloadConfigWith, Venue: readHyperliquidFlatEvidence(), Notify: tuningActivationNotify(notifier), Ctx: shutdownReadOnlyCtx})
 
-		resolveCapitalPct(cfg.Strategies)
+		resolveCapitalPct(cfg.Strategies, feedRestHLBalanceReport)
 		settingsJournalRun.captureRuntime(cfg, "runtime_capital_resolution")
 
 		mu.RLock()
@@ -1642,19 +1646,21 @@ func main() {
 
 			var hlPositions []HLPosition
 			var hlStateFetched bool
+			var hlStateTarget hlPositionTarget
 			var hlSnapshotAt time.Time
 			var hlCycle *hlCycleShare
 			hlShareSnap := hlCoinSubmitSnapshot()
 			if hlAddr != "" && len(hlReconcileAll) > 0 {
-				bal, pos, err := fetchHyperliquidState(hlAddr)
+				account, err := readHyperliquidAccountState(hlAddr, feedRestHLCycleState)
 				if err != nil {
 					fmt.Printf("[WARN] hyperliquid clearinghouseState fetch failed: %v — falling back to per-wallet max and skipping position sync this cycle\n", err)
 				} else {
 					hlStateFetched = true
-					hlSnapshotAt = time.Now().UTC()
-					hlPositions = pos
+					hlSnapshotAt = account.ReadAt
+					hlStateTarget = account.Target
+					hlPositions = account.Positions
 					if hlShared {
-						walletBalances[hlKey] = bal
+						walletBalances[hlKey] = account.Balance
 					}
 				}
 			}
@@ -1979,10 +1985,10 @@ func main() {
 
 						var hlCycleStart *hlStrictPositionSnapshot
 						if hlStateFetched && !late {
-							hlCycleStart = &hlStrictPositionSnapshot{Target: hlPositionTarget{Account: hlAddr, Endpoint: hlMainnetURL}, Positions: hlPositions}
+							hlCycleStart = &hlStrictPositionSnapshot{Target: hlStateTarget, Positions: hlPositions}
 						}
 						inputs := KillSwitchCloseInputs{
-							HLAddr:            hlAddr,
+							HLAddr:            strings.TrimSpace(hlAddr),
 							HLCycleStart:      hlCycleStart,
 							HLEndpoint:        hlInfoEndpoint(),
 							HLLiveAll:         hlKillSwitchAll,

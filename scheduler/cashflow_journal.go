@@ -247,19 +247,19 @@ func fetchCashflowJournalEvents(sdb *StateDB, key SharedWalletKey, accountValue,
 	res.State = st
 	res.StateFound = true
 
-	if fills, err := fetchHyperliquidUserFillsByTime(key.Account, st.FillsSinceMs); err != nil {
+	if fills, err := fetchHyperliquidUserFillsByTime(key.venueAccount(), st.FillsSinceMs); err != nil {
 		fmt.Printf("[WARN] cashflow-journal %s: userFills fetch failed: %v — retrying next cycle\n", sharedWalletKeyLabel(key), err)
 	} else {
 		res.Fills = fills
 		res.FillsFetched = true
 	}
-	if funding, err := fetchHyperliquidUserFunding(key.Account, st.FundingSinceMs); err != nil {
+	if funding, err := fetchHyperliquidUserFunding(key.venueAccount(), st.FundingSinceMs); err != nil {
 		fmt.Printf("[WARN] cashflow-journal %s: userFunding fetch failed: %v — retrying next cycle\n", sharedWalletKeyLabel(key), err)
 	} else {
 		res.Funding = funding
 		res.FundingFetched = true
 	}
-	if transfers, err := fetchHyperliquidLedgerUpdates(key.Account, st.TransfersSinceMs); err != nil {
+	if transfers, err := fetchHyperliquidLedgerUpdates(key.venueAccount(), st.TransfersSinceMs); err != nil {
 		fmt.Printf("[WARN] cashflow-journal %s: userNonFundingLedgerUpdates fetch failed: %v — retrying next cycle\n", sharedWalletKeyLabel(key), err)
 	} else {
 		res.Transfers = transfers
@@ -294,7 +294,12 @@ func ingestCashflowJournalEventsChecked(sdb *StateDB, res cashflowJournalFetchRe
 	if res.FundingFetched {
 		maxTime := st.FundingSinceMs - 1
 		failedAt := int64(-1)
-		events := append([]hlLedgerEvent(nil), res.Funding...)
+		rows, oneStamp := hlCompleteLedgerRows(res.Funding)
+		if oneStamp {
+			st.Incomplete = true
+			fmt.Printf("[WARN] cashflow-journal %s: one userFunding page holds %d rows of one timestamp; later rows of that timestamp cannot be read, journal marked incomplete\n", sharedWalletKeyLabel(key), len(rows))
+		}
+		events := append([]hlLedgerEvent(nil), rows...)
 		sort.SliceStable(events, func(i, j int) bool { return events[i].Time < events[j].Time })
 		for _, ev := range events {
 			if ev.Time < st.FundingSinceMs {
@@ -305,7 +310,7 @@ func ingestCashflowJournalEventsChecked(sdb *StateDB, res cashflowJournalFetchRe
 			}
 			amount := parseHLFloat(ev.Delta.USDC)
 			coin := strings.ToUpper(strings.TrimSpace(ev.Delta.Coin))
-			if err := sdb.InsertCashflowJournalEntry(key.Platform, key.Account, ev.Time, "funding", amount, coin, 0, 0, cashflowFundingDedupID(ev)); err != nil {
+			if err := sdb.InsertCashflowJournalEntry(key.Platform, key.Account, ev.Time, "funding", amount, coin, 0, 0, key.ledgerID(cashflowFundingDedupID(ev))); err != nil {
 				fmt.Printf("[WARN] cashflow-journal %s: funding insert failed: %v — retrying next cycle\n", sharedWalletKeyLabel(key), err)
 				insertsOK = false
 				failedAt = ev.Time
@@ -321,7 +326,12 @@ func ingestCashflowJournalEventsChecked(sdb *StateDB, res cashflowJournalFetchRe
 	if res.TransfersFetched {
 		maxTime := st.TransfersSinceMs - 1
 		failedAt := int64(-1)
-		events := append([]hlLedgerEvent(nil), res.Transfers...)
+		rows, oneStamp := hlCompleteLedgerRows(res.Transfers)
+		if oneStamp {
+			st.Incomplete = true
+			fmt.Printf("[WARN] cashflow-journal %s: one userNonFundingLedgerUpdates page holds %d rows of one timestamp; later rows of that timestamp cannot be read, journal marked incomplete\n", sharedWalletKeyLabel(key), len(rows))
+		}
+		events := append([]hlLedgerEvent(nil), rows...)
 		sort.SliceStable(events, func(i, j int) bool { return events[i].Time < events[j].Time })
 		for _, ev := range events {
 			if ev.Time < st.TransfersSinceMs {
@@ -330,13 +340,13 @@ func ingestCashflowJournalEventsChecked(sdb *StateDB, res cashflowJournalFetchRe
 			if ev.Time > cutoffMs {
 				continue
 			}
-			amount, known := signedPerpFlowUSD(ev.Delta, key.Account)
+			amount, known := signedPerpFlowUSD(ev.Delta, key.venueAccount())
 			if !known {
 				st.Incomplete = true
 				fmt.Printf("[WARN] cashflow-journal %s: unmapped ledger delta type %q (hash %s) — recorded with $0 effect, journal marked incomplete\n",
 					sharedWalletKeyLabel(key), ev.Delta.Type, ev.Hash)
 			}
-			if err := sdb.InsertCashflowJournalEntry(key.Platform, key.Account, ev.Time, ev.Delta.Type, amount, "", 0, 0, cashflowTransferDedupID(ev)); err != nil {
+			if err := sdb.InsertCashflowJournalEntry(key.Platform, key.Account, ev.Time, ev.Delta.Type, amount, "", 0, 0, key.ledgerID(cashflowTransferDedupID(ev))); err != nil {
 				fmt.Printf("[WARN] cashflow-journal %s: transfer insert failed: %v — retrying next cycle\n", sharedWalletKeyLabel(key), err)
 				insertsOK = false
 				failedAt = ev.Time
@@ -373,6 +383,8 @@ func reconcileCashflowJournal(sdb *StateDB, key SharedWalletKey, accountValue, c
 	if sdb == nil || key.Platform != "hyperliquid" || key.Account == "" {
 		return nil
 	}
+	wallet := key
+	key = hlLedgerKey(key)
 	res := fetchCashflowJournalEvents(sdb, key, accountValue, currentUPnL, snapshotAt)
 	if !res.StateFound {
 		return nil
@@ -385,7 +397,7 @@ func reconcileCashflowJournal(sdb *StateDB, key SharedWalletKey, accountValue, c
 		res.FillsFetched = false
 	}
 	st, insertsOK := ingestCashflowJournalEventsChecked(sdb, res, snapshotAt.UnixMilli())
-	rec := &cashflowJournalReconcile{Key: key, AccountValue: res.AccountValue, Incomplete: st.Incomplete}
+	rec := &cashflowJournalReconcile{Key: wallet, AccountValue: res.AccountValue, Incomplete: st.Incomplete}
 	if !st.BaselineSet {
 		return rec
 	}
@@ -408,7 +420,8 @@ func reconcileCashflowJournal(sdb *StateDB, key SharedWalletKey, accountValue, c
 			rec.Drift = res.AccountValue - rec.ExpectedEquity
 		}
 	}
-	rec.Usable = basisReady && insertsOK && res.FillsFetched && res.FundingFetched && res.TransfersFetched && !st.Incomplete
+	behind := len(res.Fills) >= hlUserFillsByTimeLimit || len(res.Funding) >= hlAccountEventPage || len(res.Transfers) >= hlAccountEventPage
+	rec.Usable = basisReady && insertsOK && res.FillsFetched && res.FundingFetched && res.TransfersFetched && !behind && !st.Incomplete
 	return rec
 }
 
@@ -491,7 +504,7 @@ func applyCashflowJournalDriftBasis(results []sharedWalletDriftResult, key Share
 		}
 	}
 
-	label := sharedWalletKeyLabel(key)
+	label := sharedWalletKeyLabel(hlLedgerKey(key))
 	transientPending := enabled && !rec.Incomplete && !rec.Usable
 	pendingStreak := 0
 	if transientPending {
@@ -904,7 +917,7 @@ func ensureHyperliquidCashflowBasis(sdb *StateDB, key SharedWalletKey, journalSt
 	if st.ready {
 		return true, nil
 	}
-	batch, err := fetchHyperliquidUserFillsByTime(key.Account, st.scanSinceMs)
+	batch, err := fetchHyperliquidUserFillsByTime(key.venueAccount(), st.scanSinceMs)
 	if err != nil {
 		return false, err
 	}
@@ -929,7 +942,7 @@ func ensureHyperliquidCashflowBasis(sdb *StateDB, key SharedWalletKey, journalSt
 			rows.Close()
 			return false, err
 		}
-		journaled[id] = struct{}{}
+		journaled[key.venueID(id)] = struct{}{}
 	}
 	if err := rows.Close(); err != nil {
 		return false, err
@@ -960,7 +973,7 @@ func ensureHyperliquidCashflowBasis(sdb *StateDB, key SharedWalletKey, journalSt
 	contributions, _, unpriced := processHLBasisFills(books, unique, journaled)
 	for id, basis := range contributions {
 		if _, err := tx.Exec(`UPDATE cashflow_journal SET hl_basis_error = ?, hl_basis_resolved = 1
-			WHERE platform = ? AND account = ? AND dedup_id = ?`, basis, key.Platform, key.Account, id); err != nil {
+			WHERE platform = ? AND account = ? AND dedup_id = ?`, basis, key.Platform, key.Account, key.ledgerID(id)); err != nil {
 			return false, err
 		}
 	}
@@ -1077,7 +1090,7 @@ func (sdb *StateDB) insertHyperliquidCashflowFills(key SharedWalletKey, fills []
 		}
 		inPage[id] = struct{}{}
 		var exists int
-		err := tx.QueryRow(`SELECT 1 FROM cashflow_journal WHERE dedup_id = ?`, id).Scan(&exists)
+		err := tx.QueryRow(`SELECT 1 FROM cashflow_journal WHERE dedup_id = ?`, key.ledgerID(id)).Scan(&exists)
 		if err != nil && err != sql.ErrNoRows {
 			return fail(err)
 		}
@@ -1103,7 +1116,7 @@ func (sdb *StateDB) insertHyperliquidCashflowFills(key SharedWalletKey, fills []
 		id := cashflowFillDedupID(f)
 		if _, err := tx.Exec(`INSERT INTO cashflow_journal
 			(platform, account, time_ms, kind, amount_usd, coin, closed_pnl_gross, fee_usd, hl_basis_error, hl_basis_resolved, dedup_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`, key.Platform, key.Account, f.Time, kind, delta, coin, closedPnl, fee, contributions[id], id); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`, key.Platform, key.Account, f.Time, kind, delta, coin, closedPnl, fee, contributions[id], key.ledgerID(id)); err != nil {
 			return fail(err)
 		}
 	}

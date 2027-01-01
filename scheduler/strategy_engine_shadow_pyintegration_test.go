@@ -93,7 +93,7 @@ func newEngineLiveEnv(t *testing.T, strategies ...map[string]any) *engineLiveEnv
 	x.store = store
 	x.state, _ = latrITState(x.latrITEnv, x.cfg.Strategies[0], nil)
 	previous := fetchHyperliquidStateFn
-	fetchHyperliquidStateFn = func(string) (float64, []HLPosition, error) { return 10000, x.positions(), nil }
+	fetchHyperliquidStateFn = func(string, feedRestReason) (float64, []HLPosition, error) { return 10000, x.positions(), nil }
 	t.Cleanup(func() { fetchHyperliquidStateFn = previous })
 	strategyEngineShadows.sync(x.cfg)
 	x.seal(100)

@@ -449,11 +449,12 @@ func reconcileHLWalletViaLedger(
 	if err != nil {
 		return fallback("ledger sums", err)
 	}
-	flows, err := sdb.SumWalletTransfers(key.Platform, key.Account)
+	ledger := hlLedgerKey(key)
+	flows, err := sdb.SumWalletTransfers(ledger.Platform, ledger.Account)
 	if err != nil {
 		return fallback("transfer sum", err)
 	}
-	st, found, err := sdb.GetWalletLedgerState(key.Platform, key.Account)
+	st, found, err := sdb.GetWalletLedgerState(ledger.Platform, ledger.Account)
 	if err != nil {
 		return fallback("ledger state", err)
 	}
@@ -474,7 +475,7 @@ func reconcileHLWalletViaLedger(
 	if !st.BaselineSet {
 		st.BaselineOffset = rawDrift
 		st.BaselineSet = true
-		if err := sdb.UpsertWalletLedgerState(key.Platform, key.Account, st); err != nil {
+		if err := sdb.UpsertWalletLedgerState(ledger.Platform, ledger.Account, st); err != nil {
 			fmt.Printf("[WARN] shared-wallet %s: baseline store failed: %v — will recompute next cycle\n",
 				sharedWalletKeyLabel(key), err)
 		} else {

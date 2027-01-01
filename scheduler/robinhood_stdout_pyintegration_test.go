@@ -432,7 +432,7 @@ func TestRobinhoodScriptStdoutLoginRefusals(t *testing.T) {
 				}
 
 				freshHome(t)
-				balance, balanceErr := FetchPlatformBalance("robinhood")
+				balance, balanceErr := FetchPlatformBalance("robinhood", feedRestHLBalanceReport)
 				if balanceErr != nil {
 					keep(balanceErr.Error())
 				}

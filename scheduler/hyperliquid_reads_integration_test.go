@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,7 @@ type hlReadsVenue struct {
 	open     []map[string]any
 	frontend []map[string]any
 	fills    []map[string]any
+	events   map[string][]map[string]any
 	pageSize int
 	position any
 	coins    []map[string]any
@@ -54,7 +56,7 @@ type hlReadsVenue struct {
 func newHLReadsVenue(t *testing.T) *hlReadsVenue {
 	t.Helper()
 	v := &hlReadsVenue{t: t, statuses: map[string]map[string]any{}, pageSize: 500,
-		position: map[string]any{"assetPositions": []any{}, "withdrawable": "0.0"}, mids: map[string]any{"BTC": "2000", "ETH": "2000"},
+		position: map[string]any{"marginSummary": map[string]any{"accountValue": "0.0"}, "assetPositions": []any{}, "withdrawable": "0.0"}, mids: map[string]any{"BTC": "2000", "ETH": "2000"},
 		coins: []map[string]any{{"name": "BTC", "szDecimals": 5, "maxLeverage": 50}, {"name": "ETH", "szDecimals": 4, "maxLeverage": 50}}}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -175,6 +177,14 @@ func (v *hlReadsVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if page = append(page, f); len(page) == v.pageSize {
 				break
+			}
+		}
+		out = page
+	case "userFunding", "userNonFundingLedgerUpdates":
+		page := []map[string]any{}
+		for _, ev := range v.events[req.Type] {
+			if ev["time"].(int64) >= req.StartTime && len(page) < v.pageSize {
+				page = append(page, ev)
 			}
 		}
 		out = page
@@ -638,6 +648,238 @@ func TestHLReadsRefusalsAndExceptionsPerProcess(t *testing.T) {
 	}
 }
 
+func hlAccountLedgerEvent(at int64, delta map[string]any) map[string]any {
+	return map[string]any{"time": at, "hash": fmt.Sprintf("0x%064x", at), "delta": delta}
+}
+
+func TestHLAccountReads(t *testing.T) {
+	reads := map[feedRestReason]func() error{
+		feedRestHLCycleState: func() error {
+			state, err := readHyperliquidAccountState(hlReadsAccount, feedRestHLCycleState)
+			if err == nil && (state.Target.Endpoint != hlInfoEndpoint() || state.Balance != 10000 || len(state.Positions) != 1) {
+				return fmt.Errorf("account state %+v", state)
+			}
+			return err
+		},
+		feedRestHLCloseSizing: func() error {
+			_, err := hlOnChainRefetcher(hlReadsAccount)()
+			return err
+		},
+		feedRestHLCircuitClose: func() error { _, err := defaultHLStateFetcher(hlReadsAccount); return err },
+		feedRestHLCapitalBasis: func() error { _, err := startupSharedWalletBalance("hyperliquid"); return err },
+		feedRestHLBalanceReport: func() error {
+			_, err := FetchPlatformBalance("hyperliquid", feedRestHLBalanceReport)
+			return err
+		},
+		feedRestHLAccountJournal: func() error {
+			_, fills := fetchHyperliquidUserFillsByTime(hlReadsAccount, 1)
+			_, funding := fetchHyperliquidUserFunding(hlReadsAccount, 1)
+			_, transfers := fetchHyperliquidLedgerUpdates(hlReadsAccount, 1)
+			return errors.Join(fills, funding, transfers)
+		},
+		feedRestHLFillEvidence: func() error {
+			_, err := readHyperliquidFillEvidence(hlReadsAccount, nil, time.Now())
+			return err
+		},
+		feedRestTuningFlat: func() error {
+			_, err := readHyperliquidFlatEvidence()(context.Background(), hlReadsAccount, "ETH")
+			return err
+		},
+	}
+	setup := func(t *testing.T, mode string) (mainnet, testnet *hlReadsVenue) {
+		t.Helper()
+		mainnet, testnet = newHLReadsVenue(t), newHLReadsVenue(t)
+		useHLReads(t, mode, mainnet.srv.URL, testnet.srv.URL)
+		hlReadBudgetState.Store(nil)
+		installHLReadBudget(nil)
+		for _, v := range []*hlReadsVenue{mainnet, testnet} {
+			v.position = hlReadsPosition("ETH", "0.5")
+		}
+		return mainnet, testnet
+	}
+	for _, mode := range []string{hlReadsGo, hlReadsPython} {
+		for _, network := range []string{"", "1"} {
+			t.Run(fmt.Sprintf("one network and one ledger with %s reads and testnet=%q", mode, network), func(t *testing.T) {
+				used, other := setup(t, mode)
+				if network == "1" {
+					used, other = other, used
+				}
+				t.Setenv("HYPERLIQUID_TESTNET", network)
+				ledger := hlReadBudgetState.Load().ledger
+				for reason, read := range reads {
+					if err := read(); err != nil {
+						t.Fatalf("%s: %v", reason, err)
+					}
+					if ledger.snapshot().ByReason[string(reason)] == 0 {
+						t.Fatalf("%s is not in the process record: %v", reason, ledger.snapshot().ByReason)
+					}
+				}
+				if sent := ledger.snapshot().Total; sent != used.count("", "") || other.count("", "") != 0 {
+					t.Fatalf("the record holds %d requests; the selected venue saw %d and the other venue saw %d", sent, used.count("", ""), other.count("", ""))
+				}
+				before := used.count("", "")
+				if _, _, err := fetchHyperliquidState("0x00000000000000000000000000000000000000ff", feedRestHLCycleState); err == nil || used.count("", "") != before {
+					t.Fatalf("a read of a different account: err=%v", err)
+				}
+			})
+		}
+	}
+	t.Run("a venue pause stops every later read of each ledger", func(t *testing.T) {
+		v, _ := setup(t, hlReadsPython)
+		feed := newFeedRequestLedger(wtPolicy(1000, 0, 0), false, nil)
+		hlReadBudgetState.Store(nil)
+		installHLReadBudget(feed)
+		v.set(func() {
+			v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return true
+			}
+		})
+		if err := reads[feedRestHLBalanceReport](); !errors.Is(err, errHLInfoRateLimited) {
+			t.Fatalf("the read that meets the rate limit: %v", err)
+		}
+		v.set(func() { v.fault = nil })
+		before := v.count("", "")
+		for reason, read := range reads {
+			if err := read(); !errors.Is(err, errFeedHostPaused) {
+				t.Fatalf("%s in the pause: %v", reason, err)
+			}
+		}
+		target := hlPositionTarget{Account: hlReadsAccount, Endpoint: hlInfoEndpoint()}
+		_, killSwitch := newHLKillSwitchPositionReader(context.Background())(context.Background(), target)
+		hlLotMetadata.RefreshInBackground()
+		lots := hlLotMetadata.awaitRefresh(context.Background())
+		_, mids := fetchHyperliquidMidsCtx(withFeedLedger(context.Background(), feed), []string{"ETH"})
+		if !errors.Is(killSwitch, errFeedHostPaused) || !errors.Is(mids, errFeedHostPaused) || lots == nil || !strings.Contains(lots.Error(), "paused") || v.count("", "") != before {
+			t.Fatalf("other ledgers in the pause: kill switch %v, lot sizes %v, feed %v, sent %d", killSwitch, lots, mids, v.count("", "")-before)
+		}
+	})
+	t.Run("a used allowance holds the journal and sends protective reads as debt", func(t *testing.T) {
+		v, _ := setup(t, hlReadsGo)
+		at := time.Now().Add(-time.Hour).UnixMilli()
+		v.set(func() {
+			for i := range int64(400) {
+				v.fills = append(v.fills, hlReadsFill(700+i, i+1, "ETH", "0.1", "2000", "0.01", at+i))
+			}
+		})
+		l := hlReadBudgetState.Load().ledger
+		if fills, err := fetchHyperliquidUserFillsByTime(hlReadsAccount, at); err != nil || len(fills) != 400 || l.weightStatus().SteadyUsed != 40 {
+			t.Fatalf("400 fills charged %d weight, want 40: %d rows, %v", l.weightStatus().SteadyUsed, len(fills), err)
+		}
+		for reads[feedRestHLBalanceReport]() == nil {
+		}
+		before := v.count("", "")
+		if err := reads[feedRestHLAccountJournal](); !errors.Is(err, errFeedBudgetExhausted) || v.count("", "") != before {
+			t.Fatalf("a journal read with no allowance: %v, sent %d", err, v.count("", "")-before)
+		}
+		for _, reason := range []feedRestReason{feedRestHLCycleState, feedRestHLCloseSizing, feedRestHLCircuitClose, feedRestHLCapitalBasis} {
+			if err := reads[reason](); err != nil {
+				t.Fatalf("%s with no allowance: %v", reason, err)
+			}
+		}
+		if st := l.weightStatus(); v.count("", "") != before+4 || st.Totals.Debt != 8 {
+			t.Fatalf("protective reads sent %d with debt %d, want 4 and 8", v.count("", "")-before, st.Totals.Debt)
+		}
+	})
+	t.Run("journals of two networks stay apart and read every page", func(t *testing.T) {
+		mainnet, testnet := setup(t, hlReadsPython)
+		db := newLimitTestStateDB(t)
+		key := SharedWalletKey{Platform: "hyperliquid", Account: hlReadsAccount}
+		start := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+		cycle := func(network string, balance float64, now time.Time) *cashflowJournalReconcile {
+			t.Helper()
+			t.Setenv("HYPERLIQUID_TESTNET", network)
+			ingestWalletLedgerEvents(db, NewAppState(), fetchWalletLedgerEvents(db, key, now), nil)
+			rec := reconcileCashflowJournal(db, key, balance, 0, now)
+			if rec == nil {
+				return &cashflowJournalReconcile{}
+			}
+			return rec
+		}
+		cycle("", 1000, start)
+		cycle("1", 50, start)
+		for i := range int64(1200) {
+			ev := hlAccountLedgerEvent(start.UnixMilli()+1000+i/2, map[string]any{"type": "funding", "coin": "ETH", "usdc": "0.5", "szi": "1", "fundingRate": "0.0001"})
+			ev["hash"] = fmt.Sprintf("0x%064x", i)
+			mainnet.events = map[string][]map[string]any{"userFunding": append(mainnet.events["userFunding"], ev)}
+		}
+		testnet.events = map[string][]map[string]any{"userNonFundingLedgerUpdates": {hlAccountLedgerEvent(start.UnixMilli()+2000, map[string]any{"type": "deposit", "usdc": "25"})}}
+		var rec *cashflowJournalReconcile
+		passes := 0
+		for now := start.Add(time.Hour); passes < 6; now = now.Add(time.Minute) {
+			rec = cycle("", 1600, now)
+			passes++
+			if rec.Usable {
+				break
+			}
+		}
+		if !rec.Usable || passes != 3 || math.Abs(rec.Drift) > 1e-6 {
+			t.Fatalf("mainnet after %d passes: %+v", passes, rec)
+		}
+		if got := cycle("1", 75, start.Add(time.Hour)); !got.Usable || math.Abs(got.Drift) > 1e-6 || got.SettledSum != 25 {
+			t.Fatalf("testnet beside the mainnet history: %+v", got)
+		}
+		if got := cycle("", 1600, start.Add(2*time.Hour)); !got.Usable || math.Abs(got.Drift) > 1e-6 || got.SettledSum != 600 {
+			t.Fatalf("mainnet after the return: %+v", got)
+		}
+		for account, want := range map[string]float64{hlReadsAccount: 600, hlTestnetLedgerPrefix + hlReadsAccount: 25} {
+			if sum, err := db.SumWalletTransfers("hyperliquid", account); err != nil || math.Abs(sum-want) > 1e-6 {
+				t.Fatalf("wallet history of %s holds %v, want %v (%v)", account, sum, want, err)
+			}
+		}
+	})
+	t.Run("one fill history serves each candidate and a failed one proves nothing", func(t *testing.T) {
+		v, _ := setup(t, hlReadsGo)
+		withFastFillRetries(t)
+		at := time.Now().Add(-time.Minute).UnixMilli()
+		v.set(func() {
+			v.fills = []map[string]any{hlReadsFill(41, 1, "ETH", "0.2", "1900", "0.2", at), hlReadsFill(41, 2, "ETH", "0.3", "1910", "0.3", at+1), hlReadsFill(77, 3, "BTC", "0.1", "60000", "1", at+2)}
+			v.position = map[string]any{"marginSummary": map[string]any{"accountValue": "10000.0"}, "assetPositions": []any{}}
+		})
+		strategies := []StrategyConfig{{ID: "hl-a", Platform: "hyperliquid", Type: "perps", Args: []string{"hold", "ETH", "1h", "--mode=live"}},
+			{ID: "hl-b", Platform: "hyperliquid", Type: "perps", Args: []string{"hold", "BTC", "1h", "--mode=live"}}}
+		sync1 := func() *AppState {
+			t.Helper()
+			state := &AppState{Strategies: map[string]*StrategyState{
+				"hl-a": {ID: "hl-a", Platform: "hyperliquid", Type: "perps", Cash: 1000, Positions: map[string]*Position{"ETH": {Symbol: "ETH", Quantity: 0.5, AvgCost: 2000, Side: "long",
+					Multiplier: 1, Leverage: 5, OwnerStrategyID: "hl-a", StopLossOID: 41, StopLossTriggerPx: 1905}}},
+				"hl-b": {ID: "hl-b", Platform: "hyperliquid", Type: "perps", Cash: 1000, Positions: map[string]*Position{"BTC": {Symbol: "BTC", Quantity: 0.1, AvgCost: 59000, Side: "long",
+					Multiplier: 1, Leverage: 5, OwnerStrategyID: "hl-b"}}},
+			}}
+			logs, err := NewLogManager(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.RWMutex
+			syncHyperliquidAccountPositions(strategies, state, &mu, logs, nil)
+			return state
+		}
+		state := sync1()
+		if reads := v.count("userFillsByTime", ""); reads != 1 {
+			t.Fatalf("two closed positions read the fill history %d times, want 1", reads)
+		}
+		if h := state.Strategies["hl-a"].TradeHistory; len(h) != 1 || h[0].ExchangeOrderID != "41" || math.Abs(h[0].ExchangeFee-0.5) > 1e-9 {
+			t.Fatalf("the stop fill is booked as %+v", h)
+		}
+		if h := state.Strategies["hl-b"].TradeHistory; len(h) != 1 || math.Abs(h[0].ExchangeFee-1) > 1e-9 {
+			t.Fatalf("the external close is booked as %+v", h)
+		}
+		v.set(func() {
+			v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+				if r.Type != "userFillsByTime" {
+					return false
+				}
+				_, _ = w.Write([]byte(`{"error":"temporary"}`))
+				return true
+			}
+		})
+		if h := sync1().Strategies["hl-a"].TradeHistory; len(h) != 1 || h[0].ExchangeOrderID == "41" || h[0].ExchangeFee == 0.5 {
+			t.Fatalf("an unreadable fill history confirmed a stop fill: %+v", h)
+		}
+	})
+}
+
 func TestHLReadsNeverLeaveAFailedRequiredProxy(t *testing.T) {
 	ca := newEgressTestCA(t)
 	venue := startEgressFakeVenue(t, ca)
@@ -676,6 +918,18 @@ func TestHLReadsNeverLeaveAFailedRequiredProxy(t *testing.T) {
 		},
 		"exposure": func() string {
 			_, err := goHyperliquidExposure(currentHLReadSelection())
+			return fmt.Sprint(err)
+		},
+		"account state": func() string {
+			_, _, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
+			return fmt.Sprint(err)
+		},
+		"account journal": func() string {
+			_, err := fetchHyperliquidUserFunding(hlReadsAccount, 1)
+			return fmt.Sprint(err)
+		},
+		"fill evidence": func() string {
+			_, err := readHyperliquidFillEvidence(hlReadsAccount, nil, time.Now())
 			return fmt.Sprint(err)
 		},
 	} {

@@ -17,6 +17,7 @@ import (
 
 const (
 	manualRegimeTestHLInfoEnv   = "GO_TRADER_TEST_HL_INFO_URL"
+	hlTestnetInfoEnv            = "GO_TRADER_TEST_HL_TESTNET_INFO_URL"
 	manualRegimeTestHLWSEnv     = "GO_TRADER_TEST_HL_WS_URL"
 	manualRegimeTestVenueLogEnv = "GO_TRADER_TEST_MANUAL_VENUE_LOG"
 	manualRegimeTestFillPxEnv   = "GO_TRADER_TEST_MANUAL_FILL_PX"
@@ -182,6 +183,7 @@ func init() {
 	if u := os.Getenv(manualRegimeTestHLInfoEnv); u != "" {
 		hlMainnetURL = u
 	}
+	hlTestnetURL = firstNonEmpty(os.Getenv(hlTestnetInfoEnv), "http://127.0.0.1:9")
 	if u := os.Getenv(manualRegimeTestHLWSEnv); u != "" {
 		hlFeedWebsocketURLOverride = u
 	}

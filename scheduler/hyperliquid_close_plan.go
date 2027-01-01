@@ -200,7 +200,7 @@ func hlSnapshotPlanVerb(plan hlCloseOrderPlan) string {
 
 func hlOnChainRefetcher(accountAddress string) func() (hlOnChainCoinView, error) {
 	return func() (hlOnChainCoinView, error) {
-		_, fresh, err := fetchHyperliquidStateFn(accountAddress)
+		_, fresh, err := fetchHyperliquidStateFn(accountAddress, feedRestHLCloseSizing)
 		if err != nil {
 			return hlOnChainCoinView{}, err
 		}

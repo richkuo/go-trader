@@ -11,14 +11,14 @@ type balanceResult struct {
 	Error   string  `json:"error,omitempty"`
 }
 
-func FetchPlatformBalance(platform string) (float64, error) {
+func FetchPlatformBalance(platform string, reason feedRestReason) (float64, error) {
 	switch platform {
 	case "hyperliquid":
 		addr := os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS")
 		if addr == "" {
 			return 0, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS env var not set")
 		}
-		return fetchHyperliquidBalance(addr)
+		return fetchHyperliquidBalance(addr, reason)
 	case "robinhood":
 		return fetchRobinhoodBalance(robinhoodSession)
 	default:
@@ -43,7 +43,7 @@ func fetchPythonBalance(platform string) (float64, error) {
 	return result.Balance, nil
 }
 
-func resolveCapitalPct(strategies []StrategyConfig) {
+func resolveCapitalPct(strategies []StrategyConfig, reason feedRestReason) {
 	needsBalance := make(map[string]bool)
 	for _, sc := range strategies {
 		if sc.CapitalPct > 0 {
@@ -56,7 +56,7 @@ func resolveCapitalPct(strategies []StrategyConfig) {
 
 	balances := make(map[string]float64)
 	for platform := range needsBalance {
-		balance, err := FetchPlatformBalance(platform)
+		balance, err := FetchPlatformBalance(platform, reason)
 		if err != nil {
 			fmt.Printf("[WARN] capital_pct: failed to fetch %s balance: %v\n", platform, err)
 			continue

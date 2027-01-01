@@ -168,7 +168,7 @@ func (r *hlLiveExposureReader) fetch() ([]HLPosition, error) {
 		r.positions, r.err = nil, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS is not set")
 		return nil, r.err
 	}
-	_, positions, err := fetchHyperliquidStateFn(addr)
+	_, positions, err := fetchHyperliquidStateFn(addr, feedRestHLLimitExposure)
 	if err != nil {
 		r.positions, r.err = nil, err
 		return nil, err

@@ -12,13 +12,14 @@ import (
 const (
 	hlRESTWeightCeiling      = 1200
 	hlWeightRowUnit          = 1
-	hlWeightCheckedOn        = "2026-12-30"
+	hlWeightCheckedOn        = "2027-01-01"
 	hlWeightSourceRateLimits = "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits"
 	hlWeightSourceInfo       = "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint"
 	hlWeightSourcePerps      = "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals"
 	hlCandleRowCap           = 5000
 	hlFundingRowCap          = 500
 	hlUserFillsRowCap        = 2000
+	hlAccountEventRowCap     = 10000
 	hlExchangeWeightType     = "exchange"
 	hlFundingRecordStepMs    = int64(3_600_000)
 	hlCandleMonthBoundMs     = int64(28 * 86_400_000)
@@ -59,6 +60,10 @@ var hlInfoWeightRules = map[string]hlInfoWeightRule{
 		Basis: "documented: an exchange request has weight 1 + floor(batch_length / 40); every signed action here holds one element"},
 	"userFillsByTime": {Type: "userFillsByTime", Base: 20, RowStep: 20, RowCap: hlUserFillsRowCap,
 		Basis: "documented: all other documented info requests have weight 20; userFillsByTime has an additional rate limit weight per 20 items returned; one response holds at most 2000 fills and only the 10000 most recent fills are available"},
+	"userFunding": {Type: "userFunding", Base: 20, RowStep: 20, RowCap: hlAccountEventRowCap,
+		Basis: "documented: all other documented info requests have weight 20; userFunding has an additional rate limit weight per 20 items returned; responses that take a time range only return 500 elements or distinct blocks of data; local: one block can hold more than one row, so the 10000-row cap is a request-safety cap"},
+	"userNonFundingLedgerUpdates": {Type: "userNonFundingLedgerUpdates", Base: 20, RowStep: 20, RowCap: hlAccountEventRowCap,
+		Basis: "documented: all other documented info requests have weight 20; the rate limit page names nonUserFundingUpdates for the additional weight per 20 items returned, and this request is the only documented one that it can name; responses that take a time range only return 500 elements or distinct blocks of data; local: one block can hold more than one row, so the 10000-row cap is a request-safety cap"},
 }
 
 var hlWeightAssumptions = []string{

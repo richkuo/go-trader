@@ -141,7 +141,7 @@ func (b *pctStopBench) cycle() {
 		b.liquidationAt("2600")
 	}
 	addr := os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS")
-	_, positions, err := fetchHyperliquidState(addr)
+	_, positions, err := fetchHyperliquidState(addr, feedRestHLCycleState)
 	if err != nil {
 		b.t.Fatal(err)
 	}

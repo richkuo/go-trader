@@ -185,6 +185,7 @@ type feedRequestLedger struct {
 	window         []time.Time
 	totals         feedBudgetTotals
 	hosts          map[string]*feedHostPause
+	hostPauses     *hlHostPauses
 	closeOnSuccess bool
 	burstCap       bool
 
@@ -488,6 +489,7 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 	defer l.mu.Unlock()
 	now := l.clock().UTC()
 	l.pruneLocked(now)
+	l.adoptHostPausesLocked(now)
 	if h := l.hosts[host]; h != nil && now.Before(h.until) {
 		return 0, 0
 	}
@@ -543,7 +545,8 @@ func (l *feedRequestLedger) roomUntil(host string, upcoming []time.Time, nextWei
 func feedProtectiveReason(reason string) bool {
 	switch feedRestReason(reason) {
 	case feedRestKillSwitch, feedRestTuningFlat, feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills,
-		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR:
+		feedRestHLEntryRecovery, feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
+		feedRestHLCycleState, feedRestHLCloseSizing, feedRestHLCircuitClose, feedRestHLLiquidationAudit, feedRestHLCapitalBasis, feedRestHLFillEvidence:
 		return true
 	}
 	return false
@@ -560,7 +563,8 @@ func feedActionReason(reason string) bool {
 func feedMustSendReason(reason string) bool {
 	switch feedRestReason(reason) {
 	case feedRestKillSwitch, feedRestHLOpenOrders, feedRestHLEntryRecovery, feedRestHLCloseFills, feedRestHLLimitExposure,
-		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR:
+		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
+		feedRestHLCycleState, feedRestHLCloseSizing, feedRestHLCircuitClose, feedRestHLLiquidationAudit, feedRestHLCapitalBasis:
 		return true
 	}
 	return feedActionReason(reason)
@@ -692,7 +696,9 @@ func feedWeightRequiredReason(reason string) bool {
 		feedRestHLOpenOrders, feedRestHLLimitStatus, feedRestHLLimitExposure, feedRestHLCloseFills, feedRestHLEntryRecovery,
 		feedRestHLManualATR, feedRestHLQuoteRead, feedRestHLFillHistory, feedRestHLDiagnosticsCandles,
 		feedRestHLKillSwitchStatus, feedRestHLCloseStatus, feedRestHLStopATR,
-		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck:
+		feedRestHLSignedClose, feedRestHLSignedStop, feedRestHLSignedCancel, feedRestHLSignedEntry, feedRestHLFeeLookup, feedRestHLWalletCheck,
+		feedRestHLCycleState, feedRestHLCloseSizing, feedRestHLCircuitClose, feedRestHLLiquidationAudit, feedRestHLCapitalBasis,
+		feedRestHLFillEvidence, feedRestHLBalanceReport, feedRestHLAccountJournal:
 		return false
 	}
 	return reason != "other"

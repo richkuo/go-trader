@@ -303,14 +303,16 @@ func detectTopStepSharedWallet(strategies []StrategyConfig) (SharedWalletKey, bo
 	return SharedWalletKey{}, false
 }
 
-func defaultSharedWalletFetcher(key SharedWalletKey) (float64, error) {
-	switch key.Platform {
-	case "hyperliquid":
-		return fetchHyperliquidBalance(key.Account)
-	case "okx":
-		return defaultSharedWalletBalance("okx")
+func sharedWalletFetcherFor(reason feedRestReason) WalletBalanceFetcher {
+	return func(key SharedWalletKey) (float64, error) {
+		switch key.Platform {
+		case "hyperliquid":
+			return fetchHyperliquidBalance(key.Account, reason)
+		case "okx":
+			return startupSharedWalletBalance("okx")
+		}
+		return 0, fmt.Errorf("unsupported shared-wallet platform %q", key.Platform)
 	}
-	return 0, fmt.Errorf("unsupported shared-wallet platform %q", key.Platform)
 }
 
 func fetchSharedWalletBalances(
@@ -318,7 +320,7 @@ func fetchSharedWalletBalances(
 	fetcher WalletBalanceFetcher,
 ) (map[SharedWalletKey]float64, map[SharedWalletKey]error) {
 	if fetcher == nil {
-		fetcher = defaultSharedWalletFetcher
+		fetcher = sharedWalletFetcherFor(feedRestHLBalanceReport)
 	}
 	sharedWallets := detectSharedWallets(strategies)
 	balances := make(map[SharedWalletKey]float64, len(sharedWallets))
@@ -437,7 +439,7 @@ func computeTotalPortfolioValue(
 
 func computeInitialPortfolioPeak(strategies []StrategyConfig, fetcher WalletBalanceFetcher) float64 {
 	if fetcher == nil {
-		fetcher = defaultSharedWalletFetcher
+		fetcher = sharedWalletFetcherFor(feedRestHLCapitalBasis)
 	}
 	sharedWallets := detectSharedWallets(strategies)
 	sharedStrategyIDs := make(map[string]bool)
@@ -528,7 +530,7 @@ func rebaselinePortfolioPeakAfterPrune(state *AppState, cfg *Config, fetcher Wal
 
 func liveScopeRebasedPeak(state *AppState, cfg *Config, fetcher WalletBalanceFetcher) float64 {
 	if fetcher == nil {
-		fetcher = defaultSharedWalletFetcher
+		fetcher = sharedWalletFetcherFor(feedRestHLCapitalBasis)
 	}
 	liveCfgs := strategiesInScope(cfg.Strategies, ScopeLive)
 	byID := make(map[string]StrategyConfig, len(liveCfgs))

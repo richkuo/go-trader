@@ -1,12 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -20,6 +19,7 @@ type HLFillLookup struct {
 	Px             float64
 	Count          int
 	OID            int64
+	Unreadable     bool
 }
 
 func splitHyperliquidFillLookupByQty(lookup HLFillLookup, qty, totalQty float64) (HLFillLookup, bool) {
@@ -59,138 +59,58 @@ type hlFillRecord struct {
 
 var fetchHyperliquidUserFillsByTime = defaultFetchHyperliquidUserFillsByTime
 
-func defaultFetchHyperliquidUserFillsByTime(accountAddress string, startTimeMs int64) ([]hlFillRecord, error) {
-	if accountAddress == "" {
-		return nil, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS not set")
-	}
-	payload := map[string]any{
-		"type":      "userFillsByTime",
-		"user":      accountAddress,
-		"startTime": startTimeMs,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-	client := egressHTTPClient(10 * time.Second)
-	resp, err := client.Post(hlMainnetURL+"/info", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("http request: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("http %d from %s", resp.StatusCode, hlMainnetURL)
-	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	var fills []hlFillRecord
-	if err := json.Unmarshal(data, &fills); err != nil {
-		return nil, fmt.Errorf("parse response: %w", err)
-	}
-	return fills, nil
-}
-
 var (
 	hlFillLookupRetries    = 4
 	hlFillLookupRetryDelay = 500 * time.Millisecond
 )
 
-func lookupHyperliquidFillByOID(accountAddress string, oid int64, startTimeMs int64) (HLFillLookup, bool) {
-	if oid <= 0 || accountAddress == "" {
+func hlFillsByOID(fills []hlFillRecord, oid int64) (HLFillLookup, bool) {
+	if oid <= 0 {
 		return HLFillLookup{}, false
 	}
-	for attempt := 0; attempt < hlFillLookupRetries; attempt++ {
-		fills, err := fetchHyperliquidUserFillsByTime(accountAddress, startTimeMs)
-		if err == nil {
-			out := HLFillLookup{OID: oid}
-			pxNumerator := 0.0
-			for _, f := range fills {
-				if !fillOIDMatches(f, oid) {
-					continue
-				}
-				sz := parseHLFloat(f.Sz)
-				out.Fee += parseHLFloat(f.Fee)
-				out.ClosedPnLGross += parseHLFloat(f.ClosedPnl)
-				out.FilledQty += sz
-				pxNumerator += sz * parseHLFloat(f.Px)
-				out.Count++
-			}
-			if out.Count > 0 {
-				if out.FilledQty > 0 {
-					out.Px = pxNumerator / out.FilledQty
-				}
-				return out, true
-			}
+	out := HLFillLookup{OID: oid}
+	pxNumerator := 0.0
+	for _, f := range fills {
+		if !fillOIDMatches(f, oid) {
+			continue
 		}
-		if attempt < hlFillLookupRetries-1 {
-			time.Sleep(hlFillLookupRetryDelay)
-		}
+		sz := parseHLFloat(f.Sz)
+		out.Fee += parseHLFloat(f.Fee)
+		out.ClosedPnLGross += parseHLFloat(f.ClosedPnl)
+		out.FilledQty += sz
+		pxNumerator += sz * parseHLFloat(f.Px)
+		out.Count++
 	}
-	return HLFillLookup{}, false
+	if out.Count == 0 {
+		return HLFillLookup{}, false
+	}
+	if out.FilledQty > 0 {
+		out.Px = pxNumerator / out.FilledQty
+	}
+	return out, true
 }
 
-func lookupHyperliquidFillByCoinSize(accountAddress, coin string, absSize, tolerance float64, startTimeMs int64) (HLFillLookup, bool) {
-	if accountAddress == "" || coin == "" || absSize <= 0 {
+func hlFillsByCoinSize(fills []hlFillRecord, coin string, absSize, tolerance float64) (HLFillLookup, bool) {
+	if coin == "" || absSize <= 0 {
 		return HLFillLookup{}, false
 	}
-	for attempt := 0; attempt < hlFillLookupRetries; attempt++ {
-		fills, err := fetchHyperliquidUserFillsByTime(accountAddress, startTimeMs)
-		if err == nil {
-			sorted := make([]hlFillRecord, len(fills))
-			copy(sorted, fills)
-			sort.SliceStable(sorted, func(i, j int) bool {
-				return sorted[i].Time > sorted[j].Time
-			})
-			anchorIdx := -1
-			for i, f := range sorted {
-				if f.Coin != coin {
-					continue
-				}
-				sz := parseHLFloat(f.Sz)
-				if math.Abs(math.Abs(sz)-absSize) > tolerance {
-					continue
-				}
-				anchorIdx = i
-				break
-			}
-			if anchorIdx >= 0 {
-				anchor := sorted[anchorIdx]
-				anchorOID, oidErr := anchor.OID.Int64()
-				if oidErr != nil || anchorOID <= 0 {
-					return HLFillLookup{
-						Fee:            parseHLFloat(anchor.Fee),
-						ClosedPnLGross: parseHLFloat(anchor.ClosedPnl),
-						FilledQty:      parseHLFloat(anchor.Sz),
-						Px:             parseHLFloat(anchor.Px),
-						Count:          1,
-					}, true
-				}
-				out := HLFillLookup{OID: anchorOID}
-				pxNumerator := 0.0
-				for _, f := range fills {
-					if !fillOIDMatches(f, anchorOID) {
-						continue
-					}
-					sz := parseHLFloat(f.Sz)
-					out.Fee += parseHLFloat(f.Fee)
-					out.ClosedPnLGross += parseHLFloat(f.ClosedPnl)
-					out.FilledQty += sz
-					pxNumerator += sz * parseHLFloat(f.Px)
-					out.Count++
-				}
-				if out.Count > 0 {
-					if out.FilledQty > 0 {
-						out.Px = pxNumerator / out.FilledQty
-					}
-					return out, true
-				}
-			}
+	sorted := append([]hlFillRecord(nil), fills...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Time > sorted[j].Time })
+	for _, anchor := range sorted {
+		if anchor.Coin != coin || math.Abs(math.Abs(parseHLFloat(anchor.Sz))-absSize) > tolerance {
+			continue
 		}
-		if attempt < hlFillLookupRetries-1 {
-			time.Sleep(hlFillLookupRetryDelay)
+		anchorOID, err := anchor.OID.Int64()
+		if err != nil || anchorOID <= 0 {
+			return HLFillLookup{
+				Fee:            parseHLFloat(anchor.Fee),
+				ClosedPnLGross: parseHLFloat(anchor.ClosedPnl),
+				FilledQty:      parseHLFloat(anchor.Sz),
+				Px:             parseHLFloat(anchor.Px),
+				Count:          1,
+			}, true
 		}
+		return hlFillsByOID(fills, anchorOID)
 	}
 	return HLFillLookup{}, false
 }
@@ -224,7 +144,7 @@ func parseHLFloat(s string) float64 {
 	return v
 }
 
-var lookupHyperliquidReconcileFillFee = defaultLookupHyperliquidReconcileFillFee
+var lookupHyperliquidReconcileFillFee func(accountAddress, coin string, oid int64, expectedQty float64) (HLFillLookup, bool)
 
 func logHyperliquidReconcileFillLookup(logger *StrategyLogger, coin string, oid int64, expectedQty float64, lookup HLFillLookup, useFillFee bool) {
 	if logger == nil {
@@ -239,22 +159,105 @@ func logHyperliquidReconcileFillLookup(logger *StrategyLogger, coin string, oid 
 	}
 }
 
-func defaultLookupHyperliquidReconcileFillFee(accountAddress, coin string, oid int64, expectedQty float64) (HLFillLookup, bool) {
-	if accountAddress == "" {
-		return HLFillLookup{}, false
+func matchHyperliquidReconcileFill(fills []hlFillRecord, coin string, oid int64, expectedQty float64) (HLFillLookup, bool) {
+	if lookup, ok := hlFillsByOID(fills, oid); ok {
+		return lookup, true
 	}
-	since := reconcileFillLookupSinceMs(time.Now().UTC())
-	if oid > 0 {
-		if lookup, ok := lookupHyperliquidFillByOID(accountAddress, oid, since); ok {
-			return lookup, true
+	return hlFillsByCoinSize(fills, coin, expectedQty, hlReconcileFillSizeTolerance)
+}
+
+type hlFillCandidate struct {
+	coin string
+	oid  int64
+	qty  float64
+}
+
+func (c hlFillCandidate) key() hyperliquidReconcileFeeCacheKey {
+	return makeHLReconcileFeeCacheKey(c.coin, c.oid, c.qty)
+}
+
+func (c hlFillCandidate) found(fills []hlFillRecord) bool {
+	if c.oid > 0 {
+		_, ok := hlFillsByOID(fills, c.oid)
+		return ok
+	}
+	_, ok := hlFillsByCoinSize(fills, c.coin, c.qty, hlReconcileFillSizeTolerance)
+	return ok
+}
+
+var hlFillMisses = struct {
+	sync.Mutex
+	known map[hyperliquidReconcileFeeCacheKey]bool
+}{}
+
+func (op hlReadOp) readFillsInto(fills []hlFillRecord, seen map[string]bool, startMs int64) ([]hlFillRecord, int64, error) {
+	scan, err := op.scanFills(startMs, 0)
+	if err != nil {
+		return fills, startMs, err
+	}
+	if !scan.Complete || len(scan.Conflicts) > 0 {
+		return fills, startMs, fmt.Errorf("the fill history is incomplete: %s", firstNonEmpty(scan.Reason, "one fill has two different bodies"))
+	}
+	records, err := hlFillRecords(scan.Fills)
+	if err != nil {
+		return fills, startMs, err
+	}
+	next := startMs
+	for i, f := range scan.Fills {
+		next = max(next, f.TimeMs)
+		if !seen[f.key()] {
+			seen[f.key()] = true
+			fills = append(fills, records[i])
 		}
 	}
-	if coin != "" && expectedQty > 0 {
-		if lookup, ok := lookupHyperliquidFillByCoinSize(accountAddress, coin, expectedQty, hlReconcileFillSizeTolerance, since); ok {
-			return lookup, true
+	return fills, next, nil
+}
+
+func readHyperliquidFillEvidence(account string, candidates []hlFillCandidate, now time.Time) ([]hlFillRecord, error) {
+	hlFillMisses.Lock()
+	missed := hlFillMisses.known
+	hlFillMisses.Unlock()
+	op, cancel, err := beginHLAccountOp(shutdownSideEffectCtx, account, feedRestHLFillEvidence, hlFillEvidenceTimeout)
+	defer cancel()
+	if err != nil {
+		return nil, err
+	}
+	var fills []hlFillRecord
+	seen, read, start := map[string]bool{}, false, reconcileFillLookupSinceMs(now)
+	waiting := func() bool {
+		return slices.ContainsFunc(candidates, func(c hlFillCandidate) bool { return !missed[c.key()] && !c.found(fills) })
+	}
+	attempt := 0
+	for ; attempt < hlFillLookupRetries; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-op.ctx.Done():
+			case <-time.After(hlFillLookupRetryDelay):
+			}
+		}
+		fills, start, err = op.readFillsInto(fills, seen, start)
+		if err == nil {
+			read = true
+			if !waiting() {
+				break
+			}
+		} else if feedRateLimitErr(err) || feedWeightRefusalCause(err) != "" || errors.Is(err, errFeedBudgetExhausted) || op.ctx.Err() != nil {
+			break
 		}
 	}
-	return HLFillLookup{}, false
+	if !read {
+		return nil, err
+	}
+	missed = map[hyperliquidReconcileFeeCacheKey]bool{}
+	for _, c := range candidates {
+		if !c.found(fills) {
+			missed[c.key()] = true
+		}
+	}
+	hlFillMisses.Lock()
+	hlFillMisses.known = missed
+	hlFillMisses.Unlock()
+	return fills, nil
 }
 
 type hlReconcileFillResolver func(coin string, oid int64, expectedQty float64) (HLFillLookup, bool)
@@ -290,19 +293,13 @@ func buildCachedHyperliquidReconcileFillResolver(accountAddress string, allStrat
 		return noFillFeeResolver, nil
 	}
 
-	type candidate struct {
-		coin string
-		oid  int64
-		qty  float64
-	}
-
 	onChainByCoin := make(map[string]float64, len(positions))
 	for _, p := range positions {
 		onChainByCoin[p.Coin] = p.Size
 	}
 
 	seen := make(map[hyperliquidReconcileFeeCacheKey]bool)
-	var candidates []candidate
+	var candidates []hlFillCandidate
 	addCandidate := func(coin string, oid int64, qty float64) {
 		if coin == "" || qty <= 0 {
 			return
@@ -312,7 +309,7 @@ func buildCachedHyperliquidReconcileFillResolver(accountAddress string, allStrat
 			return
 		}
 		seen[key] = true
-		candidates = append(candidates, candidate{coin: coin, oid: oid, qty: qty})
+		candidates = append(candidates, hlFillCandidate{coin: coin, oid: oid, qty: qty})
 	}
 
 	mu.RLock()
@@ -436,8 +433,21 @@ func buildCachedHyperliquidReconcileFillResolver(accountAddress string, allStrat
 		ok     bool
 	}
 	cache := make(map[hyperliquidReconcileFeeCacheKey]cacheEntry, len(candidates))
+	lookupFill := lookupHyperliquidReconcileFillFee
+	if lookupFill == nil {
+		fills, err := readHyperliquidFillEvidence(accountAddress, candidates, time.Now().UTC())
+		if err != nil {
+			fmt.Printf("[WARN] hl-sync: the fill history is unreadable, so no stop or close fill is confirmed in this pass: %v\n", err)
+		}
+		lookupFill = func(_, coin string, oid int64, qty float64) (HLFillLookup, bool) {
+			if err != nil {
+				return HLFillLookup{Unreadable: true}, false
+			}
+			return matchHyperliquidReconcileFill(fills, coin, oid, qty)
+		}
+	}
 	for _, c := range candidates {
-		lookup, ok := lookupHyperliquidReconcileFillFee(accountAddress, c.coin, c.oid, c.qty)
+		lookup, ok := lookupFill(accountAddress, c.coin, c.oid, c.qty)
 		cache[makeHLReconcileFeeCacheKey(c.coin, c.oid, c.qty)] = cacheEntry{lookup: lookup, ok: ok}
 	}
 

@@ -142,7 +142,7 @@ func rhGoReadsMatchTheReference(t *testing.T) {
 		routes := rhWith(good, rhRoutes{"GET " + profile: {rhPage(nil, row)}})
 		venue.set(routes)
 		robinhoodStdoutFreshHome(t)
-		engine, err := FetchPlatformBalance("robinhood")
+		engine, err := FetchPlatformBalance("robinhood", feedRestHLBalanceReport)
 		venue.set(routes)
 		robinhoodStdoutFreshHome(t)
 		var python balanceResult
@@ -154,7 +154,7 @@ func rhGoReadsMatchTheReference(t *testing.T) {
 	for name, fault := range map[string]rhRoute{"no_row": rhPage(nil), "text": rhPage(nil, map[string]any{"crypto_buying_power": "much"}), "down": {"status": 503, "json": map[string]any{}}} {
 		venue.set(rhWith(good, rhRoutes{"GET " + profile: {fault}}))
 		robinhoodStdoutFreshHome(t)
-		if balance, err := FetchPlatformBalance("robinhood"); err == nil || balance != 0 {
+		if balance, err := FetchPlatformBalance("robinhood", feedRestHLBalanceReport); err == nil || balance != 0 {
 			t.Errorf("balance %s: %v %v, want an error", name, balance, err)
 		}
 	}
