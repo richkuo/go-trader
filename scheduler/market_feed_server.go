@@ -469,7 +469,7 @@ func (s *feedSealer) reportWeight(key int64) {
 				send = s.alertHook
 			}
 			if send != nil {
-				send(formatFeedSharedAlert(ev, s.source, s.instance, a.key))
+				send(formatFeedSharedAlert(ev, s.source, s.instance, a.label()))
 			}
 		}
 	}

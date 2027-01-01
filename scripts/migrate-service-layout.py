@@ -1568,6 +1568,8 @@ def inspect(unit, instance, exec_timeout=None):
             plan.refuse(EXIT_SHARED, "%s holds files of another account (%s); the template's StateDirectory would give them to %s, and the shared feed weight record in %s/feed-weight serves only one account" % (SHARED_STATE_DIR, ", ".join(sorted(foreign)[:5]), t_user, SHARED_STATE_DIR))
         elif tuser is None or os.stat(SHARED_STATE_DIR).st_uid != tuser["uid"]:
             plan.change("systemd gives %s to %s when the new unit starts; root services keep access" % (SHARED_STATE_DIR, t_user))
+            if os.path.lexists(SHARED_STATE_DIR + "/feed-weight"):
+                plan.change("the shared feed weight record in %s/feed-weight then serves only %s: until every other go-trader service and command on this host runs as %s, its ordinary Hyperliquid requests are refused (shared_storage); its stops, closes and cancels are still sent" % (SHARED_STATE_DIR, t_user, t_user))
 
     if d["tree_mode"] == 0o700:
         plan.change("access: other accounts cannot reach %s, so %s is created 0700 %s:%s; files inside keep their modes" % (wd_real, tgt_wd, t_user, t_group))

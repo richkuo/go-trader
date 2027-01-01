@@ -36,7 +36,7 @@ func runHyperliquidFetchATRFor(reason feedRestReason, script, symbol, timeframe 
 	if sel, use := selectHLRead(script, false); use {
 		return goHyperliquidFetchATR(sel, reason, symbol, timeframe, period, atrMethod), "", nil
 	}
-	stdout, stderr, err := RunPythonScript(script, args)
+	stdout, stderr, err := runPython(withHLChildClass(shutdownReadOnlyCtx, hlChildReadClass(reason)), script, args, nil)
 	return parseHyperliquidFetchATROutput(stdout, string(stderr), err)
 }
 

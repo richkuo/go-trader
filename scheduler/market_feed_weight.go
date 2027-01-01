@@ -19,8 +19,10 @@ const (
 	hlCandleRowCap           = 5000
 	hlFundingRowCap          = 500
 	hlUserFillsRowCap        = 2000
+	hlRecentTradesRowCap     = 2000
 	hlAccountEventRowCap     = 10000
 	hlExchangeWeightType     = "exchange"
+	hlExchangeBatchStep      = 40
 	hlFundingRecordStepMs    = int64(3_600_000)
 	hlCandleMonthBoundMs     = int64(28 * 86_400_000)
 )
@@ -57,7 +59,29 @@ var hlInfoWeightRules = map[string]hlInfoWeightRule{
 	"extraAgents": {Type: "extraAgents", Base: 60,
 		Basis: "conservative: the checked pages do not list extraAgents, so it is charged 60, the highest fixed info weight on the rate limit page"},
 	hlExchangeWeightType: {Type: hlExchangeWeightType, Base: 1,
-		Basis: "documented: an exchange request has weight 1 + floor(batch_length / 40); every signed action here holds one element"},
+		Basis: "documented: an exchange request has weight 1 + floor(batch_length / 40); every signed action of the Go client holds one element, and a Python child states its batch length"},
+	"l2Book": {Type: "l2Book", Base: 2,
+		Basis: "documented: l2Book is in the weight-2 info list"},
+	"spotMeta": {Type: "spotMeta", Base: 20,
+		Basis: "documented: all other documented info requests have weight 20"},
+	"spotClearinghouseState": {Type: "spotClearinghouseState", Base: 2,
+		Basis: "documented: spotClearinghouseState is in the weight-2 info list"},
+	"exchangeStatus": {Type: "exchangeStatus", Base: 2,
+		Basis: "documented: exchangeStatus is in the weight-2 info list"},
+	"spotMetaAndAssetCtxs": {Type: "spotMetaAndAssetCtxs", Base: 20,
+		Basis: "documented: all other documented info requests have weight 20"},
+	"predictedFundings": {Type: "predictedFundings", Base: 20,
+		Basis: "documented: all other documented info requests have weight 20"},
+	"perpDexs": {Type: "perpDexs", Base: 20,
+		Basis: "documented: all other documented info requests have weight 20"},
+	"userFees": {Type: "userFees", Base: 20,
+		Basis: "documented: all other documented info requests have weight 20"},
+	"userFills": {Type: "userFills", Base: 20, RowStep: 20, RowCap: hlUserFillsRowCap,
+		Basis: "documented: all other documented info requests have weight 20; userFills has an additional rate limit weight per 20 items returned; the info page returns at most 2000 most recent fills"},
+	"historicalOrders": {Type: "historicalOrders", Base: 20, RowStep: 20, RowCap: hlUserFillsRowCap,
+		Basis: "documented: all other documented info requests have weight 20; historicalOrders has an additional rate limit weight per 20 items returned; the info page returns at most 2000 most recent historical orders"},
+	"recentTrades": {Type: "recentTrades", Base: 20, RowStep: 20, RowCap: hlRecentTradesRowCap,
+		Basis: "documented: all other documented info requests have weight 20; recentTrades has an additional rate limit weight per 20 items returned; local: the page states no row limit, so the 2000-row cap is a request-safety cap"},
 	"userFillsByTime": {Type: "userFillsByTime", Base: 20, RowStep: 20, RowCap: hlUserFillsRowCap,
 		Basis: "documented: all other documented info requests have weight 20; userFillsByTime has an additional rate limit weight per 20 items returned; one response holds at most 2000 fills and only the 10000 most recent fills are available"},
 	"userFunding": {Type: "userFunding", Base: 20, RowStep: 20, RowCap: hlAccountEventRowCap,
@@ -96,6 +120,9 @@ func hlInfoWeight(reqType string, rows int) (int, error) {
 	if rows < 0 {
 		return 0, fmt.Errorf("info request %s row bound %d is negative", reqType, rows)
 	}
+	if reqType == hlExchangeWeightType {
+		return rule.Base + rows/hlExchangeBatchStep, nil
+	}
 	if rule.RowStep > 0 && rows > rule.RowCap {
 		return 0, fmt.Errorf("info request %s row bound %d is above the %d-row response cap", reqType, rows, rule.RowCap)
 	}
@@ -108,6 +135,14 @@ func hlInfoWeightAtCap(reqType string) (int, error) {
 		return hlInfoWeight(reqType, 0)
 	}
 	return hlInfoWeightRaw(rule, rule.RowCap), nil
+}
+
+func hlMaxRequestWeight() int {
+	top := 0
+	for _, r := range hlInfoWeightRules {
+		top = max(top, hlInfoWeightRaw(r, r.RowCap))
+	}
+	return top
 }
 
 func hlInfoRowCap(reqType string) int {
@@ -271,7 +306,7 @@ func (l *feedRequestLedger) closeChargeLocked(p *feedRequestPermit, now time.Tim
 	}
 	l.restoreStartupLocked(startupRefund)
 	if charge > 0 {
-		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host, protective: p.protective, action: p.action})
+		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: charge, startup: p.startupPart - startupRefund, host: p.host, protective: p.protective, action: p.action, id: p.id})
 		if p.mustSend && l.weight != nil {
 			l.wTotals.Debt += min(charge, max(l.steadyUsedLocked()-l.weight.PerMinute, 0))
 		}
@@ -363,6 +398,13 @@ func (p *feedRequestPermit) closeOpen() {
 	l.mu.Unlock()
 }
 
+func (p *feedRequestPermit) debtID() string {
+	if p.id == "" {
+		return ""
+	}
+	return p.id + "-debt"
+}
+
 func (p *feedRequestPermit) violation(bound, observed int) {
 	if p == nil || p.l == nil {
 		return
@@ -379,7 +421,7 @@ func (p *feedRequestPermit) violation(bound, observed int) {
 		debt = feedAuthorityMaxDebt
 	}
 	if debt > 0 {
-		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: debt, debt: true, host: p.host})
+		l.wCharges = append(l.wCharges, feedWeightCharge{at: now, weight: debt, debt: true, host: p.host, id: p.debtID()})
 		l.wTotals.Debt += debt
 		l.wTotals.ChargedByType[p.reqType] += debt
 	}

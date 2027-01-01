@@ -606,7 +606,7 @@ func runFetchHLUserFillsWithTimeout(since time.Time, timeout time.Duration, reas
 		fmt.Sprintf("--since-ms=%d", since.UnixMilli()),
 	}
 
-	stdout, stderr, runErr := runPythonWithTimeout(context.Background(), script, args, nil, timeout)
+	stdout, stderr, runErr := runPythonWithTimeout(withHLChildClass(context.Background(), hlChildReadClass(reason)), script, args, nil, timeout)
 	if runErr != nil {
 		var toe *pythonScriptTimeoutError
 		if errors.As(runErr, &toe) {

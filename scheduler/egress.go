@@ -328,7 +328,7 @@ func pinDiscordSession(s *discordgo.Session) {
 
 func egressPythonArgv(script string, args []string) []string {
 	argv := make([]string, 0, len(args)+2)
-	if processEgress.isActive() {
+	if processEgress.isActive() || hlWeight.shared() {
 		argv = append(argv, egressBootstrapScript)
 	}
 	argv = append(argv, script)

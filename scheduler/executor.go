@@ -335,17 +335,24 @@ func spawnPythonProcessRawLimited(parentCtx context.Context, python string, cmdA
 	if stdinData != nil {
 		cmd.Stdin = bytes.NewReader(stdinData)
 	}
+	channel, channelEnd := attachHLChildChannel(parentCtx, cmd)
 
 	stdout := &pythonBoundedBuffer{stream: "stdout", limit: limits.Stdout, cancel: cancel}
 	stderr := &pythonBoundedBuffer{stream: "stderr", limit: limits.Stderr, cancel: cancel}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	if channelEnd != nil {
+		channelEnd.Close()
+	}
+	if err != nil {
+		channel.abort()
 		return nil, nil, err
 	}
 	applyPythonChildPriority(ctx, cmd.Process.Pid)
-	err := cmd.Wait()
+	err = cmd.Wait()
+	channel.finish()
 	if ctx.Err() != nil {
 		if cmd.Process != nil {
 			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -433,12 +440,16 @@ func runPythonReadOnlyPriority(prio pythonChildPriority, script string, args []s
 }
 
 func runPythonSideEffect(script string, args []string) ([]byte, []byte, error) {
+	return runPythonSideEffectClass(hlChildSideEffectClass(script, args), script, args)
+}
+
+func runPythonSideEffectClass(class hlChildClass, script string, args []string) ([]byte, []byte, error) {
 	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
 		return nil, nil, err
 	}
 	sideEffectWG.Add(1)
 	defer sideEffectWG.Done()
-	return runPython(shutdownSideEffectCtx, script, args, nil)
+	return runPython(withHLChildClass(shutdownSideEffectCtx, class), script, args, nil)
 }
 
 func RunPythonScript(script string, args []string) ([]byte, []byte, error) {
@@ -1800,7 +1811,7 @@ func runPythonSideEffectWithTimeout(script string, args []string, timeout time.D
 	}
 	sideEffectWG.Add(1)
 	defer sideEffectWG.Done()
-	return runPythonWithTimeout(shutdownSideEffectCtx, script, args, nil, timeout)
+	return runPythonWithTimeout(withHLChildClass(shutdownSideEffectCtx, hlChildSideEffectClass(script, args)), script, args, nil, timeout)
 }
 
 type RobinhoodResolveRequest struct {

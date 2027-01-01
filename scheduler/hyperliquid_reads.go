@@ -446,7 +446,7 @@ func startHLReadsForCommand(cfg *Config) {
 	installHLReadBudget(nil)
 	switch {
 	case sel.Mode == hlReadsGo:
-		fmt.Fprintf(os.Stderr, "[hl-reads] mode=go coverage=%q\n[hl-orders] mode=%s\n", hlReadBudgetState.Load().coverage, hlHeldText(hlOrdersMode(sel.Orders), sel.Hold))
+		fmt.Fprintf(os.Stderr, "[hl-reads] mode=go coverage=%q\n[hl-orders] mode=%s\n", hlReadBudgetState.Load().coverageText(), hlHeldText(hlOrdersMode(sel.Orders), sel.Hold))
 	case sel.Hold != "":
 		fmt.Fprintf(os.Stderr, "[hl-reads] mode=%s\n", hlHeldText(sel.Mode, sel.Hold))
 	}

@@ -68,7 +68,11 @@ func (o *feedAuthOwner) applyIdentity(id feedAuthIdentity) {
 }
 
 func (a *feedWeightAuthority) identity() feedAuthIdentity {
-	return feedAuthIdentity{Role: a.role, ConfigPath: a.configPath, Incarnation: a.incarnation, PID: a.pid, StartedWall: feedWallString(a.startedWall)}
+	role := a.role
+	if a.isMember() {
+		role = a.kind
+	}
+	return feedAuthIdentity{Role: role, ConfigPath: a.configPath, Incarnation: a.incarnation, PID: a.pid, StartedWall: feedWallString(a.startedWall)}
 }
 
 func feedValidOwnerKey(key string) bool {

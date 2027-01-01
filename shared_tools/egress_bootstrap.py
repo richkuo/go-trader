@@ -9,6 +9,7 @@ import types
 from importlib.machinery import SourceFileLoader
 
 import egress_policy
+import hl_request_channel
 
 _BOOTSTRAP_FILE = os.path.realpath(__file__)
 _REPO_ROOT = os.path.dirname(os.path.dirname(_BOOTSTRAP_FILE))
@@ -245,6 +246,9 @@ def main():
             egress_policy.install()
         except egress_policy.EgressPolicyError as exc:
             return _refuse(str(exc))
+    if hl_request_channel.FD_ENV in os.environ:
+        hl_request_channel.install()
+        hl_request_channel.install_audit()
     return _run_target(script, args)
 
 

@@ -162,7 +162,7 @@ func runHyperliquidLimitStatusFor(reason feedRestReason, script, symbol string, 
 		res, warn := goHyperliquidLimitStatus(sel, reason, symbol, oids, sinceMs)
 		return res, warn, nil
 	}
-	stdout, stderr, runErr := runPythonSideEffect(script, args)
+	stdout, stderr, runErr := runPythonSideEffectClass(hlChildReadClass(reason), script, args)
 	return parseHyperliquidLimitStatusOutput(stdout, string(stderr), runErr)
 }
 

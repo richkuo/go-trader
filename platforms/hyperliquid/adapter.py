@@ -54,8 +54,10 @@ if _SHARED_TOOLS not in sys.path:
     sys.path.append(_SHARED_TOOLS)
 
 import egress_policy
+import hl_request_channel
 
 egress_policy.pin_hyperliquid_sdk()
+hl_request_channel.install()
 
 
 def _to_cloid(cloid):
@@ -486,6 +488,8 @@ class HyperliquidExchangeAdapter:
             return None
         try:
             self._info = self._build_info(self._base_url, allow_cache=False)
+        except hl_request_channel.HLRequestNotSent:
+            raise
         except Exception as exc:
             print(f"[WARN] hl meta refresh failed for {symbol}: {exc}", file=sys.stderr)
             self._sz_decimals_misses.add(symbol)

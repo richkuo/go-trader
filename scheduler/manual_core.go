@@ -1720,7 +1720,7 @@ func manualCloseCore(d manualCoreDeps, sc StrategyConfig, in manualCloseInputs) 
 	requestedCancelOIDs := append([]int64{cancelOID}, extraCancelOIDs...)
 	execResult, execErr = confirmHyperliquidExecuteFill(execResult, execErr)
 	if execErr != nil {
-		if execResult != nil && execResult.OrderOutcome == "not_sent" && len(hyperliquidExecuteSucceededCancelOIDs(execResult, requestedCancelOIDs)) == 0 {
+		if execResult != nil && execResult.OrderOutcome == "not_sent" && !hlUnsentCloseTouched(execResult, requestedCancelOIDs, requestedCancelOIDs...) {
 			res.outf("manual-close %s %s: no order was sent and no protection was cancelled; nothing to restore.", strategyID, sc.Symbol)
 			return res, manualFailf("error placing close order: %v", execErr)
 		}

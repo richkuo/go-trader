@@ -310,6 +310,7 @@ func hlReadsPythonLaunches(t *testing.T, path string) map[string]int {
 }
 
 func TestHLAccountReadsSchedulerProcessTrace(t *testing.T) {
+	t.Run("shared_weight", hlCaseSharedWeight)
 	root := entryOperatorRepoRoot(t)
 	mainnet, testnet := newHLReadsVenue(t), newHLReadsVenue(t)
 	at := time.Now().Add(-time.Minute).UnixMilli()

@@ -1612,9 +1612,9 @@ if [[ "$probe_ok" != 1 ]]; then
 fi
 grant_unit=""
 [[ "$restart" == "1" && "$restart_mode" == "systemd" ]] && grant_unit="$service_unit"
-if ! update_feed_weight_grant_check "$grant_unit" "$probe_grant_config"; then
+if ! update_feed_weight_grant_check "$grant_unit" "$probe_grant_config" ./go-trader.new; then
     rm -f ./go-trader.new
-    fail "the shared feed weight record needs a writable /var/lib/go-trader/shared for this participating config — refusing to swap; the binary and the running service are unchanged"
+    fail "the shared feed weight record needs a writable /var/lib/go-trader/shared that the service account owns for this participating config — refusing to swap; the binary and the running service are unchanged"
 fi
 update_feed_weight_rollout_notice ./go-trader ./go-trader.new "$probe_grant_config"
 end_phase

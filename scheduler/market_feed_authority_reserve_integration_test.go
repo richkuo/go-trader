@@ -841,10 +841,15 @@ func TestFeedWeightSharedRecordUpgrade(t *testing.T) {
 	if err != nil || !out.Released {
 		t.Fatalf("release of the unprovable migrated owner: %+v %v", out, err)
 	}
+	if err := faFetch(e, live, string(feedRestRefresh)); feedWeightRefusalCause(err) != feedWeightCauseSharedHold {
+		t.Fatalf("a read inside the version upgrade hold: %v", err)
+	}
+	e.clock.advance(feedBudgetWindow + time.Second)
+	live.a.heartbeatOnce(context.Background())
 	if err := faFetch(e, live, string(feedRestRefresh)); err != nil {
 		t.Fatalf("a read after the reconciliation: %v", err)
 	}
-	future := []byte(`{"version":3}`)
+	future := []byte(`{"version":4}`)
 	os.WriteFile(filepath.Join(e.dir, feedAuthorityRecordName), future, 0o600)
 	time.Sleep(feedAuthorityFaultRetry + 50*time.Millisecond)
 	live.a.heartbeatOnce(context.Background())

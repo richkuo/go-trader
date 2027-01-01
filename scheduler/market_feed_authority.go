@@ -12,16 +12,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 const (
 	feedAuthorityCapability   = "go-trader-capability:feed-weight-authority-v1"
-	feedAuthorityVersion      = 2
+	feedAuthorityVersion      = 3
 	feedAuthorityHostDir      = "/var/lib/go-trader/shared/feed-weight"
 	feedAuthorityRecordName   = "authority.json"
 	feedAuthorityLockName     = "authority.lock"
@@ -34,6 +36,7 @@ const (
 	feedAuthorityStopBound    = 3 * time.Second
 	feedAuthorityMustSendWait = 500 * time.Millisecond
 	feedAuthorityMustSendOp   = "must_send"
+	feedAuthorityOrdinaryWait = 5 * time.Second
 	feedUnrecordedAlertGap    = 10 * time.Minute
 	feedAuthorityMaxBytes     = 8 << 20
 	feedAuthorityMaxOwners    = 256
@@ -50,6 +53,7 @@ const (
 	feedWeightCauseSharedClock     = "shared_clock"
 	feedWeightCauseSharedVersion   = "shared_version"
 	feedWeightCauseSharedOwner     = "shared_owner"
+	feedWeightCauseSharedSlots     = "shared_slots"
 
 	feedSharedCoverageShared   = "shared"
 	feedSharedCoverageNoPolicy = "excluded: no weight policy"
@@ -65,6 +69,7 @@ const (
 	feedAuthorityRecoveryBoot       = "boot_changed"
 	feedAuthorityRecoveryRegressed  = "clock_regressed"
 	feedAuthorityRecoveryClockFault = "clock_unreadable"
+	feedAuthorityRecoveryUpgrade    = "version_upgrade"
 
 	feedPermitStatePending = "pending"
 	feedPermitStateSending = "sending"
@@ -79,7 +84,7 @@ var newFeedBootClock = func() feedBootClock { return feedSystemBootClock{} }
 func feedSharedCause(cause string) bool {
 	switch cause {
 	case feedWeightCauseSharedExhausted, feedWeightCauseSharedHold, feedWeightCauseSharedStorage,
-		feedWeightCauseSharedClock, feedWeightCauseSharedVersion, feedWeightCauseSharedOwner:
+		feedWeightCauseSharedClock, feedWeightCauseSharedVersion, feedWeightCauseSharedOwner, feedWeightCauseSharedSlots:
 		return true
 	}
 	return false
@@ -195,6 +200,8 @@ type feedAuthPermit struct {
 	Incarnation string `json:"incarnation"`
 	EpochID     string `json:"epoch_id"`
 	CreatedNs   int64  `json:"created_boot_ns"`
+	Protective  bool   `json:"protective,omitempty"`
+	Action      bool   `json:"action,omitempty"`
 }
 
 type feedAuthCharge struct {
@@ -205,6 +212,9 @@ type feedAuthCharge struct {
 	Debt    bool   `json:"debt"`
 	AtNs    int64  `json:"at_boot_ns"`
 	AtWall  string `json:"at_wall"`
+
+	Protective bool `json:"protective,omitempty"`
+	Action     bool `json:"action,omitempty"`
 }
 
 type feedAuthBound struct {
@@ -233,6 +243,9 @@ type feedAuthOwner struct {
 	Bounds        map[string]*feedAuthBound `json:"bounds"`
 	Permits       []*feedAuthPermit         `json:"permits"`
 	Charges       []*feedAuthCharge         `json:"charges"`
+	LastNs        int64                     `json:"last_boot_ns,omitempty"`
+	Demand        *feedAuthDemand           `json:"demand,omitempty"`
+	Ops           []*feedAuthOp             `json:"ops,omitempty"`
 }
 
 type feedAuthHost struct {
@@ -265,7 +278,11 @@ type feedAuthRecord struct {
 	LastRecovery *feedAuthRecovery         `json:"last_recovery,omitempty"`
 	Hosts        map[string]*feedAuthHost  `json:"hosts"`
 	Owners       map[string]*feedAuthOwner `json:"owners"`
+	Members      map[string]*feedAuthOwner `json:"members,omitempty"`
 	MigratedFrom string                    `json:"migrated_from_sha256,omitempty"`
+
+	UncertainUntilNs int64  `json:"uncertain_until_boot_ns,omitempty"`
+	UncertainReason  string `json:"uncertain_reason,omitempty"`
 }
 
 type feedAuthDeclaration struct {
@@ -303,7 +320,7 @@ func (rec *feedAuthRecord) capacity() int64 {
 
 func (rec *feedAuthRecord) usedOnHost(host string) int64 {
 	var used int64
-	for _, o := range rec.Owners {
+	for _, o := range rec.rows() {
 		for _, p := range o.Permits {
 			if p.Host == host {
 				used += int64(p.Cost)
@@ -328,7 +345,7 @@ func (rec *feedAuthRecord) sortedOwnerKeys() []string {
 }
 
 func newFeedAuthRecord() *feedAuthRecord {
-	return &feedAuthRecord{Version: feedAuthorityVersion, Hosts: map[string]*feedAuthHost{}, Owners: map[string]*feedAuthOwner{}}
+	return &feedAuthRecord{Version: feedAuthorityVersion, Hosts: map[string]*feedAuthHost{}, Owners: map[string]*feedAuthOwner{}, Members: map[string]*feedAuthOwner{}}
 }
 
 func feedRandomID(n int) string {
@@ -411,6 +428,8 @@ type feedPendingPause struct {
 type feedSharedHostStatus struct {
 	Host        string `json:"host"`
 	Used        int64  `json:"used"`
+	Demand      int64  `json:"demand"`
+	OtherDemand int64  `json:"other_demand"`
 	Shortfall   int64  `json:"shortfall"`
 	Pause       string `json:"pause"`
 	PausedUntil string `json:"paused_until,omitempty"`
@@ -463,6 +482,15 @@ type feedSharedStatus struct {
 	LastRefusal        string                    `json:"last_refusal,omitempty"`
 	ViewAt             string                    `json:"view_at,omitempty"`
 	Owners             []feedSharedOwnerStatus   `json:"owners"`
+	Member             string                    `json:"member,omitempty"`
+	Members            []feedSharedMemberStatus  `json:"members"`
+	ServiceSlots       string                    `json:"service_slots,omitempty"`
+	CommandSlots       string                    `json:"command_slots,omitempty"`
+	UncertainUntil     string                    `json:"uncertain_until,omitempty"`
+	UncertainReason    string                    `json:"uncertain_reason,omitempty"`
+	StaleDemand        []string                  `json:"stale_demand,omitempty"`
+	LockWaitMs         int64                     `json:"lock_wait_ms"`
+	MaxLockWaitMs      int64                     `json:"max_lock_wait_ms"`
 }
 
 type feedSharedView struct {
@@ -494,6 +522,17 @@ type feedWeightAuthority struct {
 	lifetime          *os.File
 	lifetimeID        feedFileID
 	ledger            *feedRequestLedger
+	extraLedgers      []*feedRequestLedger
+	heapClock         *feedAnchoredClock
+	memberFlag        atomic.Bool
+	labelText         atomic.Pointer[string]
+	mayCreate         bool
+	service           bool
+	kind              string
+	slot              string
+	lastTxNs          int64
+	lockWait          time.Duration
+	maxLockWait       time.Duration
 	clockFaulted      bool
 	faultUntil        time.Time
 	faultErr          *feedWeightRefusal
@@ -509,6 +548,7 @@ type feedWeightAuthority struct {
 	owed         []feedOwedCharge
 	skipUntil    time.Time
 	skipErr      error
+	demand       *feedAuthDemand
 
 	viewMu sync.Mutex
 	view   feedSharedView
@@ -529,10 +569,12 @@ type feedWeightAuthority struct {
 }
 
 type feedOwedCharge struct {
-	id     string
-	host   string
-	weight int
-	at     time.Time
+	id         string
+	host       string
+	weight     int
+	at         time.Time
+	protective bool
+	action     bool
 }
 
 func (a *feedWeightAuthority) mustSendTx(ctx context.Context, fn func(t *feedAuthTx) error) error {
@@ -545,9 +587,7 @@ func (a *feedWeightAuthority) mustSendTx(ctx context.Context, fn func(t *feedAut
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, feedAuthorityMustSendWait)
-	defer cancel()
-	err := a.tx(ctx, feedAuthorityMustSendOp, fn)
+	err := a.boundedTx(ctx, feedAuthorityMustSendOp, feedAuthorityMustSendWait, fn)
 	if cause := feedWeightRefusalCause(err); cause != "" {
 		a.stateMu.Lock()
 		a.skipUntil, a.skipErr = time.Now().Add(feedAuthorityFaultRetry), err
@@ -560,7 +600,7 @@ func (a *feedWeightAuthority) permitTx(ctx context.Context, p *feedRequestPermit
 	if p.mustSend {
 		return a.mustSendTx(ctx, fn)
 	}
-	return a.tx(ctx, op, fn)
+	return a.boundedTx(ctx, op, feedAuthorityOrdinaryWait, fn)
 }
 
 func (a *feedWeightAuthority) sendUnrecorded(p *feedRequestPermit, why error) {
@@ -569,7 +609,7 @@ func (a *feedWeightAuthority) sendUnrecorded(p *feedRequestPermit, why error) {
 	}
 	p.durable, p.unrecorded = false, true
 	a.forget(p.id)
-	a.logf("[feed-weight-shared] WARN: owner=%s sends reason=%s type=%s weight=%d outside the shared record (%v); the record gets the weight when it works again", a.key, p.reason, p.reqType, p.cost, why)
+	a.logf("[feed-weight-shared] WARN: owner=%s sends reason=%s type=%s weight=%d outside the shared record (%v); the record gets the weight when it works again", a.label(), p.reason, p.reqType, p.cost, why)
 	var r *feedWeightRefusal
 	if errors.As(why, &r) && r.Busy {
 		return
@@ -596,7 +636,7 @@ func (a *feedWeightAuthority) owe(p *feedRequestPermit, weight int) {
 			kept = append(kept, c)
 		}
 	}
-	a.owed = append(kept, feedOwedCharge{id: p.id, host: p.host, weight: weight, at: now})
+	a.owed = append(kept, feedOwedCharge{id: p.id, host: p.host, weight: weight, at: now, protective: p.protective, action: p.action})
 }
 
 func (t *feedAuthTx) chargeOwed(me *feedAuthOwner, adopted bool) {
@@ -607,18 +647,22 @@ func (t *feedAuthTx) chargeOwed(me *feedAuthOwner, adopted bool) {
 	if len(owed) == 0 {
 		return
 	}
-	recorded, paid := map[string]bool{}, map[string]bool{}
-	for _, c := range me.Charges {
-		recorded[c.ID] = true
-	}
+	recorded, paid := t.rec.chargesByID(), map[string]bool{}
 	total := 0
 	for _, c := range owed {
 		paid[c.id] = true
 		age := time.Since(c.at)
-		if adopted || recorded[c.id] || age >= feedBudgetWindow {
+		if prev := recorded[c.id]; prev != nil {
+			if prev.Weight > c.weight {
+				prev.Weight, prev.Startup = c.weight, min(prev.Startup, c.weight)
+				t.dirty = true
+			}
 			continue
 		}
-		me.Charges = append(me.Charges, &feedAuthCharge{ID: c.id, Host: c.host, Weight: c.weight, AtNs: max(t.now.Ns-int64(age), 0), AtWall: feedWallString(t.now.Wall.Add(-age))})
+		if adopted || age >= feedBudgetWindow {
+			continue
+		}
+		me.Charges = append(me.Charges, &feedAuthCharge{ID: c.id, Host: c.host, Weight: c.weight, AtNs: max(t.now.Ns-int64(age), 0), AtWall: feedWallString(t.now.Wall.Add(-age)), Protective: c.protective, Action: c.action})
 		total += c.weight
 		t.dirty = true
 	}
@@ -635,7 +679,7 @@ func (t *feedAuthTx) chargeOwed(me *feedAuthOwner, adopted bool) {
 		a.reportMu.Lock()
 		a.unrecordedOpen = false
 		a.reportMu.Unlock()
-		t.logs = append(t.logs, fmt.Sprintf("[feed-weight-shared] owner=%s the shared record works again: weight=%d of %d protective request(s) sent outside it is added", a.key, total, len(owed)))
+		t.logs = append(t.logs, fmt.Sprintf("[feed-weight-shared] owner=%s the shared record works again: weight=%d of %d protective request(s) sent outside it is added", a.label(), total, len(owed)))
 	})
 }
 
@@ -659,7 +703,7 @@ func newFeedWeightAuthority(role, configPath string, logf func(string, ...any)) 
 		pendingPause: map[string]feedPendingPause{},
 	}
 	a.view.status = feedSharedStatus{Coverage: feedSharedCoverageShared, Registry: "unregistered", Directory: a.dir, OwnerKey: a.key,
-		Role: role, ConfigPath: resolved, Incarnation: a.incarnation, Hosts: []feedSharedHostStatus{}, Owners: []feedSharedOwnerStatus{}}
+		Role: role, ConfigPath: resolved, Incarnation: a.incarnation, Hosts: []feedSharedHostStatus{}, Owners: []feedSharedOwnerStatus{}, Members: []feedSharedMemberStatus{}}
 	return a
 }
 
@@ -753,7 +797,10 @@ func (a *feedWeightAuthority) ensureDir() *feedWeightRefusal {
 	if err := feedAuthorityHookAt("dir"); err != nil {
 		return feedSharedRefusal(feedWeightCauseSharedStorage, fmt.Sprintf("shared weight directory %s: %v", a.dir, err))
 	}
-	for _, d := range []string{a.dir, filepath.Join(a.dir, feedAuthorityOwnersDir), feedAuthorityPolicyDir(a.dir)} {
+	if r := a.missingRefusal(); r != nil {
+		return r
+	}
+	for _, d := range []string{a.dir, filepath.Join(a.dir, feedAuthorityOwnersDir), feedAuthorityPolicyDir(a.dir), filepath.Join(a.dir, feedAuthorityMembersDir), feedAuthorityDebtDir(a.dir)} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return feedSharedRefusal(feedWeightCauseSharedStorage, fmt.Sprintf("shared weight directory %s: %v", d, err))
 		}
@@ -775,9 +822,23 @@ type feedAuthTx struct {
 	onCommit   []func()
 	onFinally  []func()
 	logs       []string
+	call       *feedTxCall
 }
 
-func (t *feedAuthTx) owner() *feedAuthOwner { return t.rec.Owners[t.a.key] }
+func (t *feedAuthTx) owner() *feedAuthOwner {
+	if t.a.isMember() {
+		return t.rec.Members[t.a.slot]
+	}
+	return t.rec.Owners[t.a.key]
+}
+
+func (t *feedAuthTx) setOwner(o *feedAuthOwner) {
+	if t.a.isMember() {
+		t.rec.Members[t.a.slot] = o
+		return
+	}
+	t.rec.Owners[t.a.key] = o
+}
 
 func (t *feedAuthTx) logLine(format string, args ...any) {
 	t.logs = append(t.logs, fmt.Sprintf(format, args...))
@@ -866,6 +927,7 @@ const (
 	feedAuthLoadAbsent
 	feedAuthLoadCorrupt
 	feedAuthLoadLegacy
+	feedAuthLoadPrevious
 )
 
 func loadFeedAuthRecord(path string, readOnly bool) (*feedAuthRecord, feedAuthLoad, string, *feedWeightRefusal) {
@@ -899,8 +961,8 @@ func loadFeedAuthRecord(path string, readOnly bool) (*feedAuthRecord, feedAuthLo
 	if err := json.Unmarshal(head.Version, &version); err != nil {
 		return nil, feedAuthLoadCorrupt, "version is not an integer", nil
 	}
-	if version != feedAuthorityVersion && version != feedAuthorityLegacyVersion {
-		return nil, 0, "", feedSharedRefusal(feedWeightCauseSharedVersion, fmt.Sprintf("%s has version %d; this binary reads versions %d and %d and never overwrites another version (run a binary that knows version %d on every participant; to go back to this binary, stop every participant, move %s aside and start them: the held reserves in %s stay, and one recovery hold follows)", path, version, feedAuthorityLegacyVersion, feedAuthorityVersion, version, path, feedAuthorityPolicyDir(filepath.Dir(path))))
+	if version < feedAuthorityLegacyVersion || version > feedAuthorityVersion {
+		return nil, 0, "", feedSharedRefusal(feedWeightCauseSharedVersion, fmt.Sprintf("%s has version %d; this binary reads versions %d to %d and never overwrites another version (run a binary that knows version %d on every participant; to go back to this binary, stop every participant, move %s aside and start them: the held reserves in %s stay, and one recovery hold follows)", path, version, feedAuthorityLegacyVersion, feedAuthorityVersion, version, path, feedAuthorityPolicyDir(filepath.Dir(path))))
 	}
 	rec := newFeedAuthRecord()
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -913,6 +975,9 @@ func loadFeedAuthRecord(path string, readOnly bool) (*feedAuthRecord, feedAuthLo
 	}
 	if rec.Version == feedAuthorityLegacyVersion {
 		return rec, feedAuthLoadLegacy, feedSHA256(raw), nil
+	}
+	if rec.Version != feedAuthorityVersion {
+		return rec, feedAuthLoadPrevious, feedSHA256(raw), nil
 	}
 	return rec, feedAuthLoadOK, "", nil
 }
@@ -929,17 +994,37 @@ func validateFeedAuthRecord(rec *feedAuthRecord) string {
 	if rec.Owners == nil {
 		rec.Owners = map[string]*feedAuthOwner{}
 	}
+	if rec.Members == nil {
+		rec.Members = map[string]*feedAuthOwner{}
+	}
 	if len(rec.Owners) > feedAuthorityMaxOwners {
 		return fmt.Sprintf("%d owners, above the %d cap", len(rec.Owners), feedAuthorityMaxOwners)
 	}
+	latest := rec.LastBootNs + int64(feedRateLimitPause)
 	for host, h := range rec.Hosts {
-		if h == nil || h.PauseUntilNs < 0 {
+		if h == nil || h.PauseUntilNs < 0 || h.PauseUntilNs > latest {
 			return fmt.Sprintf("host %s has an invalid pause", host)
 		}
 	}
-	for key, o := range rec.Owners {
+	if rec.UncertainUntilNs < 0 || rec.UncertainUntilNs > rec.LastBootNs+int64(feedBudgetWindow) {
+		return "the uncertain-use hold is outside one budget window"
+	}
+	for slot, o := range rec.Members {
+		if o == nil || !feedValidMemberSlot(slot) || o.Policy != (feedAuthPolicy{}) {
+			return fmt.Sprintf("member %q is invalid", slot)
+		}
+	}
+	for key, o := range rec.allRows() {
 		if o == nil || key == "" {
 			return "an owner entry is empty"
+		}
+		if issue := o.Demand.issue(); issue != "" {
+			return fmt.Sprintf("owner %s %s", key, issue)
+		}
+		for _, op := range o.Ops {
+			if op == nil || op.ID == "" || op.Host == "" || !feedWeightInRange(op.Bound, feedAuthorityMaxDebt) || !feedWeightInRange(op.Charged, feedAuthorityMaxDebt) {
+				return fmt.Sprintf("owner %s has an invalid operation bound", key)
+			}
 		}
 		p := o.Policy
 		if !feedWeightInRange(p.PerMinute, hlRESTWeightCeiling) || !feedWeightInRange(p.Startup, hlRESTWeightCeiling) || !feedWeightInRange(p.Reserve, hlRESTWeightCeiling) {
@@ -1045,6 +1130,7 @@ func (a *feedWeightAuthority) cleanStaleTemps() {
 			os.Remove(filepath.Join(a.dir, e.Name()))
 		}
 	}
+	a.cleanStaleDebtTemps()
 	for _, sub := range []string{feedAuthorityOwnersDir, feedAuthorityPoliciesDir} {
 		entries, err := os.ReadDir(filepath.Join(a.dir, sub))
 		if err != nil {
@@ -1079,7 +1165,10 @@ const (
 )
 
 func feedProbeOwnerLock(dir, key string, readOnly bool) (feedLockProbe, string) {
-	path := feedAuthorityOwnerLockPath(dir, key)
+	return feedProbeLock(feedAuthorityOwnerLockPath(dir, key), readOnly)
+}
+
+func feedProbeLock(path string, readOnly bool) (feedLockProbe, string) {
 	flags, how := os.O_RDWR, syscall.LOCK_EX
 	if readOnly {
 		flags, how = os.O_RDONLY, syscall.LOCK_SH
@@ -1172,7 +1261,7 @@ func feedRemoveString(list []string, v string) []string {
 }
 
 func (t *feedAuthTx) chargeFromPermit(p *feedAuthPermit) *feedAuthCharge {
-	return &feedAuthCharge{ID: p.ID, Host: p.Host, Weight: p.Cost, Startup: p.StartupPart, AtNs: t.now.Ns, AtWall: feedWallString(t.now.Wall)}
+	return &feedAuthCharge{ID: p.ID, Host: p.Host, Weight: p.Cost, Startup: p.StartupPart, AtNs: t.now.Ns, AtWall: feedWallString(t.now.Wall), Protective: p.Protective, Action: p.Action}
 }
 
 func (t *feedAuthTx) convertPermits(o *feedAuthOwner, keep func(*feedAuthPermit) bool) int {
@@ -1197,6 +1286,7 @@ func (t *feedAuthTx) convertPermits(o *feedAuthOwner, keep func(*feedAuthPermit)
 
 func (t *feedAuthTx) ownerDied(key string, o *feedAuthOwner, why string) {
 	n := t.convertPermits(o, nil)
+	t.endParticipant(key, o)
 	o.Active = false
 	o.StoppedNs = t.now.Ns
 	t.dirty = true
@@ -1213,8 +1303,9 @@ func (t *feedAuthTx) ownerDied(key string, o *feedAuthOwner, why string) {
 }
 
 func (t *feedAuthTx) sweep() {
+	t.sweepMembers()
 	for _, key := range t.rec.sortedOwnerKeys() {
-		if key == t.a.key {
+		if !t.a.isMember() && key == t.a.key {
 			continue
 		}
 		o := t.rec.Owners[key]
@@ -1250,6 +1341,11 @@ func (t *feedAuthTx) sweep() {
 
 func (t *feedAuthTx) prune() {
 	cut := t.now.Ns - int64(feedBudgetWindow)
+	t.pruneMembers(cut)
+	if t.rec.UncertainUntilNs != 0 && t.rec.UncertainUntilNs <= t.now.Ns {
+		t.rec.UncertainUntilNs, t.rec.UncertainReason = 0, ""
+		t.dirty = true
+	}
 	for key, o := range t.rec.Owners {
 		kept := o.Charges[:0]
 		for _, c := range o.Charges {
@@ -1291,7 +1387,16 @@ func containsString(list []string, v string) bool {
 }
 
 func (t *feedAuthTx) rebase(prevLast int64) {
-	for _, o := range t.rec.Owners {
+	t.rec.UncertainUntilNs, t.rec.UncertainReason = 0, ""
+	a := t.a
+	a.lastTxNs = 0
+	for _, o := range t.rec.rows() {
+		if o.LastNs != 0 {
+			o.LastNs = t.now.Ns
+		}
+		if o.Demand != nil {
+			o.Demand.AtNs = t.now.Ns
+		}
 		for _, c := range o.Charges {
 			c.AtNs = t.now.Ns
 		}
@@ -1327,7 +1432,7 @@ func (t *feedAuthTx) startRecovery(reason string, rebuild bool) *feedWeightRefus
 		HoldUntilNs: t.now.Ns + int64(feedBudgetWindow), PendingOwners: []string{}, UnknownOwners: []string{}}
 	if rebuild {
 		skip := ""
-		if a.registered {
+		if a.registered && !a.isMember() {
 			skip = a.key
 		}
 		rb, err := feedRebuildRows(a.dir, skip, false, t.now.Ns)
@@ -1357,13 +1462,14 @@ func (t *feedAuthTx) startRecovery(reason string, rebuild bool) *feedWeightRefus
 	} else {
 		for _, key := range t.rec.sortedOwnerKeys() {
 			o := t.rec.Owners[key]
-			if !o.Active || key == a.key {
+			if !o.Active || !a.isMember() && key == a.key {
 				continue
 			}
 			state, _ := feedProbeOwnerLock(a.dir, key, false)
 			switch state {
 			case feedOwnerDead:
 				t.convertPermits(o, nil)
+				t.endParticipant(key, o)
 				o.Active = false
 				o.StoppedNs = t.now.Ns
 			case feedOwnerLive:
@@ -1373,7 +1479,7 @@ func (t *feedAuthTx) startRecovery(reason string, rebuild bool) *feedWeightRefus
 			}
 		}
 	}
-	if a.registered {
+	if a.registered && !a.isMember() {
 		r.PendingOwners = feedAddUnique(r.PendingOwners, a.key)
 	}
 	sort.Strings(r.PendingOwners)
@@ -1426,19 +1532,20 @@ func (t *feedAuthTx) reconcile() {
 	me, adopted := t.owner(), false
 	if me == nil {
 		me = &feedAuthOwner{Bounds: map[string]*feedAuthBound{}, Permits: []*feedAuthPermit{}, Charges: []*feedAuthCharge{}, Reconstructed: true}
-		t.rec.Owners[a.key] = me
+		t.setOwner(me)
 		t.dirty = true
 	}
 	if me.Incarnation != "" && me.Incarnation != a.incarnation && !me.Reconstructed {
 		detail := fmt.Sprintf("incarnation %s is no longer the registered incarnation (%s)", a.incarnation, me.Incarnation)
 		if a.latch(feedWeightCauseSharedOwner, detail) {
-			t.logLine("[feed-weight-shared] CRITICAL: owner=%s %s; this process refuses every shared send", a.key, detail)
+			t.logLine("[feed-weight-shared] CRITICAL: owner=%s %s; this process refuses every shared send", a.label(), detail)
 		}
 		return
 	}
 	if me.Reconstructed || me.EpochID != t.rec.EpochID || !me.Active {
 		me.applyIdentity(a.identity())
 		me.Active = true
+		me.Demand = a.currentDemand()
 		if me.Reconstructed {
 			t.readoptHeap(me)
 			adopted = true
@@ -1451,7 +1558,7 @@ func (t *feedAuthTx) reconcile() {
 		}
 		t.dirty = true
 	}
-	if me.Policy != a.policy || me.Unproven || me.PolicyTx == "" {
+	if !a.isMember() && (me.Policy != a.policy || me.Unproven || me.PolicyTx == "") {
 		before := t.rec.commonReserve()
 		if tx, r := t.stagePolicy(a.key, a.identity(), a.policy, false); r != nil {
 			t.logLine("[feed-weight-shared] owner=%s record policy %+v differs from this owner's policy %+v and the correction is not staged yet (%s); the next transaction retries", a.key, me.Policy, a.policy, r.Detail)
@@ -1501,14 +1608,16 @@ func (t *feedAuthTx) permitRecord(p *feedRequestPermit, epoch string) *feedAuthP
 		state = feedPermitStateSending
 	}
 	return &feedAuthPermit{ID: p.id, Host: p.host, ReqType: p.reqType, Reason: p.reason, Input: p.input, Cost: p.cost,
-		StartupPart: p.startupPart, State: state, Incarnation: t.a.incarnation, EpochID: epoch, CreatedNs: t.now.Ns}
+		StartupPart: p.startupPart, State: state, Incarnation: t.a.incarnation, EpochID: epoch, CreatedNs: t.now.Ns, Protective: p.protective, Action: p.action}
 }
 
 func (t *feedAuthTx) readoptHeap(me *feedAuthOwner) {
-	l := t.a.ledger
-	if l == nil {
-		return
+	for i, l := range t.a.ledgerSet() {
+		t.readoptLedger(me, l, i)
 	}
+}
+
+func (t *feedAuthTx) readoptLedger(me *feedAuthOwner, l *feedRequestLedger, index int) {
 	l.mu.Lock()
 	heapNow := l.clock().UTC()
 	l.pruneLocked(heapNow)
@@ -1518,7 +1627,15 @@ func (t *feedAuthTx) readoptHeap(me *feedAuthOwner) {
 		bounds[k] = *b
 	}
 	l.mu.Unlock()
+	recorded := t.rec.chargesByID()
 	for i, c := range charges {
+		id := c.id
+		if id == "" {
+			id = fmt.Sprintf("readopt-%s-%s-%d-%d", t.a.incarnation, t.rec.EpochID, index, i)
+		}
+		if recorded[id] != nil {
+			continue
+		}
 		host := c.host
 		if host == "" {
 			host = feedHostOf(hlMainnetURL)
@@ -1527,7 +1644,7 @@ func (t *feedAuthTx) readoptHeap(me *feedAuthOwner) {
 		if age < 0 {
 			age = 0
 		}
-		me.Charges = append(me.Charges, &feedAuthCharge{ID: fmt.Sprintf("readopt-%s-%d", t.rec.EpochID, i), Host: host, Weight: c.weight,
+		me.Charges = append(me.Charges, &feedAuthCharge{ID: id, Protective: c.protective, Action: c.action, Host: host, Weight: c.weight,
 			Startup: c.startup, Debt: c.debt, AtNs: t.now.Ns - int64(age), AtWall: feedWallString(t.now.Wall.Add(-age))})
 	}
 	for typ, b := range bounds {
@@ -1560,7 +1677,7 @@ func (t *feedAuthTx) retryPendingPauses() {
 			delete(a.pendingPause, h)
 		}
 		a.stateMu.Unlock()
-		t.logs = append(t.logs, fmt.Sprintf("[feed-weight-shared] owner=%s shared pause committed after an earlier write failure: hosts=%s", a.key, strings.Join(hosts, ",")))
+		t.logs = append(t.logs, fmt.Sprintf("[feed-weight-shared] owner=%s shared pause committed after an earlier write failure: hosts=%s", a.label(), strings.Join(hosts, ",")))
 	})
 }
 
@@ -1639,12 +1756,17 @@ func (a *feedWeightAuthority) tx(ctx context.Context, op string, fn func(t *feed
 		return r
 	}
 	defer a.releaseGate()
+	if a.isMember() && !a.registered && !a.stopped && fn != nil {
+		if err := a.registerMemberLocked(ctx); err != nil && feedWeightRefusalCause(err) != feedWeightCauseSharedSlots {
+			return err
+		}
+	}
 	return a.txLocked(ctx, op, fn)
 }
 
 func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t *feedAuthTx) error) (result error) {
 	if a.stopped {
-		return feedSharedRefusal(feedWeightCauseSharedOwner, fmt.Sprintf("owner %s stopped", a.key))
+		return feedSharedRefusal(feedWeightCauseSharedOwner, fmt.Sprintf("owner %s stopped", a.label()))
 	}
 	if r := a.refuseFast(op); r != nil {
 		return r
@@ -1667,7 +1789,9 @@ func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t
 	if r := a.ensureDir(); r != nil {
 		return fail(r)
 	}
+	waited := time.Now()
 	lock, r := a.openAuthorityLock(ctx)
+	a.noteLockWait(time.Since(waited))
 	if r != nil {
 		return fail(r)
 	}
@@ -1707,6 +1831,9 @@ func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t
 		reason := feedAuthorityRecoveryMissing
 		if feedAuthorityDirEmpty(a.dir) {
 			reason = feedAuthorityRecoveryInitial
+			if r := a.requiredRefusal(op); r != nil {
+				return fail(r)
+			}
 		}
 		if r := t.startRecovery(reason, true); r != nil {
 			return fail(r)
@@ -1724,6 +1851,13 @@ func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t
 				return fail(r)
 			}
 		}
+		upgraded := state == feedAuthLoadLegacy || state == feedAuthLoadPrevious
+		if state == feedAuthLoadPrevious {
+			from := rec.Version
+			rec.Version = feedAuthorityVersion
+			t.dirty = true
+			t.logLine("[feed-weight-shared] %s moves from version %d (sha256 %s) to version %d: owners, charges, pauses and held reserves stay", a.recordPath(), from, detail, feedAuthorityVersion)
+		}
 		switch {
 		case rec.BootID != now.Boot:
 			prev := rec.LastBootNs
@@ -1735,13 +1869,16 @@ func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t
 		case a.clockFaulted:
 			t.startRecovery(feedAuthorityRecoveryClockFault, false)
 			clockRecovered = true
+		case upgraded:
+			t.startRecovery(feedAuthorityRecoveryUpgrade, false)
 		}
 	}
-	if a.clockFaulted && state != feedAuthLoadOK && state != feedAuthLoadLegacy {
+	if a.clockFaulted && state != feedAuthLoadOK && state != feedAuthLoadLegacy && state != feedAuthLoadPrevious {
 		clockRecovered = true
 	}
 	t.sweep()
 	t.reconcile()
+	t.absorbDebts()
 	t.prune()
 	t.retryPendingPauses()
 	t.maybeEndRecovery()
@@ -1752,6 +1889,7 @@ func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t
 	if state == feedAuthLoadOK && feedAuthoritySyncOp(op) {
 		t.syncEvidence()
 	}
+	t.stampActivity()
 	if t.dirty {
 		if err := a.writeRecord(t); err != nil {
 			return fail(feedSharedRefusal(feedWeightCauseSharedStorage, fmt.Sprintf("commit %s (%s): %v", a.recordPath(), op, err)))
@@ -1766,6 +1904,7 @@ func (a *feedWeightAuthority) txLocked(ctx context.Context, op string, fn func(t
 		a.clockFaulted = false
 	}
 	a.noteHealthy()
+	a.lastTxNs = t.now.Ns
 	for _, f := range t.onCommit {
 		f()
 	}
@@ -1788,7 +1927,7 @@ func feedAuthorityDirEmpty(dir string) bool {
 	if decls, err := feedReadDeclarations(dir); err != nil || len(decls) > 0 {
 		return false
 	}
-	return len(feedDeclaredLockKeys(dir)) == 0
+	return len(feedDeclaredLockKeys(dir)) == 0 && len(feedMemberLockSlots(dir)) == 0
 }
 
 func (a *feedWeightAuthority) ownerStatus(key string, o *feedAuthOwner) feedSharedOwnerStatus {
@@ -1823,8 +1962,8 @@ func feedRecoveryStatus(r *feedAuthRecovery, now feedBootReading) *feedSharedRec
 
 func (a *feedWeightAuthority) heapTimeOf(untilNs int64, now feedBootReading) time.Time {
 	var heapNow time.Time
-	if a.ledger != nil {
-		heapNow = a.ledger.clock().UTC()
+	if clock := a.heapTime(); clock != nil {
+		heapNow = clock.Now().UTC()
 	} else {
 		heapNow = now.Wall
 	}
@@ -1834,7 +1973,10 @@ func (a *feedWeightAuthority) heapTimeOf(untilNs int64, now feedBootReading) tim
 func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReading) {
 	st := feedSharedStatus{Coverage: feedSharedCoverageShared, Registry: "ok", Directory: a.dir, OwnerKey: a.key, Role: a.role,
 		ConfigPath: a.configPath, Incarnation: a.incarnation, CommonReserve: rec.commonReserve(), CombinedAllocation: rec.combinedAllocation(),
-		Capacity: rec.capacity(), Hosts: []feedSharedHostStatus{}, Owners: []feedSharedOwnerStatus{}}
+		Capacity: rec.capacity(), Hosts: []feedSharedHostStatus{}, Owners: []feedSharedOwnerStatus{}, Members: []feedSharedMemberStatus{}}
+	if a.isMember() {
+		st.Member = a.slot
+	}
 	if !a.registered {
 		st.Registry = "unregistered"
 		if a.registerErr != nil {
@@ -1848,7 +1990,7 @@ func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReadi
 	if len(pending) > 0 {
 		st.Registry = "pause_unavailable"
 	}
-	if me := rec.Owners[a.key]; me != nil && me.Active {
+	if me := rec.Owners[a.key]; me != nil && me.Active && !a.isMember() {
 		st.Allocation = me.Policy.allocation()
 	}
 	var nextExpiry time.Time
@@ -1857,11 +1999,14 @@ func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReadi
 		o := rec.Owners[key]
 		ost := a.ownerStatus(key, o)
 		st.Owners = append(st.Owners, ost)
-		if key == a.key {
+		if key == a.key && !a.isMember() {
 			st.Pending, st.InFlight, st.Charged, st.Debt = ost.Pending, ost.InFlight, ost.Charged, ost.Debt
 		} else if !o.Active {
 			st.StoppedOwnerDebt += ost.Charged
 		}
+	}
+	a.memberView(&st, rec, now)
+	for _, o := range rec.rows() {
 		for _, c := range o.Charges {
 			hosts[c.Host] = true
 			exp := a.heapTimeOf(c.AtNs+int64(feedBudgetWindow), now)
@@ -1871,6 +2016,9 @@ func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReadi
 		}
 		for _, p := range o.Permits {
 			hosts[p.Host] = true
+		}
+		for h := range o.Demand.hosts() {
+			hosts[h] = true
 		}
 	}
 	for h := range rec.Hosts {
@@ -1887,6 +2035,8 @@ func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReadi
 	shortfall := map[string]int64{}
 	for _, h := range hostList {
 		hs := feedSharedHostStatus{Host: h, Used: rec.usedOnHost(h), Pause: "clear"}
+		total, other := rec.demandOn(h, now.Ns, a.ownRow(rec))
+		hs.Demand, hs.OtherDemand = total.sum(), other.sum()
 		if hs.Used > st.Capacity {
 			hs.Shortfall = hs.Used - st.Capacity
 			shortfall[h] = hs.Shortfall
@@ -1906,6 +2056,12 @@ func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReadi
 	st.UnprovenOwners = rec.unprovenOwners()
 	if len(st.UnprovenOwners) > 0 {
 		st.Registry = "reserve_unproven"
+	}
+	if st.UncertainUntil != "" {
+		st.Registry = "uncertain_hold"
+	}
+	if len(st.StaleDemand) > 0 {
+		st.Registry = "demand_hold"
 	}
 	var holdUntil time.Time
 	if rec.Recovery != nil {
@@ -1941,23 +2097,25 @@ func (a *feedWeightAuthority) refreshView(rec *feedAuthRecord, now feedBootReadi
 		cur, was := shortfall[h], prevShortfall[h]
 		switch {
 		case cur > 0 && was == 0:
-			a.logf("[feed-weight-shared] owner=%s host=%s reserve shortfall=%d: used %d is above capacity %d (common reserve %d); no new participating reservation or pending send fits on this host until use falls", a.key, h, cur, rec.usedOnHost(h), st.Capacity, st.CommonReserve)
+			a.logf("[feed-weight-shared] owner=%s host=%s reserve shortfall=%d: used %d is above capacity %d (common reserve %d); no new participating reservation or pending send fits on this host until use falls", a.label(), h, cur, rec.usedOnHost(h), st.Capacity, st.CommonReserve)
 		case cur == 0 && was > 0:
-			a.logf("[feed-weight-shared] owner=%s host=%s reserve shortfall cleared: used %d fits capacity %d", a.key, h, rec.usedOnHost(h), st.Capacity)
+			a.logf("[feed-weight-shared] owner=%s host=%s reserve shortfall cleared: used %d fits capacity %d", a.label(), h, rec.usedOnHost(h), st.Capacity)
 		}
 	}
 	for _, h := range feedSortedKeys(feedKeySet(prevShortfall)) {
 		if !containsString(hostList, h) {
-			a.logf("[feed-weight-shared] owner=%s host=%s reserve shortfall cleared: no recorded use", a.key, h)
+			a.logf("[feed-weight-shared] owner=%s host=%s reserve shortfall cleared: no recorded use", a.label(), h)
 		}
 	}
 }
 
 func (a *feedWeightAuthority) mergePauses(rec *feedAuthRecord, now feedBootReading) {
-	l := a.ledger
-	if l == nil {
-		return
+	for _, l := range a.ledgerSet() {
+		mergeFeedPauses(l, rec, now)
 	}
+}
+
+func mergeFeedPauses(l *feedRequestLedger, rec *feedAuthRecord, now feedBootReading) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	heapNow := l.clock().UTC()
@@ -1999,6 +2157,7 @@ func (a *feedWeightAuthority) statusView() feedSharedStatus {
 	st := a.view.status
 	st.Hosts = append([]feedSharedHostStatus{}, st.Hosts...)
 	st.Owners = append([]feedSharedOwnerStatus{}, st.Owners...)
+	st.Members = append([]feedSharedMemberStatus{}, st.Members...)
 	return st
 }
 
@@ -2013,7 +2172,11 @@ func (a *feedWeightAuthority) sharedRoom(host string) int {
 			if h.Pause != "clear" {
 				return 0
 			}
-			room -= h.Used
+			room -= h.Used + h.OtherDemand
+			if h.Used == 0 && h.OtherDemand > 0 {
+				idle, _ := hlInfoWeightAtCap("candleSnapshot")
+				room = max(room, min(int64(idle), st.Capacity))
+			}
 		}
 	}
 	return int(max(room, 0))
@@ -2072,10 +2235,11 @@ func (a *feedWeightAuthority) register(ctx context.Context, policy *feedWeightPo
 }
 
 func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWeightPolicy) error {
-	if a.registered {
+	if a.registered && !a.isMember() {
 		return nil
 	}
 	a.policy = feedAuthPolicyOf(policy)
+	from := a.slotHold()
 	var lifetime *os.File
 	var lifetimeID feedFileID
 	err := a.txLocked(ctx, "register", func(t *feedAuthTx) error {
@@ -2108,7 +2272,7 @@ func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWe
 			return unsafe
 		}
 		before := t.rec.commonReserve()
-		tx, sr := t.stagePolicy(a.key, a.identity(), a.policy, false)
+		tx, sr := t.stagePolicy(a.key, a.ownerIdentity(), a.policy, false)
 		if sr != nil {
 			f.Close()
 			return sr
@@ -2128,6 +2292,11 @@ func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWe
 				}
 			}
 		}
+		seedCharges := me.Charges
+		if moved := t.takeMember(from); moved != nil {
+			me.Charges = append(append([]*feedAuthCharge{}, me.Charges...), moved.Charges...)
+			me.Permits, me.Ops = moved.Permits, moved.Ops
+		}
 		spent := 0
 		for _, c := range me.Charges {
 			spent += c.Startup
@@ -2139,6 +2308,8 @@ func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWe
 		me.Role, me.ConfigPath, me.Incarnation, me.PID = a.role, a.configPath, a.incarnation, a.pid
 		me.StartedWall, me.Active, me.EpochID, me.Policy, me.StartupLeft = feedWallString(a.startedWall), true, t.rec.EpochID, a.policy, left
 		me.PolicyTx = tx
+		me.LastNs = t.now.Ns
+		me.Demand = a.currentDemand()
 		t.rec.Owners[a.key] = me
 		t.noteReserveChange(before)
 		if r := t.rec.Recovery; r != nil {
@@ -2147,6 +2318,7 @@ func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWe
 		}
 		t.dirty = true
 		seed := *me
+		seed.Charges = seedCharges
 		seedNow := t.now
 		pauses := map[string]int64{}
 		for h, hp := range t.rec.Hosts {
@@ -2154,6 +2326,7 @@ func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWe
 		}
 		t.onCommit = append(t.onCommit, func() {
 			lifetime, lifetimeID = f, id
+			a.leaveMember(from)
 			a.registered = true
 			a.registerErr = nil
 			a.seedLedger(&seed, seedNow, left)
@@ -2167,6 +2340,9 @@ func (a *feedWeightAuthority) registerLocked(ctx context.Context, policy *feedWe
 			a.key, a.role, a.configPath, a.incarnation, a.policy.allocation(), a.policy.Reserve, t.rec.combinedAllocation(), t.rec.capacity(), left, a.dir, feedBootClockSource)
 		return nil
 	})
+	if err != nil && from != nil {
+		return err
+	}
 	if err != nil {
 		a.registerErr = err
 		a.viewMu.Lock()
@@ -2220,7 +2396,7 @@ func (a *feedWeightAuthority) redeclare(ctx context.Context, policy *feedWeightP
 		return r
 	}
 	defer a.releaseGate()
-	if !a.registered {
+	if !a.registered || a.isMember() {
 		if policy == nil {
 			a.policy = feedAuthPolicy{}
 			apply()
@@ -2263,21 +2439,24 @@ func (a *feedWeightAuthority) redeclare(ctx context.Context, policy *feedWeightP
 
 func (a *feedWeightAuthority) sendRefusalLocked(t *feedAuthTx) *feedWeightRefusal {
 	if c := a.latchedCause(); c != "" {
-		return feedSharedRefusal(c, fmt.Sprintf("owner %s latched its shared sends closed", a.key))
+		return feedSharedRefusal(c, fmt.Sprintf("owner %s latched its shared sends closed", a.label()))
 	}
 	if len(a.pendingPauses()) > 0 {
 		return feedSharedRefusal(feedWeightCauseSharedStorage, "a venue rate-limit pause could not be committed to the shared record; sends stay closed until it is")
 	}
 	if !a.registered {
-		detail := "this owner is not registered in the shared weight record"
+		detail, cause := "this owner is not registered in the shared weight record", feedWeightCauseSharedStorage
 		if a.registerErr != nil {
 			detail += ": " + a.registerErr.Error()
+			if feedWeightRefusalCause(a.registerErr) == feedWeightCauseSharedSlots {
+				cause = feedWeightCauseSharedSlots
+			}
 		}
-		return feedSharedRefusal(feedWeightCauseSharedStorage, detail)
+		return feedSharedRefusal(cause, detail)
 	}
 	me := t.owner()
 	if me == nil || me.Incarnation != a.incarnation || !me.Active {
-		return feedSharedRefusal(feedWeightCauseSharedOwner, fmt.Sprintf("owner %s incarnation %s is not the active registered incarnation", a.key, a.incarnation))
+		return feedSharedRefusal(feedWeightCauseSharedOwner, fmt.Sprintf("owner %s incarnation %s is not the active registered incarnation", a.label(), a.incarnation))
 	}
 	if r := t.rec.Recovery; r != nil {
 		return feedSharedRefusal(feedWeightCauseSharedHold, fmt.Sprintf("shared recovery generation %d (%s) holds every participating send until %s", r.Generation, r.Reason,
@@ -2285,6 +2464,10 @@ func (a *feedWeightAuthority) sendRefusalLocked(t *feedAuthTx) *feedWeightRefusa
 	}
 	if keys := t.rec.unprovenOwners(); len(keys) > 0 {
 		return feedSharedRefusal(feedWeightCauseSharedHold, fmt.Sprintf("the held weight reserve of owner(s) %s cannot be proved from the recovery evidence; participating sends stay held until each one restarts with its config or, once it is confirmed stopped, an operator runs go-trader feed-weight-release --owner <key>", strings.Join(keys, ",")))
+	}
+	if t.rec.UncertainUntilNs > t.now.Ns {
+		return feedSharedRefusal(feedWeightCauseSharedHold, fmt.Sprintf("use of the last minute can be missing from the shared record (%s); ordinary sends are held until %s", t.rec.UncertainReason,
+			feedWallString(t.now.Wall.Add(time.Duration(t.rec.UncertainUntilNs-t.now.Ns)))))
 	}
 	return nil
 }
@@ -2300,6 +2483,9 @@ func (a *feedWeightAuthority) reserve(ctx context.Context, p *feedRequestPermit)
 	if err := feedAuthorityHookAt("reserve:before"); err != nil {
 		return feedSharedRefusal(feedWeightCauseSharedStorage, err.Error())
 	}
+	if p.id == "" {
+		p.id = feedRandomID(8)
+	}
 	return a.permitTx(ctx, p, "reserve", func(t *feedAuthTx) error {
 		if r := a.sendRefusalLocked(t); r != nil && !(p.mustSend && r.Cause == feedWeightCauseSharedHold) {
 			return r
@@ -2307,23 +2493,18 @@ func (a *feedWeightAuthority) reserve(ctx context.Context, p *feedRequestPermit)
 		if err := a.hostPausedLocked(t, p.host); err != nil {
 			return err
 		}
-		used := t.rec.usedOnHost(p.host)
-		capacity := t.rec.capacity()
-		if !p.mustSend && used+int64(p.cost)+int64(p.protectiveKeep) > capacity {
-			cost := fmt.Sprintf("cost %d", p.cost)
-			if p.protectiveKeep > 0 {
-				cost += fmt.Sprintf(" with %d kept for protective work", p.protectiveKeep)
-			}
-			return feedSharedRefusal(feedWeightCauseSharedExhausted, fmt.Sprintf("%s does not fit %d of %d shared weight used on %s by every owner in the last %s (common reserve %d)",
-				cost, used, capacity, p.host, feedBudgetWindow, t.rec.commonReserve()))
+		if r := a.admissionRefusal(t, p, t.rec.usedOnHost(p.host)); r != nil {
+			return r
 		}
 		me := t.owner()
-		p.id = feedRandomID(8)
-		p.durableEpoch = t.rec.EpochID
-		p.durableState = feedPermitStatePending
-		me.Permits = append(me.Permits, t.permitRecord(p, t.rec.EpochID))
+		epoch := t.rec.EpochID
+		row := t.permitRecord(p, epoch)
+		row.State = feedPermitStatePending
+		me.Permits = append(me.Permits, row)
+		t.noteOpAdmission(me, p)
 		t.dirty = true
-		t.onCommit = append(t.onCommit, func() {
+		t.commitFor(func() {
+			p.durableEpoch, p.durableState = epoch, feedPermitStatePending
 			a.remember(p)
 		})
 		return nil
@@ -2373,13 +2554,12 @@ func (a *feedWeightAuthority) markSending(ctx context.Context, p *feedRequestPer
 		if err := a.hostPausedLocked(t, p.host); err != nil {
 			return refuse(err)
 		}
-		used := t.rec.usedOnHost(p.host)
-		if capacity := t.rec.capacity(); used > capacity && !p.mustSend {
-			return refuse(feedSharedRefusal(feedWeightCauseSharedExhausted, fmt.Sprintf("%d of %d shared weight is used on %s after the common reserve grew to %d", used, capacity, p.host, t.rec.commonReserve())))
+		if r := a.admissionRefusal(t, p, t.rec.usedOnHost(p.host)-int64(rp.Cost)); r != nil {
+			return refuse(r)
 		}
 		rp.State = feedPermitStateSending
 		t.dirty = true
-		t.onCommit = append(t.onCommit, func() { p.durableState = feedPermitStateSending })
+		t.commitFor(func() { p.durableState = feedPermitStateSending })
 		return nil
 	})
 }
@@ -2399,16 +2579,17 @@ func (a *feedWeightAuthority) closePermit(ctx context.Context, p *feedRequestPer
 		ctx = context.Background()
 	}
 	defer a.forget(p.id)
-	var pauseUntil int64
-	var pauseWall time.Time
 	write := func(fn func(t *feedAuthTx) error) error { return a.permitTx(ctx, p, "close", fn) }
 	if c.pause {
-		write = func(fn func(t *feedAuthTx) error) error { return a.tx(ctx, "close", fn) }
+		wait := feedAuthorityOrdinaryWait
+		if p.mustSend {
+			wait = feedAuthorityMustSendWait
+		}
+		write = func(fn func(t *feedAuthTx) error) error { return a.boundedTx(ctx, "close", wait, fn) }
 	}
 	err := write(func(t *feedAuthTx) error {
 		if c.pause {
-			pauseUntil, pauseWall = t.now.Ns+int64(feedRateLimitPause), t.now.Wall.Add(feedRateLimitPause)
-			t.commitPause(p.host, pauseUntil, pauseWall, c.retryAfter)
+			t.commitPause(p.host, t.now.Ns+int64(feedRateLimitPause), t.now.Wall.Add(feedRateLimitPause), c.retryAfter)
 		}
 		me, i := t.findPermit(p.id)
 		if i < 0 {
@@ -2417,7 +2598,7 @@ func (a *feedWeightAuthority) closePermit(ctx context.Context, p *feedRequestPer
 		t.dropPermit(me, i)
 		feedAuthorityHookAt("close:before_commit")
 		if c.charge > 0 {
-			me.Charges = append(me.Charges, &feedAuthCharge{ID: p.id, Host: p.host, Weight: c.charge, Startup: c.startup, AtNs: t.now.Ns, AtWall: feedWallString(t.now.Wall)})
+			me.Charges = append(me.Charges, &feedAuthCharge{ID: p.id, Host: p.host, Weight: c.charge, Startup: c.startup, AtNs: t.now.Ns, AtWall: feedWallString(t.now.Wall), Protective: p.protective, Action: p.action})
 		}
 		if c.debt > 0 {
 			me.Charges = append(me.Charges, &feedAuthCharge{ID: p.id + "-debt", Host: p.host, Weight: c.debt, Debt: true, AtNs: t.now.Ns, AtWall: feedWallString(t.now.Wall)})
@@ -2430,20 +2611,18 @@ func (a *feedWeightAuthority) closePermit(ctx context.Context, p *feedRequestPer
 		return nil
 	})
 	if err != nil && c.pause {
-		if pauseUntil == 0 {
-			if now, cerr := readFeedBoot(a.clock); cerr == nil {
-				pauseUntil, pauseWall = now.Ns+int64(feedRateLimitPause), now.Wall.Add(feedRateLimitPause)
-			} else {
-				pauseWall = time.Now().UTC().Add(feedRateLimitPause)
-			}
+		var pauseUntil int64
+		pauseWall := time.Now().UTC().Add(feedRateLimitPause)
+		if now, cerr := readFeedBoot(a.clock); cerr == nil {
+			pauseUntil, pauseWall = now.Ns+int64(feedRateLimitPause), now.Wall.Add(feedRateLimitPause)
 		}
 		a.stateMu.Lock()
 		a.pendingPause[p.host] = feedPendingPause{UntilNs: pauseUntil, Wall: pauseWall, RetryAfter: c.retryAfter}
 		a.stateMu.Unlock()
 		a.markPauseUnavailable(p.host, pauseWall)
-		a.logf("[feed-weight-shared] CRITICAL: owner=%s could not commit the rate-limit pause for %s: %v; this owner refuses every later send until the pause is committed", a.key, p.host, err)
+		a.logf("[feed-weight-shared] CRITICAL: owner=%s could not commit the rate-limit pause for %s: %v; this owner refuses every later ordinary send until the pause is committed, and protection waits for the end of the pause", a.label(), p.host, err)
 	} else if err != nil {
-		a.logf("[feed-weight-shared] owner=%s could not commit the outcome of permit %s (%v); the next transaction keeps its full reservation as a charge", a.key, p.id, err)
+		a.logf("[feed-weight-shared] owner=%s could not commit the outcome of permit %s (%v); the next transaction keeps its full reservation as a charge", a.label(), p.id, err)
 	}
 }
 
@@ -2465,7 +2644,7 @@ func (a *feedWeightAuthority) releasePermit(ctx context.Context, p *feedRequestP
 		return nil
 	})
 	if err != nil {
-		a.logf("[feed-weight-shared] owner=%s could not release permit %s (%v); the next transaction keeps it as a full charge", a.key, p.id, err)
+		a.logf("[feed-weight-shared] owner=%s could not release permit %s (%v); the next transaction keeps it as a full charge", a.label(), p.id, err)
 	}
 }
 
@@ -2475,6 +2654,10 @@ func (a *feedWeightAuthority) heartbeatOnce(ctx context.Context) {
 	}
 	defer a.releaseGate()
 	if a.stopped {
+		return
+	}
+	if a.isMember() {
+		a.memberHeartbeatLocked(ctx)
 		return
 	}
 	if !a.registered {
@@ -2502,7 +2685,11 @@ func (a *feedWeightAuthority) heartbeatOnce(ctx context.Context) {
 	if err := a.txLocked(ctx, "heartbeat", nil); err != nil {
 		a.logf("[feed-weight-shared] owner=%s heartbeat: %v", a.key, err)
 	}
-	if l := a.ledger; l != nil {
+	a.wakeLedgers()
+}
+
+func (a *feedWeightAuthority) wakeLedgers() {
+	for _, l := range a.ledgerSet() {
 		l.mu.Lock()
 		l.signalLocked()
 		l.mu.Unlock()
@@ -2523,6 +2710,18 @@ func (a *feedWeightAuthority) runHeartbeat(ctx context.Context) {
 }
 
 func (a *feedWeightAuthority) stop() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.stopNow()
+	}()
+	select {
+	case <-done:
+	case <-time.After(feedAuthorityStopBound + 500*time.Millisecond):
+	}
+}
+
+func (a *feedWeightAuthority) stopNow() {
 	ctx, cancel := context.WithTimeout(context.Background(), feedAuthorityStopBound)
 	defer cancel()
 	if r := a.acquireGate(ctx); r != nil {
@@ -2538,14 +2737,22 @@ func (a *feedWeightAuthority) stop() {
 			return nil
 		}
 		n := t.convertPermits(me, nil)
+		if len(me.Ops) > 0 {
+			t.endParticipant(a.label(), me)
+		}
+		me.Demand = nil
 		me.Active = false
 		me.StoppedNs = t.now.Ns
 		t.dirty = true
+		if a.isMember() {
+			t.logLine("[feed-weight-shared] member=%s kind=%s stopped: %d open permit(s) kept as full charges, unexpired charges kept", a.slot, a.kind, n)
+			return nil
+		}
 		t.logLine("[feed-weight-shared] owner=%s stopped: allocation removed, reserve %d held, %d open permit(s) kept as full charges, unexpired charges kept", a.key, me.Policy.Reserve, n)
 		return nil
 	})
 	if err != nil {
-		a.logf("[feed-weight-shared] owner=%s stop transaction failed (%v); peers remove the allocation once the lifetime lock is free", a.key, err)
+		a.logf("[feed-weight-shared] owner=%s stop transaction failed (%v); peers remove the allocation once the lifetime lock is free", a.label(), err)
 	}
 	a.stopped = true
 	if a.lifetime != nil {
@@ -2555,11 +2762,32 @@ func (a *feedWeightAuthority) stop() {
 }
 
 func (a *feedWeightAuthority) attach(l *feedRequestLedger) {
-	a.ledger = l
+	a.stateMu.Lock()
+	if a.heapClock == nil {
+		a.heapClock = newFeedAnchoredClock(a.clock)
+	}
+	clock := a.heapClock
+	switch {
+	case a.ledger == l || slices.Contains(a.extraLedgers, l):
+	case a.ledger == nil:
+		a.ledger = l
+	default:
+		a.extraLedgers = append(a.extraLedgers, l)
+	}
+	a.stateMu.Unlock()
 	l.mu.Lock()
 	l.authority = a
-	l.clock = newFeedAnchoredClock(a.clock).Now
+	l.clock = clock.Now
 	l.mu.Unlock()
+}
+
+func (a *feedWeightAuthority) ledgerSet() []*feedRequestLedger {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if a.ledger == nil {
+		return nil
+	}
+	return append([]*feedRequestLedger{a.ledger}, a.extraLedgers...)
 }
 
 func startFeedAuthority(a *feedWeightAuthority, policy *feedWeightPolicy, notifier *MultiNotifier, prefix string) int {
@@ -2740,6 +2968,8 @@ func forecastFeedAuthority(role, identityPath string, policy *feedWeightPolicy) 
 			if rec.Recovery != nil {
 				state = fmt.Sprintf("recovery generation %d (%s) in progress", rec.Recovery.Generation, rec.Recovery.Reason)
 			}
+		case feedAuthLoadPrevious:
+			view, state = rec, fmt.Sprintf("migration required (record version %d)", rec.Version)
 		case feedAuthLoadLegacy:
 			view = rec
 			if _, merr := feedMigrateRows(view, dir, true, 0); merr != nil {
@@ -2829,9 +3059,10 @@ func formatFeedSharedFields(sh feedSharedStatus) string {
 		}
 		hosts = append(hosts, part)
 	}
-	return fmt.Sprintf("shared_coverage=shared shared_registry=%s shared_owner=%s shared_allocation=%d shared_common_reserve=%d shared_combined_allocation=%d shared_capacity=%d shared_pending=%d shared_in_flight=%d shared_charged=%d shared_debt=%d shared_stopped_owner_debt=%d shared_hosts=%s shared_recovery=%s shared_owners=%d shared_unproven=%s shared_last_refusal=%q",
+	return fmt.Sprintf("shared_coverage=shared shared_registry=%s shared_owner=%s shared_allocation=%d shared_common_reserve=%d shared_combined_allocation=%d shared_capacity=%d shared_pending=%d shared_in_flight=%d shared_charged=%d shared_debt=%d shared_stopped_owner_debt=%d shared_hosts=%s shared_recovery=%s shared_owners=%d shared_unproven=%s shared_member=%q shared_members=%d shared_service_slots=%s shared_command_slots=%s shared_uncertain_until=%q shared_stale_demand=%s shared_lock_wait_ms=%d shared_last_refusal=%q",
 		sh.Registry, sh.OwnerKey, sh.Allocation, sh.CommonReserve, sh.CombinedAllocation, sh.Capacity, sh.Pending, sh.InFlight, sh.Charged, sh.Debt,
-		sh.StoppedOwnerDebt, joinFeedNames(hosts), recovery, len(sh.Owners), joinFeedNames(sh.UnprovenOwners), sh.LastRefusal)
+		sh.StoppedOwnerDebt, joinFeedNames(hosts), recovery, len(sh.Owners), joinFeedNames(sh.UnprovenOwners),
+		sh.Member, len(sh.Members), sh.ServiceSlots, sh.CommandSlots, sh.UncertainUntil, joinFeedNames(sh.StaleDemand), sh.LockWaitMs, sh.LastRefusal)
 }
 
 func feedSharedCycleLine(l *feedRequestLedger) string {

@@ -13,7 +13,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+sys.path.append(os.path.join(os.path.dirname(_HERE), "shared_tools"))
+
+import hl_request_channel
 import ledger_export_contract as contract
+
+hl_request_channel.install()
 
 INFO_URL = "https://api.hyperliquid.xyz/info"
 SCHEMA = "go-trader.resting-tp-capture"
