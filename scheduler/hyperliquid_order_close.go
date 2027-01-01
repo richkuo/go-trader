@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"trading-scheduler/internal/hlsign"
+	"trading-scheduler/internal/ordersafety"
 )
 
 func hlCloseFailure(symbol, outcome string, err error) *HyperliquidCloseResult {
@@ -74,7 +75,7 @@ func goHLSizedClose(req hlSizedCloseRequest) (*HyperliquidCloseResult, string, e
 	if err := op.reserve(append(repeatHLReason(feedRestHLSignedCancel, len(cancelOIDs)), feedRestHLSignedClose)...); err != nil {
 		return notSent(op, err)
 	}
-	send, err := op.openSend(req.Side, cloid, "", 0, size, req.Mode != hlCloseModeReduceOnly)
+	send, err := op.openSend(req.Side, cloid, "", 0, size, req.Mode.operation())
 	if err != nil {
 		return notSent(op, err)
 	}
@@ -156,7 +157,7 @@ func goHLClose(auth hlWriteAuth, symbol string, partialSz *float64, cancelStopLo
 		if planned.IsBuy {
 			side = "buy"
 		}
-		if send, err = op.openSend(side, cloid, "", 0, planned.Size, false); err != nil {
+		if send, err = op.openSend(side, cloid, "", 0, planned.Size, ordersafety.ReduceClose); err != nil {
 			return notSent(op, err)
 		}
 	}

@@ -26,8 +26,8 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
 
 ## Repo (`scheduler/*.go`=`main`)
-- Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`,RH:`rhOrderOp`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx>0`+`TotalSz>0`);`check_hyperliquid.py execute` exits 1 on no fill
-- Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin,unknown=hold);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
+- Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`,RH:`rhOrderOp`;unknown=hold,resend=`internal/ordersafety`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx`,`TotalSz`>0);`check_hyperliquid.py execute` exits 1 on no fill
+- Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
 - `planHLCloseOrder`=SOLE size+mode for SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
 - UI:`mu>strategiesMu`,loopback only(container wildcard+token)
 - `config*.go`:`close_strategy` canonical,unknown-key guard
@@ -110,7 +110,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - Trades:`is_close`/`realized_pnl`;`#T` counts opens by `(strategy_id,position_id)`
 - HL kill-switch shared-coin fill split fail-closed;close short=buy,else sell
 - Invert:composer ONLY(`invert_open_signal`+echo);same-side close zeroed
-- Output:`sort.Strings(keys)`
+- Output:`sort.Strings`
 - Regime:`adx` default,`composite` opt-in;bare `ranging_directional` covers `_up`/`_down` for gating,certs exact-match
 - Registries:all SKILL.md Add Or Change Strategies steps;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable suppresses new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
 - HL stops(`EffectiveStopLossPct`):7 exclusive owners(none=`DefaultStopLossATRMult=1.0`);scalar-regime swap blocked if open.`risk_per_trade_pct`:unresolvable stop=fail-closed,exclusive vs sizing_leverage/margin/scale_in.Trailing SL replace only past `TrailingStopMinMovePct`;`stop/TP Q=hlOwnStopShare`;snapshot=full protection surface.Peers share `margin_mode`+`leverage`;`update_leverage` if flat
@@ -120,7 +120,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 ## PRs/issues
 - Best solution:cost/time/code never narrow;branch+PR,issue-claim vs code,destructive safety win.ETAs:runs only;complexity=scope+risk
 - No bare `#N` in lists;proof after `## Summary`.Bodies end `LLM: <model> | <effort> | Harness: <action>`,no `Co-authored-by`
-- Old PR:diff `origin/main..HEAD` for reverts.Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
+- Old PR:diff `origin/main..HEAD`(reverts).Reviews:`.github/prompts/pr-review-format-local.md`,never gate on CI;findings:invariant+breaking states(inverse,compound)
 
 ## Deploy
 - Update ONLY `bash scripts/update.sh --restart`,never Go alone:1 argv contract/SHA;`update_resolve_db_exclude` lists all state files(+`paper_sources[].db_file`)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"trading-scheduler/internal/hlsign"
+	"trading-scheduler/internal/ordersafety"
 )
 
 const (
@@ -67,14 +68,16 @@ func hlUsedNonceRefusal(text string, mainnet bool) bool {
 	return false
 }
 
-type hlSendClass uint8
+type hlSendClass = ordersafety.Send
 
 const (
-	hlSendNotSent hlSendClass = iota
-	hlSendUnknown
-	hlSendRejected
-	hlSendAcked
+	hlSendNotSent  = ordersafety.NotSent
+	hlSendUnknown  = ordersafety.SendUnknown
+	hlSendRejected = ordersafety.Refused
+	hlSendAcked    = ordersafety.Answered
 )
+
+var hlOrderRules = ordersafety.Rules{SendsBeforeConnection: 1, SendsAfterProvenRefusal: 2, CloseProvesPrior: true, ReduceWithoutRecord: true, SettlesAgain: true}
 
 type hlSendReply struct {
 	Class     hlSendClass
@@ -91,7 +94,7 @@ type hlSendOptions struct {
 
 func (op *hlOrderOp) send(action hlsign.Action, opts hlSendOptions) hlSendReply {
 	reply := op.sendOnce(action, opts)
-	if reply.usedNonce {
+	if hlOrderRules.SendAgain(reply.Class, reply.usedNonce, 1) {
 		if op.remaining() < hlReadRequestTimeout+opts.KeepTime {
 			op.warnf("%s: the venue refused a used nonce and too little time remains for a new nonce", action.Type())
 			return reply
@@ -165,8 +168,8 @@ func (op *hlOrderOp) dispatch(action hlsign.Action, body []byte, timeout time.Du
 	resp, err := egressExchangeClient(timeout).Do(req)
 	if err != nil {
 		permit.finish(0, "")
-		if !connected.Load() {
-			return hlSendReply{Class: hlSendNotSent, Detail: redactHLKeyLike(fmt.Sprintf("%s was not sent: %v", action.Type(), err))}
+		if class := ordersafety.TransportFailure(connected.Load()); class == hlSendNotSent {
+			return hlSendReply{Class: class, Detail: redactHLKeyLike(fmt.Sprintf("%s was not sent: %v", action.Type(), err))}
 		}
 		return unknown("the %s request left and no reply arrived: %v", action.Type(), err)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"trading-scheduler/internal/hlsign"
+	"trading-scheduler/internal/ordersafety"
 )
 
 type hlOrderOp struct {
@@ -34,16 +35,24 @@ func (sel hlReadSelection) ordersInGo() bool {
 func routeHLOrder(auth hlWriteAuth, script string) (hlWriteAuth, bool) {
 	sel := auth.selection()
 	auth.engine = &sel
-	if !sel.ordersInGo() {
-		return auth, false
+	auth.sender = auth.sender.Fix(auth.orderEngine(script))
+	return auth, auth.sender == ordersafety.EngineGo
+}
+
+func (a hlWriteAuth) orderEngine(script string) ordersafety.Engine {
+	if !a.selection().ordersInGo() {
+		return ordersafety.EnginePython
 	}
-	for _, candidate := range []string{auth.script, strings.TrimSpace(script)} {
+	for _, candidate := range []string{a.script, strings.TrimSpace(script)} {
 		if candidate != "" && candidate != hyperliquidLiveCloseScript && hlReadScriptCustom(candidate) {
 			noteHLReadException(hlReadExceptionScript, candidate)
-			return auth, false
+			return ordersafety.EnginePython
 		}
 	}
-	return auth, hlReadAccountReady(hyperliquidCheckScript)
+	if !hlReadAccountReady(hyperliquidCheckScript) {
+		return ordersafety.EnginePython
+	}
+	return ordersafety.EngineGo
 }
 
 func beginHLOrderOp(auth hlWriteAuth, coin string, reason feedRestReason, timeout time.Duration) (*hlOrderOp, error) {

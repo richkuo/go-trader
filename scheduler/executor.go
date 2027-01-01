@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"trading-scheduler/internal/ordersafety"
 )
 
 type pythonScriptTimeoutError struct {
@@ -608,6 +610,7 @@ func RunHyperliquidExecute(auth hlWriteAuth, script, symbol, side string, size, 
 	if err := auth.check(hlWriteExecute, symbol, 0); err != nil {
 		return nil, "", err
 	}
+	auth = auth.withEngine(pinHLEngine())
 	args := buildHyperliquidExecuteArgs(symbol, side, size, stopLossPct, cancelStopLossOID, prevPosQty, marginMode, leverage, closeMode, snapshot, extraCancelOIDs...)
 	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
 		return nil, "", err
@@ -617,7 +620,7 @@ func RunHyperliquidExecute(auth hlWriteAuth, script, symbol, side string, size, 
 			return &HyperliquidExecuteResult{Platform: "hyperliquid", Timestamp: hlOrderTimestamp(), Error: hold, OrderOutcome: hlOrderOutcomeNotSent}, "", nil
 		}
 	} else if closeMode != hlCloseModeWhole {
-		if ev, hold := auth.record.resumeClose(script, symbol, side, auth.record.bookQty()); hold != "" {
+		if ev, hold := auth.record.resumeClose(closeMode.operation(), script, symbol, side, auth.record.bookQty()); hold != "" {
 			return &HyperliquidExecuteResult{Platform: "hyperliquid", Timestamp: hlOrderTimestamp(), Error: hold, OrderOutcome: hlOrderOutcomeNotSent}, "", nil
 		} else if ev != nil {
 			return &HyperliquidExecuteResult{Platform: "hyperliquid", Timestamp: hlOrderTimestamp(), OrderOutcome: "filled", Recorded: true, Execution: &HyperliquidExecution{Action: side, Symbol: symbol, Size: size,
@@ -1130,11 +1133,12 @@ func RunHyperliquidSizedClose(script string, req hlSizedCloseRequest) (*Hyperliq
 	if err := req.Auth.check(hlWriteClose, req.Symbol, 0); err != nil {
 		return hlCloseNotSentResult(req.Symbol, err), "", err
 	}
+	req.Auth = req.Auth.withEngine(pinHLEngine())
 	args := buildHyperliquidSizedCloseArgs(req)
 	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
 		return hlCloseNotSentResult(req.Symbol, err), "", err
 	}
-	if res, err := resumeHLClose(req.Auth, req.Symbol, req.Side); res != nil {
+	if res, err := resumeHLClose(req.Auth, req.Mode.operation(), req.Symbol, req.Side); res != nil {
 		return res, "", err
 	}
 	if auth, use := routeHLOrder(req.Auth, script); use {
@@ -1210,12 +1214,12 @@ func RunHyperliquidCloseCancelAfterFill(auth hlWriteAuth, script, symbol string,
 	return runHyperliquidClose(auth, script, symbol, partialSz, cancelStopLossOIDs, true)
 }
 
-func resumeHLClose(auth hlWriteAuth, symbol, side string) (*HyperliquidCloseResult, error) {
+func resumeHLClose(auth hlWriteAuth, operation ordersafety.Operation, symbol, side string) (*HyperliquidCloseResult, error) {
 	script := auth.script
 	if script == "" {
 		script = hyperliquidCheckScript
 	}
-	ev, hold := auth.record.resumeClose(script, symbol, side, auth.record.bookQty())
+	ev, hold := auth.record.resumeClose(operation, script, symbol, side, auth.record.bookQty())
 	switch {
 	case hold != "":
 		err := errors.New(hold)
@@ -1235,12 +1239,13 @@ func runHyperliquidClose(auth hlWriteAuth, script, symbol string, partialSz *flo
 	if err := auth.check(hlWriteClose, symbol, 0); err != nil {
 		return hlCloseNotSentResult(symbol, err), "", err
 	}
+	auth = auth.withEngine(pinHLEngine())
 	args := buildHyperliquidCloseArgs(symbol, partialSz, cancelStopLossOIDs, cancelProtectionAfterClose)
 	if err := venueSideEffectLaunchRefusal(script, args); err != nil {
 		return hlCloseNotSentResult(symbol, err), "", err
 	}
 	if partialSz != nil {
-		if res, err := resumeHLClose(auth, symbol, auth.record.side()); res != nil {
+		if res, err := resumeHLClose(auth, ordersafety.ReduceClose, symbol, auth.record.side()); res != nil {
 			return res, "", err
 		}
 	}

@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"trading-scheduler/internal/ordersafety"
 )
 
 const (
@@ -120,6 +123,40 @@ func (r *hlSendRecord) critical(format string, args ...any) {
 	}
 }
 
+func (m hlCloseMode) operation() ordersafety.Operation {
+	switch m {
+	case hlCloseModeNone:
+		return ordersafety.Entry
+	case hlCloseModeReduceOnly:
+		return ordersafety.ReduceClose
+	}
+	return ordersafety.CrossClose
+}
+
+func hlIntentState(status string) ordersafety.State {
+	switch status {
+	case hlIntentSubmitting:
+		return ordersafety.Submitting
+	case hlIntentUnknown:
+		return ordersafety.Waiting
+	case hlIntentSettling:
+		return ordersafety.Settling
+	case hlIntentSettled, hlIntentNoFill, hlIntentCleared:
+		return ordersafety.Final
+	}
+	return ordersafety.StateUnreadable
+}
+
+func hlPriorOf(open int, err error) ordersafety.Prior {
+	switch {
+	case err != nil:
+		return ordersafety.PriorUnreadable
+	case open == 0:
+		return ordersafety.PriorClear
+	}
+	return ordersafety.PriorUnresolved
+}
+
 func (r *hlSendRecord) openRows(coin string) ([]*hlSendIntent, error) {
 	rows, err := r.store.unresolvedHLSendIntents()
 	if err != nil {
@@ -146,11 +183,11 @@ func (r *hlSendRecord) entryHold(coin string) string {
 		return ""
 	}
 	rows, err := r.openRows(coin)
+	if hlOrderRules.Admit(ordersafety.Entry, hlPriorOf(len(rows), err)) == ordersafety.Proceed {
+		return ""
+	}
 	if err != nil {
 		return fmt.Sprintf("the unresolved order records of %s are unreadable: %v", r.strategyID, err)
-	}
-	if len(rows) == 0 {
-		return ""
 	}
 	in := rows[0]
 	return fmt.Sprintf("order %s (%s %s %s, client order %s) is still unresolved, so no new entry is sent for %s on %s; closes, stops and cancels continue", in.ID, in.Kind, in.Side, in.Coin, in.Cloid, r.strategyID, coin)
@@ -165,6 +202,9 @@ func (st *StateStore) settleHLSendIntentIfBooked(in *hlSendIntent, orderID strin
 }
 
 func (st *StateStore) moveHLSendIntent(in *hlSendIntent, status string, ev *entryIntentEvidence, hold string) error {
+	if !hlOrderRules.May(hlIntentState(in.Status), hlIntentState(status)) {
+		return fmt.Errorf("order record %s cannot move from %s to %s", in.ID, in.Status, status)
+	}
 	db, err := st.liveFile()
 	if err != nil {
 		return err
@@ -239,10 +279,10 @@ type hlOpenSend struct {
 	intent *hlSendIntent
 }
 
-func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size float64, addsRisk bool) (*hlOpenSend, error) {
+func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size float64, operation ordersafety.Operation) (*hlOpenSend, error) {
 	r := op.auth.record
 	if r == nil || r.store == nil {
-		if addsRisk {
+		if !hlOrderRules.WithoutRecord(operation) {
 			return nil, errors.New("this order needs a durable order record, but no state store is attached; nothing was sent")
 		}
 		return nil, nil
@@ -253,7 +293,7 @@ func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size f
 	req := r.request
 	req.Entry.Version, req.Entry.Script, req.Entry.SubmittedAtMs = entryIntentRequestVersion, op.auth.script, now.UnixMilli()
 	req.Entry.Side, req.Entry.Size, req.Entry.StopLossPct = side, size, stopLossPct
-	if r.kind != hlIntentClose || addsRisk {
+	if r.kind != hlIntentClose || operation != ordersafety.ReduceClose {
 		in.ExpiresAfterMs = now.Add(hlEntryOrderExpiry).UnixMilli()
 		if stopCloid != "" {
 			in.StopExpiresAfterMs = now.Add(hlEntryStopExpiry).UnixMilli()
@@ -279,7 +319,7 @@ func (op *hlOrderOp) openSend(side, cloid, stopCloid string, stopLossPct, size f
 		return db.reserveHLSendIntent(in)
 	}()
 	if err != nil {
-		if addsRisk {
+		if !hlOrderRules.WithoutRecord(operation) {
 			return nil, fmt.Errorf("the durable order record could not be saved, so nothing was sent: %w", err)
 		}
 		r.critical("%s %s: the record of a reducing close could not be saved (%v); the close is sent without it", r.strategyID, op.coin, err)
@@ -297,6 +337,20 @@ func (s *hlOpenSend) expiresAfterMs() int64 {
 
 var hlRepliedSends sync.Map
 
+func hlReplyAction(outcome string) ordersafety.Action {
+	switch outcome {
+	case hlOrderOutcomeNotSent:
+		return ordersafety.Conclude(ordersafety.NotSent, ordersafety.Unproven)
+	case hlOrderOutcomeRejected:
+		return ordersafety.Conclude(ordersafety.Refused, ordersafety.Unproven)
+	case "filled":
+		return ordersafety.Conclude(ordersafety.Answered, ordersafety.Filled)
+	case "resting":
+		return ordersafety.Conclude(ordersafety.Answered, ordersafety.Working)
+	}
+	return ordersafety.Conclude(ordersafety.SendUnknown, ordersafety.Unproven)
+}
+
 func (s *hlOpenSend) finish(outcome, detail string, ev entryIntentEvidence) {
 	if s == nil {
 		return
@@ -304,10 +358,10 @@ func (s *hlOpenSend) finish(outcome, detail string, ev entryIntentEvidence) {
 	in := s.intent
 	ev.Outcome, ev.Detail, ev.ObservedAtMs = outcome, detail, tradingNow().UnixMilli()
 	status, hold := hlIntentUnknown, "the venue gave no provable outcome: "+detail
-	switch outcome {
-	case "not_sent", "rejected":
+	switch hlReplyAction(outcome) {
+	case ordersafety.NoFill:
 		status, hold = hlIntentNoFill, ""
-	case "filled", "resting":
+	case ordersafety.Settle, ordersafety.Track:
 		status, hold = hlIntentSettling, ""
 		hlRepliedSends.Store(in.ID, true)
 	}
@@ -316,19 +370,23 @@ func (s *hlOpenSend) finish(outcome, detail string, ev entryIntentEvidence) {
 	}
 }
 
-func (r *hlSendRecord) resumeClose(script, coin, side string, bookQty float64) (*entryIntentEvidence, string) {
+func (r *hlSendRecord) resumeClose(operation ordersafety.Operation, script, coin, side string, bookQty float64) (*entryIntentEvidence, string) {
 	if r == nil || r.store == nil || r.kind != hlIntentClose {
 		return nil, ""
 	}
 	rows, err := r.openRows(coin)
-	if err != nil {
-		r.critical("%s %s: the earlier close records are unreadable (%v); the close is sent without them", r.strategyID, coin, err)
+	rows = slices.DeleteFunc(rows, func(in *hlSendIntent) bool { return in.Kind != hlIntentClose })
+	switch hlOrderRules.Admit(operation, hlPriorOf(len(rows), err)) {
+	case ordersafety.ProveFirst:
+	case ordersafety.Proceed:
+		if err != nil {
+			r.critical("%s %s: the earlier close records are unreadable (%v); the close is sent without them", r.strategyID, coin, err)
+		}
 		return nil, ""
+	default:
+		return nil, fmt.Sprintf("the earlier close records of %s on %s hold this order", r.strategyID, coin)
 	}
 	for _, in := range rows {
-		if in.Kind != hlIntentClose {
-			continue
-		}
 		req, err := parseHLSendRequest(in)
 		if err != nil {
 			return nil, err.Error()
@@ -343,10 +401,10 @@ func (r *hlSendRecord) resumeClose(script, coin, side string, bookQty float64) (
 			return nil, fmt.Sprintf("the earlier close %s filled and its booking is not saved yet", in.ID)
 		}
 		ev, noFill, hold := proveHLClose(in, req, script)
-		switch {
-		case hold != "":
+		switch action := hlProofAction(ev, noFill, hold); {
+		case action == ordersafety.Hold:
 			return nil, fmt.Sprintf("the earlier close %s (client order %s) is unresolved: %s", in.ID, in.Cloid, hold)
-		case noFill:
+		case action == ordersafety.NoFill:
 			if err := r.store.moveHLSendIntent(in, hlIntentNoFill, ev, ""); err != nil {
 				return nil, err.Error()
 			}
@@ -407,6 +465,31 @@ func proveHLClose(in *hlSendIntent, req hlSendRequest, script string) (*entryInt
 		return nil, false, "the venue has no such order, but the position changed since it was sent"
 	}
 	return &entryIntentEvidence{Outcome: "unaccepted", Detail: "no order or fill carries the client order id and the position is unchanged", ObservedAtMs: now.UnixMilli()}, true, ""
+}
+
+func hlProofAction(ev *entryIntentEvidence, noFill bool, hold string) ordersafety.Action {
+	evidence := ordersafety.Unproven
+	switch {
+	case hold != "" || ev == nil:
+	case noFill:
+		evidence = ordersafety.Absent
+	default:
+		evidence = ordersafety.Filled
+	}
+	return ordersafety.Conclude(ordersafety.SendUnknown, evidence)
+}
+
+func (in *hlSendIntent) recoveryAction(kind entryRecoveryVerdictKind, order *entryRecoveryOrder) ordersafety.Action {
+	evidence := ordersafety.Unproven
+	switch {
+	case kind == entryRecoveryNoFill:
+		evidence = ordersafety.Absent
+	case in.Kind == hlIntentLimit && order != nil && order.Found:
+		evidence = ordersafety.Working
+	case kind == entryRecoveryFilled:
+		evidence = ordersafety.Filled
+	}
+	return ordersafety.Conclude(ordersafety.SendUnknown, evidence)
 }
 
 func (ev *entryIntentEvidence) orderID() int64 {
@@ -528,33 +611,33 @@ func (r *hlSendRecord) recoverOne(cfg *Config, sc StrategyConfig, state *AppStat
 			return
 		}
 	}
-	switch {
-	case verdict.Kind == entryRecoveryNoFill:
+	switch in.recoveryAction(verdict.Kind, res.Order) {
+	case ordersafety.NoFill:
 		if err := r.store.moveHLSendIntent(in, hlIntentNoFill, &verdict.Evidence, ""); err != nil {
 			r.hold(in, err.Error())
 			return
 		}
 		logger.Info("Order record %s (%s %s) resolved with no fill (%s)", in.ID, in.Kind, in.Coin, verdict.Evidence.Outcome)
-	case in.Kind == hlIntentLimit && res.Order != nil && res.Order.Found:
+	case ordersafety.Track:
 		r.queueRecoveredLimit(in, req, res.Order)
-	case verdict.Kind != entryRecoveryFilled:
-		r.hold(in, verdict.Reason)
-	default:
+	case ordersafety.Settle:
 		r.bookRecovered(cfg, sc, state, s, mu, in, req, verdict.Evidence, logger)
+	default:
+		r.hold(in, verdict.Reason)
 	}
 }
 
 func (r *hlSendRecord) recoverClose(in *hlSendIntent, req hlSendRequest, script string) {
 	ev, noFill, hold := proveHLClose(in, req, script)
-	switch {
-	case hold != "":
-		r.hold(in, hold)
-	case noFill:
+	switch hlProofAction(ev, noFill, hold) {
+	case ordersafety.NoFill:
 		if err := r.store.moveHLSendIntent(in, hlIntentNoFill, ev, ""); err != nil {
 			r.hold(in, err.Error())
 		}
-	default:
+	case ordersafety.Settle:
 		r.hold(in, fmt.Sprintf("the close filled %.8f in order %s, but the book still holds the size from before it; the next close of this position books that fill and sends nothing", ev.FilledQty, ev.VenueOrderID))
+	default:
+		r.hold(in, hold)
 	}
 }
 

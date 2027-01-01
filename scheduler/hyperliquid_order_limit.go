@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"trading-scheduler/internal/hlsign"
+	"trading-scheduler/internal/ordersafety"
 )
 
 const (
@@ -65,7 +66,7 @@ func goHLLimitOpen(auth hlWriteAuth, symbol, side string, size, limitPx float64,
 	if err := op.reserve(planned...); err != nil {
 		return refuse(op, err)
 	}
-	send, err := op.openSend(side, cloid, "", 0, order.Size, true)
+	send, err := op.openSend(side, cloid, "", 0, order.Size, ordersafety.Entry)
 	if err != nil {
 		return refuse(op, err)
 	}
