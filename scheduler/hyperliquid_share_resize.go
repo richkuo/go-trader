@@ -42,6 +42,10 @@ func pendingManualActionOnSymbol(store *StateStore, symbol string) (bool, error)
 		return false, err
 	}
 	defer unlock()
+	return manualActionQueuedOnSymbol(db, symbol)
+}
+
+func manualActionQueuedOnSymbol(db *StateDB, symbol string) (bool, error) {
 	actions, err := singleFileStore(db).LoadPendingManualActions()
 	if err != nil {
 		return false, err
@@ -140,6 +144,10 @@ func runHyperliquidShareResize(
 		if stopOverrideHold(pos) != "" {
 			slOID = 0
 		}
+		missingKey := ""
+		if slOID > 0 && pos.StopOverride != nil {
+			missingKey = stopHoldKey(sc.ID, pos)
+		}
 		tpOIDs := cloneInt64s(pos.TPOIDs)
 		peers, opp := share.peers(symbol, sc.ID, side)
 		mu.RUnlock()
@@ -169,6 +177,8 @@ func runHyperliquidShareResize(
 		if slOID > 0 {
 			if order, ok := orders[slOID]; ok {
 				hlShareResizeStop(sc, state, symbol, side, slOID, floorQ, oneLot, haveLot, order, len(peers) > 0 || opp > hlSharedCloseQtyTolerance || share.wasReconciled(sc.ID), mu, notifier)
+			} else if missingKey != "" && floorQ > hlSharedCloseQtyTolerance {
+				notePercentStopMissing(missingKey, slOID)
 			}
 		}
 		hlShareResizeTiers(sc, state, symbol, floorQ, tpOIDs, orders, mu, notifier)

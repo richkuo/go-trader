@@ -652,6 +652,140 @@ func pctStopTighteningCase(t *testing.T, engine string) {
 	for name, reply := range losses {
 		t.Run(name, func(t *testing.T) { pctStopLossCase(t, engine, reply) })
 	}
+	pctStopMissingCase(t, engine)
+}
+
+func (b *pctStopBench) endStop(oid int64, status string) {
+	b.v.drop(oid)
+	b.v.statuses[strconv.FormatInt(oid, 10)]["order"].(map[string]any)["status"] = status
+}
+
+func (b *pctStopBench) wantNoNewStop(when string, oid int64, sent, cycles int) {
+	b.t.Helper()
+	for n := 1; n <= cycles; n++ {
+		b.cycle()
+		if pos := b.pos(); pos == nil || pos.StopLossOID != oid || stopOverrideHold(pos) != "" || b.stopOrders() != sent {
+			b.t.Fatalf("%s, cycle %d: %d stop orders, want %d; position %+v:\n%s", when, n, b.stopOrders(), sent, pos, b.dmText())
+		}
+	}
+}
+
+func (b *pctStopBench) wantSetAgain(when string, oid int64, sent int) {
+	b.t.Helper()
+	for range 2 {
+		b.cycle()
+	}
+	b.wantOneStop(when, 0.5, 1960)
+	b.restart()
+	b.cycle()
+	b.wantOneStop(when+" and a restart", 0.5, 1960)
+	if n := b.stopOrders() - sent; n != 1 || b.dms(fmt.Sprintf("percent stop order %d left the exchange", oid)) != 1 || b.dms("HL STOP RE-ARMED") != 1 {
+		b.t.Fatalf("%s: %d new stops were sent:\n%s", when, n, b.dmText())
+	}
+	b.t.Logf("%s: stop %d ended, one new stop %d rests at $%.0f, one owner alert for the loss", when, oid, b.pos().StopLossOID, b.pos().StopLossTriggerPx)
+}
+
+func pctStopMissingCase(t *testing.T, engine string) {
+	opened := func(t *testing.T) (*pctStopBench, int64, int) {
+		b := newPctStopBench(t, engine, pctStopStrategy(2))
+		b.mustOpen("long")
+		b.cycle()
+		return b, b.pos().StopLossOID, b.stopOrders()
+	}
+	failing := func(kinds ...string) func(hlReadsRequest, int, http.ResponseWriter) bool {
+		return func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			if !slices.Contains(kinds, r.Type) {
+				return false
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+	}
+	t.Run("a stop cancelled on the exchange is set again once", func(t *testing.T) {
+		b, oid, sent := opened(t)
+		b.v.set(func() { b.endStop(oid, "canceled") })
+		b.wantSetAgain("after an outside cancel", oid, sent)
+	})
+	t.Run("a stop lost by a refused edit is set again once", func(t *testing.T) {
+		b, oid, _ := opened(t)
+		b.v.set(func() {
+			b.v.script = func(a hlSentAction, _ int, w http.ResponseWriter) bool {
+				if a.Type != "batchModify" {
+					return false
+				}
+				b.endStop(oid, "canceled")
+				hlExchangeReply(w, "order", map[string]any{"error": "Too many open orders"})
+				return true
+			}
+		})
+		_, err := manualUpdateSLCore(b.deps(), b.sc, manualSLInputs{StrategyID: b.sc.ID, Trigger: 1950})
+		if err == nil || !strings.Contains(err.Error(), "sets the stop again at $1960.0000") || len(b.queue()) != 0 {
+			t.Fatalf("edit: %v, queue %+v", err, b.queue())
+		}
+		b.wantSetAgain("after a refused edit", oid, b.stopOrders())
+	})
+	t.Run("an edit with a lost reply keeps one stop", func(t *testing.T) {
+		b, oid, _ := opened(t)
+		b.v.set(func() {
+			b.v.after = func(a hlSentAction, w http.ResponseWriter) bool {
+				if a.Type != "batchModify" {
+					return false
+				}
+				b.v.fault = failing("orderStatus", "openOrders", "frontendOpenOrders")
+				return hlTestHangUp(w)
+			}
+		})
+		if _, err := manualUpdateSLCore(b.deps(), b.sc, manualSLInputs{StrategyID: b.sc.ID, Trigger: 1950}); err == nil || len(b.queue()) != 0 {
+			t.Fatalf("edit: %v, queue %+v", err, b.queue())
+		}
+		b.v.set(func() { b.v.after, b.v.fault = nil, nil })
+		sent := b.stopOrders()
+		b.wantNoNewStop("with an unnamed stop", oid, sent, 4)
+		oids, _, px := b.slOnVenue()
+		if len(oids) != 1 || px != 1950 || b.dms("no book names it") != 1 {
+			t.Fatalf("the venue rests %v at %v:\n%s", oids, px, b.dmText())
+		}
+		b.v.set(func() { b.endStop(oids[0], "canceled") })
+		b.wantSetAgain("after the unnamed stop ended", oid, sent)
+	})
+	t.Run("a live stop that the open orders omit is kept", func(t *testing.T) {
+		b, oid, sent := opened(t)
+		b.v.set(func() { b.v.drop(oid) })
+		b.wantNoNewStop("a live stop", oid, sent, 3)
+		if b.dms("left the exchange") != 0 {
+			t.Fatalf("alerts:\n%s", b.dmText())
+		}
+	})
+	t.Run("failed order reads place nothing", func(t *testing.T) {
+		b, oid, sent := opened(t)
+		b.v.set(func() {
+			b.endStop(oid, "canceled")
+			b.v.fault = failing("orderStatus")
+		})
+		b.wantNoNewStop("with an unreadable status", oid, sent, 3)
+		b.v.set(func() { b.v.fault = failing("openOrders", "frontendOpenOrders") })
+		b.wantNoNewStop("with unreadable open orders", oid, sent, 2)
+		if b.dms("no new stop is placed") != 1 || b.dms("left the exchange") != 0 {
+			t.Fatalf("alerts:\n%s", b.dmText())
+		}
+		b.v.set(func() { b.v.fault = nil })
+		b.wantSetAgain("after the reads recovered", oid, sent)
+	})
+	t.Run("a stop that filled is booked and not placed again", func(t *testing.T) {
+		b, oid, sent := opened(t)
+		b.v.set(func() { b.endStop(oid, "filled") })
+		b.v.set(func() {
+			b.v.statuses[strconv.FormatInt(oid, 10)]["order"].(map[string]any)["order"].(map[string]any)["sz"] = "0.0"
+		})
+		b.wantNoNewStop("before the account shows the fill", oid, sent, 2)
+		b.v.set(func() { b.v.fill(oid, map[string]any{"b": false, "p": "1960", "s": "0.5", "r": true}, "ETH") })
+		for range 3 {
+			b.cycle()
+		}
+		if opens, closes, _ := b.tradeRows(); b.pos() != nil || opens != 1 || closes != 1 || b.stopOrders() != sent {
+			t.Fatalf("position %+v, %d opens, %d closes, %d stop orders", b.pos(), opens, closes, b.stopOrders())
+		}
+	})
 }
 
 func pctStopLossCase(t *testing.T, engine, reply string) {
@@ -756,6 +890,14 @@ func pctStopCloseCase(t *testing.T, engine string) {
 	own, other := b.pos().StopLossOID, b.env.strat(peer.ID).Positions["ETH"].StopLossOID
 	if resting := b.v.restingStops(); len(resting) != 2 || !slices.Contains(resting, own) || !slices.Contains(resting, other) || own == other {
 		t.Fatalf("stops %v, own %d peer %d", resting, own, other)
+	}
+	b.v.set(func() { b.endStop(own, "canceled") })
+	for range 3 {
+		b.cycle()
+	}
+	again := b.pos().StopLossOID
+	if resting := b.v.restingStops(); again <= 0 || again == own || math.Abs(b.pos().StopLossTriggerPx-1960) > 1e-6 || len(resting) != 2 || !slices.Contains(resting, again) || !slices.Contains(resting, other) || b.env.strat(peer.ID).Positions["ETH"].StopLossOID != other {
+		t.Fatalf("after an outside cancel the venue rests %v, own %d peer %d: %s", resting, again, other, b.dmText())
 	}
 	if _, err := manualCloseCore(b.deps(), b.sc, manualCloseInputs{StrategyID: b.sc.ID}); err != nil {
 		t.Fatal(err)

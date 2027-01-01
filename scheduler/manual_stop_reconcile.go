@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -316,6 +317,7 @@ func (l stopHoldLane) resolve(sc StrategyConfig, symbol string, now time.Time, f
 	}
 	l.mu.RUnlock()
 	if o == nil {
+		l.recoverMissing(sc, symbol, now)
 		return
 	}
 	if !provable {
@@ -365,6 +367,195 @@ func (l stopHoldLane) resolve(sc StrategyConfig, symbol string, now time.Time, f
 	}
 	l.alertOnce(key+"|"+string(finding.Kind)+"|"+finding.Code, alert)
 	sendTradeAlerts(sc, s, trades, l.mu, l.notifier, l.cfg.Regime)
+}
+
+func (l stopHoldLane) recoverMissing(sc StrategyConfig, symbol string, now time.Time) {
+	l.mu.RLock()
+	s := l.state.Strategies[sc.ID]
+	var pos *Position
+	if s != nil {
+		pos = s.Positions[symbol]
+	}
+	key, oid, side := "", int64(0), ""
+	if pos != nil && pos.Quantity > 0 && pos.StopOverride != nil {
+		key, oid, side = stopHoldKey(sc.ID, pos), pos.StopLossOID, pos.Side
+	}
+	held := stopOverrideHold(pos) != ""
+	l.mu.RUnlock()
+	raw, flagged := missingPercentStops.Load(key)
+	if key == "" || !flagged {
+		return
+	}
+	missing := raw.(missingPercentStop)
+	if held || oid <= 0 || missing.OID != oid {
+		missingPercentStops.Delete(key)
+		return
+	}
+	if hlStopPlaceUnread(symbol, oid) {
+		return
+	}
+	if last, ok := stopHoldLastQuery.Load(key); ok && now.Sub(last.(time.Time)) < stopHoldQueryInterval {
+		return
+	}
+	db, err := l.store.liveFile()
+	if err != nil {
+		return
+	}
+	release, err := acquireManualActionFileLockWithWait(db.path, hlSendIntentLockWait)
+	if err != nil {
+		return
+	}
+	defer release()
+	if queued, err := manualActionQueuedOnSymbol(db, symbol); err != nil || queued {
+		return
+	}
+	stopHoldLastQuery.Store(key, now)
+	label := fmt.Sprintf("[%s] %s: percent stop order %d", sc.ID, symbol, oid)
+	state, detail := findMissingStop(sc.Script, symbol, oid)
+	if state == missingStopGone {
+		if extra := l.untrackedStops(sc.Script, symbol, side); extra != "" {
+			state, detail = missingStopUnproven, detail+", and "+extra
+		}
+	}
+	switch state {
+	case missingStopLive:
+		missingPercentStops.Delete(key)
+		return
+	case missingStopFilled:
+		missing.Checks++
+		missingPercentStops.Store(key, missing)
+		fmt.Printf("[stop-hold] %s left the open orders: %s. It is not placed again; the account sync books the fill.\n", label, detail)
+		if missing.Checks >= missingStopAlertChecks {
+			markHLProtectionSyncStopFilled(sc.ID, symbol, oid)
+		}
+		if missing.Checks >= 2*missingStopAlertChecks {
+			l.alertOnce(fmt.Sprintf("%s|filled|%d", key, oid), fmt.Sprintf("CRITICAL: %s ended on the exchange: %s. The account sync did not book that fill yet, so no new stop is placed. Check the position on Hyperliquid, then set the stop with `go-trader manual-update-sl %s --trigger <price>` or close the position.",
+				label, detail, sc.ID))
+		}
+		return
+	case missingStopUnproven:
+		missing.Checks++
+		missingPercentStops.Store(key, missing)
+		if missing.Checks >= missingStopAlertChecks {
+			l.alertOnce(fmt.Sprintf("%s|missing|%d", key, oid), fmt.Sprintf("CRITICAL: %s is not in the open orders, and no new stop is placed: %s. The position may have no stop. The scheduler checks again each minute. Check the open orders on Hyperliquid and cancel any stop that the book does not name, then set the stop with `go-trader manual-update-sl %s --trigger <price>` or close the position.",
+				label, detail, sc.ID))
+		}
+		return
+	}
+	l.mu.Lock()
+	if l.state.Strategies[sc.ID] != s || s.Positions[symbol] != pos || pos.StopLossOID != oid || stopOverrideHold(pos) != "" {
+		l.mu.Unlock()
+		return
+	}
+	clearRecordedStopLoss(pos)
+	trigger := pos.StopOverride.LastTriggerPx
+	saveErr := l.store.SaveStrategyBook(s)
+	l.mu.Unlock()
+	missingPercentStops.Delete(key)
+	if saveErr != nil {
+		l.alertOnce(key+"|save", fmt.Sprintf("CRITICAL: %s is removed from the book in memory, but the save failed: %s. It retries with the next save.", label, stopDetailText(saveErr.Error())))
+	}
+	l.alertOnce(fmt.Sprintf("%s|gone|%d", key, oid), fmt.Sprintf("CRITICAL: %s left the exchange: %s. The position has no stop now. The next liquidation audit sets it again at $%.4f. To keep the position with no stop, use `go-trader manual-cancel-sl %s` after that.",
+		label, detail, trigger, sc.ID))
+}
+
+func lostStopRecoveryText(pos *Position) string {
+	if pos == nil || pos.StopOverride == nil || pos.StopOverride.Hold != "" || pos.StopLossOID <= 0 || !finitePositive(pos.StopLossTriggerPx) {
+		return ""
+	}
+	return fmt.Sprintf(" The scheduler checks the recorded stop (OID=%d) after its next cycle. When it is gone and no other stop rests, the scheduler sets the stop again at $%.4f.", pos.StopLossOID, pos.StopLossTriggerPx)
+}
+
+type missingPercentStop struct {
+	OID    int64
+	Checks int
+}
+
+const missingStopAlertChecks = 2
+
+var missingPercentStops sync.Map
+
+func notePercentStopMissing(key string, oid int64) {
+	if raw, ok := missingPercentStops.Load(key); ok && raw.(missingPercentStop).OID == oid {
+		return
+	}
+	missingPercentStops.Store(key, missingPercentStop{OID: oid})
+}
+
+type missingStopState int
+
+const (
+	missingStopUnproven missingStopState = iota
+	missingStopLive
+	missingStopFilled
+	missingStopGone
+)
+
+func findMissingStop(script, symbol string, oid int64) (missingStopState, string) {
+	res, _, err := runHyperliquidLimitStatusFn(feedRestHLLimitStatus, script, symbol, []int64{oid}, 0)
+	switch {
+	case err != nil:
+		return missingStopUnproven, stopDetailText(fmt.Sprintf("the order status is unreadable: %v", err))
+	case res == nil || res.Error != "" || len(res.Orders) != 1 || res.Orders[0].OID != oid || res.Orders[0].Coin != symbol:
+		detail := "the venue returned no status for this order"
+		if res != nil && res.Error != "" {
+			detail = "the order status is unreadable: " + res.Error
+		}
+		return missingStopUnproven, stopDetailText(detail)
+	}
+	o := res.Orders[0]
+	ended := o.OrderState == "cancelled" || o.OrderState == "rejected"
+	executed := o.ExecutedSize != nil && *o.ExecutedSize > 0
+	switch {
+	case o.OrderStatus == "triggered":
+		return missingStopUnproven, "the stop has triggered, and its fill is not proven yet"
+	case o.OrderState == "live":
+		return missingStopLive, ""
+	case o.StatusError != "":
+		return missingStopUnproven, stopDetailText(o.StatusError)
+	case o.OrderState == "filled" || (ended && executed):
+		return missingStopFilled, stopDetailText(fmt.Sprintf("the venue shows it as %s with an executed size", o.OrderStatus))
+	case ended && o.ExecutedSize != nil && o.Resting != nil && !*o.Resting:
+		return missingStopGone, stopDetailText(fmt.Sprintf("the venue shows it as %s with no execution", o.OrderStatus))
+	}
+	detail := "the order status and the open orders do not prove that it ended"
+	if res.OpenOrdersError != "" {
+		detail = "the open orders are unreadable: " + res.OpenOrdersError
+	}
+	return missingStopUnproven, stopDetailText(detail)
+}
+
+func (l stopHoldLane) untrackedStops(script, symbol, side string) string {
+	orders, readErr, err := runHyperliquidListOpenOrderOIDsFunc(script, symbol)
+	if err != nil {
+		readErr = err.Error()
+	}
+	if readErr != "" {
+		return stopDetailText("the open orders are unreadable: " + readErr)
+	}
+	closing := "A"
+	if side == "short" {
+		closing = "B"
+	}
+	tracked := map[int64]bool{}
+	l.mu.RLock()
+	for _, s := range l.state.Strategies {
+		if s == nil {
+			continue
+		}
+		if pos := s.Positions[symbol]; pos != nil {
+			tracked[pos.StopLossOID] = true
+			tracked[stopOverrideOrderID(pos)] = true
+		}
+	}
+	l.mu.RUnlock()
+	for _, o := range orders {
+		kind := strings.ToLower(o.OrderType)
+		if o.Coin == symbol && o.ReduceOnly && o.IsTrigger && o.Side == closing && strings.Contains(kind, "stop") && !strings.Contains(kind, "take") && !tracked[o.OID] {
+			return fmt.Sprintf("stop order %d at $%.4f rests on this coin and no book names it", o.OID, o.TriggerPx)
+		}
+	}
+	return ""
 }
 
 func (l stopHoldLane) alertOnce(key, msg string) {

@@ -2379,19 +2379,19 @@ func manualUpdateSLCore(d manualCoreDeps, sc StrategyConfig, in manualSLInputs) 
 		res.errf("SL update stderr: %s", slStderr)
 	}
 	if slErr != nil {
-		return res, manualFailf("error updating stop-loss: %v — the old stop-loss may have been cancelled without a replacement; verify protection on the HL UI before retrying.", slErr)
+		return res, manualFailf("error updating stop-loss: %v — the old stop-loss may have been cancelled without a replacement; verify protection on the HL UI before retrying.%s", slErr, lostStopRecoveryText(pos))
 	}
 	if slResult.Error != "" {
-		return res, manualFailf("error from HL: %s", slResult.Error)
+		return res, manualFailf("error from HL: %s%s", slResult.Error, lostStopRecoveryText(pos))
 	}
 	if slResult.StopLossFilledImmediately {
 		return res, manualFailf("error: stop-loss filled immediately on placement — position closed on-chain; reconcile will adopt the close. Do not retry.")
 	}
 	if slResult.StopLossOID == 0 {
 		if slPlacementFailureLeftNaked(slResult.CancelStopLossSucceeded, pos.StopLossOID) {
-			return res, manualFailf("CRITICAL: stop-loss placement failed after the old order was removed (%s) — the position is now UNPROTECTED on-chain. Re-arm immediately (manual-update-sl) or close the position.", slResult.StopLossError)
+			return res, manualFailf("CRITICAL: stop-loss placement failed after the old order was removed (%s) — the position is now UNPROTECTED on-chain. Re-arm immediately (manual-update-sl) or close the position.%s", slResult.StopLossError, lostStopRecoveryText(pos))
 		}
-		return res, manualFailf("error: stop-loss replacement failed (%s); the previous stop-loss (OID=%d) is still resting on-chain — verify on the HL UI.", slResult.StopLossError, pos.StopLossOID)
+		return res, manualFailf("error: stop-loss replacement failed (%s); the previous stop-loss (OID=%d) is still resting on-chain — verify on the HL UI.%s", slResult.StopLossError, pos.StopLossOID, lostStopRecoveryText(pos))
 	}
 
 	newTrigger := slResult.StopLossTriggerPx
