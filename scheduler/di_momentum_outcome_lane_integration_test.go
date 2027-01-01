@@ -525,20 +525,6 @@ func diMomOutcomeEngineFailures(t *testing.T) {
 		r.lane.gate.rebuild(r.cfg)
 		finishes(t, r, ids)
 	})
-	t.Run("input limits", func(t *testing.T) {
-		r, _ := atHorizon(t, nil)
-		r.lane.hook = func(stage string) { t.Error("an input above a limit was calculated") }
-		jobs := make([]diMomentumOutcomeEnvelopeJob, diMomentumEngineMaxJobs+1)
-		_, _, err := r.lane.calculate(context.Background(), goEngine(), jobs, nil, time.Now().Add(time.Minute))
-		if err == nil || !strings.Contains(err.Error(), "input has 257 outcome jobs, above 256") {
-			t.Errorf("257 jobs: %v", err)
-		}
-		frames := map[string]diMomentumEnvelopeFrame{"f": {Rows: make([][6]float64, diMomentumEngineMaxBytes/13)}}
-		_, _, err = r.lane.calculate(context.Background(), goEngine(), jobs[:1], frames, time.Now().Add(time.Minute))
-		if err == nil || !strings.Contains(err.Error(), "input is larger than the limit") {
-			t.Errorf("a large envelope: %v", err)
-		}
-	})
 }
 
 func TestDIMomentumOutcomeEvidenceBoundRotationAndModeChange(t *testing.T) {

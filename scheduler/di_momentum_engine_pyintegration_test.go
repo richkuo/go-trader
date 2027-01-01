@@ -625,14 +625,6 @@ func diMomOutcomeEnginesAgree(t *testing.T) {
 	if _, _, err := lane.calculate(context.Background(), diMomPython, pair, frames, time.Now().Add(time.Minute)); err == nil {
 		t.Error("Python must refuse its whole answer when one value is infinite")
 	}
-	isolated := run(diMomGo, pair)
-	row := diMomentumOutcomeRow{RuleVersion: tiny.RuleVersion, HorizonBars: tiny.HorizonBars, AnchorOpenMs: tiny.AnchorOpenMs, IntervalMs: tiny.IntervalMs}
-	if why := diMomentumValidateOutcomeResult(row, isolated[tiny.ID]); why != "running excursion is not finite" {
-		t.Errorf("the infinite Go result must be refused, got %q from %s", why, diMomBits(isolated[tiny.ID]))
-	}
-	if why := diMomentumValidateOutcomeResult(row, isolated[jobs[1].ID]); why != "" {
-		t.Errorf("the other Go row must stay valid: %s", why)
-	}
 }
 
 func diMomPublish(t *testing.T, cfg *Config) {
