@@ -205,7 +205,7 @@ func rhYahooChildren(t *testing.T, f *bnDaemonFixture) (startup, others []string
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(blob)), "\n") {
-		if strings.Contains(line, "--probe-only") || strings.Contains(line, "strategy_catalog.py") && strings.Contains(line, "--list-json") {
+		if strings.Contains(line, "--probe-only") {
 			startup = append(startup, line)
 		} else {
 			others = append(others, line)
@@ -227,7 +227,7 @@ func rhYahooProcessTrace(t *testing.T) {
 		out, code := f.once()
 		startup, others := rhYahooChildren(t, f)
 		if code != 0 || len(startup) == 0 || len(others) != 0 {
-			t.Errorf("exit %d, %d startup probes and catalog reads, other Python children %v", code, len(startup), others)
+			t.Errorf("exit %d, %d startup probes, other Python children %v", code, len(startup), others)
 		}
 		if q := f.quantities(cfg); q["rh-buy"] <= 0 || q["rh-long"] != 0.5 || q["bn-buy"] <= 0 {
 			t.Errorf("the saved books: %v", q)
@@ -249,7 +249,7 @@ func rhYahooProcessTrace(t *testing.T) {
 		if t.Failed() {
 			t.Logf("%s", out)
 		}
-		t.Logf("Python children at startup for probes and the catalog: %d, other Python children: %d", len(startup), len(others))
+		t.Logf("Python children at startup for probes: %d, other Python children: %d", len(startup), len(others))
 	})
 
 	t.Run("a_custom_script_reader_keeps_one_python_bundle", func(t *testing.T) {

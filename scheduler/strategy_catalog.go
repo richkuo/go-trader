@@ -2,15 +2,15 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"time"
+	"sync"
+
+	"trading-scheduler/strategyengine"
 )
 
 const (
-	strategyCatalogScript        = "shared_tools/strategy_catalog.py"
 	strategyCatalogSchemaVersion = 1
 
 	catalogRoleScalarOpen      = "scalar_open"
@@ -48,11 +48,9 @@ type strategyCatalogDoc struct {
 	Error         string         `json:"error"`
 }
 
-var errStrategyCatalogEnvironment = errors.New("python environment unavailable")
-
-func decodeStrategyCatalog(stdout []byte) ([]catalogEntry, error) {
+func decodeStrategyCatalog(raw []byte) ([]catalogEntry, error) {
 	var doc strategyCatalogDoc
-	if err := json.Unmarshal(stdout, &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("strategy catalog: invalid JSON: %w", err)
 	}
 	if doc.Error != "" {
@@ -69,17 +67,52 @@ func decodeStrategyCatalog(stdout []byte) ([]catalogEntry, error) {
 	return doc.Entries, nil
 }
 
-func fetchStrategyCatalog(kind string) ([]catalogEntry, error) {
-	stdout, stderr, err := runPythonReadOnly(strategyCatalogScript, []string{"--list-json", "--kind", kind})
-	if err != nil {
-		if entries, derr := decodeStrategyCatalog(stdout); derr != nil && len(stdout) > 0 {
-			return nil, derr
-		} else if derr == nil {
-			return entries, nil
+func catalogEntriesOfKind(entries []catalogEntry, kind string) []catalogEntry {
+	var out []catalogEntry
+	for _, e := range entries {
+		if e.Kind == kind {
+			out = append(out, e)
 		}
-		return nil, fmt.Errorf("%w: %v (stderr: %s)", errStrategyCatalogEnvironment, err, strings.TrimSpace(string(stderr)))
 	}
-	return decodeStrategyCatalog(stdout)
+	return out
+}
+
+func fetchStrategyCatalog(kind string) ([]catalogEntry, error) {
+	all, err := decodeStrategyCatalog(strategyengine.CatalogJSON())
+	if err != nil {
+		return nil, err
+	}
+	entries := catalogEntriesOfKind(all, kind)
+	switch kind {
+	case strategyengine.KindOpen:
+		if _, err := newOpenStrategyCatalog(entries); err != nil {
+			return nil, err
+		}
+	case strategyengine.KindClose:
+		if err := validateCloseCatalogEntries(entries); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("strategy catalog: unknown kind %q", kind)
+	}
+	return entries, nil
+}
+
+func validateCloseCatalogEntries(entries []catalogEntry) error {
+	seen := make(map[string]bool, len(entries))
+	for i, e := range entries {
+		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.ID) != e.ID {
+			return fmt.Errorf("strategy catalog: close entry %d has a malformed id %q", i, e.ID)
+		}
+		if seen[e.ID] {
+			return fmt.Errorf("strategy catalog: duplicate close entry %q", e.ID)
+		}
+		seen[e.ID] = true
+		if len(e.Platforms) == 0 {
+			return fmt.Errorf("strategy catalog: close entry %q has no platform tags", e.ID)
+		}
+	}
+	return nil
 }
 
 func (e catalogEntry) registeredFor(platform string) bool {
@@ -147,12 +180,6 @@ func catalogCloseEntries(entries []catalogEntry) []closeRegistryEntry {
 	return out
 }
 
-const (
-	closeProfileCatalogTimeout     = 60 * time.Second
-	closeProfileCatalogStdoutLimit = 16 << 20
-	closeProfileCatalogStderrLimit = 1 << 20
-)
-
 var openStrategyStyles = map[string]bool{
 	"mean_reversion": true,
 	"trend":          true,
@@ -205,30 +232,11 @@ func (c *openStrategyCatalog) styleFor(platformTag, id string) (string, bool) {
 	return "", false
 }
 
-func fetchOpenStrategyCatalog() (*openStrategyCatalog, error) {
-	args := []string{"--list-json", "--kind", "open"}
-	stdout, stderr, err := runPythonReadOnlyWithin(closeProfileCatalogTimeout, strategyCatalogScript, args,
-		pythonOutputLimits{Stdout: closeProfileCatalogStdoutLimit, Stderr: closeProfileCatalogStderrLimit})
-	if err != nil {
-		var timeout *pythonScriptTimeoutError
-		if errors.As(err, &timeout) {
-			return nil, fmt.Errorf("strategy catalog timed out after %s", closeProfileCatalogTimeout)
-		}
-		var doc strategyCatalogDoc
-		if json.Unmarshal(stdout, &doc) == nil && strings.TrimSpace(doc.Error) != "" {
-			return nil, fmt.Errorf("strategy catalog failed: %v: %s", err, strings.TrimSpace(doc.Error))
-		}
-		detail := strings.TrimSpace(string(stderr))
-		if len(detail) > 400 {
-			detail = detail[len(detail)-400:]
-		}
-		if detail != "" {
-			return nil, fmt.Errorf("strategy catalog failed: %v (stderr: %s)", err, detail)
-		}
-		return nil, fmt.Errorf("strategy catalog failed: %v", err)
-	}
-	return decodeOpenStrategyCatalog(stdout)
-}
+var embeddedOpenStrategyCatalog = sync.OnceValues(func() (*openStrategyCatalog, error) {
+	return decodeOpenStrategyCatalog(strategyengine.CatalogJSON())
+})
+
+func fetchOpenStrategyCatalog() (*openStrategyCatalog, error) { return embeddedOpenStrategyCatalog() }
 
 func fetchFuturesOpenStyles() (map[string]string, error) {
 	cat, err := fetchOpenStrategyCatalog()
@@ -238,36 +246,23 @@ func fetchFuturesOpenStyles() (map[string]string, error) {
 	return cat.futuresStyles(), nil
 }
 
-func decodeFuturesOpenStyles(stdout []byte) (map[string]string, error) {
-	cat, err := decodeOpenStrategyCatalog(stdout)
+func decodeOpenStrategyCatalog(raw []byte) (*openStrategyCatalog, error) {
+	entries, err := decodeStrategyCatalog(raw)
 	if err != nil {
 		return nil, err
 	}
-	return cat.futuresStyles(), nil
+	return newOpenStrategyCatalog(catalogEntriesOfKind(entries, strategyengine.KindOpen))
 }
 
-func decodeOpenStrategyCatalog(stdout []byte) (*openStrategyCatalog, error) {
-	var doc strategyCatalogDoc
-	if err := json.Unmarshal(stdout, &doc); err != nil {
-		return nil, fmt.Errorf("strategy catalog: invalid JSON: %w", err)
-	}
-	if doc.Error != "" {
-		return nil, fmt.Errorf("strategy catalog: %s", doc.Error)
-	}
-	if doc.SchemaVersion != strategyCatalogSchemaVersion {
-		return nil, fmt.Errorf("strategy catalog: schema_version %d, want %d", doc.SchemaVersion, strategyCatalogSchemaVersion)
-	}
-	if len(doc.Entries) == 0 {
+func newOpenStrategyCatalog(entries []catalogEntry) (*openStrategyCatalog, error) {
+	if len(entries) == 0 {
 		return nil, fmt.Errorf("strategy catalog: no open entries")
 	}
-	out := &openStrategyCatalog{entries: make(map[string]openCatalogEntry, len(doc.Entries))}
-	for i, e := range doc.Entries {
+	out := &openStrategyCatalog{entries: make(map[string]openCatalogEntry, len(entries))}
+	for i, e := range entries {
 		id := e.ID
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id {
-			return nil, fmt.Errorf("strategy catalog: entry %d has a malformed id %q", i, id)
-		}
-		if e.Kind != "open" {
-			return nil, fmt.Errorf("strategy catalog: entry %q has kind %q, want open", id, e.Kind)
+			return nil, fmt.Errorf("strategy catalog: open entry %d has a malformed id %q", i, id)
 		}
 		if _, dup := out.entries[id]; dup {
 			return nil, fmt.Errorf("strategy catalog: duplicate open entry %q", id)

@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+
+	"trading-scheduler/strategyengine"
 )
 
 type UIEditableField struct {
@@ -320,96 +321,34 @@ func (e *simulateLabelRefusal) Error() string {
 	return e.Message
 }
 
-type strategySchemaCacheEntry struct {
-	defaults map[string]interface{}
-	desc     string
-}
-
-var (
-	strategySchemaCacheMu sync.Mutex
-	strategySchemaCache   = map[string]strategySchemaCacheEntry{}
-)
-
-func strategySchemaCacheKey(typ, openName string) string {
-	return typ + "\x00" + openName
-}
-
-func cloneStringAnyMap(in map[string]interface{}) map[string]interface{} {
-	out := make(map[string]interface{}, len(in))
-	for k, v := range in {
-		out[k] = v
+func tunerRegistryPlatform(strategyType string) string {
+	switch strings.ToLower(strings.TrimSpace(strategyType)) {
+	case "perps", "futures", "manual":
+		return "futures"
 	}
-	return out
-}
-
-func loadStrategyTunerSchema(sc StrategyConfig) (map[string]interface{}, string, error) {
-	name := effectiveOpenStrategy(sc)
-	args := []string{
-		"--type", sc.Type,
-		"--strategy", name,
-	}
-	stdout, stderr, err := runPythonReadOnly("shared_scripts/strategy_tuner_schema.py", args)
-	var resp struct {
-		pythonErrorResponse
-		Description   string                 `json:"description"`
-		DefaultParams map[string]interface{} `json:"default_params"`
-	}
-	if parseErr := json.Unmarshal(stdout, &resp); parseErr != nil {
-		if err != nil {
-			return nil, "", fmt.Errorf("strategy_tuner_schema: %w (stderr: %s)", err, strings.TrimSpace(string(stderr)))
-		}
-		return nil, "", fmt.Errorf("parse strategy schema: %w", parseErr)
-	}
-	if resp.Error != "" {
-		return nil, "", fmt.Errorf("%s", resp.Error)
-	}
-	if err != nil {
-		return nil, "", fmt.Errorf("strategy_tuner_schema: %w (stderr: %s)", err, strings.TrimSpace(string(stderr)))
-	}
-	if resp.DefaultParams == nil {
-		resp.DefaultParams = map[string]interface{}{}
-	}
-	return resp.DefaultParams, resp.Description, nil
+	return "spot"
 }
 
 func fetchStrategyDefaultParams(sc StrategyConfig) (map[string]interface{}, string, error) {
-	return fetchStrategyDefaultParamsWith(sc, loadStrategyTunerSchema)
-}
-
-func fetchStrategyDefaultParamsWith(
-	sc StrategyConfig,
-	load func(StrategyConfig) (map[string]interface{}, string, error),
-) (map[string]interface{}, string, error) {
 	name := effectiveOpenStrategy(sc)
 	if name == "" {
 		return map[string]interface{}{}, "", nil
 	}
-	key := strategySchemaCacheKey(sc.Type, name)
-
-	strategySchemaCacheMu.Lock()
-	if cached, ok := strategySchemaCache[key]; ok {
-		defaults := cloneStringAnyMap(cached.defaults)
-		desc := cached.desc
-		strategySchemaCacheMu.Unlock()
-		return defaults, desc, nil
-	}
-	strategySchemaCacheMu.Unlock()
-
-	defaults, desc, err := load(sc)
+	catalog, err := strategyengine.DefaultCatalog()
 	if err != nil {
 		return nil, "", err
 	}
-	if defaults == nil {
-		defaults = map[string]interface{}{}
+	name = strings.TrimSpace(name)
+	platform := tunerRegistryPlatform(sc.Type)
+	entry, err := catalog.Entry(strategyengine.KindOpen, name)
+	if err != nil || !entry.SupportsPlatform(platform) {
+		return nil, "", fmt.Errorf("unknown strategy '%s' in %s registry", name, platform)
 	}
-
-	strategySchemaCacheMu.Lock()
-	strategySchemaCache[key] = strategySchemaCacheEntry{
-		defaults: cloneStringAnyMap(defaults),
-		desc:     desc,
+	description, defaults, err := entry.Metadata(platform)
+	if err != nil {
+		return nil, "", err
 	}
-	strategySchemaCacheMu.Unlock()
-	return cloneStringAnyMap(defaults), desc, nil
+	return defaults, description, nil
 }
 
 func buildUIStrategyConfig(sc StrategyConfig, defaults map[string]interface{}, _ string, hasOpen bool) UIStrategyConfigResponse {

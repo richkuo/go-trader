@@ -63,6 +63,16 @@ func useEntryStylesForTest(t *testing.T, fetch func() (*openStrategyCatalog, err
 	return r, warns
 }
 
+func commitEntryStylesForTest(t *testing.T, r *entryStyleRegistry) entryStyleCandidate {
+	t.Helper()
+	candidate := r.prepare()
+	if !r.commit(candidate) {
+		t.Fatalf("the styles of generation %d were refused", candidate.generation)
+	}
+	r.reportFailure(candidate)
+	return candidate
+}
+
 func useTradeRecorderForTest(t *testing.T, store *StateStore) {
 	t.Helper()
 	prev := tradeRecorder
@@ -476,8 +486,7 @@ func TestTradeAttributionIntegration(t *testing.T) {
 		useHLLotMetadataForTest(t, map[string]int{"ETH": 4})
 		catalog := attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot","futures"],"style":"trend"},{"id":"rsi","kind":"open","platforms":["futures"],"style":"mean_reversion"}`)
 		reg, warns := useEntryStylesForTest(t, func() (*openStrategyCatalog, error) { return catalog, nil })
-		_, done := reg.begin(nil)
-		<-done
+		commitEntryStylesForTest(t, reg)
 		sc := StrategyConfig{ID: "hl-p", Type: "perps", Platform: "hyperliquid", Symbol: "ETH", Capital: 1000, Leverage: 1, Direction: DirectionLong,
 			Args: []string{"momentum", "ETH", "1h", "--mode=paper"}}
 		cfg := &Config{Strategies: []StrategyConfig{sc}}
@@ -504,8 +513,7 @@ func TestTradeAttributionIntegration(t *testing.T) {
 
 		failing := errors.New("catalog subprocess failed")
 		reg.fetch = func() (*openStrategyCatalog, error) { return nil, failing }
-		gen, done := reg.begin(nil)
-		<-done
+		failed := commitEntryStylesForTest(t, reg)
 		if warns.count() != 1 {
 			t.Fatalf("failed refresh logged %d warnings, want 1", warns.count())
 		}
@@ -520,24 +528,23 @@ func TestTradeAttributionIntegration(t *testing.T) {
 			t.Fatalf("failed-refresh generation stamped %+v", rows2)
 		}
 
-		release := make(chan struct{})
 		reg.fetch = func() (*openStrategyCatalog, error) {
-			<-release
 			return attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["futures"],"style":"other"}`), nil
 		}
-		slowGen, slowDone := reg.begin(nil)
-		if slowGen <= gen {
-			t.Fatalf("generation did not advance: %d -> %d", gen, slowGen)
+		older := reg.prepare()
+		if older.generation <= failed.generation {
+			t.Fatalf("generation did not advance: %d -> %d", failed.generation, older.generation)
 		}
-		_, fresh := reg.begin(catalog)
-		<-fresh
-		close(release)
-		<-slowDone
+		if got := reg.styleFor(sc); got != "" {
+			t.Fatalf("a candidate that was not committed changed the active style to %q", got)
+		}
+		reg.fetch = func() (*openStrategyCatalog, error) { return catalog, nil }
+		commitEntryStylesForTest(t, reg)
+		if reg.commit(older) {
+			t.Fatalf("commit for a superseded generation was accepted")
+		}
 		if got := reg.styleFor(sc); got != "trend" {
-			t.Fatalf("an older refresh replaced the newer snapshot: style %q", got)
-		}
-		if reg.publish(slowGen, catalog) {
-			t.Fatalf("publish for a superseded generation was accepted")
+			t.Fatalf("an older candidate replaced the newer snapshot: style %q", got)
 		}
 
 		mfe := ApplyAdverseSlippage(decision, true) * 1.05
@@ -577,9 +584,9 @@ func TestTradeAttributionIntegration(t *testing.T) {
 	t.Run("LiveDispatchUsesDecisionMarkAndVenueFill", func(t *testing.T) {
 		store := singleFileStore(openTestDB(t))
 		useTradeRecorderForTest(t, store)
-		reg, _ := useEntryStylesForTest(t, nil)
-		_, done := reg.begin(attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["futures"],"style":"trend"}`))
-		<-done
+		styles := attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["futures"],"style":"trend"}`)
+		reg, _ := useEntryStylesForTest(t, func() (*openStrategyCatalog, error) { return styles, nil })
+		commitEntryStylesForTest(t, reg)
 		sc := StrategyConfig{ID: "hl-live", Type: "perps", Platform: "hyperliquid", Symbol: "ETH", Capital: 1000, Leverage: 1, Direction: DirectionBoth,
 			Args: []string{"momentum", "ETH", "1h", "--mode=live"}}
 		cfg := &Config{Strategies: []StrategyConfig{sc}}
@@ -746,9 +753,9 @@ func TestTradeAttributionIntegration(t *testing.T) {
 	t.Run("SpotAndFuturesDispatchSplitWithProducerValues", func(t *testing.T) {
 		store := singleFileStore(openTestDB(t))
 		useTradeRecorderForTest(t, store)
-		reg, _ := useEntryStylesForTest(t, nil)
-		_, done := reg.begin(attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot","futures"],"style":"trend"}`))
-		<-done
+		styles := attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot","futures"],"style":"trend"}`)
+		reg, _ := useEntryStylesForTest(t, func() (*openStrategyCatalog, error) { return styles, nil })
+		commitEntryStylesForTest(t, reg)
 		seeder := attrSeeder{t: t, store: store}
 
 		spot := StrategyConfig{ID: "spot-p", Type: "spot", Platform: "binanceus", Symbol: "BTC/USDT", Capital: 1000,
@@ -914,9 +921,9 @@ func TestTradeAttributionIntegration(t *testing.T) {
 	t.Run("RobinhoodFullSellOfADifferentSizeIsAClosedPosition", func(t *testing.T) {
 		store := singleFileStore(openTestDB(t))
 		useTradeRecorderForTest(t, store)
-		reg, _ := useEntryStylesForTest(t, nil)
-		_, done := reg.begin(attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot"],"style":"trend"}`))
-		<-done
+		styles := attrCatalog(t, `{"id":"momentum","kind":"open","platforms":["spot"],"style":"trend"}`)
+		reg, _ := useEntryStylesForTest(t, func() (*openStrategyCatalog, error) { return styles, nil })
+		commitEntryStylesForTest(t, reg)
 		seeder := attrSeeder{t: t, store: store}
 		mk := func(id string) (StrategyConfig, *StrategyState) {
 			sc := StrategyConfig{ID: id, Type: "spot", Platform: "robinhood", Symbol: "BTC", Capital: 100000,
