@@ -75,8 +75,8 @@ jobs:
       - name: Start the live strategy engine switch test
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips live-engine-switch -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestLiveEngineSwitch[A-Za-z]*$' ./...
 
-      - name: Start the feed and quote tests
-        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips feed-quotes -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestFeedWeightSharedProcesses|TestDashboardCandleIsolation[A-Za-z]*|TestCheckQuotePrecision[A-Za-z]*)$' ./...
+      - name: Start the feed process and dashboard candle tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips feed-candles -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestFeedWeightSharedProcesses|TestDashboardCandleIsolation[A-Za-z]*)$' ./...
 
       - name: Start the regime tests
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips regime-gates -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^(TestRegimeReadinessContractIntegration|TestRegimeSide[A-Za-z]*|TestZeroTrailingStopPctReloadKeepsTheTrailingATRStop)$' ./...
@@ -225,6 +225,9 @@ jobs:
 
       - name: Start the Hyperliquid account read test
         run: bash scripts/ci_lane.sh start --ram-tmp --no-skips hl-account-reads -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestHLAccountReadsSchedulerProcessTrace$' ./...
+
+      - name: Start the quote precision tests
+        run: bash scripts/ci_lane.sh start --ram-tmp --no-skips quote-precision -- go -C scheduler test -v -timeout 30m -tags pyintegration -run '^TestCheckQuotePrecision[A-Za-z]*$' ./...
 
       - name: Wait for every lane
         if: ${{ !cancelled() }}
