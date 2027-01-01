@@ -413,7 +413,7 @@ func newManualCoreDeps(cfg *Config, stateDB *StateStore, notifier *MultiNotifier
 		closer:        defaultHyperliquidForceCloseCloser,
 		sizedCloser:   defaultHyperliquidSizedCloser,
 		fetchPositions: func(accountAddress string) ([]HLPosition, error) {
-			_, positions, err := fetchHyperliquidStateFn(accountAddress)
+			_, positions, err := fetchHyperliquidStateFn(accountAddress, feedRestHLCloseSizing)
 			return positions, err
 		},
 		reconcileCanceledProtection: func(strategyID, symbol string, cancelOIDs []int64) error {

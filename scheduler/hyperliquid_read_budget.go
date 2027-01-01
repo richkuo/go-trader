@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,7 +13,13 @@ const (
 	hlReadFullScanWeight     = 640
 	hlReadLimitRowWeight     = 142
 	hlReadEntryIntentWeight  = 204
-	hlReadKillSwitchWeight   = 124
+	hlReadAccountWeight      = 2
+	hlReadPassAccountWeight  = 2 * hlReadAccountWeight
+	hlReadFillEvidenceWeight = 183
+
+	hlReadKillSwitchStateWeight = 2 * hlReadAccountWeight
+	hlReadKillSwitchFillsWeight = 120
+
 	hlReadOpenOrdersWeight   = 20
 	hlReadLimitCommonsWeight = 47
 
@@ -20,10 +27,69 @@ const (
 	hlActionStopReadWeight  = 44
 )
 
+type hlHostPauses struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (p *hlHostPauses) note(host string, until time.Time) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if until.After(p.until[host]) {
+		p.until[host] = until
+	}
+}
+
+func (p *hlHostPauses) pausedUntil(host string) time.Time {
+	if p == nil {
+		return time.Time{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.until[host]
+}
+
+func (p *hlHostPauses) active(now time.Time) map[string]time.Time {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]time.Time, len(p.until))
+	for host, until := range p.until {
+		if now.Before(until) {
+			out[host] = until
+		}
+	}
+	return out
+}
+
+func (l *feedRequestLedger) joinHostPauses(pauses *hlHostPauses) {
+	if l == nil || pauses == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.hostPauses = pauses
+	for host, h := range l.hosts {
+		pauses.note(host, h.until)
+	}
+}
+
+func (l *feedRequestLedger) adoptHostPausesLocked(now time.Time) {
+	for host, until := range l.hostPauses.active(now) {
+		l.adoptPauseLocked(host, until, now, "process")
+	}
+}
+
 type hlReadBudget struct {
-	ledger   *feedRequestLedger
-	pauses   *feedRequestLedger
-	coverage string
+	ledger     *feedRequestLedger
+	killSwitch *feedRequestLedger
+	pauses     *hlHostPauses
+	coverage   string
 }
 
 var hlReadBudgetState atomic.Pointer[hlReadBudget]
@@ -36,13 +102,28 @@ func newHLReadBudget(feed *feedRequestLedger) *hlReadBudget {
 		WeightPerMinute: feedIntPtr(hlReadLedgerPerMinute), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0)}, true, nil)
 	local.closeOnSuccess = true
 	local.coverage = feedSharedCoverageHLReadsLocal
-	return &hlReadBudget{ledger: local, pauses: feed, coverage: feedSharedCoverageHLReadsLocal}
+	budget := &hlReadBudget{ledger: local, killSwitch: newHLKillSwitchLedger(), pauses: &hlHostPauses{until: map[string]time.Time{}}, coverage: feedSharedCoverageHLReadsLocal}
+	for _, l := range []*feedRequestLedger{local, budget.killSwitch, feed} {
+		l.joinHostPauses(budget.pauses)
+	}
+	return budget
 }
 
 func installHLReadBudget(feed *feedRequestLedger) {
-	if hlReadBudgetState.Load() == nil {
-		hlReadBudgetState.CompareAndSwap(nil, newHLReadBudget(feed))
+	if hlReadBudgetState.Load() != nil {
+		return
 	}
+	budget := newHLReadBudget(feed)
+	if hlReadBudgetState.CompareAndSwap(nil, budget) {
+		hlLotMetadata.requestLedger().joinHostPauses(budget.pauses)
+	}
+}
+
+func hlProcessHostPauses() *hlHostPauses {
+	if budget := hlReadBudgetState.Load(); budget != nil {
+		return budget.pauses
+	}
+	return nil
 }
 
 func (b *hlReadBudget) active() bool {
@@ -65,17 +146,13 @@ func (b *hlReadBudget) view() *hlReadBudgetView {
 		return nil
 	}
 	st := b.ledger.status()
-	pauses := st.RateLimit
-	if b.pauses != nil {
-		pauses = append(pauses, b.pauses.rateLimitStatus()...)
-	}
 	return &hlReadBudgetView{
 		Coverage:         b.coverage,
 		WeightPerMinute:  st.Weight.PerMinute,
 		Used:             st.Weight.SteadyUsed,
 		ProtectiveDemand: b.ledger.protectiveDemand(),
 		ActionDemand:     b.ledger.actionDemand(),
-		HostPause:        pauses,
+		HostPause:        st.RateLimit,
 		ByReason:         st.Totals.ByReason,
 		RefusedByReason:  st.Weight.Totals.RefusedByReason,
 	}
@@ -102,24 +179,38 @@ func hlActionKeepCap(perMinute int) int {
 	return max(perMinute-hlReadFullScanWeight, perMinute/4)
 }
 
-func hlProtectiveDemandOf(cfg *Config, load hlProtectiveLoad) int {
+func hlDemandShape(cfg *Config) (cycles, live int) {
 	tick := max(schedulerTickSeconds(cfg), 1)
-	cycles := max((60+tick-1)/tick, 1)
-	live := 0
-	if cfg != nil {
-		for _, sc := range cfg.Strategies {
-			if isHLLiveReconcilable(sc) {
-				live = 1
-				break
-			}
-		}
+	if cfg != nil && slices.ContainsFunc(cfg.Strategies, isHLLiveReconcilable) {
+		live = 1
 	}
-	demand := cycles*(hlReadOpenOrdersWeight*(live+load.StopReads)+hlReadLimitRowWeight*(load.SingleRows+2*load.DoubleRows)) +
-		hlReadEntryIntentWeight*load.EntryIntents + hlReadKillSwitchWeight*live
+	return max((60+tick-1)/tick, 1), live
+}
+
+func hlAccountDemandOf(cfg *Config, load hlProtectiveLoad) int {
+	cycles, live := hlDemandShape(cfg)
+	demand := live*(cycles*hlReadPassAccountWeight+hlReadKillSwitchStateWeight) + load.Positions*hlReadAccountWeight
+	if load.Positions > 0 {
+		demand += hlReadFillEvidenceWeight
+	}
+	return demand
+}
+
+func hlProtectiveDemandOf(cfg *Config, load hlProtectiveLoad) int {
+	cycles, live := hlDemandShape(cfg)
+	demand := hlAccountDemandOf(cfg, load) + cycles*(hlReadOpenOrdersWeight*(live+load.StopReads)+hlReadLimitRowWeight*(load.SingleRows+2*load.DoubleRows)) +
+		hlReadEntryIntentWeight*load.EntryIntents + hlReadKillSwitchFillsWeight*live
 	if load.SingleRows+load.DoubleRows > 0 {
 		demand += hlReadLimitCommonsWeight
 	}
 	return demand
+}
+
+func hlSelectedProtectiveDemand(cfg *Config, load hlProtectiveLoad) int {
+	if currentHLReadSelection().Mode == hlReadsGo {
+		return hlProtectiveDemandOf(cfg, load)
+	}
+	return hlAccountDemandOf(cfg, load)
 }
 
 func hlProtectiveLoadOf(cfg *Config, state *AppState, orders []PendingLimitOrder, mu *sync.RWMutex, now time.Time) hlProtectiveLoad {
@@ -176,11 +267,6 @@ func refreshHLProtectiveDemand(cfg *Config, state *AppState, store *StateStore, 
 	if budget == nil {
 		return 0
 	}
-	if currentHLReadSelection().Mode != hlReadsGo {
-		budget.ledger.setProtectiveDemand(0)
-		budget.ledger.setActionDemand(0)
-		return 0
-	}
 	var orders []PendingLimitOrder
 	if store != nil {
 		rows, err := store.LoadPendingLimitOrders()
@@ -191,7 +277,7 @@ func refreshHLProtectiveDemand(cfg *Config, state *AppState, store *StateStore, 
 		orders = rows
 	}
 	load := hlProtectiveLoadOf(cfg, state, orders, mu, time.Now().UTC())
-	demand := hlProtectiveDemandOf(cfg, load)
+	demand := hlSelectedProtectiveDemand(cfg, load)
 	budget.ledger.setProtectiveDemand(demand)
 	budget.ledger.setActionDemand(min(hlActionDemandOf(cfg, load), hlActionKeepCap(hlReadWeightPerMinute(cfg))))
 	return demand
@@ -219,14 +305,14 @@ func hlReadBudgetWarnings(cfg *Config, demand int) []string {
 	if perMinute < demand {
 		out = append(out, fmt.Sprintf("the Hyperliquid read allocation of %d weight per minute is below the protective demand %d; protective reads go first, and other reads and entries can hold", perMinute, demand))
 	}
-	if perMinute < hlReadFullScanWeight {
+	if perMinute < hlReadFullScanWeight && hyperliquidClientReads(cfg) == hlReadsGo {
 		out = append(out, fmt.Sprintf("the Hyperliquid read allocation of %d weight per minute is below %d, the weight of one limit order proof that scans nearly 10000 fills", perMinute, hlReadFullScanWeight))
 	}
 	return out
 }
 
 func reportHLReadBudget(cfg *Config, demand int) {
-	if currentHLReadSelection().Mode != hlReadsGo {
+	if currentHLReadSelection().Mode != hlReadsGo && !anyHyperliquidLive(cfg) {
 		return
 	}
 	if b := hlReadBudgetState.Load(); b != nil {

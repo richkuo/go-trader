@@ -29,6 +29,16 @@ var (
 )
 
 func (op hlReadOp) post(reqType string, payload map[string]any, rowBound int, decode func(any) (int, error)) error {
+	return op.postRaw(reqType, payload, rowBound, func(data []byte) (int, error) {
+		reply, err := decodeHLReply(data)
+		if err != nil {
+			return 0, fmt.Errorf("%s reply: %w", reqType, err)
+		}
+		return decode(reply)
+	})
+}
+
+func (op hlReadOp) postRaw(reqType string, payload map[string]any, rowBound int, decode func([]byte) (int, error)) error {
 	if err := op.ctx.Err(); err != nil {
 		return op.failure(err)
 	}
@@ -41,21 +51,11 @@ func (op hlReadOp) post(reqType string, payload map[string]any, rowBound int, de
 		return fmt.Errorf("marshal %s request: %w", reqType, err)
 	}
 	return op.failure(hlInfoPost(op.ctx, hlInfoCall{
-		BaseURL: op.Endpoint, Type: reqType, Body: body, Timeout: hlReadRequestTimeout, MaxBytes: hlReadMaxBytes, RowBound: rowBound,
-		Decode: func(data []byte) (int, error) {
-			reply, derr := decodeHLReply(data)
-			if derr != nil {
-				return 0, fmt.Errorf("%s reply: %w", reqType, derr)
-			}
-			return decode(reply)
-		},
+		BaseURL: op.Endpoint, Type: reqType, Body: body, Timeout: hlReadRequestTimeout, MaxBytes: hlReadMaxBytes, RowBound: rowBound, Decode: decode,
 	}))
 }
 
 func (op hlReadOp) hostPause() error {
-	if op.pauses == nil {
-		return nil
-	}
 	host := feedHostOf(op.Endpoint)
 	if until := op.pauses.pausedUntil(host); time.Now().Before(until) {
 		return &feedHostPausedError{Host: host, Until: until}

@@ -48,7 +48,7 @@ func withStubbedHLLiveExposure(t *testing.T, positions ...HLPosition) {
 	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xlimittest")
 	orig := fetchHyperliquidStateFn
 	snapshot := append([]HLPosition(nil), positions...)
-	fetchHyperliquidStateFn = func(string) (float64, []HLPosition, error) {
+	fetchHyperliquidStateFn = func(string, feedRestReason) (float64, []HLPosition, error) {
 		return 0, snapshot, nil
 	}
 	limitFillExposureAlerts.reset()

@@ -1198,7 +1198,7 @@ func runOffCycleLiquidationAudit(strategies []StrategyConfig, state *AppState, s
 	if hlAddr == "" {
 		return 0
 	}
-	_, hlPositions, err := fetchHyperliquidState(hlAddr)
+	_, hlPositions, err := fetchHyperliquidState(hlAddr, feedRestHLLiquidationAudit)
 	if err != nil {
 		fmt.Printf("[WARN] #1450 off-cycle liquidation audit: clearinghouseState fetch failed: %v\n", err)
 		return 0

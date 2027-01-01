@@ -143,6 +143,7 @@ func hlLotMetadataLedgerContext(ctx context.Context) context.Context {
 		WeightPerMinute: feedIntPtr(hlLotMetadataLedgerPerMinute * metaWeight), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0)}, true, nil)
 	local.closeOnSuccess = true
 	local.coverage = feedSharedCoverageLotLocal
+	local.joinHostPauses(hlProcessHostPauses())
 	return withFeedLedger(ctx, local)
 }
 

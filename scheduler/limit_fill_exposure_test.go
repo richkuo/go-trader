@@ -13,7 +13,7 @@ func withFailingHLLiveExposure(t *testing.T, err error) {
 	t.Helper()
 	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xlimittest")
 	orig := fetchHyperliquidStateFn
-	fetchHyperliquidStateFn = func(string) (float64, []HLPosition, error) {
+	fetchHyperliquidStateFn = func(string, feedRestReason) (float64, []HLPosition, error) {
 		return 0, nil, err
 	}
 	limitFillExposureAlerts.reset()
@@ -289,7 +289,7 @@ func TestReconcilePendingLimitOrdersLiveExposureGate(t *testing.T) {
 		origFetch := fetchHyperliquidStateFn
 		t.Cleanup(func() { fetchHyperliquidStateFn = origFetch })
 		var onChain []HLPosition
-		fetchHyperliquidStateFn = func(string) (float64, []HLPosition, error) {
+		fetchHyperliquidStateFn = func(string, feedRestReason) (float64, []HLPosition, error) {
 			return 0, append([]HLPosition(nil), onChain...), nil
 		}
 
@@ -397,7 +397,7 @@ func countingHLStateStub(t *testing.T, tr *limitExposureTrace, onChain *[]HLPosi
 	t.Cleanup(func() { limitFillExposureAlerts.reset() })
 	orig := fetchHyperliquidStateFn
 	t.Cleanup(func() { fetchHyperliquidStateFn = orig })
-	fetchHyperliquidStateFn = func(string) (float64, []HLPosition, error) {
+	fetchHyperliquidStateFn = func(string, feedRestReason) (float64, []HLPosition, error) {
 		tr.events = append(tr.events, "fetch")
 		return 0, append([]HLPosition(nil), (*onChain)...), nil
 	}

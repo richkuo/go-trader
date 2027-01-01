@@ -1965,22 +1965,7 @@ func (a *feedWeightAuthority) mergePauses(rec *feedAuthRecord, now feedBootReadi
 		if h.PauseUntilNs <= now.Ns {
 			continue
 		}
-		until := heapNow.Add(time.Duration(h.PauseUntilNs - now.Ns))
-		hp := l.hostLocked(host)
-		if !until.After(hp.until) {
-			continue
-		}
-		hp.until = until
-		if !hp.episode {
-			hp.episode = true
-			hp.openedAt = heapNow
-			hp.extensions = 0
-			hp.refused = 0
-			hp.refusedInputs = map[string]bool{}
-			hp.pauseAlerted = false
-			hp.origin = "peer"
-		}
-		hp.successAfter = false
+		l.adoptPauseLocked(host, heapNow.Add(time.Duration(h.PauseUntilNs-now.Ns)), heapNow, "peer")
 	}
 }
 

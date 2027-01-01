@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -233,34 +230,6 @@ func TestSharedWalletDisplayValues(t *testing.T) {
 					t.Errorf("usedFallback=%v, want %v", fb, *tc.wantFallback)
 				}
 			})
-		}
-	})
-}
-
-func TestVenuePositionReadsCarryUnrealizedPnL(t *testing.T) {
-	t.Run("FetchHyperliquidState", func(t *testing.T) {
-		resp := map[string]interface{}{
-			"marginSummary": map[string]string{"accountValue": "1000.00"},
-			"assetPositions": []map[string]interface{}{
-				{"position": map[string]string{
-					"coin": "BTC", "szi": "0.1", "entryPx": "60000", "unrealizedPnl": "42.50",
-				}},
-			},
-		}
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(resp)
-		}))
-		defer ts.Close()
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-
-		_, positions, err := fetchHyperliquidState("0xabc")
-		if err != nil {
-			t.Fatalf("unexpected err: %v", err)
-		}
-		if len(positions) != 1 || math.Abs(positions[0].UnrealizedPnL-42.50) > 1e-9 {
-			t.Fatalf("expected UnrealizedPnL 42.50, got %+v", positions)
 		}
 	})
 }

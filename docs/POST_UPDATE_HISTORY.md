@@ -2,6 +2,20 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2322: each Hyperliquid account read uses the request limit and the selected network
+
+Runtime default with no opt-out. Restart required. No config key, SQLite schema, ledger export or comparison input change.
+Before this change, the balance, position, fill and journal reads of the scheduler were outside the request weight limit and always went to mainnet, also with `HYPERLIQUID_TESTNET=1`. A testnet run could then compare its books with the mainnet account.
+Now each of these reads reserves its weight first and goes to the selected network (`SKILL.md` § Account reads). Affected strategies: each live Hyperliquid `perps` and `manual` strategy.
+Testnet: the first cycle starts a new wallet baseline, funding cursor and cash-flow journal for the testnet account. The old rows stay under the mainnet account. A mainnet instance keeps its history.
+Strategy books are not separate for each network. Before you change `HYPERLIQUID_TESTNET`, close each position, or use a different state file.
+Rate limit: a 429 on one read now pauses all Hyperliquid reads of the process for at least 60 seconds. During a pause the cycle has no new position read, so reconciliation waits.
+Allowance: with `hyperliquid_client.reads` `"python"`, a live account now also has protective demand. With `"go"` the demand grows by 4 for each cycle of a minute and 4 for the kill switch, and with an open position by 183 plus 2 for each position. A start prints `[hl-reads] coverage=... protective_demand=`. Read the WARN line there if `market_feed_weight_budget` is set.
+Refused: an account address that is not `0x` with 40 hex digits. The venue refused such an address before.
+Journals: a full funding or transfer page no longer loses rows of its last timestamp. The drift check can wait some cycles while old pages are read.
+Operator action: read the `[hl-reads]` lines of the first start, and `hyperliquid_client.budget` in `/status` after some cycles.
+Rollback: an older release reads mainnet again and ignores the testnet rows. Do not roll back a testnet instance that holds positions.
+
 ### Issue 2328: a percent stop of `manual-open` is tracked
 
 Runtime default with no opt-out. Restart required. An idempotent SQLite migration adds `stop_override_json` to `positions`, `trades` and `pending_manual_actions`. No config key, ledger export or comparison input change.

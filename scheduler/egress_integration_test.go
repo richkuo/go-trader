@@ -410,6 +410,7 @@ func TestEgressRouting(t *testing.T) {
 	mainnet, venue := hlMainnetURL, binanceUSVenue
 	hlMainnetURL, binanceUSVenue = "https://api.hyperliquid.xyz", newBinanceUSClient(binanceUSAPIURL)
 	t.Cleanup(func() { hlMainnetURL, binanceUSVenue = mainnet, venue })
+	useHLReads(t, hlReadsPython, hlMainnetURL, hlTestnetURL)
 	t.Run("ProxyRoutesRealVenueClientsForEveryScheme", func(t *testing.T) {
 		ca := newEgressTestCA(t)
 		venue := startEgressFakeVenue(t, ca)
@@ -425,7 +426,7 @@ func TestEgressRouting(t *testing.T) {
 				installTestEgress(t, proxy.url("localhost"), ca.pool, ca.pool)
 				before := len(venue.seen())
 
-				bal, err := fetchHyperliquidBalance("0xabc")
+				bal, err := fetchHyperliquidBalance(hlReadsAccount, feedRestHLBalanceReport)
 				if err != nil || bal != 1234.5 {
 					t.Fatalf("balance through the proxy: %v %v", bal, err)
 				}
@@ -514,7 +515,7 @@ func TestEgressRouting(t *testing.T) {
 		proxy := startEgressTestProxy(t, "http", egressTestUser, egressSentinel(t), venue.addr, nil)
 		installTestEgress(t, proxy.url("localhost"), ca.pool, ca.pool)
 		useEgressRobinhood(t)
-		balance, balanceErr := FetchPlatformBalance("robinhood")
+		balance, balanceErr := FetchPlatformBalance("robinhood", feedRestHLBalanceReport)
 		holdings, holdingsErr := defaultRobinhoodPositionsFetcher()
 		order, _, orderErr := executeRobinhoodOrder("", "BTC", "buy", 10, 0, "11111111-1111-4111-8111-111111111111", RobinhoodSellArgs{})
 		if balanceErr != nil || balance != 12.5 || holdingsErr != nil || holdings.AccountID != "acct-1" || orderErr != nil || order.OrderOutcome != robinhoodOutcomeFilled {
@@ -568,7 +569,7 @@ func TestEgressRouting(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				installTestEgress(t, tc.build(t), ca.pool, ca.pool)
 				before := len(venue.seen())
-				_, err := fetchHyperliquidBalance("0xabc")
+				_, err := fetchHyperliquidBalance(hlReadsAccount, feedRestHLBalanceReport)
 				if err == nil {
 					t.Fatal("request succeeded through a failing proxy")
 				}
@@ -700,7 +701,7 @@ func TestEgressRouting(t *testing.T) {
 		t.Setenv("no_proxy", "*")
 		p := startEgressTestProxy(t, "http", "", "", venue.addr, nil)
 		installTestEgress(t, p.url("localhost"), ca.pool, nil)
-		if _, err := fetchHyperliquidBalance("0xabc"); err != nil {
+		if _, err := fetchHyperliquidBalance(hlReadsAccount, feedRestHLBalanceReport); err != nil {
 			t.Fatal(err)
 		}
 		if len(decoy.records()) != 0 {

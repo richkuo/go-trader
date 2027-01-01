@@ -65,9 +65,6 @@ func beginHLOrderOp(auth hlWriteAuth, coin string, reason feedRestReason, timeou
 	if op.signer, err = hlsign.ParseKey(secret); err != nil {
 		return fail(errors.New("HYPERLIQUID_SECRET_KEY is not a valid private key"))
 	}
-	if err := op.hostPause(); err != nil {
-		return fail(err)
-	}
 	return op, nil
 }
 

@@ -309,6 +309,92 @@ func hlReadsPythonLaunches(t *testing.T, path string) map[string]int {
 	return out
 }
 
+func TestHLAccountReadsSchedulerProcessTrace(t *testing.T) {
+	root := entryOperatorRepoRoot(t)
+	mainnet, testnet := newHLReadsVenue(t), newHLReadsVenue(t)
+	at := time.Now().Add(-time.Minute).UnixMilli()
+	for v, balance := range map[*hlReadsVenue]string{mainnet: "9000.0", testnet: "400.0"} {
+		v.position = map[string]any{"marginSummary": map[string]any{"accountValue": balance}, "assetPositions": []any{}, "withdrawable": balance}
+	}
+	testnet.fills = []map[string]any{hlReadsFill(41, 1, "ETH", "0.5", "1900", "0.7", at)}
+	dir, site := t.TempDir(), hlReadsPythonDir(t)
+	cfgPath := filepath.Join(dir, "config.json")
+	write := func(engine string) *Config {
+		t.Helper()
+		strategy := func(id, coin string) map[string]any {
+			return map[string]any{"id": id, "type": "perps", "platform": "hyperliquid", "script": hyperliquidCheckScript, "allow_no_edge": true, "args": []any{"hold", coin, "1h", "--mode=live"},
+				"leverage": 1, "margin_per_trade_usd": 50, "max_drawdown_pct": 90, "stop_loss_pct": 5}
+		}
+		blob, err := json.Marshal(map[string]any{"config_version": CurrentConfigVersion, "interval_seconds": 5, "db_file": filepath.Join(dir, "state.db"),
+			"log_dir": filepath.Join(dir, "logs"), "auto_update": "off", "hyperliquid_client": map[string]any{"reads": engine},
+			"strategies": []any{strategy("hl-account-eth", "ETH"), strategy("hl-account-btc", "BTC")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlAgentTestKey)
+	env := openEntryTestEnv(t, write(hlReadsGo))
+	env.strat("hl-account-eth").Positions["ETH"] = &Position{Symbol: "ETH", TradePositionID: "pos-account", Quantity: 0.5, InitialQuantity: 0.5, AvgCost: 2000, Side: "long", Multiplier: 1, Leverage: 1,
+		OwnerStrategyID: "hl-account-eth", OpenedAt: time.Now().Add(-time.Hour), StopLossOID: 41, StopLossTriggerPx: 1900}
+	env.saveAll()
+	env.store.Close()
+
+	accountReads := func(v *hlReadsVenue) (n int) {
+		for _, kind := range []string{"clearinghouseState", "userFillsByTime", "userFunding", "userNonFundingLedgerUpdates", "openOrders", "frontendOpenOrders", "orderStatus"} {
+			n += v.count(kind, "")
+		}
+		return n
+	}
+	for _, run := range []struct {
+		engine, testnet string
+		used, other     *hlReadsVenue
+	}{{hlReadsGo, "1", testnet, mainnet}, {hlReadsPython, "1", testnet, mainnet}, {hlReadsPython, "", mainnet, testnet}, {hlReadsGo, "", mainnet, testnet}} {
+		write(run.engine)
+		before, journal := accountReads(run.other), run.used.count("userFunding", "Go-http-client")
+		cmd := exec.Command(pyintegrationBinary(t), "--config", cfgPath, "--once", "--status-port", strconv.Itoa(htfITFreePort(t)))
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+site, "HL_READS_TEST_URL="+run.used.srv.URL, manualRegimeTestHLInfoEnv+"="+mainnet.srv.URL, hlTestnetInfoEnv+"="+testnet.srv.URL,
+			"HYPERLIQUID_TESTNET="+run.testnet, "DISCORD_BOT_TOKEN=", "TELEGRAM_BOT_TOKEN=", "HTTP_PROXY=http://127.0.0.1:9", "HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost")
+		raw, err := cmd.CombinedOutput()
+		out := string(raw)
+		if err != nil {
+			t.Fatalf("%s testnet=%q: %v\n%s", run.engine, run.testnet, err, out)
+		}
+		if got := accountReads(run.other) - before; got != 0 || run.used.count("clearinghouseState", "Go-http-client") == 0 {
+			t.Fatalf("%s testnet=%q: the other network saw %d account reads\n%s", run.engine, run.testnet, got, out)
+		}
+		if !strings.Contains(out, "[hl-reads] coverage=") || strings.Contains(out, "protective_demand=0") {
+			t.Fatalf("%s testnet=%q: no protective demand for a live account\n%s", run.engine, run.testnet, out)
+		}
+		t.Logf("%s testnet=%q: %d journal reads, %d account reads on the selected network", run.engine, run.testnet, run.used.count("userFunding", "Go-http-client")-journal, accountReads(run.used))
+	}
+
+	env = openEntryTestEnv(t, write(hlReadsGo))
+	defer env.store.Close()
+	book := env.strat("hl-account-eth")
+	if len(book.Positions) != 0 || len(book.TradeHistory) != 1 || book.TradeHistory[0].ExchangeOrderID != "41" || book.TradeHistory[0].ExchangeFee != 0.7 {
+		t.Fatalf("the testnet stop fill is booked as %+v with positions %v", book.TradeHistory, book.Positions)
+	}
+	db, err := env.store.dbForStrategy("hl-account-eth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for account, balance := range map[string]float64{hlReadsAccount: 9000, hlTestnetLedgerPrefix + hlReadsAccount: 400} {
+		if st, found, err := db.GetCashflowJournalState("hyperliquid", account); err != nil || !found || st.BaselineAccountValue != balance {
+			t.Fatalf("the cash-flow journal of %s: %+v found=%t err=%v", account, st, found, err)
+		}
+	}
+}
+
 func TestHLReadsSchedulerProcessTrace(t *testing.T) {
 	root := entryOperatorRepoRoot(t)
 	v, at := hlReadsRichVenue(t)
@@ -416,7 +502,7 @@ func TestHLReadsSchedulerProcessTrace(t *testing.T) {
 	reload(hlReadsPython)
 	waitFor("the python limit pass", func() bool { return hlReadsPythonLaunches(t, launches)["--limit-status"] > 0 })
 	s = status()
-	if s == nil || s.Configured != hlReadsPython || s.Generation != 2 || s.Budget.ByReason[string(feedRestHLLimitStatus)] == 0 || s.Budget.ProtectiveDemand != 0 {
+	if s == nil || s.Configured != hlReadsPython || s.Generation != 2 || s.Budget.ByReason[string(feedRestHLLimitStatus)] == 0 || s.Budget.ProtectiveDemand == 0 || s.Budget.ActionDemand != 0 {
 		t.Fatalf("status after the reload to python %+v", s)
 	}
 	reload(hlReadsGo)

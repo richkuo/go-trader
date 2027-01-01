@@ -722,7 +722,8 @@ func resetWalletBaselinesForAppliedStrategies(sdb *StateDB, strategies []Strateg
 		if !touched {
 			continue
 		}
-		if err := sdb.ResetWalletLedgerBaseline(key.Platform, key.Account); err != nil {
+		ledger := hlLedgerKey(key)
+		if err := sdb.ResetWalletLedgerBaseline(ledger.Platform, ledger.Account); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to reset ledger drift baseline for %s: %v\n", sharedWalletKeyLabel(key), err)
 		} else {
 			fmt.Printf("Reset ledger drift baseline for %s (recomputed next cycle).\n", sharedWalletKeyLabel(key))

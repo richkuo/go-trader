@@ -237,7 +237,7 @@ type hlReadOp struct {
 
 	ctx     context.Context
 	timeout time.Duration
-	pauses  *feedRequestLedger
+	pauses  *hlHostPauses
 }
 
 type hlReadTimeoutError struct {

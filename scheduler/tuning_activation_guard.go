@@ -11,8 +11,7 @@ import (
 )
 
 const (
-	tuningVenueReadTimeout   = 10 * time.Second
-	tuningOpenOrdersMaxBytes = 4 << 20
+	tuningVenueReadTimeout = 10 * time.Second
 )
 
 type tuningVenueFlatEvidence struct {
@@ -280,68 +279,37 @@ func tuningLiveFlatProof(ctx context.Context, reader tuningVenueFlatReader, sc S
 	return &ev, nil
 }
 
-func readHyperliquidFlatEvidence(ledgerCtx context.Context) tuningVenueFlatReader {
+func readHyperliquidFlatEvidence() tuningVenueFlatReader {
 	return func(ctx context.Context, account, coin string) (tuningVenueFlatEvidence, error) {
-		ctx = tuningActivationReadLedgerContext(withFeedLedger(ctx, feedLedgerFrom(ledgerCtx)))
-		orders, err := readHyperliquidOpenOrdersStrict(ctx, account, coin)
+		op, cancel, err := beginHLAccountOp(ctx, account, feedRestTuningFlat, tuningVenueReadTimeout)
+		defer cancel()
+		if err != nil {
+			return tuningVenueFlatEvidence{}, err
+		}
+		var orders []string
+		err = op.postRaw("frontendOpenOrders", map[string]any{"user": op.Account}, 0, func(data []byte) (int, error) {
+			var derr error
+			orders, derr = parseHyperliquidOpenOrdersStrict(data, coin)
+			return 0, derr
+		})
 		if err != nil {
 			return tuningVenueFlatEvidence{}, fmt.Errorf("open orders: %w", err)
 		}
-		snap, err := readHyperliquidPositionsStrictFor(ctx, hlPositionTarget{Account: account, Endpoint: hlMainnetURL}, feedRestTuningFlat)
+		snap, err := readHyperliquidPositionsStrictFor(op.ctx, op.target(), feedRestTuningFlat)
 		if err != nil {
-			return tuningVenueFlatEvidence{}, fmt.Errorf("positions: %w", err)
+			return tuningVenueFlatEvidence{}, fmt.Errorf("positions: %w", op.failure(err))
 		}
-		return tuningVenueFlatEvidence{Account: account, Coin: coin, Orders: orders, Positions: snap.Positions, ReadAt: time.Now().UTC()}, nil
+		return tuningVenueFlatEvidence{Account: op.Account, Coin: coin, Orders: orders, Positions: snap.Positions, ReadAt: time.Now().UTC()}, nil
 	}
-}
-
-func tuningActivationReadLedgerContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if feedLedgerFrom(ctx) != nil {
-		return ctx
-	}
-	posWeight, _ := hlInfoWeight("clearinghouseState", 0)
-	ordWeight, _ := hlInfoWeight("frontendOpenOrders", 0)
-	perMin := 30
-	local := newFeedRequestLedger(&feedBudgetConfig{PerMinute: perMin, Startup: 1,
-		WeightPerMinute: feedIntPtr(perMin * (posWeight + ordWeight)), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0)}, true, nil)
-	local.closeOnSuccess = true
-	local.coverage = feedSharedCoverageKillSwitchLocal
-	return withFeedLedger(ctx, local)
-}
-
-func readHyperliquidOpenOrdersStrict(ctx context.Context, account, coin string) ([]string, error) {
-	if !hlStrictAccountPattern.MatchString(account) {
-		return nil, fmt.Errorf("account %q is not a 0x-prefixed 40-hex-digit address", account)
-	}
-	if feedLedgerFrom(ctx) == nil {
-		return nil, fmt.Errorf("no request ledger meters this order read; it is not sent")
-	}
-	body, err := json.Marshal(map[string]string{"type": "frontendOpenOrders", "user": account})
-	if err != nil {
-		return nil, err
-	}
-	reason := string(feedRestTuningFlat)
-	ctx = withFeedInput(withFeedReason(ctx, reason), reason)
-	var out []string
-	err = hlInfoPost(ctx, hlInfoCall{
-		BaseURL: hlMainnetURL, Type: "frontendOpenOrders", Body: body,
-		Timeout: tuningVenueReadTimeout, MaxBytes: tuningOpenOrdersMaxBytes,
-		Decode: func(data []byte) (int, error) {
-			rows, derr := parseHyperliquidOpenOrdersStrict(data, coin)
-			out = rows
-			return 0, derr
-		},
-	})
-	return out, err
 }
 
 func parseHyperliquidOpenOrdersStrict(data []byte, coin string) ([]string, error) {
 	var rows []json.RawMessage
 	if err := json.Unmarshal(data, &rows); err != nil {
 		return nil, fmt.Errorf("frontendOpenOrders response is not a list: %w", err)
+	}
+	if rows == nil {
+		return nil, fmt.Errorf("frontendOpenOrders response has no order list")
 	}
 	var out []string
 	for i, r := range rows {

@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"database/sql"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -131,39 +127,6 @@ var fetchHyperliquidLedgerUpdates = func(accountAddress string, startTimeMs int6
 	return fetchHLLedgerEndpoint("userNonFundingLedgerUpdates", accountAddress, startTimeMs)
 }
 
-func fetchHLLedgerEndpoint(infoType, accountAddress string, startTimeMs int64) ([]hlLedgerEvent, error) {
-	if accountAddress == "" {
-		return nil, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS not set")
-	}
-	payload := map[string]any{
-		"type":      infoType,
-		"user":      accountAddress,
-		"startTime": startTimeMs,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-	client := egressHTTPClient(10 * time.Second)
-	resp, err := client.Post(hlMainnetURL+"/info", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("http request: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("http %d from %s (%s)", resp.StatusCode, hlMainnetURL, infoType)
-	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	var events []hlLedgerEvent
-	if err := json.Unmarshal(data, &events); err != nil {
-		return nil, fmt.Errorf("parse %s response: %w", infoType, err)
-	}
-	return events, nil
-}
-
 func signedPerpFlowUSD(d hlLedgerEventDelta, account string) (float64, bool) {
 	usdc := parseHLFloat(d.USDC)
 	switch d.Type {
@@ -228,14 +191,15 @@ func fetchWalletLedgerEvents(sdb *StateDB, key SharedWalletKey, now time.Time) w
 	if sdb == nil || key.Platform != "hyperliquid" || key.Account == "" {
 		return res
 	}
-	st, found, err := sdb.GetWalletLedgerState(key.Platform, key.Account)
+	ledger := hlLedgerKey(key)
+	st, found, err := sdb.GetWalletLedgerState(ledger.Platform, ledger.Account)
 	if err != nil {
 		fmt.Printf("[WARN] wallet-ledger %s: state load failed: %v — skipping ingestion this cycle\n", sharedWalletKeyLabel(key), err)
 		return res
 	}
 	if !found {
 		st = WalletLedgerState{FundingSinceMs: now.UnixMilli(), TransfersSinceMs: now.UnixMilli()}
-		if err := sdb.UpsertWalletLedgerState(key.Platform, key.Account, st); err != nil {
+		if err := sdb.UpsertWalletLedgerState(ledger.Platform, ledger.Account, st); err != nil {
 			fmt.Printf("[WARN] wallet-ledger %s: watermark init failed: %v\n", sharedWalletKeyLabel(key), err)
 			return res
 		}
@@ -273,12 +237,17 @@ func ingestWalletLedgerEvents(sdb *StateDB, state *AppState, res walletLedgerFet
 		return
 	}
 	key := res.Key
+	ledger := hlLedgerKey(key)
 	st := res.State
 
 	if res.FundingFetched {
 		maxTime := st.FundingSinceMs - 1
 		failedAt := int64(-1)
-		events := append([]hlLedgerEvent(nil), res.Funding...)
+		rows, oneStamp := hlCompleteLedgerRows(res.Funding)
+		if oneStamp {
+			fmt.Printf("[WARN] wallet-ledger %s: one userFunding page holds %d rows of one timestamp; later rows of that timestamp cannot be read\n", sharedWalletKeyLabel(key), len(rows))
+		}
+		events := append([]hlLedgerEvent(nil), rows...)
 		sort.SliceStable(events, func(i, j int) bool { return events[i].Time < events[j].Time })
 		for _, ev := range events {
 			if ev.Time < st.FundingSinceMs {
@@ -304,7 +273,11 @@ func ingestWalletLedgerEvents(sdb *StateDB, state *AppState, res walletLedgerFet
 	if res.TransfersFetched {
 		maxTime := st.TransfersSinceMs - 1
 		failedAt := int64(-1)
-		events := append([]hlLedgerEvent(nil), res.Transfers...)
+		rows, oneStamp := hlCompleteLedgerRows(res.Transfers)
+		if oneStamp {
+			fmt.Printf("[WARN] wallet-ledger %s: one userNonFundingLedgerUpdates page holds %d rows of one timestamp; later rows of that timestamp cannot be read\n", sharedWalletKeyLabel(key), len(rows))
+		}
+		events := append([]hlLedgerEvent(nil), rows...)
 		sort.SliceStable(events, func(i, j int) bool { return events[i].Time < events[j].Time })
 		for _, ev := range events {
 			if ev.Time < st.TransfersSinceMs {
@@ -315,7 +288,7 @@ func ingestWalletLedgerEvents(sdb *StateDB, state *AppState, res walletLedgerFet
 				fmt.Printf("[WARN] wallet-ledger %s: unmapped ledger delta type %q (hash %s) — recorded with $0 effect; balance drift will surface it\n",
 					sharedWalletKeyLabel(key), ev.Delta.Type, ev.Hash)
 			}
-			if err := sdb.InsertWalletTransfer(key.Platform, key.Account, ev.Time, ev.Delta.Type, amount, transferDedupID(ev)); err != nil {
+			if err := sdb.InsertWalletTransfer(ledger.Platform, ledger.Account, ev.Time, ev.Delta.Type, amount, ledger.ledgerID(transferDedupID(ev))); err != nil {
 				fmt.Printf("[WARN] wallet-ledger %s: transfer insert failed: %v — retrying next cycle\n", sharedWalletKeyLabel(key), err)
 				failedAt = ev.Time
 				break
@@ -334,7 +307,7 @@ func ingestWalletLedgerEvents(sdb *StateDB, state *AppState, res walletLedgerFet
 	}
 
 	if st != res.State {
-		if err := sdb.UpsertWalletLedgerState(key.Platform, key.Account, st); err != nil {
+		if err := sdb.UpsertWalletLedgerState(ledger.Platform, ledger.Account, st); err != nil {
 			fmt.Printf("[WARN] wallet-ledger %s: watermark advance failed: %v\n", sharedWalletKeyLabel(key), err)
 		}
 	}
@@ -367,7 +340,8 @@ func ingestSharedWalletLedgers(
 func ingestFundingEvent(sdb *StateDB, state *AppState, key SharedWalletKey, ev hlLedgerEvent, virtualQty map[string]map[string]float64) bool {
 	amount := parseHLFloat(ev.Delta.USDC)
 	coin := strings.ToUpper(strings.TrimSpace(ev.Delta.Coin))
-	dedupID := fundingDedupID(ev)
+	ledger := hlLedgerKey(key)
+	dedupID := ledger.ledgerID(fundingDedupID(ev))
 	if owner := quoteFundingOwnerFor(state, key, coin); owner != nil {
 		return recordQuoteFundingEvent(sdb, owner, ev, coin, dedupID)
 	}
@@ -380,7 +354,7 @@ func ingestFundingEvent(sdb *StateDB, state *AppState, key SharedWalletKey, ev h
 		}
 	}
 	if sumQty <= 0 {
-		if err := sdb.InsertWalletTransfer(key.Platform, key.Account, ev.Time, "funding_orphan", amount, "funding_orphan:"+dedupID); err != nil {
+		if err := sdb.InsertWalletTransfer(ledger.Platform, ledger.Account, ev.Time, "funding_orphan", amount, "funding_orphan:"+dedupID); err != nil {
 			fmt.Printf("[WARN] wallet-ledger %s: funding_orphan insert failed: %v\n", sharedWalletKeyLabel(key), err)
 			return false
 		}

@@ -160,11 +160,9 @@ func TestFetchHyperliquidState(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 
-		balance, positions, err := fetchHyperliquidState("0xabc123")
+		balance, positions, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -251,11 +249,9 @@ func TestFetchHyperliquidState(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 
-		_, positions, err := fetchHyperliquidState("0xabc123")
+		_, positions, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -294,11 +290,9 @@ func TestFetchHyperliquidState(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 
-		balance, positions, err := fetchHyperliquidState("0xabc")
+		balance, positions, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -322,11 +316,9 @@ func TestFetchHyperliquidState(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		savedURL := hlMainnetURL
-		hlMainnetURL = srv.URL
-		defer func() { hlMainnetURL = savedURL }()
+		useHLReads(t, hlReadsPython, srv.URL, "http://127.0.0.1:1")
 
-		_, positions, err := fetchHyperliquidState("0xdeadbeef")
+		_, positions, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
 		if err != nil {
 			t.Fatalf("fetchHyperliquidState: %v", err)
 		}
@@ -335,6 +327,29 @@ func TestFetchHyperliquidState(t *testing.T) {
 		}
 		if positions[0].Leverage != 20 {
 			t.Errorf("Leverage = %v, want 20", positions[0].Leverage)
+		}
+	})
+	t.Run("UnrealizedPnL", func(t *testing.T) {
+		resp := map[string]interface{}{
+			"marginSummary": map[string]string{"accountValue": "1000.00"},
+			"assetPositions": []map[string]interface{}{
+				{"position": map[string]string{
+					"coin": "BTC", "szi": "0.1", "entryPx": "60000", "unrealizedPnl": "42.50",
+				}},
+			},
+		}
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(resp)
+		}))
+		defer ts.Close()
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
+
+		_, positions, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if len(positions) != 1 || math.Abs(positions[0].UnrealizedPnL-42.50) > 1e-9 {
+			t.Fatalf("expected UnrealizedPnL 42.50, got %+v", positions)
 		}
 	})
 }
@@ -475,7 +490,7 @@ func setupHLTestServer(balance float64, positions []HLPosition) *httptest.Server
 			"accountValue": fmt.Sprintf("%.2f", balance),
 		},
 		"assetPositions": func() []interface{} {
-			var out []interface{}
+			out := []interface{}{}
 			for _, p := range positions {
 				pos := map[string]interface{}{
 					"coin":    p.Coin,
@@ -494,6 +509,11 @@ func setupHLTestServer(balance float64, positions []HLPosition) *httptest.Server
 		}(),
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req hlReadsRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Type == "userFillsByTime" {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
 		json.NewEncoder(w).Encode(resp)
 	}))
 }
@@ -506,10 +526,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -582,10 +599,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -641,10 +655,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -723,10 +734,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		ts := setupHLTestServer(1336, []HLPosition{})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -787,10 +795,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -850,10 +855,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -927,10 +929,7 @@ func TestSyncHyperliquidAccountPositionsCases(t *testing.T) {
 		})
 		defer ts.Close()
 
-		origURL := hlMainnetURL
-		hlMainnetURL = ts.URL
-		defer func() { hlMainnetURL = origURL }()
-		t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", "0xtest")
+		useHLReads(t, hlReadsPython, ts.URL, "http://127.0.0.1:1")
 		withFastFillRetries(t)
 
 		state := &AppState{
@@ -4766,7 +4765,10 @@ func TestKillSwitchHyperliquidCloseAgainstLocalVenue(t *testing.T) {
 	t.Run("WeightExhaustedFeedLedgerStillReadsClosesAndProvesFlat", func(t *testing.T) {
 		v := newVenue(t, map[string]float64{"ETH": 0.5})
 		closer, calls := venueCloser(v, 0.5, nil)
-		ledger := newFeedRequestLedger(wtPolicy(2, 0, 0), false, nil)
+		env := newFAEnv(t)
+		owner := env.owner("kill-switch", wtPolicy(2, 0, 0))
+		env.settle(owner)
+		ledger := owner.l
 		reader := newHLKillSwitchPositionReader(withFeedLedger(context.Background(), ledger))
 		if _, err := reader(context.Background(), hlPositionTarget{Account: account, Endpoint: hlInfoEndpoint()}); err != nil {
 			t.Fatalf("the read that fills the weight window failed: %v", err)

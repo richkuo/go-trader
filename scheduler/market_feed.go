@@ -566,6 +566,15 @@ const (
 	feedRestHLSignedEntry  feedRestReason = "hl_signed_entry"
 	feedRestHLFeeLookup    feedRestReason = "hl_fee_lookup"
 	feedRestHLWalletCheck  feedRestReason = "hl_wallet_check"
+
+	feedRestHLCycleState       feedRestReason = "hl_cycle_state"
+	feedRestHLCloseSizing      feedRestReason = "hl_close_sizing"
+	feedRestHLCircuitClose     feedRestReason = "hl_circuit_close"
+	feedRestHLLiquidationAudit feedRestReason = "hl_liquidation_audit"
+	feedRestHLCapitalBasis     feedRestReason = "hl_capital_basis"
+	feedRestHLFillEvidence     feedRestReason = "hl_fill_evidence"
+	feedRestHLBalanceReport    feedRestReason = "hl_balance_report"
+	feedRestHLAccountJournal   feedRestReason = "hl_account_journal"
 )
 
 type feedMetrics struct {

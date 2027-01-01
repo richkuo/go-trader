@@ -796,7 +796,7 @@ func TestHLOrdersKeepProtectionOnStrictRefusals(t *testing.T) {
 	t.Run("kill switch needs a strict flat read", func(t *testing.T) {
 		v := setup(t)
 		run := func() KillSwitchClosePlan {
-			_, positions, err := fetchHyperliquidState(hlReadsAccount)
+			_, positions, err := fetchHyperliquidState(hlReadsAccount, feedRestHLCycleState)
 			if err != nil {
 				t.Fatal(err)
 			}

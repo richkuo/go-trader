@@ -3,19 +3,22 @@ package main
 import (
 	"encoding/json"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 )
 
-func newHLUserFillsServer(t *testing.T, fills []map[string]any) *httptest.Server {
+func hlFillRecordsOf(t *testing.T, fills []map[string]any) []hlFillRecord {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(fills)
-	}))
+	blob, err := json.Marshal(fills)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []hlFillRecord
+	if err := json.Unmarshal(blob, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func withFastFillRetries(t *testing.T) {
@@ -30,27 +33,10 @@ func withFastFillRetries(t *testing.T) {
 	})
 }
 
-func TestLookupHyperliquidFill(t *testing.T) {
+func TestHyperliquidFillLookupAndReconcileFee(t *testing.T) {
 	t.Run("ReconcileFillFeeOIDFirstFallsBackToCoinSize", func(t *testing.T) {
-		withFastFillRetries(t)
-		calls := 0
-		orig := fetchHyperliquidUserFillsByTime
-		defer func() { fetchHyperliquidUserFillsByTime = orig }()
-		fetchHyperliquidUserFillsByTime = func(addr string, sinceMs int64) ([]hlFillRecord, error) {
-			calls++
-			switch calls {
-			case 1:
-				return []hlFillRecord{
-					{Coin: "BTC", OID: "1", Fee: "0.10", Sz: "0.5"},
-				}, nil
-			default:
-				return []hlFillRecord{
-					{Coin: "BTC", OID: "1", Fee: "0.10", ClosedPnl: "20.00", Sz: "0.5"},
-				}, nil
-			}
-		}
-
-		got, ok := lookupHyperliquidReconcileFillFee("0xtest", "BTC", 999, 0.5)
+		fills := []hlFillRecord{{Coin: "BTC", OID: "1", Fee: "0.10", ClosedPnl: "20.00", Sz: "0.5"}}
+		got, ok := matchHyperliquidReconcileFill(fills, "BTC", 999, 0.5)
 		if !ok {
 			t.Fatal("expected ok=true via coin+size fallback")
 		}
@@ -70,7 +56,6 @@ func TestLookupHyperliquidFill(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
 			fills     []map[string]any
-			addr      string
 			oid       int64
 			wantOK    bool
 			wantCount int
@@ -85,7 +70,7 @@ func TestLookupHyperliquidFill(t *testing.T) {
 					{"coin": "BTC", "oid": 12345, "fee": "0.30", "closedPnl": "50.00", "sz": "0.05"},
 					{"coin": "BTC", "oid": 99999, "fee": "1.00", "closedPnl": "200.00", "sz": "0.2"},
 				},
-				addr: "0xtest", oid: 12345, wantOK: true, wantCount: 2, wantFee: 0.80, wantPnL: 150.00, wantQty: 0.15,
+				oid: 12345, wantOK: true, wantCount: 2, wantFee: 0.80, wantPnL: 150.00, wantQty: 0.15,
 			},
 			{
 				name: "accumulates filled qty across partial fills",
@@ -94,26 +79,18 @@ func TestLookupHyperliquidFill(t *testing.T) {
 					{"coin": "ETH", "oid": 55555, "fee": "0.05", "closedPnl": "2.50", "sz": "0.100"},
 					{"coin": "ETH", "oid": 99999, "fee": "1.00", "closedPnl": "50.00", "sz": "0.422"},
 				},
-				addr: "0xtest", oid: 55555, wantOK: true, wantCount: 2, wantFee: 0.15, wantPnL: 7.50, wantQty: 0.311,
+				oid: 55555, wantOK: true, wantCount: 2, wantFee: 0.15, wantPnL: 7.50, wantQty: 0.311,
 			},
 			{
 				name: "no match returns false",
 				fills: []map[string]any{
 					{"coin": "BTC", "oid": 99999, "fee": "1.00", "sz": "0.2"},
 				},
-				addr: "0xtest", oid: 12345, wantOK: false,
-			},
-			{
-				name: "empty address short-circuits",
-				fills: []map[string]any{
-					{"coin": "BTC", "oid": 12345, "fee": "1.00", "sz": "0.2"},
-				},
-				addr: "", oid: 12345, wantOK: false,
+				oid: 12345, wantOK: false,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				withHLFillsServer(t, tc.fills)
-				got, ok := lookupHyperliquidFillByOID(tc.addr, tc.oid, 0)
+				got, ok := hlFillsByOID(hlFillRecordsOf(t, tc.fills), tc.oid)
 				if ok != tc.wantOK {
 					t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
 				}
@@ -130,23 +107,10 @@ func TestLookupHyperliquidFill(t *testing.T) {
 		}
 	})
 	t.Run("ByOIDAggregatesPxAsSizeWeightedAvg", func(t *testing.T) {
-		prevFetcher := fetchHyperliquidUserFillsByTime
-		defer func() { fetchHyperliquidUserFillsByTime = prevFetcher }()
-		prevRetries, prevDelay := hlFillLookupRetries, hlFillLookupRetryDelay
-		hlFillLookupRetries, hlFillLookupRetryDelay = 1, 0
-		defer func() {
-			hlFillLookupRetries = prevRetries
-			hlFillLookupRetryDelay = prevDelay
-		}()
-
-		fetchHyperliquidUserFillsByTime = func(string, int64) ([]hlFillRecord, error) {
-			return []hlFillRecord{
-				{Coin: "ETH", Sz: "0.1", Px: "2100", OID: "999", Fee: "0.01", ClosedPnl: "10"},
-				{Coin: "ETH", Sz: "0.3", Px: "2104", OID: "999", Fee: "0.03", ClosedPnl: "31.2"},
-			}, nil
-		}
-
-		lookup, ok := lookupHyperliquidFillByOID("0xacct", 999, 0)
+		lookup, ok := hlFillsByOID([]hlFillRecord{
+			{Coin: "ETH", Sz: "0.1", Px: "2100", OID: "999", Fee: "0.01", ClosedPnl: "10"},
+			{Coin: "ETH", Sz: "0.3", Px: "2104", OID: "999", Fee: "0.03", ClosedPnl: "31.2"},
+		}, 999)
 		if !ok {
 			t.Fatal("expected ok=true")
 		}
@@ -216,8 +180,7 @@ func TestLookupHyperliquidFill(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				withHLFillsServer(t, tc.fills)
-				got, ok := lookupHyperliquidFillByCoinSize("0xtest", tc.coin, tc.size, 1e-4, 0)
+				got, ok := hlFillsByCoinSize(hlFillRecordsOf(t, tc.fills), tc.coin, tc.size, 1e-4)
 				if !ok {
 					t.Fatal("expected ok=true")
 				}
@@ -233,9 +196,6 @@ func TestLookupHyperliquidFill(t *testing.T) {
 			})
 		}
 	})
-}
-
-func TestReconcileHyperliquidUsesFillFee(t *testing.T) {
 	t.Run("PositionsExternalClose", func(t *testing.T) {
 		origLookup := lookupHyperliquidReconcileFillFee
 		defer func() { lookupHyperliquidReconcileFillFee = origLookup }()
@@ -347,18 +307,6 @@ func TestReconcileHyperliquidUsesFillFee(t *testing.T) {
 		if peerSS.TradeHistory[0].ExchangeFee < 0.249 || peerSS.TradeHistory[0].ExchangeFee > 0.251 {
 			t.Errorf("peer ExchangeFee = %g, want ~0.25 (aggregate split)", peerSS.TradeHistory[0].ExchangeFee)
 		}
-	})
-}
-
-func withHLFillsServer(t *testing.T, fills []map[string]any) {
-	t.Helper()
-	withFastFillRetries(t)
-	srv := newHLUserFillsServer(t, fills)
-	origURL := hlMainnetURL
-	hlMainnetURL = srv.URL
-	t.Cleanup(func() {
-		hlMainnetURL = origURL
-		srv.Close()
 	})
 }
 

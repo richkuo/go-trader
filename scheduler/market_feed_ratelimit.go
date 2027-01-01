@@ -145,6 +145,7 @@ func (l *feedRequestLedger) hostLocked(host string) *feedHostPause {
 }
 
 func (l *feedRequestLedger) pauseRefusalLocked(host, reason, input string, now time.Time) error {
+	l.adoptHostPausesLocked(now)
 	p := l.hosts[host]
 	if p == nil || !now.Before(p.until) {
 		return nil
@@ -333,6 +334,7 @@ func (l *feedRequestLedger) rateLimitedLocked(h *feedHostPause, now time.Time, p
 	if next.After(h.until) {
 		h.until = next
 	}
+	l.hostPauses.note(h.host, h.until)
 	h.lastRateLimit = now
 	h.lastRetryAfter = quoteFeedRetryAfter(retryAfter)
 	status := "paused"
@@ -354,6 +356,24 @@ func (l *feedRequestLedger) rateLimitedLocked(h *feedHostPause, now time.Time, p
 	}
 	return fmt.Sprintf("[feed-ratelimit] host=%s status=%s until=%s reason=%s type=%s input=%s extensions=%d in_flight=%d retry_after=%s",
 		h.host, status, h.until.Format(time.RFC3339), p.reason, p.reqType, p.input, h.extensions, h.inflight, h.lastRetryAfter)
+}
+
+func (l *feedRequestLedger) adoptPauseLocked(host string, until, now time.Time, origin string) {
+	hp := l.hostLocked(host)
+	if !until.After(hp.until) {
+		return
+	}
+	hp.until = until
+	if !hp.episode {
+		hp.episode = true
+		hp.openedAt = now
+		hp.extensions = 0
+		hp.refused = 0
+		hp.refusedInputs = map[string]bool{}
+		hp.pauseAlerted = false
+		hp.origin = origin
+	}
+	hp.successAfter = false
 }
 
 func (l *feedRequestLedger) closeEpisodeLocked(h *feedHostPause) {
@@ -383,6 +403,7 @@ func (l *feedRequestLedger) pausedUntil(host string) time.Time {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.adoptHostPausesLocked(l.clock().UTC())
 	if p := l.hosts[host]; p != nil {
 		return p.until
 	}
@@ -390,6 +411,7 @@ func (l *feedRequestLedger) pausedUntil(host string) time.Time {
 }
 
 func (l *feedRequestLedger) rateLimitStatusLocked(now time.Time) []feedRateLimitHostStatus {
+	l.adoptHostPausesLocked(now)
 	hosts := make([]string, 0, len(l.hosts))
 	for h := range l.hosts {
 		hosts = append(hosts, h)
@@ -441,6 +463,7 @@ func (l *feedRequestLedger) rateLimitReport(outstanding map[string][]string) []f
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock().UTC()
+	l.adoptHostPausesLocked(now)
 	hosts := make([]string, 0, len(l.hosts))
 	for h := range l.hosts {
 		hosts = append(hosts, h)
@@ -705,9 +728,15 @@ func schedulerFeedRateLimitView() []feedRateLimitLedgerView {
 		st := lot.status()
 		out = append(out, feedRateLimitLedgerView{Name: "lot_metadata", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
 	}
-	if reads := hlReadBudgetState.Load(); reads != nil && reads.ledger != feedLedger && reads.active() {
-		st := reads.ledger.status()
-		out = append(out, feedRateLimitLedgerView{Name: "hyperliquid_reads", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
+	if reads := hlReadBudgetState.Load(); reads != nil {
+		if reads.ledger != feedLedger && reads.active() {
+			st := reads.ledger.status()
+			out = append(out, feedRateLimitLedgerView{Name: "hyperliquid_reads", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
+		}
+		if burst := reads.killSwitch; burst != nil && burst.snapshot().Total > 0 {
+			st := burst.status()
+			out = append(out, feedRateLimitLedgerView{Name: "kill_switch_positions", Enforced: st.Enforced, RateLimit: st.RateLimit, Weight: &st.Weight})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	if out == nil {

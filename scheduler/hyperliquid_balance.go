@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -110,58 +107,16 @@ func defaultHyperliquidForceCloseCloser(auth hlWriteAuth, symbol string, partial
 	return result, err
 }
 
-func fetchHyperliquidBalance(accountAddress string) (float64, error) {
-	payload := map[string]string{
-		"type": "clearinghouseState",
-		"user": accountAddress,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return 0, fmt.Errorf("marshal request: %w", err)
-	}
-
-	client := egressHTTPClient(10 * time.Second)
-	resp, err := client.Post(hlMainnetURL+"/info", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return 0, fmt.Errorf("http request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("http %d from %s", resp.StatusCode, hlMainnetURL)
-	}
-
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, fmt.Errorf("read response: %w", err)
-	}
-
-	var result struct {
-		MarginSummary struct {
-			AccountValue string `json:"accountValue"`
-		} `json:"marginSummary"`
-	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return 0, fmt.Errorf("parse response: %w", err)
-	}
-
-	val, err := strconv.ParseFloat(result.MarginSummary.AccountValue, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse accountValue %q: %w", result.MarginSummary.AccountValue, err)
-	}
-	return val, nil
-}
-
 var okxBalanceScript = "shared_scripts/fetch_okx_balance.py"
 
-func defaultSharedWalletBalance(platform string) (float64, error) {
+func startupSharedWalletBalance(platform string) (float64, error) {
 	switch platform {
 	case "hyperliquid":
 		addr := os.Getenv("HYPERLIQUID_ACCOUNT_ADDRESS")
 		if addr == "" {
 			return 0, fmt.Errorf("HYPERLIQUID_ACCOUNT_ADDRESS not set")
 		}
-		return fetchHyperliquidBalance(addr)
+		return fetchHyperliquidBalance(addr, feedRestHLCapitalBasis)
 	case "okx":
 		if os.Getenv("OKX_API_KEY") == "" {
 			return 0, fmt.Errorf("OKX_API_KEY not set")
@@ -195,101 +150,6 @@ func defaultOKXEquitySnapshot() (eq, upnl float64, err error) {
 func syncHyperliquidLiveCapital(sc *StrategyConfig) {
 }
 
-func fetchHyperliquidState(accountAddress string) (float64, []HLPosition, error) {
-	payload := map[string]string{
-		"type": "clearinghouseState",
-		"user": accountAddress,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return 0, nil, fmt.Errorf("marshal request: %w", err)
-	}
-
-	client := egressHTTPClient(10 * time.Second)
-	resp, err := client.Post(hlMainnetURL+"/info", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, fmt.Errorf("http request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, nil, fmt.Errorf("http %d from %s", resp.StatusCode, hlMainnetURL)
-	}
-
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, nil, fmt.Errorf("read response: %w", err)
-	}
-
-	var result struct {
-		MarginSummary struct {
-			AccountValue string `json:"accountValue"`
-		} `json:"marginSummary"`
-		AssetPositions []struct {
-			Position struct {
-				Coin     string `json:"coin"`
-				Szi      string `json:"szi"`
-				EntryPx  string `json:"entryPx"`
-				Leverage struct {
-					Type  string      `json:"type"`
-					Value json.Number `json:"value"`
-				} `json:"leverage"`
-				UnrealizedPnl string          `json:"unrealizedPnl"`
-				LiquidationPx json.RawMessage `json:"liquidationPx"`
-			} `json:"position"`
-		} `json:"assetPositions"`
-	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return 0, nil, fmt.Errorf("parse response: %w", err)
-	}
-
-	balance, err := strconv.ParseFloat(result.MarginSummary.AccountValue, 64)
-	if err != nil {
-		return 0, nil, fmt.Errorf("parse accountValue %q: %w", result.MarginSummary.AccountValue, err)
-	}
-
-	var positions []HLPosition
-	for _, ap := range result.AssetPositions {
-		szi, err := strconv.ParseFloat(ap.Position.Szi, 64)
-		if err != nil || szi == 0 {
-			continue
-		}
-		entryPx, err := strconv.ParseFloat(ap.Position.EntryPx, 64)
-		if err != nil {
-			fmt.Printf("[WARN] hl-sync: failed to parse entryPx %q for %s: %v\n", ap.Position.EntryPx, ap.Position.Coin, err)
-		}
-		lev := 1.0
-		if lvStr := ap.Position.Leverage.Value.String(); lvStr != "" {
-			if parsed, lerr := strconv.ParseFloat(lvStr, 64); lerr == nil && parsed > 0 {
-				lev = parsed
-			}
-		}
-		mode := ""
-		switch ap.Position.Leverage.Type {
-		case "isolated", "cross":
-			mode = ap.Position.Leverage.Type
-		}
-		var uPnL float64
-		if ap.Position.UnrealizedPnl != "" {
-			if parsed, perr := strconv.ParseFloat(ap.Position.UnrealizedPnl, 64); perr == nil {
-				uPnL = parsed
-			}
-		}
-		liqPx := parseHLLiquidationPx(ap.Position.LiquidationPx)
-		positions = append(positions, HLPosition{
-			Coin:          ap.Position.Coin,
-			Size:          szi,
-			EntryPrice:    entryPx,
-			Leverage:      lev,
-			MarginMode:    mode,
-			UnrealizedPnL: uPnL,
-			LiquidationPx: liqPx,
-		})
-	}
-
-	return balance, positions, nil
-}
-
 const (
 	hlStrictPositionReadTimeout  = 10 * time.Second
 	hlStrictPositionMaxBytes     = 4 << 20
@@ -298,23 +158,24 @@ const (
 
 var hlStrictAccountPattern = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 
-func hlKillSwitchReadLedgerContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if feedLedgerFrom(ctx) != nil {
-		return ctx
-	}
+func newHLKillSwitchLedger() *feedRequestLedger {
 	weight, _ := hlInfoWeight("clearinghouseState", 0)
 	local := newFeedRequestLedger(&feedBudgetConfig{PerMinute: hlStrictPositionLedgerPerMin, Startup: 1,
 		WeightPerMinute: feedIntPtr(hlStrictPositionLedgerPerMin * weight), WeightStartup: feedIntPtr(0), WeightReserve: feedIntPtr(0)}, true, nil)
 	local.closeOnSuccess, local.burstCap = true, true
 	local.coverage = feedSharedCoverageKillSwitchLocal
-	return withFeedLedger(ctx, local)
+	return local
 }
 
 func newHLKillSwitchPositionReader(ledgerCtx context.Context) HLStrictPositionReader {
-	ledger := feedLedgerFrom(hlKillSwitchReadLedgerContext(ledgerCtx))
+	ledger := feedLedgerFrom(ledgerCtx)
+	if !ledger.enforcesSharedWeight() {
+		if budget := hlReadBudgetState.Load(); budget != nil && budget.killSwitch != nil {
+			ledger = budget.killSwitch
+		} else {
+			ledger = newHLKillSwitchLedger()
+		}
+	}
 	return func(ctx context.Context, target hlPositionTarget) (hlStrictPositionSnapshot, error) {
 		return readHyperliquidPositionsStrict(withFeedLedger(ctx, ledger), target)
 	}
@@ -382,6 +243,8 @@ func parseHyperliquidPositionsStrict(data []byte) ([]HLPosition, error) {
 					Type  string      `json:"type"`
 					Value json.Number `json:"value"`
 				} `json:"leverage"`
+				UnrealizedPnl json.RawMessage `json:"unrealizedPnl"`
+				LiquidationPx json.RawMessage `json:"liquidationPx"`
 			} `json:"position"`
 		}
 		if err := json.Unmarshal(r, &row); err != nil {
@@ -391,21 +254,24 @@ func parseHyperliquidPositionsStrict(data []byte) ([]HLPosition, error) {
 			return nil, fmt.Errorf("assetPositions row %d has no position object", i)
 		}
 		if row.Type != nil && *row.Type != "oneWay" {
-			return nil, fmt.Errorf("assetPositions row %d has position type %q; only oneWay rows can be read as one net size", i, *row.Type)
+			return nil, fmt.Errorf("assetPositions row %d has position type %q; only oneWay rows can be read as one net size", i, hlClip(*row.Type))
 		}
 		if row.Position.Coin == nil || strings.TrimSpace(*row.Position.Coin) == "" || strings.TrimSpace(*row.Position.Coin) != *row.Position.Coin {
 			return nil, fmt.Errorf("assetPositions row %d has no usable coin", i)
 		}
 		coin := *row.Position.Coin
 		if seen[coin] {
-			return nil, fmt.Errorf("assetPositions has more than one row for %s", coin)
+			return nil, fmt.Errorf("assetPositions has more than one row for %s", hlClip(coin))
 		}
 		seen[coin] = true
 		size, err := parseStrictVenueSizeJSON(row.Position.Szi)
 		if err != nil {
-			return nil, fmt.Errorf("assetPositions row %d (%s) szi: %w", i, coin, err)
+			return nil, fmt.Errorf("assetPositions row %d (%s) szi: %s", i, hlClip(coin), hlClip(err.Error()))
 		}
-		pos := HLPosition{Coin: coin, Size: size}
+		pos := HLPosition{Coin: coin, Size: size, LiquidationPx: parseHLLiquidationPx(row.Position.LiquidationPx)}
+		if pnl, perr := hlParseNumeric(row.Position.UnrealizedPnl); perr == nil && !math.IsNaN(pnl) && !math.IsInf(pnl, 0) {
+			pos.UnrealizedPnL = pnl
+		}
 		if px, perr := hlParseNumeric(row.Position.EntryPx); perr == nil && !math.IsNaN(px) && !math.IsInf(px, 0) {
 			pos.EntryPrice = px
 		}
@@ -429,7 +295,7 @@ func parseHLLiquidationPx(raw json.RawMessage) float64 {
 		return 0
 	}
 	parsed, err := strconv.ParseFloat(s, 64)
-	if err != nil || parsed <= 0 {
+	if err != nil || !(parsed > 0) || math.IsInf(parsed, 0) {
 		return 0
 	}
 	return parsed
@@ -464,7 +330,10 @@ func reconcileHyperliquidPositionsForStrategy(
 	return changed || stopChanged
 }
 
-const hlStopFillLookupRetryCycles = 3
+const (
+	hlStopFillLookupRetryCycles = 3
+	hlStopFillUnreadableLimit   = 30 * time.Minute
+)
 
 type hlStopFillWatch struct {
 	oid        int64
@@ -475,6 +344,7 @@ type hlStopFillWatch struct {
 	triggerPx  float64
 	positionID string
 	cycles     int
+	unreadAt   time.Time
 }
 
 var hlStopFillWatches = struct {
@@ -518,7 +388,7 @@ func dropHLStopFillWatch(strategyID, symbol string) {
 	delete(hlStopFillWatches.pending, hlStopFillKey(strategyID, symbol))
 }
 
-func expireHLStopFillWatch(strategyID, symbol string) bool {
+func expireHLStopFillWatch(strategyID, symbol string, unreadable bool, now time.Time) bool {
 	hlStopFillWatches.Lock()
 	defer hlStopFillWatches.Unlock()
 	key := hlStopFillKey(strategyID, symbol)
@@ -526,17 +396,28 @@ func expireHLStopFillWatch(strategyID, symbol string) bool {
 	if w == nil {
 		return false
 	}
-	w.cycles++
-	if w.cycles < hlStopFillLookupRetryCycles {
+	if unreadable {
+		if w.unreadAt.IsZero() {
+			w.unreadAt = now
+		}
+		if now.Sub(w.unreadAt) < hlStopFillUnreadableLimit {
+			return false
+		}
+	} else if w.cycles++; w.cycles < hlStopFillLookupRetryCycles {
+		w.unreadAt = time.Time{}
 		return false
 	}
 	delete(hlStopFillWatches.pending, key)
 	return true
 }
 
-func hlStopFillUnconfirmedMsg(strategyID, symbol string, w hlStopFillWatch) string {
-	return fmt.Sprintf("**HL STOP FILL UNCONFIRMED** [%s] %s on-chain size fell by %.6f from the booked %.6f while SL OID %d was booked, and no fill for that stop could be read in %d cycles. The book was resynced to the on-chain size and no stop_loss PnL is booked for the drop. Check the stop and the realized PnL on Hyperliquid.",
-		strategyID, symbol, w.qty, w.bookQty, w.oid, hlStopFillLookupRetryCycles)
+func hlStopFillUnconfirmedMsg(strategyID, symbol string, w hlStopFillWatch, unreadable bool) string {
+	lookups := fmt.Sprintf("in %d cycles", hlStopFillLookupRetryCycles)
+	if unreadable {
+		lookups = fmt.Sprintf("for %s because the fill history was unreadable", hlStopFillUnreadableLimit)
+	}
+	return fmt.Sprintf("**HL STOP FILL UNCONFIRMED** [%s] %s on-chain size fell by %.6f from the booked %.6f while SL OID %d was booked, and no fill for that stop could be read %s. The book was resynced to the on-chain size and no stop_loss PnL is booked for the drop. Check the stop and the realized PnL on Hyperliquid.",
+		strategyID, symbol, w.qty, w.bookQty, w.oid, lookups)
 }
 
 func sendHLStopFillDM(msg string, logger *StrategyLogger, ownerDMs *[]string) {
@@ -566,7 +447,7 @@ func watchHLStopFillAfterResync(strategyID string, stratState *StrategyState, sy
 	hlStopFillWatches.pending[key] = &w
 	hlStopFillWatches.Unlock()
 	if replaced != nil {
-		sendHLStopFillDM(hlStopFillUnconfirmedMsg(strategyID, sym, *replaced), logger, ownerDMs)
+		sendHLStopFillDM(hlStopFillUnconfirmedMsg(strategyID, sym, *replaced, false), logger, ownerDMs)
 	}
 	if logger != nil {
 		logger.Warn("hl-sync: %s resynced to the on-chain %.6f with SL OID %d booked and no confirmed fill for the %.6f drop; the fill lookup is retried for %d cycles and a confirmed fill is booked as stop_loss",
@@ -610,8 +491,8 @@ func settleHLStopFillWatch(
 		confirmed = hlReconcileSLFillConfirmed(lookup, useFillFee, w.oid)
 	}
 	if !confirmed {
-		if expireHLStopFillWatch(sc.ID, sym) {
-			sendHLStopFillDM(hlStopFillUnconfirmedMsg(sc.ID, sym, w), logger, ownerDMs)
+		if expireHLStopFillWatch(sc.ID, sym, lookup.Unreadable, time.Now().UTC()) {
+			sendHLStopFillDM(hlStopFillUnconfirmedMsg(sc.ID, sym, w, lookup.Unreadable), logger, ownerDMs)
 		}
 		return false
 	}
@@ -1050,7 +931,7 @@ func syncHyperliquidAccountPositions(hlStrategies []StrategyConfig, state *AppSt
 		return false
 	}
 
-	_, positions, err := fetchHyperliquidState(accountAddr)
+	_, positions, err := fetchHyperliquidState(accountAddr, feedRestHLCycleState)
 	if err != nil {
 		fmt.Printf("[WARN] hl-sync: failed to fetch on-chain state: %v\n", err)
 		return false

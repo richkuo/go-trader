@@ -149,7 +149,7 @@ func formatKillSwitchAutoResetMessage(msg string) string {
 type HLStateFetcher func(accountAddress string) ([]HLPosition, error)
 
 func defaultHLStateFetcher(addr string) ([]HLPosition, error) {
-	_, pos, err := fetchHyperliquidState(addr)
+	_, pos, err := fetchHyperliquidState(addr, feedRestHLCircuitClose)
 	return pos, err
 }
 

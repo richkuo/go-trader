@@ -326,14 +326,7 @@ func runHyperliquidPerpsStep(x *hlPerpsStep) hlPerpsStepOutcome {
 		}
 		floorOutcome, floorRemainderUSD := hlSharedCloseFloorNone, 0.0
 		if hyperliquidIsLive(sc.Args) && result.Signal != 0 {
-			floorRefetch := func() (hlOnChainCoinView, error) {
-				_, fresh, err := fetchHyperliquidStateFn(hlAddr)
-				if err != nil {
-					return hlOnChainCoinView{}, err
-				}
-				return hlOnChainCoinViewFromPositions(fresh), nil
-			}
-			floorOutcome, floorRemainderUSD = applySharedCoinFullCloseFloor(sc, result, hlPosQty, hlPosSide, price, hlReconcileAll, hlOnChainCoinView{Known: hlStateFetched, AbsQty: hlOnChainAbsQty, NetSide: hlNetSideByCoin}, hlPeerVirtualQty, hlSharedCloseHoldReason, floorRefetch, notifier, logger)
+			floorOutcome, floorRemainderUSD = applySharedCoinFullCloseFloor(sc, result, hlPosQty, hlPosSide, price, hlReconcileAll, hlOnChainCoinView{Known: hlStateFetched, AbsQty: hlOnChainAbsQty, NetSide: hlNetSideByCoin}, hlPeerVirtualQty, hlSharedCloseHoldReason, hlOnChainRefetcher(hlAddr), notifier, logger)
 		}
 		var execResult *HyperliquidExecuteResult
 		liveExecFailed := false
