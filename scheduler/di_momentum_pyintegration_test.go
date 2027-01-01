@@ -332,6 +332,7 @@ func diMomWithEachEngine(t *testing.T, run func(t *testing.T, engine diMomentumE
 
 func TestDIMomentumRecordedFramesLongShortAndTransitions(t *testing.T) {
 	diMomWithEachEngine(t, diMomRecordedFrames)
+	t.Run("a real scheduler with both engines", diMomEngineDaemon)
 }
 
 func diMomRecordedFrames(t *testing.T, engine diMomentumEngineSelection) {
@@ -583,7 +584,6 @@ func TestDIMomentumRacesRoutesAndReloads(t *testing.T) {
 	t.Run("failed Go calculations", diMomGoWarningFailures)
 	t.Run("input limits of both engines", diMomWarningLimits)
 	t.Run("one outcome row through both engines", diMomOneRowThroughBothEngines)
-	t.Run("a real scheduler with both engines", diMomEngineDaemon)
 }
 
 func diMomRoutesAndReloads(t *testing.T) {
