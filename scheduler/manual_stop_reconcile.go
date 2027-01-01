@@ -389,6 +389,31 @@ func nextStopOwnerText(pos *Position) string {
 	return "the liquidation audit sets the stop again at its recorded trigger"
 }
 
+func settleStopForCleanup(script, symbol string, o *manualStopOverride, v manualStopVerdict) (out manualStopVerdict, unproven string) {
+	if !o.sentFromThisAccount() {
+		return v, stopHoldLabel(o)
+	}
+	f := findManualStop(script, symbol, o, tradingNow())
+	found := f.verdict()
+	switch {
+	case f.Kind == stopFindingResting && v.FillQty <= 0:
+		found.Outcome = manualStopResting
+		return found, ""
+	case f.Kind == stopFindingEnded && v.FillQty <= 0:
+		return manualStopVerdict{Outcome: manualStopRefused, Reason: f.Reason}, ""
+	case f.Kind == stopFindingFilled && f.FillQty >= v.FillQty-hlStopSizeTolerance(v.FillQty):
+		found.Outcome = manualStopFilledPartial
+		if f.FullFill {
+			found.Outcome = manualStopFilledFull
+		}
+		return found, ""
+	}
+	if v.OrderID <= 0 {
+		v.OrderID = f.OrderID
+	}
+	return v, stopHoldLabel(o)
+}
+
 func settleStopHoldForClose(res *manualCoreResult, sc StrategyConfig, pos *Position) string {
 	o := pos.StopOverride
 	unproven := func(reason string) {

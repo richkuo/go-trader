@@ -1097,6 +1097,14 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 		if in.RecordOnly {
 			return res, manualFailf("error queuing action: %v", err)
 		}
+		stopUnproven := ""
+		if ownStop && (stop.Outcome == manualStopUnresolved || stop.Outcome == manualStopFilledPartial) {
+			stop, stopUnproven = settleStopForCleanup(script, sc.Symbol, stopOverride, stop)
+			stopLossOID = 0
+			if stop.Outcome == manualStopResting || stopUnproven != "" {
+				stopLossOID = stop.OrderID
+			}
+		}
 		if ownStop && stop.Outcome == manualStopFilledFull {
 			next := "The saved order record books both fills on the next scheduler cycle."
 			if stopOverride.EntryCloid == "" || !d.ordersRecorded(strategyID, sc.Symbol) {
@@ -1108,16 +1116,13 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 			warnNotifier(notifier, msg)
 			return res, manualFailf("error queuing action: %v", err)
 		}
-		cleanupQty, stopUnproven := fillQty, ""
+		cleanupQty := fillQty
 		if ownStop {
 			cleanupQty -= stop.FillQty
-			if stop.Outcome == manualStopUnresolved || stop.Outcome == manualStopFilledPartial {
-				stopUnproven = stopHoldLabel(stopOverride)
-			}
 		}
 		res.errf("CRITICAL: queue insert failed (%v); on-chain position is open but the scheduler cannot adopt it. Attempting cleanup...", err)
 		cleanupView, cleanupViewErr := d.loadState(strategyID, sc.Symbol)
-		cleanedUp, cleanupMsg := attemptManualOpenCleanup(manualOpenCleanupInput{
+		clean, closed, cleanupMsg := attemptManualOpenCleanup(manualOpenCleanupInput{
 			StrategyID:  strategyID,
 			Symbol:      sc.Symbol,
 			Side:        side,
@@ -1135,12 +1140,19 @@ func manualOpenCore(d manualCoreDeps, sc StrategyConfig, in manualOpenInputs) (*
 			cleanupMsg = truncHLAgentText(maskHLKeyLike(strings.Join(strings.Fields(cleanupMsg), " ")), manualCleanupTextLimit)
 			res.warnf("[manual-open] %s %s: the open could not be queued; cleanup: %s", strategyID, sc.Symbol, cleanupMsg)
 		}
-		if cleanedUp {
+		if closed {
 			dropFlattenedHLSends(d.stateDB, strategyID, sc.Symbol)
+		}
+		switch {
+		case clean:
 			warnNotifier(notifier, fmt.Sprintf(
 				"[manual-open] %s %s: queue insert failed (%v); position auto-flattened: %s",
 				strategyID, sc.Symbol, err, cleanupMsg))
-		} else {
+		case closed:
+			warnNotifier(notifier, fmt.Sprintf(
+				"CRITICAL: [manual-open] %s %s: queue insert failed (%v); the whole open was closed and is not booked, but its protection orders are not proven gone: %s — CHECK THE OPEN ORDERS on HL UI (side=%s qty=%.6f sl_oid=%d tp_oids=%v)",
+				strategyID, sc.Symbol, err, cleanupMsg, side, cleanupQty, stopLossOID, tpOIDs))
+		default:
 			warnNotifier(notifier, fmt.Sprintf(
 				"[manual-open] %s %s: queue insert failed (%v) AND auto-flatten failed: %s — MANUAL INTERVENTION REQUIRED on HL UI (side=%s qty=%.6f sl_oid=%d tp_oids=%v)",
 				strategyID, sc.Symbol, err, cleanupMsg, side, cleanupQty, stopLossOID, tpOIDs))

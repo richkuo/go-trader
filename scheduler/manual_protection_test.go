@@ -73,7 +73,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				calls := stubCleanupClose(t, filledClose(tc.wantSize, 12345, 67890), nil)
-				ok, msg := attemptManualOpenCleanup(cleanupInput(tc.side, tc.fill, tc.view, hlCoinView("ETH", tc.chain)))
+				ok, _, msg := attemptManualOpenCleanup(cleanupInput(tc.side, tc.fill, tc.view, hlCoinView("ETH", tc.chain)))
 				if len(*calls) != 1 {
 					t.Fatalf("close calls = %d, want 1 (%s)", len(*calls), msg)
 				}
@@ -100,7 +100,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 	t.Run("ReportsFailedPartialAndUnconfirmedOutcomes", func(t *testing.T) {
 		t.Run("close fails", func(t *testing.T) {
 			stubCleanupClose(t, nil, fmt.Errorf("rpc timeout"))
-			cleanedUp, msg := attemptManualOpenCleanup(cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.8)))
+			cleanedUp, _, msg := attemptManualOpenCleanup(cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.8)))
 			if cleanedUp {
 				t.Fatalf("expected cleanedUp=false, got msg=%q", msg)
 			}
@@ -111,7 +111,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 		t.Run("small fill is sent and a dust fill is not flattened", func(t *testing.T) {
 			calls := stubCleanupClose(t, filledClose(0.00001), nil)
 			in := cleanupInput("long", 0.00008, manualStateView{}, hlCoinView("ETH", 0.00008))
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if len(*calls) != 1 {
 				t.Fatalf("calls=%v, want the close to be sent", *calls)
 			}
@@ -126,7 +126,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 		t.Run("capped near the fill does not claim triggers cancelled", func(t *testing.T) {
 			calls := stubCleanupClose(t, filledClose(0.99995), nil)
 			in := cleanupInput("long", 1, manualStateView{PeerLongQty: 2}, hlCoinView("ETH", 2.99995))
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if len(*calls) != 1 || len((*calls)[0].CancelOIDs) != 0 {
 				t.Fatalf("calls=%v, want one capped close with no cancel request", *calls)
 			}
@@ -139,7 +139,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 		})
 		t.Run("a flat net is never treated as resolved", func(t *testing.T) {
 			calls := stubCleanupClose(t, filledClose(1), nil)
-			ok, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 0)))
+			ok, _, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 0)))
 			if len(*calls) != 0 {
 				t.Fatalf("a skipped plan must send no order, got %v", *calls)
 			}
@@ -149,28 +149,28 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 		})
 		t.Run("partial fill", func(t *testing.T) {
 			stubCleanupClose(t, filledClose(0.4), nil)
-			ok, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
+			ok, _, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
 			if ok || !strings.Contains(msg, "0.600000 of the 1.000000") {
 				t.Fatalf("partial fill must report the 0.6 remainder; got ok=%v msg=%q", ok, msg)
 			}
 		})
 		t.Run("zero fill is a rejection, not a close", func(t *testing.T) {
 			stubCleanupClose(t, &HyperliquidCloseResult{OrderOutcome: "rejected", Error: "could not match"}, fmt.Errorf("close failed: could not match"))
-			ok, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
+			ok, _, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
 			if ok || !strings.Contains(msg, "rejected") {
 				t.Fatalf("got ok=%v msg=%q", ok, msg)
 			}
 		})
 		t.Run("filled without a usable size", func(t *testing.T) {
 			stubCleanupClose(t, &HyperliquidCloseResult{OrderOutcome: "filled", Close: &HyperliquidClose{Fill: &HyperliquidCloseFill{AvgPx: 3000, TotalSz: math.NaN()}}}, nil)
-			ok, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
+			ok, _, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
 			if ok || !strings.Contains(msg, "UNKNOWN") {
 				t.Fatalf("a non-finite fill must be unknown, got ok=%v msg=%q", ok, msg)
 			}
 		})
 		t.Run("trigger cancel not confirmed", func(t *testing.T) {
 			stubCleanupClose(t, filledClose(1, 12345), nil)
-			ok, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
+			ok, _, msg := attemptManualOpenCleanup(cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1)))
 			if ok || !strings.Contains(msg, "not confirmed") {
 				t.Fatalf("got ok=%v msg=%q", ok, msg)
 			}
@@ -179,7 +179,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			calls := stubCleanupClose(t, filledClose(1, 12345, 67890), nil)
 			in := cleanupInput("long", 1, manualStateView{}, hlCoinView("ETH", 1))
 			in.ViewKnown = false
-			ok, _ := attemptManualOpenCleanup(in)
+			ok, _, _ := attemptManualOpenCleanup(in)
 			if ok || len(*calls) != 0 {
 				t.Fatalf("got ok=%v calls=%v", ok, *calls)
 			}
@@ -202,7 +202,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			in := cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.8))
 			in.ViewKnown = false
 			in.Cfg = sole
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if !ok || len(*calls) != 1 {
 				t.Fatalf("ok=%v calls=%d msg=%q", ok, len(*calls), msg)
 			}
@@ -219,7 +219,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			in := cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 1.3))
 			in.ViewKnown = false
 			in.Cfg = sole
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if !ok || len(*calls) != 1 {
 				t.Fatalf("ok=%v calls=%d msg=%q", ok, len(*calls), msg)
 			}
@@ -233,7 +233,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			in := cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.8))
 			in.ViewKnown = false
 			in.Cfg = peer
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if ok || len(*calls) != 0 || !strings.Contains(msg, "could not be read") {
 				t.Fatalf("ok=%v calls=%d msg=%q", ok, len(*calls), msg)
 			}
@@ -243,7 +243,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			in := cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.8))
 			in.ViewKnown = false
 			in.Cfg = hedged
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if ok || len(*calls) != 0 || !strings.Contains(msg, "could not be read") {
 				t.Fatalf("ok=%v calls=%d msg=%q", ok, len(*calls), msg)
 			}
@@ -253,7 +253,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			in := cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.8))
 			in.ViewKnown = false
 			in.Cfg = paperOnly
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if !ok || len(*calls) != 1 || math.Abs((*calls)[0].Size-0.8) > 1e-9 {
 				t.Fatalf("ok=%v calls=%v msg=%q", ok, *calls, msg)
 			}
@@ -263,7 +263,7 @@ func TestAttemptManualOpenCleanup(t *testing.T) {
 			in := cleanupInput("long", 0.8, manualStateView{}, hlCoinView("ETH", 0.3))
 			in.ViewKnown = false
 			in.Cfg = sole
-			ok, msg := attemptManualOpenCleanup(in)
+			ok, _, msg := attemptManualOpenCleanup(in)
 			if ok || len(*calls) != 1 {
 				t.Fatalf("ok=%v calls=%d msg=%q", ok, len(*calls), msg)
 			}

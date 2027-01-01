@@ -540,7 +540,7 @@ func (r *hlSendRecord) recoverOne(cfg *Config, sc StrategyConfig, state *AppStat
 	case verdict.Kind != entryRecoveryFilled:
 		r.hold(in, verdict.Reason)
 	default:
-		r.bookRecovered(cfg, sc, s, mu, in, req, verdict.Evidence, logger)
+		r.bookRecovered(cfg, sc, state, s, mu, in, req, verdict.Evidence, logger)
 	}
 }
 
@@ -606,7 +606,7 @@ func (r *hlSendRecord) notifyRecovered(in *hlSendIntent, ev entryIntentEvidence,
 	}
 }
 
-func (r *hlSendRecord) bookRecovered(cfg *Config, sc StrategyConfig, s *StrategyState, mu *sync.RWMutex, in *hlSendIntent, req hlSendRequest, ev entryIntentEvidence, logger *StrategyLogger) {
+func (r *hlSendRecord) bookRecovered(cfg *Config, sc StrategyConfig, state *AppState, s *StrategyState, mu *sync.RWMutex, in *hlSendIntent, req hlSendRequest, ev entryIntentEvidence, logger *StrategyLogger) {
 	if err := r.store.moveHLSendIntent(in, hlIntentSettling, &ev, ""); err != nil {
 		r.hold(in, err.Error())
 		return
@@ -620,11 +620,15 @@ func (r *hlSendRecord) bookRecovered(cfg *Config, sc StrategyConfig, s *Strategy
 		if open := ev.FilledQty - stop.FillQty; open > hlStopSizeTolerance(ev.FilledQty) {
 			view, err := hlOnChainRefetcher(hyperliquidAccountAddress())()
 			held := hlCloseViewOf(view, in.Coin, hlCloseViewCycleStart)
+			mu.RLock()
+			booked := hyperliquidBookedSignedNetForCoin(cfg.Strategies, state, in.Coin)
+			mu.RUnlock()
+			unbooked := held.Signed - booked
 			if in.Side == "sell" {
-				held.Signed = -held.Signed
+				unbooked = -unbooked
 			}
-			if err != nil || !held.Known || held.Signed < open-hlSharedCloseQtyTolerance {
-				r.hold(in, fmt.Sprintf("the order filled %.8f, but the account position does not show it, so nothing is queued", ev.FilledQty))
+			if err != nil || !held.Known || unbooked < open-hlSharedCloseQtyTolerance {
+				r.hold(in, fmt.Sprintf("the order filled %.8f, but the account position does not show it beside the size that the books hold on this coin, so nothing is queued", ev.FilledQty))
 				return
 			}
 		}

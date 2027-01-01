@@ -851,7 +851,150 @@ func pctStopQueueFailureCase(t *testing.T, engine string) {
 		if b.v.size("ETH") != 0 || b.dms("is not proven") == 0 || b.dms("auto-flattened") != 0 || !strings.Contains(res.uiMessage(), "is not proven") {
 			t.Fatalf("venue size %v: %s", b.v.size("ETH"), b.dmText())
 		}
+		pctStopNeverBooked(t, b, "")
+		b.v.set(func() { b.v.script = nil })
+		b.mustOpen("long")
+		b.cycle()
+		b.wantOneStop("after the next open", 0.5, 1960)
 	})
+	t.Run("finds and cancels a stop that rests after a lost reply", func(t *testing.T) {
+		b := newPctStopBench(t, engine, pctStopStrategy(1))
+		b.v.after = func(a hlSentAction, w http.ResponseWriter) bool { return isPctStopOrder(a) && hlTestHangUp(w) }
+		fail(b)
+		if b.v.size("ETH") != 0 || len(b.v.restingStops()) != 0 || b.dms("auto-flattened") != 1 || b.dms("is not proven") != 0 {
+			t.Fatalf("venue size %v stops %v: %s", b.v.size("ETH"), b.v.restingStops(), b.dmText())
+		}
+	})
+	if engine != hlReadsGo {
+		return
+	}
+	hangUp := func(a hlSentAction, _ int, w http.ResponseWriter) bool { return isPctStopOrder(a) && hlTestHangUp(w) }
+	isClose := func(a hlSentAction) bool { return a.Type == "order" && !isPctStopOrder(a) && a.order()["r"] == true }
+	for name, tc := range map[string]struct {
+		lookup, settle, kept bool
+		setup                func(b *pctStopBench)
+		size                 float64
+	}{
+		"the stop never arrived": {lookup: true, settle: true, setup: func(b *pctStopBench) { b.v.script = hangUp }},
+		"the stop rests and the lookup fails": {settle: true, setup: func(b *pctStopBench) {
+			b.v.after = func(a hlSentAction, w http.ResponseWriter) bool { return hangUp(a, 0, w) }
+		}},
+		"the stop filled in part": {lookup: true, settle: true, setup: func(b *pctStopBench) { b.fillStop("0.2", "canceled", "0.3") }},
+		"the venue refuses the cancel of the stop": {lookup: true, settle: true, setup: func(b *pctStopBench) {
+			b.v.script = func(a hlSentAction, _ int, w http.ResponseWriter) bool {
+				if a.Type != "cancel" && a.Type != "cancelByCloid" {
+					return false
+				}
+				hlExchangeReply(w, "cancel", map[string]any{"error": "Cannot cancel now"})
+				return true
+			}
+		}},
+		"the order record cannot be settled": {lookup: true, kept: true, setup: func(b *pctStopBench) { b.v.script = hangUp }},
+		"the cleanup close fills in part": {lookup: true, settle: true, kept: true, size: 0.3, setup: func(b *pctStopBench) {
+			b.v.script = func(a hlSentAction, nth int, w http.ResponseWriter) bool {
+				if isClose(a) {
+					b.v.fillSize = "0.2"
+				}
+				return hangUp(a, nth, w)
+			}
+		}},
+		"the cleanup close fills and its reply is lost": {lookup: true, settle: true, kept: true, setup: func(b *pctStopBench) {
+			b.v.script = hangUp
+			b.v.after = func(a hlSentAction, w http.ResponseWriter) bool { return isClose(a) && hlTestHangUp(w) }
+		}},
+	} {
+		for _, shared := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, peer on the coin %t", name, shared), func(t *testing.T) {
+				peer := pctStopStrategy(0)
+				peer.ID = "hl-orders-peer"
+				b := newPctStopBench(t, engine, pctStopStrategy(1), peer)
+				held := tc.size
+				if shared {
+					held += 0.5
+					if _, err := manualOpenCore(b.deps(), peer, manualOpenInputs{StrategyID: peer.ID, Side: "long", Size: 0.5, ATR: 40, SLPct: 3}); err != nil {
+						t.Fatal(err)
+					}
+					b.cycle()
+				}
+				tc.setup(b)
+				if !tc.lookup {
+					b.v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+						if r.Type == "orderStatus" {
+							w.WriteHeader(http.StatusInternalServerError)
+						}
+						return r.Type == "orderStatus"
+					}
+				}
+				db := b.env.fileFor(b.sc.ID).db
+				if !tc.settle {
+					if _, err := db.Exec(`CREATE TRIGGER no_settle BEFORE UPDATE ON hl_send_intents WHEN NEW.status = 'settled' AND NEW.kind = 'manual' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				res, _ := fail(b)
+				if !tc.settle {
+					if _, err := db.Exec(`DROP TRIGGER no_settle`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := b.v.size("ETH"); math.Abs(got-held) > 1e-9 {
+					t.Fatalf("the venue holds %v, want %v: %s", got, held, b.dmText())
+				}
+				b.v.set(func() { b.v.script, b.v.after, b.v.fault, b.v.fillSize = nil, nil, nil, "" })
+				peerID := ""
+				if shared {
+					peerID = peer.ID
+				}
+				pctStopNeverBooked(t, b, peerID)
+				if why := newHLSendRecord(b.env.store, nil).attach(hlStrategyWriteAuth(b.sc, "ETH", hlWriteExecute), b.sc.ID, hlIntentManual, hlSendRequest{}).record.entryHold("ETH"); (why != "") != tc.kept {
+					t.Fatalf("the order record holds new entries: %q, want a hold %t\n%s", why, tc.kept, b.dmText())
+				}
+				if !tc.kept {
+					b.mustOpen("long")
+				} else if _, err := b.open("long"); err == nil {
+					t.Fatal("a new entry passed the kept order record")
+				}
+				t.Logf("venue %v, hold kept %t, alerts:\n%s\n%s", b.v.size("ETH"), tc.kept, b.dmText(), res.uiMessage())
+			})
+		}
+	}
+	t.Run("a cleanup close that never arrived leaves one tracked open", func(t *testing.T) {
+		b := newPctStopBench(t, engine, pctStopStrategy(1))
+		b.v.script = func(a hlSentAction, nth int, w http.ResponseWriter) bool {
+			return hangUp(a, nth, w) || (isClose(a) && hlTestHangUp(w))
+		}
+		fail(b)
+		b.v.set(func() { b.v.script = nil })
+		for range 6 {
+			b.cycle()
+		}
+		if opens, closes, _ := b.tradeRows(); opens != 1 || closes != 0 || b.pos() == nil || b.pos().Quantity != 0.5 || b.v.size("ETH") != 0.5 {
+			t.Fatalf("opens %d closes %d position %+v: %s", opens, closes, b.pos(), b.dmText())
+		}
+	})
+}
+
+func pctStopNeverBooked(t *testing.T, b *pctStopBench, peerID string) {
+	t.Helper()
+	sent := len(b.v.sentTypes())
+	for n := range 4 {
+		if n == 3 {
+			b.restart()
+		}
+		b.cycle()
+		if b.pos() != nil || len(b.queue()) != 0 || len(b.env.strat(b.sc.ID).TradeHistory) != 0 {
+			t.Fatalf("cycle %d booked the closed open: position %+v queue %+v\n%s", n, b.pos(), b.queue(), b.dmText())
+		}
+		if peerID == "" {
+			continue
+		}
+		if pos := b.env.strat(peerID).Positions["ETH"]; pos == nil || pos.Quantity != 0.5 || len(b.env.strat(peerID).TradeHistory) != 1 {
+			t.Fatalf("cycle %d changed the peer: %+v\n%s", n, pos, b.dmText())
+		}
+	}
+	if got := len(b.v.sentTypes()); got != sent {
+		t.Fatalf("the cycles sent %d more signed requests: %v", got-sent, b.v.sentTypes()[sent:])
+	}
 }
 
 func pctStopOtherOwnersCase(t *testing.T, engine string) {

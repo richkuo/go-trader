@@ -243,7 +243,11 @@ func (o *manualStopOverride) boundTo(pos *Position) bool {
 }
 
 func (o *manualStopOverride) provable(pos *Position) bool {
-	return o.boundTo(pos) && o.EntryCloid != "" && o.StopCloid != "" && o.SubmittedAtMs > 0 && o.AccountKey == hyperliquidEntryAccountKey()
+	return o.boundTo(pos) && o.sentFromThisAccount()
+}
+
+func (o *manualStopOverride) sentFromThisAccount() bool {
+	return o != nil && o.EntryCloid != "" && o.StopCloid != "" && o.SubmittedAtMs > 0 && o.AccountKey == hyperliquidEntryAccountKey()
 }
 
 func (o *manualStopOverride) operatorEdited(pos *Position, hold, reason string) *manualStopOverride {
