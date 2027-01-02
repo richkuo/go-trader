@@ -99,12 +99,49 @@ func (sdb *StateDB) HasTradeWithExchangeOrderID(strategyID, exchangeOrderID stri
 	return n != 0, nil
 }
 
-func nonFundingTradeCount(trades []Trade) int {
-	n := 0
-	for _, t := range trades {
-		if t.TradeType != TradeTypeFunding {
-			n++
+func (sdb *StateDB) nonFundingTradeTotals(strategyIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(strategyIDs))
+	if sdb == nil || sdb.db == nil {
+		return nil, fmt.Errorf("state db unavailable")
+	}
+	if len(strategyIDs) == 0 {
+		return out, nil
+	}
+	fail := func(err error) (map[string]int, error) {
+		return nil, fmt.Errorf("lifetime trade totals from the %s state file %q: %w", sdb.storageRoleOf(), sdb.path, err)
+	}
+	storageIDs, err := sdb.toStorageIDs(strategyIDs)
+	if err != nil {
+		return fail(err)
+	}
+	args := make([]interface{}, 0, len(storageIDs)+1)
+	for _, id := range storageIDs {
+		args = append(args, id)
+	}
+	args = append(args, TradeTypeFunding)
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(storageIDs)), ",")
+	rows, err := sdb.db.Query(
+		`SELECT strategy_id, COUNT(*) FROM trades WHERE strategy_id IN (`+placeholders+`) AND trade_type != ? GROUP BY strategy_id`,
+		args...)
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return fail(err)
+		}
+		out[sdb.fromStorageID(id)] = n
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	for _, id := range strategyIDs {
+		if _, ok := out[id]; !ok {
+			out[id] = 0
 		}
 	}
-	return n
+	return out, nil
 }

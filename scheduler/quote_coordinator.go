@@ -163,6 +163,14 @@ func (a *quoteAdmission) loadOwnerState() (*quoteOwnerState, error) {
 	return q, nil
 }
 
+func (a *quoteAdmission) newOwnerBook() (*StrategyState, error) {
+	totals, err := a.store.NonFundingTradeTotals([]string{a.sc.ID})
+	if err != nil {
+		return nil, err
+	}
+	return newStrategyBook(a.sc, totals)
+}
+
 func (a *quoteAdmission) attachRuntime() error {
 	q, err := a.loadOwnerState()
 	if err != nil {
@@ -172,7 +180,10 @@ func (a *quoteAdmission) attachRuntime() error {
 	defer a.mu.Unlock()
 	s := a.state.Strategies[a.sc.ID]
 	if s == nil {
-		s = NewStrategyState(a.sc)
+		s, err = a.newOwnerBook()
+		if err != nil {
+			return err
+		}
 		a.state.Strategies[a.sc.ID] = s
 	}
 	s.Quote = q
@@ -247,7 +258,10 @@ func (a *quoteAdmission) ensureContract(ctx context.Context) error {
 	defer a.mu.Unlock()
 	s = a.state.Strategies[a.sc.ID]
 	if s == nil {
-		s = NewStrategyState(a.sc)
+		s, err = a.newOwnerBook()
+		if err != nil {
+			return err
+		}
 		a.state.Strategies[a.sc.ID] = s
 	}
 	if len(s.Positions) > 0 {

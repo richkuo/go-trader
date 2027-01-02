@@ -3000,8 +3000,13 @@ func (sdb *StateDB) loadScopeBooks(scopes []PortfolioScope) (*scopeLoad, error) 
 		normalizeLoadedOptionKeys(out.Strategies[procID])
 	}
 
+	tradeTotals, err := sdb.nonFundingTradeTotals(normalizeIDs)
+	if err != nil {
+		return nil, err
+	}
 	for storedID, procID := range loaded {
 		s := out.Strategies[procID]
+		s.nonFundingTrades = tradeTotals[procID]
 		trades, err := sdb.loadStrategyTradeWindow(storedID, procID, "trade_type != ?")
 		if err != nil {
 			return nil, err

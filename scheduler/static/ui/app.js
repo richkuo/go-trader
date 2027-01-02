@@ -3894,7 +3894,7 @@
       ["Regime", status.regime || "-"],
       ["Drawdown", fmtPct(drawdownPct), drawdownPct, true],
       ["Leverage", fmtNumber(status.leverage)],
-      ["Trades", String(status.lifetime_stats ? status.lifetime_stats.positions_opened || 0 : 0)],
+      ["Trades", String(status.trade_count || 0)],
       ["W/L", winLoss(status)],
       ["Win Rate", status.win_rate ? fmtPct(status.win_rate) : "-"],
       ["Sharpe", status.sharpe ? fmtNumber(status.sharpe) : "-"],

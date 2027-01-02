@@ -54,6 +54,7 @@ func quoteClearCommitHook(t *testing.T) {
 }
 
 func TestQuoteFailureInjectionAndShutdownRecovery(t *testing.T) {
+	t.Run("trade_total_follows_the_published_book", testQuoteTradeTotal)
 	t.Run("failure_injection_applies_each_confirmed_fill_once", func(t *testing.T) {
 		t.Run("a failed settlement commit reloads and the repeat applies once", func(t *testing.T) {
 			e := newQuoteTestEnv(t, quoteTestOptions{})

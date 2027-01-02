@@ -408,6 +408,8 @@ type quoteStaged struct {
 	NewTrades     []Trade
 	Position      quotePositionRead
 	PositionKnown bool
+
+	BaseTradeTotal int
 }
 
 type quoteLedger struct {
@@ -767,7 +769,7 @@ func (a *quoteAdmission) stageSettlement(ctx context.Context, deadlineMs int64, 
 	}
 	staged := cloneQuoteStrategy(live)
 	baseFunding, _ := marshalPaperFundingState(live)
-	st := &quoteStaged{Kind: quoteSettleNone, BaseRevision: live.Quote.Revision, BaseCash: live.Cash, BaseTrades: len(live.TradeHistory), BaseFunding: baseFunding, Staged: staged}
+	st := &quoteStaged{Kind: quoteSettleNone, BaseRevision: live.Quote.Revision, BaseCash: live.Cash, BaseTrades: len(live.TradeHistory), BaseTradeTotal: live.TradeTotal(), BaseFunding: baseFunding, Staged: staged}
 	a.mu.RUnlock()
 	owner := staged.Quote
 	st.Book = owner.Contract.Book
@@ -1153,7 +1155,7 @@ func (a *quoteAdmission) commitStaged(st *quoteStaged, deadlineMs int64, progres
 		return nil, fmt.Errorf("quote owner %s left memory during the settlement", a.sc.ID)
 	}
 	liveFunding, _ := marshalPaperFundingState(live)
-	if live.Quote.Revision != st.BaseRevision || live.Cash != st.BaseCash || len(live.TradeHistory) != st.BaseTrades || liveFunding != st.BaseFunding {
+	if live.Quote.Revision != st.BaseRevision || live.Cash != st.BaseCash || len(live.TradeHistory) != st.BaseTrades || live.TradeTotal() != st.BaseTradeTotal || liveFunding != st.BaseFunding {
 		a.mu.Unlock()
 		return nil, fmt.Errorf("%w: the in-memory quote book of %s changed while the settlement was staged", errQuoteRevisionStale, a.sc.ID)
 	}

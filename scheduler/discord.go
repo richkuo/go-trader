@@ -555,12 +555,10 @@ func FormatCategorySummary(
 			poolBudget:     usesSharedWalletPoolBudget(sc),
 			maxDrawdownPct: sc.MaxDrawdownPct,
 			walletPct:      walletPct,
-			trades:         nonFundingTradeCount(ss.TradeHistory),
 			openPositions:  openPos,
 			closedTrades:   closedT,
 			winningTrades:  winT,
 			losingTrades:   lossT,
-			tradeHistory:   ss.TradeHistory,
 		})
 	}
 
@@ -736,12 +734,10 @@ type botInfo struct {
 	poolBudget     bool
 	maxDrawdownPct float64
 	walletPct      float64
-	trades         int
 	openPositions  int
 	closedTrades   int
 	winningTrades  int
 	losingTrades   int
-	tradeHistory   []Trade
 }
 
 func extractStrategyName(sc StrategyConfig) string {
