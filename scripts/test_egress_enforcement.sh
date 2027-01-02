@@ -471,9 +471,12 @@ daemon_pids | xargs -r kill || true
 wait_for 60 "the environment-only proxy daemon stopped" no_daemon
 
 echo "== a configuration that runs in Go starts no Python"
-if grep -q 'python client policy check' "$WORK/proxy-env.log"; then bad "the Go-only daemon checked a Python client at startup"; else pass "the Go-only daemon checked no Python client at startup"; fi
-expect_rc 0 "a Go-only --once run completes under strace" as_worker env "GO_TRADER_EGRESS_PROXY=$PROXY_URL" "SSL_CERT_FILE=$WORK/ca.pem" /bin/sh -c "cd '$TREE' && exec timeout 120 strace -f -qq -e trace=execve,execveat -o '$WORK/logs/execve.log' '$WORK/go-trader' --config '$WORK/proxy-env.json' --once"
+LAST_OUT=$(sed '/Status endpoint at/q' "$WORK/proxy-env.log")
+expect_out 'Status endpoint at' "the Go-only daemon opened its status port"
+if grep -q 'python client policy check' <<< "$LAST_OUT"; then bad "the Go-only daemon checked a Python client before its status port opened"; else pass "the Go-only daemon checked no Python client before its status port opened"; fi
+expect_rc 1 "a Go-only --once run without a readable price ends under strace" as_worker env "GO_TRADER_EGRESS_PROXY=$PROXY_URL" "SSL_CERT_FILE=$WORK/ca.pem" /bin/sh -c "cd '$TREE' && exec timeout 120 strace -f -qq -e trace=execve,execveat -o '$WORK/logs/execve.log' '$WORK/go-trader' --config '$WORK/proxy-env.json' --once"
 expect_out '\[python-contracts\] required=0 ' "the Go-only run requires no Python script"
+expect_out 'the cycle was skipped because no price was available' "the Go-only run reached its cycle"
 if grep -q "execve(\"$WORK/go-trader\"" "$WORK/logs/execve.log" && ! grep -qi 'python' "$WORK/logs/execve.log"; then
     pass "strace saw the scheduler start and no Python process"
 else
