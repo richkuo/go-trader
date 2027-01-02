@@ -2910,7 +2910,7 @@ It is the default for Hyperliquid checks (paper #2246, live #2283), Binance US p
 
 ### Go defaults
 
-- **What a missing value means.** Go reads, orders and checks for Hyperliquid, live included; Go prices and trade diagnostics candles for Binance US; Go trade diagnostics candles for Robinhood coins; Go checks for Binance US paper spot, IBKR paper options and Robinhood paper crypto. Robinhood has no engine setting. Its live checks and options, and Deribit, OKX, Luno and TopStep, have no Go version of these parts.
+- **What a missing value means.** Go reads, orders and checks for Hyperliquid, live included; Go prices and trade diagnostics candles for Binance US; Go reads, orders, checks and gets trade diagnostics candles for Robinhood crypto, live and paper; Go checks for Binance US paper spot, IBKR paper options and Robinhood paper stock options. Robinhood has no engine setting. Deribit, OKX, Luno and TopStep have no Go version of these parts.
 - **Python is the default of the momentum warning.** The warning and outcome calculations use Python unless `support_jobs.di_momentum` is `"go"` (§ Momentum Warning, Calculation engine).
 - **Python is the default of the entry review.** `llm_entry_analysis` starts `llm_review.py` unless `support_jobs.model_calls` is `"go"` (§ LLM review).
 - **Python is the default of both dashboard analyses.** The same key selects their engine (§ Anthropic API provider). Go is not approved as the default of a paid job.

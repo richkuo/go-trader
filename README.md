@@ -4,7 +4,7 @@
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/44BykmWZsP)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Go + Python hybrid trading system. A single Go binary (~8MB idle RAM) orchestrates 50+ strategies across spot, options, perpetual futures, and CME futures by spawning short-lived Python scripts. Hyperliquid paper strategies on the websocket or shared market feed run inside the Go binary with no Python child. Both paper and live execution are supported per strategy for spot, perps and futures. Options strategies run as paper only on every platform: no venue order path exists for options, so config load refuses a `type: options` strategy with `--mode=live`.
+A Go + Python hybrid trading system. A single Go binary (~8MB idle RAM) orchestrates 50+ strategies across spot, options, perpetual futures, and CME futures. The binary does the reads, orders and checks of Hyperliquid (paper and live; checks need the websocket or shared market feed) and Robinhood, plus the checks of Binance US paper spot and IBKR paper options. It spawns short-lived Python scripts for TopStep, OKX, Deribit, Luno, custom scripts and setups that Go cannot run. Both paper and live execution are supported per strategy for spot, perps and futures. Options strategies run as paper only on every platform: no venue order path exists for options, so config load refuses a `type: options` strategy with `--mode=live`.
 
 Supported platforms: Binance US, Deribit, IBKR/CME, Hyperliquid, TopStep, Robinhood (crypto + paper stock options), OKX (spot + perps + paper options), Luno (unmaintained; see the platform table). Deribit and OKX are unmaintained: their code stays available to existing configs, but the project no longer maintains them or runs automated venue-specific execution tests for them ([issue 2077](https://github.com/richkuo/go-trader/issues/2077)). Per-platform Discord/Telegram channels post hourly summaries plus immediate trade alerts. When a new release ships, a host deployment DMs the configured owner — reply **yes** and it pulls, rebuilds, and restarts itself. A Docker deployment updates by pulling a new image instead.
 
@@ -92,7 +92,7 @@ The script holds every database's locks for the run, verifies the merged config 
 
 ```
 Go scheduler (always running, ~8MB idle)
-  ↓ each cycle, decides Hyperliquid paper checks in Go and spawns short-lived Python check scripts for the rest
+  ↓ each cycle, checks HL (websocket/shared feed), Robinhood, Binance US/IBKR paper in Go, the rest in Python
   ↓ receives JSON signals, executes paper/live trades, manages risk
   ↓ persists to scheduler/state.db, serves localhost:8099/status
   ↓ posts Discord/Telegram summaries and trade alerts
@@ -108,7 +108,7 @@ flowchart TB
         CFG["config.json<br/>StateDirectory"]
         DB[("state.db<br/>SQLite")]
         subgraph Daemon["Go scheduler daemon"]
-            LOOP["Cycle loop<br/>due strategies, six-phase cycle"]
+            LOOP["Cycle loop<br/>due strategies, six-phase cycle<br/>Go checks: Hyperliquid (websocket/shared feed),<br/>Robinhood, Binance US paper spot, IBKR paper options<br/>Go orders: Hyperliquid, Robinhood"]
             RISK["Portfolio risk per scope<br/>drawdown latch, kill switch,<br/>daily loss, notional and exposure caps"]
             EXEC["Executor<br/>confirmed-fill gate, booking"]
             PROT["Protection<br/>on-chain SL/TP, trailing,<br/>liquidation clamp"]
@@ -117,7 +117,7 @@ flowchart TB
             FEED["Market feed (market_feed=websocket, or shared from role=feed services over Unix sockets:<br/>websocket primary, REST backup with a request and venue weight budget)<br/>one HL websocket, history repair,<br/>sealed per-evaluation snapshot"]
             OPS["Operator surfaces<br/>Discord bot, loopback dashboard,<br/>owner DMs"]
         end
-        subgraph Py["One-shot Python subprocesses (per cycle)"]
+        subgraph Py["One-shot Python subprocesses (per cycle, where Go does not run)"]
             CHECK["check_&lt;platform&gt;.py<br/>candles, regime, open/close signals<br/>(HL: one batch per symbol+timeframe;<br/>market_feed=websocket: sealed Go snapshot on stdin)"]
             XQ["check_&lt;platform&gt;.py execute<br/>live orders via adapter"]
             REG["check_regime.py / check_price.py"]
