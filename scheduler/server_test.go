@@ -104,8 +104,8 @@ func TestStatusAndHealthEndpoints(t *testing.T) {
 			InitialCapital:  1000,
 			Positions:       make(map[string]*Position),
 			OptionPositions: make(map[string]*OptionPosition),
-			TradeHistory:    []Trade{{StrategyID: "test"}},
 		}
+		RecordTrade(state.Strategies["test"], Trade{Timestamp: time.Unix(1, 0).UTC()})
 		var mu sync.RWMutex
 
 		ss := NewStatusServer(state, &mu, "", nil, nil)

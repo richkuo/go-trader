@@ -604,7 +604,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			InitialCapital:                 initCap,
 			Positions:                      s.Positions,
 			OptionPositions:                s.OptionPositions,
-			TradeCount:                     nonFundingTradeCount(s.TradeHistory),
+			TradeCount:                     s.TradeTotal(),
 			PortfolioValue:                 pv,
 			PnL:                            pnl,
 			PnLPct:                         pnlPct,

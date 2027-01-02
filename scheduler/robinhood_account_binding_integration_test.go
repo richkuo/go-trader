@@ -111,6 +111,7 @@ func (f *rhBindFixture) startup() (*AppState, []string, error) {
 }
 
 func TestRobinhoodAccountBindingPersistence(t *testing.T) {
+	t.Run("release_moves_the_trade_total_only_with_the_commit", testRobinhoodReleaseTradeTotal)
 	live := rhBindLive("rh-live", "BTC", "rh-live-store")
 	paper := StrategyConfig{ID: "rh-paper", Type: "spot", Platform: "robinhood", Script: "shared_scripts/check_robinhood.py",
 		Args: []string{"momentum_pro", "BTC", "1h", "--mode=paper"}, Capital: 1000, InitialCapital: 1000, MaxDrawdownPct: 50}

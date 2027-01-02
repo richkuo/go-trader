@@ -326,6 +326,7 @@ func TestLimitFillRecoveryHold(t *testing.T) {
 }
 
 func TestLimitWatermarkCommitProof(t *testing.T) {
+	t.Run("TradeTotalMovesOnlyWithTheCommit", testLimitFillTradeTotal)
 	forEachLimitLayout(t, "PreAtomicWatermarkWithAMatchingEagerTradeStaysUnresolved", func(t *testing.T, split bool) {
 		peer, _ := newLimitTestStrategy()
 		peer.ID = "hl-manual-eth-peer"

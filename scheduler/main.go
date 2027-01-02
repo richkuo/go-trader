@@ -550,6 +550,11 @@ func main() {
 	for id := range state.Strategies {
 		persistedStrategyIDs[id] = true
 	}
+	newBookTradeTotals, err := loadNewBookTradeTotals(cfg, state, store)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to load state: %v\n", err)
+		os.Exit(1)
+	}
 
 	if !readOnlyReport {
 		contracts := pythonConfigContracts.with(pythonContractsFromState(cfg, state, &sync.RWMutex{}, store))
@@ -584,7 +589,11 @@ func main() {
 		}
 		s, stateExisted := state.Strategies[sc.ID]
 		if !stateExisted {
-			s = NewStrategyState(*sc)
+			s, err = newStrategyBook(*sc, newBookTradeTotals)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to load state: %v\n", err)
+				os.Exit(1)
+			}
 			state.Strategies[sc.ID] = s
 			fmt.Printf("  Initialized strategy: %s (type=%s, capital=$%.0f)\n", sc.ID, sc.Type, sc.Capital)
 		} else {

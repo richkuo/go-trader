@@ -135,7 +135,7 @@ func formatStatusResponse(state *AppState, book *markBook) string {
 		s := state.Strategies[id]
 		cash += s.Cash
 		posCount += len(s.Positions) + len(s.OptionPositions)
-		trades += nonFundingTradeCount(s.TradeHistory)
+		trades += s.TradeTotal()
 		if regime == "" {
 			parts := []string{}
 			for _, key := range sortedRegimeWindowNames(s.RegimeSnapshots) {

@@ -87,6 +87,34 @@ func (st *StateStore) LifetimeTradeStatsAll() (map[string]LifetimeTradeStats, er
 	return out, nil
 }
 
+func (st *StateStore) NonFundingTradeTotals(strategyIDs []string) (map[string]int, error) {
+	if st == nil {
+		return nil, fmt.Errorf("state store unavailable")
+	}
+	byRole := make(map[storageRole][]string)
+	for _, id := range strategyIDs {
+		db, err := st.dbForStrategy(id)
+		if err != nil {
+			return nil, fmt.Errorf("lifetime trade total of strategy %q: %w", id, err)
+		}
+		byRole[db.storageRoleOf()] = append(byRole[db.storageRoleOf()], id)
+	}
+	out := make(map[string]int, len(strategyIDs))
+	for _, role := range st.order {
+		if len(byRole[role]) == 0 {
+			continue
+		}
+		totals, err := st.file(role).nonFundingTradeTotals(byRole[role])
+		if err != nil {
+			return nil, err
+		}
+		for id, n := range totals {
+			out[id] = n
+		}
+	}
+	return out, nil
+}
+
 // rowBelongsToRole keeps a historical row that kept its stored identifier from
 // overwriting a configured strategy of the same name in the other file.
 func (st *StateStore) rowBelongsToRole(id string, role storageRole) bool {

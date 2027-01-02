@@ -634,7 +634,7 @@ func (ss *StatusServer) uiStrategyOverview(id string, book *markBook) (UIStrateg
 		Regime:                strategyDisplayRegimeLabel(&snapshot, sc, ss.regime),
 		Direction:             strategyDisplayDirection(sc),
 		Mode:                  strategyDisplayMode(sc),
-		TradeCount:            lifetime.Wins + lifetime.Losses,
+		TradeCount:            snapshot.TradeTotal(),
 		CloseStrategy:         strategyDisplayCloseStrategy(sc),
 		PnL:                   pnl,
 		PortfolioValue:        pv,
@@ -671,7 +671,6 @@ func (ss *StatusServer) handleAPIStrategyStatus(w http.ResponseWriter, r *http.R
 		snapshot = *strat
 		snapshot.Positions = cloneUIPositions(strat.Positions)
 		snapshot.OptionPositions = cloneUIOptionPositions(strat.OptionPositions)
-		snapshot.TradeHistory = append([]Trade(nil), strat.TradeHistory...)
 		snapshot.RiskState = cloneUIRiskState(strat.RiskState)
 	}
 	ss.mu.RUnlock()
@@ -694,7 +693,7 @@ func (ss *StatusServer) handleAPIStrategyStatus(w http.ResponseWriter, r *http.R
 		PnLPct:                overview.PnLPct,
 		ValuationIncomplete:   overview.ValuationIncomplete,
 		PoolBudget:            overview.PoolBudget,
-		TradeCount:            nonFundingTradeCount(snapshot.TradeHistory),
+		TradeCount:            snapshot.TradeTotal(),
 		WinRate:               overview.WinRate,
 		LifetimeStats:         lifetime,
 		Sharpe:                overview.Sharpe,

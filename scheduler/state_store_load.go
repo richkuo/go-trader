@@ -188,6 +188,16 @@ func loadStateWithStore(cfg *Config, store *StateStore, deferPersist bool) (*App
 	return state, orphans, pending, nil
 }
 
+func loadNewBookTradeTotals(cfg *Config, state *AppState, store *StateStore) (map[string]int, error) {
+	var ids []string
+	for _, sc := range cfg.Strategies {
+		if state.Strategies[sc.ID] == nil {
+			ids = append(ids, sc.ID)
+		}
+	}
+	return store.NonFundingTradeTotals(ids)
+}
+
 func unionTimeMapInto(dst, src map[string]time.Time) {
 	if dst == nil || src == nil {
 		return

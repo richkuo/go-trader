@@ -35,6 +35,9 @@ func RecordTrade(s *StrategyState, trade Trade) {
 	applyTradeExecReference(s, &trade)
 	stampTradeRegimeProvenance(s, &trade)
 	s.TradeHistory = append(s.TradeHistory, trade)
+	if trade.TradeType != TradeTypeFunding {
+		s.nonFundingTrades++
+	}
 	if tradeRecorder == nil || s.deferTradePersist {
 		return
 	}
@@ -47,6 +50,13 @@ func RecordTrade(s *StrategyState, trade Trade) {
 		return
 	}
 	s.TradeHistory[len(s.TradeHistory)-1].persisted = true
+}
+
+func (s *StrategyState) TradeTotal() int {
+	if s == nil {
+		return 0
+	}
+	return s.nonFundingTrades
 }
 
 type ReconciliationGap struct {
@@ -116,6 +126,7 @@ type StrategyState struct {
 	liveATRStopLoaded             bool
 	Quote                         *quoteOwnerState `json:"-"`
 	deferTradePersist             bool
+	nonFundingTrades              int
 	robinhoodPartitionSavePending bool
 	replayCapture                 *[]ReplayDecision
 	bookClock                     time.Time
@@ -160,6 +171,16 @@ func NewStrategyState(cfg StrategyConfig) *StrategyState {
 			MaxDrawdownPct: cfg.MaxDrawdownPct,
 		},
 	}
+}
+
+func newStrategyBook(cfg StrategyConfig, totals map[string]int) (*StrategyState, error) {
+	total, ok := totals[cfg.ID]
+	if !ok {
+		return nil, fmt.Errorf("the lifetime trade total of strategy %q was not loaded", cfg.ID)
+	}
+	s := NewStrategyState(cfg)
+	s.nonFundingTrades = total
+	return s, nil
 }
 
 func NewAppState() *AppState {

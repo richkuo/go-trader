@@ -8,6 +8,7 @@ import (
 )
 
 func TestStateStoreSplitLayout(t *testing.T) {
+	t.Run("TradeTotals", testTradeTotals)
 	t.Run("SplitRoundTrip", func(t *testing.T) {
 		cfg := splitTestConfig(t)
 		cfg.Strategies[0].StorageStrategyID = "hl"

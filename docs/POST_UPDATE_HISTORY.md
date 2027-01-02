@@ -2,6 +2,20 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2359: the trade total survives a restart and is the same in every view
+
+Bugfix. Runtime default with no opt-out. Restart required. No config key, SQLite schema, ledger export or comparison input change. No migration and no operator action.
+Before this change a start loaded at most 1,000 trades and 1,000 funding rows for each strategy, and the views counted the loaded trades. A running scheduler kept adding to that list, so a total above 1,000 fell back to 1,000 after a restart.
+The dashboard overview showed wins plus losses under Trades, and the dashboard detail showed positions opened under Trades.
+Now each strategy keeps one lifetime total. The start reads it from the state file that owns the strategy, and each new trade adds one. It includes trades that wait for a save.
+The total counts every row of `trades` except funding: opens, closes, adds, hedge trades and fee adjustments.
+Discord status, `/status` `trade_count`, `trade_count` of the dashboard overview and detail, and `trades` of `/api/leaderboard` all show it. Discord status shows the sum for all strategies.
+A displayed total can rise at the first start of this version, most of all for a strategy that ran for a long time.
+`#T`, wins, losses, win rate, the trades of one cycle in the log, and the total of a filtered trade history did not change.
+A start, a `--summary` run or a `--leaderboard` run stops with exit 1 when the total cannot be read, and the error names the state file. This is new only for a strategy that has no saved book. The service manager starts the scheduler again, so a busy file can recover.
+A separate `--summary` or `--leaderboard` process sees saved trades only.
+Rollback: install the older release. It reads the same state.
+
 ### Issue 2348: a broken or missing Python tool no longer stops trading
 
 Runtime default. Restart required. No config key, SQLite schema, ledger export or comparison input change. No migration. No engine and no default changes. The change came in two parts.
