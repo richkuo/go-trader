@@ -14,16 +14,16 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - Load per `paths:`;subagent/worktree/compaction/new area file:Read first
 - `.claude/rules/backtest.md`:harness,registry
 - `.claude/rules/deploy.md`:update,units
-- `.claude/rules/discord.md`:commands,config
-- `.claude/rules/hedge.md`:hedge
+- `.claude/rules/discord.md`:commands
+- `.claude/rules/hedge.md`
 - `.claude/rules/market-feed.md`:HL+Binance US,`shared_scripts/`
-- `.claude/rules/merge-paper.md`:inspect,channels
+- `.claude/rules/merge-paper.md`:inspect
 - `.claude/rules/robinhood.md`:session,Yahoo
-- `.claude/rules/ui.md`:server,tuning
+- `.claude/rules/ui.md`:server
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
-- Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR` injected,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
+- Python:`uv run --no-sync python`;scheduler `.venv/bin/python3`;`uv sync`/worktree.systemd:`ProtectSystem=strict`,no `PATH`/`UV_CACHE_DIR`,secrets `/opt/go-trader/.env`,config `/var/lib/go-trader[/<instance>]/config.json`
 
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`,RH:`rhOrderOp`;unknown=hold,resend=`internal/ordersafety`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx`,`TotalSz`>0);`check_hyperliquid.py execute` exits 1 on no fill
@@ -82,7 +82,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
   - Shared floor:<$10 shared-coin close escalates ONLY if every peer flat on-chain(refetched)+in book,pre SL blocks,else 1 alert+hold;`venue_rejected` never resends;re-arm(7 owners) same-cycle ONLY after SUBMITTED cancel;any 2nd refusal holds;manual guard skips queued-row symbol;failed-close owner re-arms SL leg ONLY,3 blocks=CRITICAL;unknown TP place=armed,no re-place
   - Operator floor(`decideOperatorSharedCloseFloor`):same test+side+no larger,else refuse,no hold;unreadable mark skips escalation
 - OKX perps stop:opt-in;arm after save;geometry or refuse
-- `python_contracts.go`:unsure=required,never vetoes orders;`probeArgv`/`probeCompositeArgv`:new runtime CLI flag>both
+- `python_contracts.go`:unsure=required,never vetoes orders;optional=`admitPythonTool` lease;`probeArgv`/`probeCompositeArgv`:new runtime CLI flag>both
 - `--bootstrap-md`=`AGENTS.generated.md`,NEVER `AGENTS.md`
 - New `run*Check`:failure notifier
 - Shared wallet:PRE-FEE `realized_pnl`,net via `tradeNetPnL*`

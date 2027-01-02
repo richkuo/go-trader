@@ -140,7 +140,7 @@ func rsOptionsProcessTrace(t *testing.T) {
 		cfg := f.seedLegs(map[string][]*OptionPosition{"rh-held": legs(robinhoodMarkSourceModel)})
 		out, code := f.once()
 		startup, others := rhYahooChildren(t, f)
-		if code != 0 || len(startup) == 0 || len(others) != 0 || probed(startup, "fetch_option_marks.py") || probed(startup, "check_regime.py") {
+		if code != 0 || len(startup)+len(others) != 0 {
 			t.Errorf("exit %d, startup %v, other Python children %v", code, startup, others)
 		}
 		booked(t, f, cfg, "rh-held", robinhoodMarkSourceModel)

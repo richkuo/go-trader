@@ -240,6 +240,7 @@ type driftRunJob struct {
 	ID     string
 	RunDir string
 	Spec   driftRunSpec
+	Lease  pythonToolLease
 }
 
 type driftRunRunner func(context.Context, driftRunJob) (*driftRunSummary, error)
@@ -627,6 +628,10 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 	if stopped {
 		return driftRunRecord{}, errors.New("backtest drift manager is shutting down")
 	}
+	lease := admitPythonTool(pythonToolDrift)
+	if err := lease.refusal(pythonToolDrift); err != nil {
+		return driftRunRecord{}, err
+	}
 
 	m.mu.Lock()
 	if len(m.pending)+len(m.enqueuing) >= driftRunQueueCap {
@@ -737,6 +742,7 @@ func (m *driftRunManager) enqueue(spec driftRunSpec) (driftRunRecord, error) {
 		ID:     id,
 		RunDir: filepath.Join(m.rootDir, id),
 		Spec:   spec,
+		Lease:  lease,
 	}
 	m.mu.Lock()
 	delete(m.enqueuingWrites, id)

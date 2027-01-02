@@ -220,8 +220,13 @@ func main() {
 	}
 	applyProcessVenueWritePolicy(cfg)
 	exportRobinhoodSessionDir(*configPath, cfg)
+	holdPythonStatusToken(cfg)
 	pythonConfigContracts := pythonContractsForConfig(cfg)
-	if code := startEgress(cfg, *configPath, false); code != 0 {
+	startupContracts := pythonConfigContracts.list(pythonContractRequired)
+	if readOnlyReport {
+		startupContracts = pythonReportContracts(startupContracts)
+	}
+	if code := startEgress(cfg, *configPath, false, pythonContractFamilies(startupContracts)); code != 0 {
 		os.Exit(code)
 	}
 	hlReads := publishHLReadSelection(cfg)
@@ -384,7 +389,14 @@ func main() {
 		if err == nil {
 			return
 		}
-		detail := processEgress.redact(err.Error())
+		detail := cleanPythonDetail(err.Error())
+		var proxy *egressStartupError
+		if errors.As(err, &proxy) {
+			fmt.Fprintf(os.Stderr, "[egress] CRITICAL: refusing to start: %s (no direct connection was attempted; the service retries)\n", detail)
+			sendStartupRefusalDM(notifier, "Egress proxy", clipPythonFailure(detail))
+			cleanupNotifier()
+			os.Exit(1)
+		}
 		fmt.Fprintf(os.Stderr, "[startup] check-script compatibility probe failed: %s\n", detail)
 		sendStartupRefusalDM(notifier, "Startup probe failed", fmt.Sprintf("refusing to start (exit %d; fix deploy, then restart):\n```\n%s\n```", ExitProbeFailure, clipPythonFailure(detail)))
 		cleanupNotifier()
@@ -394,7 +406,7 @@ func main() {
 		for _, line := range pythonConfigContracts.lines() {
 			fmt.Println(line)
 		}
-		requirePythonContracts(pythonConfigContracts.list(pythonContractRequired))
+		requirePythonContracts(startupContracts)
 	}
 
 	var missingStateWarning string
@@ -551,8 +563,8 @@ func main() {
 				notifier.SendOwnerDM(msg)
 			}
 		})
-		defer pythonContracts.waitSent(pythonContractNoticeWait)
-		pythonContracts.publish(contracts)
+		defer pythonContracts.waitSent(pythonContractSendWait)
+		pythonContracts.publish(newPythonContractGeneration(contracts, *once))
 	}
 
 	resolveCapitalPct(cfg.Strategies, feedRestHLCapitalBasis)
@@ -1098,11 +1110,10 @@ func main() {
 		go runConfigMigrationDM(cfg, notifier, *configPath)
 	}
 
-	requirePythonContracts(pythonConfigContracts.optional(true))
 	if *once {
-		pythonContracts.warn(shutdownReadOnlyCtx, pythonConfigContracts.optional(false))
+		pythonContracts.logWithoutInterpreter()
 	} else {
-		pythonContracts.warnInBackground(shutdownReadOnlyCtx, pythonConfigContracts.optional(false))
+		pythonContracts.startToolPass(shutdownReadOnlyCtx)
 	}
 
 	if hlAgentStatusEnabled(cfg) {
@@ -1216,14 +1227,12 @@ func main() {
 			return err
 		}
 		nextContracts := pythonContractsForConfig(nextCfg).with(pythonContractsFromState(nextCfg, state, &mu, store))
-		addedContracts := nextContracts.addedTo(pythonContracts.current())
-		for _, contracts := range [][]pythonContract{addedContracts.list(pythonContractRequired), addedContracts.optional(true)} {
-			if err := checkPythonContracts(contracts); err != nil {
-				err = fmt.Errorf("the %s Python check failed: %s", contracts[0].Use, processEgress.redact(err.Error()))
-				fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", err)
-				return err
-			}
+		if err := checkPythonContracts(nextContracts.addedTo(pythonContracts.current()).list(pythonContractRequired)); err != nil {
+			err = fmt.Errorf("the required Python check failed: %s", cleanPythonDetail(err.Error()))
+			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", err)
+			return err
 		}
+		nextPython := newPythonContractGeneration(nextContracts, *once)
 		entryStyles := globalEntryStyles.prepare()
 		settingsJournalRun.beginAdoption()
 		mu.Lock()
@@ -1245,14 +1254,16 @@ func main() {
 		publishHLReadSelection(cfg)
 		publishModelCallsSelection(cfg)
 		publishDIMomentumEngine(cfg)
-		pythonContracts.publish(nextContracts)
+		pythonContracts.publish(nextPython)
 		binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, buildPricePlan(cfg.Strategies, state, publishBinanceUSReadSelection(cfg))))
 		entryStylesCommitted := globalEntryStyles.commit(entryStyles)
 		mu.Unlock()
 		if entryStylesCommitted {
 			globalEntryStyles.reportFailure(entryStyles)
 		}
-		pythonContracts.warnInBackground(shutdownReadOnlyCtx, addedContracts.optional(false))
+		if !*once {
+			pythonContracts.startToolPass(shutdownReadOnlyCtx)
+		}
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 		settingsJournalRun.finishAdoption(cfg, true)
 		recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "fixed_capital_reload")
@@ -1373,6 +1384,7 @@ func main() {
 		d.startSlashCommandWorker(shutdownReadOnlyCtx, slashPolicy)
 	}
 
+	settingsJournalRun.awaitOpening(settingsJournalFirstCycleMax)
 	for {
 		if isDraining() {
 			fmt.Println("[shutdown] draining, exiting trading loop.")

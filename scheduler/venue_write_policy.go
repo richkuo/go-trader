@@ -19,9 +19,13 @@ func applyProcessVenueWritePolicy(cfg *Config) {
 type venueWriteRefusedError struct {
 	script string
 	detail string
+	read   bool
 }
 
 func (e *venueWriteRefusedError) Error() string {
+	if e.read {
+		return fmt.Sprintf("%s refused before launch: %s", e.script, e.detail)
+	}
 	return fmt.Sprintf("venue write via %s refused before launch: %s; no order was sent", e.script, e.detail)
 }
 

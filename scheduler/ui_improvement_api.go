@@ -156,6 +156,11 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 		writeJSONError(w, http.StatusConflict, fmt.Sprintf("provider %s is unavailable: %s; nothing was started", improvementProvider, reason))
 		return
 	}
+	lease := admitPythonTool(pythonToolImprovementAnalysis)
+	if err := lease.refusal(pythonToolImprovementAnalysis); err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error()+"; nothing was started")
+		return
+	}
 	db, err := ss.stateDB.improvementFile(p)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
@@ -268,7 +273,7 @@ func (ss *StatusServer) submitImprovementAnalysis(w http.ResponseWriter, r *http
 		RequestID: requestID, StrategyID: p.String(), Provider: improvementProvider, Adapter: svc.provider,
 		Admission: tradeFeedbackAdmission{Model: settings.APIModel, Effort: settings.APIEffort, Engine: engine},
 		Bundle:    build.bundleJSON, BundleSHA256: build.digest(), Deadline: now.Add(time.Duration(settings.TimeoutS) * time.Second),
-		Settings: tradeFeedbackAnalysisSettings{TimeoutS: settings.TimeoutS}, ConfigPath: ss.configPath, ConfigSHA256: build.configSHA256, db: db,
+		Settings: tradeFeedbackAnalysisSettings{TimeoutS: settings.TimeoutS}, ConfigPath: ss.configPath, ConfigSHA256: build.configSHA256, Lease: lease, db: db,
 		validator: svc.validator(ss.configPath, build.configSHA256), terminalWriter: svc.outcomeWriter(p, *ev),
 		logPrefix: "[strategy-improvement]",
 	}

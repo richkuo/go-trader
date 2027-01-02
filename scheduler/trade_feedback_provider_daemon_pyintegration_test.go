@@ -147,6 +147,9 @@ const paidImprovementPath = "/api/improvement-analyses?partition=paper:peer"
 func (d *paidDaemon) submit(path, body string) string {
 	d.t.Helper()
 	code, text := d.request(http.MethodPost, path, body)
+	for deadline := time.Now().Add(60 * time.Second); code == http.StatusServiceUnavailable && strings.Contains(text, pythonToolReasonPending) && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		code, text = d.request(http.MethodPost, path, body)
+	}
 	var out struct {
 		RequestID string `json:"request_id"`
 	}
@@ -242,6 +245,49 @@ func (d *paidDaemon) book() map[string]any {
 		}
 	}
 	return out
+}
+
+func (d *paidDaemon) brokenCheck(t *testing.T) {
+	t.Parallel()
+	d.t, d.bnDaemonFixture.t = t, t
+	d.root = pcStage(t)
+	d.env = append(d.env, pcUnprobed("trade_mark_analysis", "improvement_analysis"))
+	d.begin()
+	pcWaitTools(t, d.mrpDaemon, 1, map[string]string{"trade_mark_analysis": "available", "improvement_analysis": "available"})
+	d.hold()
+	sent := d.marks("hl-live")
+	d.sent(1)
+	waiting := d.marks("hl-peer")
+	for _, script := range []string{tradeFeedbackValidatorScript, improvementScript} {
+		pcBreakOperation(t, d.root, script, "--probe-only")
+	}
+	d.hangup("Config reload applied")
+	pcWaitTools(t, d.mrpDaemon, 2, map[string]string{"trade_mark_analysis": "disabled", "improvement_analysis": "disabled"})
+	for path, want := range map[string]string{"/api/strategies/hl-live/trade-feedback/analyses": "trade mark analysis is unavailable: ", paidImprovementPath: "strategy improvement analysis is unavailable: "} {
+		if code, text := d.request(http.MethodPost, path, `{"provider":"anthropic_api"}`); code != http.StatusServiceUnavailable || !strings.Contains(text, want) || !strings.Contains(text, pcBrokenOnPurpose) || !strings.Contains(text, "nothing was started") {
+			t.Errorf("a request to %s with a broken check = %d %s", path, code, text)
+		}
+	}
+	d.release()
+	d.outcome(sent, "ok; engine=python")
+	d.waitLog("the end of the waiting request", 60*time.Second, func(out string) bool { return strings.Contains(out, waiting+": failed") })
+	if rows := d.rows()[waiting]; len(rows) != 2 || !strings.Contains(rows[1], "trade mark analysis is unavailable: ") || !strings.Contains(rows[1], paidAnalysisNotCalled) {
+		t.Errorf("the rows of the waiting request = %q", rows)
+	}
+	if n := len(d.stub.calls()); n != 1 {
+		t.Errorf("%d paid requests, want the one that was sent before the reload", n)
+	}
+	for _, script := range []string{tradeFeedbackValidatorScript, improvementScript} {
+		pcRepair(t, d.root, script)
+	}
+	d.hangup("Config reload applied")
+	pcWaitTools(t, d.mrpDaemon, 3, map[string]string{"trade_mark_analysis": "available", "improvement_analysis": "available"})
+	d.outcome(d.marks("hl-peer"), "ok; engine=python")
+	d.outcome(d.submit(paidImprovementPath, `{"provider":"anthropic_api"}`), "ok; engine=python")
+	if n := len(d.stub.calls()); n != 3 {
+		t.Errorf("%d paid requests after the repair, want 3", n)
+	}
+	d.stop()
 }
 
 func (d *paidDaemon) scenario(t *testing.T) {

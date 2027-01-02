@@ -593,7 +593,7 @@ func tdRangeEvidence(t *testing.T) {
 func tdCandleLaunches(t *testing.T, f *bnDaemonFixture, probe bool) []string {
 	t.Helper()
 	blob, err := os.ReadFile(f.launches)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	var out []string

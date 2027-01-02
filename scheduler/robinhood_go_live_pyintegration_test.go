@@ -792,7 +792,10 @@ func rhGoProcessTrace(t *testing.T) {
 			rhYahooEntry("rh-paper", "sma_crossover", "SOL", "1h", nil), bnStrategy("bn-hold", "hold", "A/USDT", nil))
 		cfg := f.seedLongs(map[string]string{"rh-live-exit": "ETH"})
 		f.bindLongs(cfg, "rh-live-exit")
+		f.env = append(f.env, pcUnprobed("tuner_metadata"))
 		d := f.start()
+		d.waitLog("the dashboard", 90*time.Second, func(out string) bool { return strings.Contains(out, "[server] Dashboard at") })
+		pcWaitTools(t, d, 1, map[string]string{"tuner_metadata": "available"})
 		d.waitLog("both orders and the paper buy", 120*time.Second, func(out string) bool {
 			return strings.Contains(out, "settled: buy") && strings.Contains(out, "settled: sell") && strings.Contains(out, "BUY SOL")
 		})

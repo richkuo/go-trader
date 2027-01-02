@@ -137,6 +137,6 @@ func tradeFeedbackAPIProviderBudget(deadline time.Time) time.Duration {
 }
 
 func (a *tradeFeedbackAPIAdapter) Run(ctx context.Context, job *tradeFeedbackAnalysisJob) (tradeFeedbackProviderOutput, error) {
-	return runPaidAnalysis(ctx, job, paidAnalysisSpec{Script: tradeFeedbackValidatorScript, CheckArgs: []string{paidAnalysisReadyArg},
+	return runPaidAnalysis(ctx, job, paidAnalysisSpec{Tool: pythonToolTradeMarkAnalysis, Script: tradeFeedbackValidatorScript, CheckArgs: []string{paidAnalysisReadyArg},
 		Prompt: func(p paidAnalysisPromptSet) string { return p.TradeMarks }, StatusToken: a.ss.statusToken})
 }

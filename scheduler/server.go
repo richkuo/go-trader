@@ -471,6 +471,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		HyperliquidClient    *hlReadStatusView               `json:"hyperliquid_client,omitempty"`
 		BinanceUSClient      *binanceUSReadStatusView        `json:"binanceus_client,omitempty"`
 		SupportJobs          supportJobsStatusView           `json:"support_jobs"`
+		Python               *pythonStatusView               `json:"python,omitempty"`
 	}
 
 	ss.strategiesMu.RLock()
@@ -541,6 +542,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		BinanceUSClient:      binanceUSReadsStatus(),
 		SupportJobs:          supportJobsStatusView{DIMomentum: currentDIMomentumEngine().view(), ModelCalls: currentModelCalls().status(cfgStrategies, dashboardCalls)},
 		StateDiskSpace:       ss.stateDisk.status(time.Now()),
+		Python:               pythonContracts.status(),
 	}
 	if ss.settingsJournal != nil {
 		js := ss.settingsJournal.status()

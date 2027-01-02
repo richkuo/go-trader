@@ -76,6 +76,9 @@ func FetchUICandles(req UICandleRequest) ([]UICandle, string, error) {
 	if sel, use := selectHLBuiltinRead(uiCandlesScript, false); use && sc.Platform == "hyperliquid" && !req.From.IsZero() {
 		return goHyperliquidCandleRange(sel, symbol, timeframe, req.From, req.To)
 	}
+	if req.Diagnostics && sc.Type == "options" {
+		pythonContracts.awaitTool(shutdownReadOnlyCtx, pythonToolOptionCandles, pythonToolCheckWait)
+	}
 	stdout, stderr, runErr := runPythonReadOnly(uiCandlesScript, args)
 	var resp struct {
 		Candles []UICandle      `json:"candles"`

@@ -64,20 +64,20 @@ func TestTunerPreviewStopPayloadContract(t *testing.T) {
 	pct := 2.0
 	sc := stopPreviewStrategy()
 	sc.StopLossPct = &pct
-	if _, err := runStrategySimulate(candles, map[string]map[string]interface{}{"live": simulateConfigPayload(sc, nil)}); err != nil {
+	if _, err := runStrategySimulate(admitPythonTool(pythonToolPreview), candles, map[string]map[string]interface{}{"live": simulateConfigPayload(sc, nil)}); err != nil {
 		t.Fatalf("percent stop preview refused: %v", err)
 	}
 
 	unmarked := simulateConfigPayload(sc, nil)
 	delete(unmarked, "stop_units")
-	if _, err := runStrategySimulate(candles, map[string]map[string]interface{}{"live": unmarked}); err == nil || !strings.Contains(err.Error(), "stop_units") {
+	if _, err := runStrategySimulate(admitPythonTool(pythonToolPreview), candles, map[string]map[string]interface{}{"live": unmarked}); err == nil || !strings.Contains(err.Error(), "stop_units") {
 		t.Fatalf("preview without the unit marker must be refused, got %v", err)
 	}
 
 	if explicitMargin.leverageDefaulted {
 		t.Fatalf("explicit config leverage must not be marked as a loader default")
 	}
-	preview, err := runTunerPreviewSimulate(candles, simulateConfigPayload(explicitMargin, nil), simulateConfigPayload(explicitMargin, nil))
+	preview, err := runTunerPreviewSimulate(admitPythonTool(pythonToolPreview), candles, simulateConfigPayload(explicitMargin, nil), simulateConfigPayload(explicitMargin, nil))
 	if err != nil || preview.LiveRefusal != "" {
 		t.Fatalf("margin stop with explicit config leverage must preview both arms, got refusal %q err %v", preview.LiveRefusal, err)
 	}
@@ -97,7 +97,7 @@ func TestTunerPreviewStopPayloadContract(t *testing.T) {
 	}
 	overriddenPayload := simulateConfigPayload(overridden, nil)
 	overriddenPayload["leverage_source"] = "tuner_override"
-	preview, err = runTunerPreviewSimulate(candles, simulateConfigPayload(defaultedMargin, nil), overriddenPayload)
+	preview, err = runTunerPreviewSimulate(admitPythonTool(pythonToolPreview), candles, simulateConfigPayload(defaultedMargin, nil), overriddenPayload)
 	if err != nil {
 		t.Fatalf("simulated arm with an operator leverage override must render, got %v", err)
 	}
@@ -112,17 +112,17 @@ func TestTunerPreviewStopPayloadContract(t *testing.T) {
 	}
 
 	primaryPayload := simulateConfigPayload(primaryWindow, primaryRegime)
-	if preview, err := runTunerPreviewSimulate(candles, primaryPayload, primaryPayload); err != nil || preview.LiveRefusal != "" || preview.SimulatedRefusal != "" {
+	if preview, err := runTunerPreviewSimulate(admitPythonTool(pythonToolPreview), candles, primaryPayload, primaryPayload); err != nil || preview.LiveRefusal != "" || preview.SimulatedRefusal != "" {
 		t.Fatalf("regime owner on the primary window must preview, got %+v err %v", preview, err)
 	}
 	otherPayload := simulateConfigPayload(otherWindow, otherRegime)
-	if preview, err := runTunerPreviewSimulate(candles, otherPayload, otherPayload); err != nil || preview.LiveRefusal != "" || preview.SimulatedRefusal != "" {
+	if preview, err := runTunerPreviewSimulate(admitPythonTool(pythonToolPreview), candles, otherPayload, otherPayload); err != nil || preview.LiveRefusal != "" || preview.SimulatedRefusal != "" {
 		t.Fatalf("prepared non-primary ATR window must preview, got %+v err %v", preview, err)
 	}
 	otherRegime.Timeframe = "4h"
 	shiftedLive := simulateConfigPayload(otherWindow, otherRegime)
 	shiftedSim := simulateConfigPayload(otherWindow, otherRegime)
-	preview, err = runTunerPreviewSimulate(candles, shiftedLive, shiftedSim)
+	preview, err = runTunerPreviewSimulate(admitPythonTool(pythonToolPreview), candles, shiftedLive, shiftedSim)
 	if err != nil {
 		t.Fatalf("a regime timeframe the preview does not fetch must refuse per arm, not fail: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestTunerPreviewStopPayloadContract(t *testing.T) {
 	}
 	primaryRegime.Timeframe = "4h"
 	primaryShifted := simulateConfigPayload(primaryWindow, primaryRegime)
-	preview, err = runTunerPreviewSimulate(candles, primaryShifted, primaryShifted)
+	preview, err = runTunerPreviewSimulate(admitPythonTool(pythonToolPreview), candles, primaryShifted, primaryShifted)
 	if err != nil || !strings.Contains(preview.LiveRefusal, "regime.timeframe") {
 		t.Fatalf("a primary-window regime stop owner reads labels and must refuse a regime timeframe the preview does not fetch, got %+v err %v", preview, err)
 	}

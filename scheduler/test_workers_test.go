@@ -26,10 +26,10 @@ const (
 	testBatchCap    = 12
 )
 
-const omitPythonContractsEnv = "GO_TRADER_TEST_OMIT_PYTHON_CONTRACT"
+const unprobedPythonContractsEnv = "GO_TRADER_TEST_UNPROBED_PYTHON_CONTRACT"
 
 var slowOptionalPythonContracts = []string{
-	tradeFeedbackMetaScript + " improvement_metadata", pythonTuningScript + " tuning", pythonBacktestScript + " backtest", pythonDriftScript + " drift",
+	pythonPreviewScript + " preview", tradeFeedbackMetaScript + " tuner_metadata", tradeFeedbackMetaScript + " improvement_metadata", pythonTuningScript + " tuning", pythonBacktestScript + " backtest", pythonDriftScript + " drift",
 	tradeFeedbackValidatorScript + " trade_mark_analysis", improvementScript + " improvement_analysis",
 }
 
@@ -43,9 +43,14 @@ func TestMain(m *testing.M) {
 			os.Setenv(name, "http://127.0.0.1:1")
 		}
 	}
-	if _, set := os.LookupEnv(omitPythonContractsEnv); !set {
-		os.Setenv(omitPythonContractsEnv, strings.Join(slowOptionalPythonContracts, ","))
+	if _, set := os.LookupEnv(unprobedPythonContractsEnv); !set {
+		os.Setenv(unprobedPythonContractsEnv, strings.Join(slowOptionalPythonContracts, ","))
 	}
+	tools := newPythonContractGeneration(nil, false)
+	for name := range pythonToolLabels {
+		tools.Tools[name] = pythonToolStatus{State: pythonToolAvailable}
+	}
+	pythonContracts.publish(tools)
 	prebuild := strings.Fields(os.Getenv(testPrebuildEnv))
 	os.Unsetenv(testPrebuildEnv)
 	if len(prebuild) > 0 {

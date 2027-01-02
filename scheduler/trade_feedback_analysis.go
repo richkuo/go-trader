@@ -228,6 +228,10 @@ func cloneTradeFeedbackMeta(m tradeFeedbackStrategyMeta) tradeFeedbackStrategyMe
 }
 
 func runTradeFeedbackMetaScript(ctx context.Context, typ, name, strategyID, configPath string) (tradeFeedbackStrategyMeta, error) {
+	lease := admitPythonTool(pythonToolTunerMetadata)
+	if err := lease.refusal(pythonToolTunerMetadata); err != nil {
+		return tradeFeedbackStrategyMeta{}, err
+	}
 	select {
 	case tradeFeedbackMetaSlots <- struct{}{}:
 	case <-ctx.Done():
@@ -238,7 +242,7 @@ func runTradeFeedbackMetaScript(ctx context.Context, typ, name, strategyID, conf
 	if strings.TrimSpace(configPath) != "" {
 		args = append(args, "--research-support", "--config", configPath, "--strategy-id", strategyID)
 	}
-	stdout, stderr, err := spawnPythonProcessWithEnvLimited(ctx, tradeFeedbackMetaScript, args, nil, tradeFeedbackMetaTimeout, nil,
+	stdout, stderr, err := spawnPythonProcessWithEnvLimited(lease.context(ctx), tradeFeedbackMetaScript, args, nil, tradeFeedbackMetaTimeout, nil,
 		pythonOutputLimits{Stdout: tradeFeedbackMetaStdoutLimit, Stderr: tradeFeedbackMetaStderrLimit})
 	var resp struct {
 		Error         string                        `json:"error"`
@@ -894,6 +898,11 @@ func (ss *StatusServer) submitTradeFeedbackAnalysis(w http.ResponseWriter, r *ht
 		writeJSONError(w, http.StatusServiceUnavailable, "trade feedback analysis is unavailable: "+ss.feedbackAnalysisUnavailableReason())
 		return
 	}
+	lease := admitPythonTool(pythonToolTradeMarkAnalysis)
+	if err := lease.refusal(pythonToolTradeMarkAnalysis); err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error()+"; nothing was started")
+		return
+	}
 	build, rerr := ss.buildTradeFeedbackBundle(r.Context(), id)
 	if rerr != nil {
 		writeJSONError(w, rerr.Status, rerr.Msg)
@@ -948,7 +957,7 @@ func (ss *StatusServer) submitTradeFeedbackAnalysis(w http.ResponseWriter, r *ht
 	job := &tradeFeedbackAnalysisJob{
 		RequestID: requestID, StrategyID: id, Provider: req.Provider, Adapter: adapter, Admission: adm,
 		Bundle: build.bundleJSON, BundleSHA256: build.digest(), Deadline: now.Add(time.Duration(settings.TimeoutS) * time.Second),
-		Settings: settings, db: db,
+		Settings: settings, Lease: lease, db: db,
 	}
 	m.enqueue(res, job)
 	w.Header().Set("Content-Type", "application/json")

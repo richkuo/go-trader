@@ -280,6 +280,9 @@ func (w *tradeDiagnosticsWorker) process(row TradeDiagnosticsRow) {
 		return
 	}
 	status, tf, metrics := w.computeRowMetrics(row)
+	if status == diagMetricsPending {
+		return
+	}
 	if err := w.updateMetrics(row.SourceRole, row.RowID, tf, metrics, status); err != nil {
 		log.Printf("[diagnostics] update metrics for row %d (%s %s): %v", row.RowID, row.StrategyID, row.Symbol, err)
 	}
@@ -325,6 +328,10 @@ func (w *tradeDiagnosticsWorker) computeRowMetrics(row TradeDiagnosticsRow) (str
 		Diagnostics: true,
 	})
 	if err != nil {
+		if pythonToolUnchecked(err) {
+			log.Printf("[diagnostics] row %d (%s %s) stays pending: %v", row.RowID, row.StrategyID, row.Symbol, err)
+			return diagMetricsPending, tf, nil
+		}
 		log.Printf("[diagnostics] candle fetch for %s %s: %v", row.StrategyID, row.Symbol, err)
 		return diagMetricsFetchFailed, tf, nil
 	}

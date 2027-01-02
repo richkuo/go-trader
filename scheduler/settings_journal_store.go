@@ -23,6 +23,7 @@ const (
 	settingsJournalInitTimeout   = 2 * time.Second
 	settingsJournalAppendTimeout = 2 * time.Second
 	settingsJournalReadTimeout   = 2 * time.Second
+	settingsJournalFirstCycleMax = time.Second
 	settingsJournalBusyMillis    = 250
 	settingsJournalMaxReadRows   = 500
 	settingsJournalPointWindow   = 1024

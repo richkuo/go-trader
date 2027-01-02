@@ -201,10 +201,10 @@ func rhYahooEntry(id, name, coin, timeframe string, extra map[string]any) map[st
 func rhYahooChildren(t *testing.T, f *bnDaemonFixture) (startup, others []string) {
 	t.Helper()
 	blob, err := os.ReadFile(f.launches)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(blob)), "\n") {
+	for line := range strings.Lines(string(blob)) {
 		if strings.Contains(line, "--probe-only") {
 			startup = append(startup, line)
 		} else {
@@ -226,8 +226,8 @@ func rhYahooProcessTrace(t *testing.T) {
 		cfg := f.seedLongs(map[string]string{"rh-long": "ETH"})
 		out, code := f.once()
 		startup, others := rhYahooChildren(t, f)
-		if code != 0 || len(startup) == 0 || len(others) != 0 {
-			t.Errorf("exit %d, %d startup probes, other Python children %v", code, len(startup), others)
+		if code != 0 || len(startup)+len(others) != 0 {
+			t.Errorf("exit %d, startup probes %v, other Python children %v", code, startup, others)
 		}
 		if q := f.quantities(cfg); q["rh-buy"] <= 0 || q["rh-long"] != 0.5 || q["bn-buy"] <= 0 {
 			t.Errorf("the saved books: %v", q)

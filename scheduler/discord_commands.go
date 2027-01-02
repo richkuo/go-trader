@@ -983,7 +983,12 @@ func (d *DiscordNotifier) handleBacktest(s discordTransport, i *discordgo.Intera
 	deferAck(s, i)
 
 	args := []string{"--strategy", strategy, "--symbol", symbol, "--timeframe", timeframe, "--mode", "single"}
-	stdout, stderr, err := runPythonWithTimeout(shutdownReadOnlyCtx, "backtest/run_backtest.py", args, nil, 5*time.Minute)
+	lease := admitPythonTool(pythonToolBacktest)
+	if err := lease.refusal(pythonToolBacktest); err != nil {
+		_, _ = s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{Content: truncateForDiscord("The " + err.Error())})
+		return
+	}
+	stdout, stderr, err := runPythonWithTimeout(lease.context(shutdownReadOnlyCtx), pythonBacktestScript, args, nil, 5*time.Minute)
 	report := string(stdout)
 	if err != nil {
 		_, _ = s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{

@@ -187,6 +187,10 @@ sys.exit(0 if os.environ.get("GO_TRADER_EGRESS_MODE") == "proxy" and os.environ.
 		}
 	})
 	t.Run("DashboardAnalysesUseOnlyTheProxy", paidAnalysesUseOnlyTheProxy)
+	t.Run("AStopThatNoCheckListedNeedsAnApprovedClient", func(t *testing.T) {
+		t.Run("satisfied", func(t *testing.T) { egressMissedStop(t, false) })
+		t.Run("denied", func(t *testing.T) { egressMissedStop(t, true) })
+	})
 	t.Run("ChildFailsClosedWithoutPolicy", func(t *testing.T) {
 		egressPythonRepoRoot(t)
 		marker := filepath.Join(t.TempDir(), "ran")
@@ -210,4 +214,125 @@ sys.exit(0 if os.environ.get("GO_TRADER_EGRESS_MODE") == "proxy" and os.environ.
 func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func egressMissedStop(t *testing.T, denied bool) {
+	root, stage := entryOperatorRepoRoot(t), t.TempDir()
+	pcLink(t, root, stage, ".git", "shared_tools", "platforms")
+	pcLink(t, filepath.Join(root, "shared_tools"), filepath.Join(stage, "shared_tools"), "egress_bootstrap.py")
+	pcLink(t, filepath.Join(root, "platforms"), filepath.Join(stage, "platforms"), "hyperliquid")
+	pcLink(t, filepath.Join(root, "platforms", "hyperliquid"), filepath.Join(stage, "platforms", "hyperliquid"))
+	bootstrap, err := os.ReadFile(filepath.Join(root, egressBootstrapScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcReplace(t, stage, egressBootstrapScript, string(bootstrap))
+	if denied {
+		pcReplace(t, stage, "platforms/hyperliquid/adapter.py", "raise RuntimeError('"+pcBrokenOnPurpose+"')\n")
+	}
+	t.Chdir(stage)
+
+	v, ca := newHLOrdersVenue(t, true), newEgressTestCA(t)
+	v.position = hlReadsPosition("ETH", "0.5")
+	v.stop(4401, "ETH", "A", "0.5", "1800")
+	site := httptest.NewUnstartedServer(v)
+	site.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "api.hyperliquid.xyz")}}
+	site.StartTLS()
+	t.Cleanup(site.Close)
+	dir := t.TempDir()
+	caFile, launches := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "python.log")
+	for path, text := range map[string]string{caFile: string(egressPEM(ca)),
+		filepath.Join(dir, "sitecustomize.py"): "import os, sys\nopen(os.environ['FIXTURE_LOG'], 'a').write(' '.join(sys.orig_argv[1:]) + '\\n')\nimport certifi\ncertifi.where = lambda: os.environ['FIXTURE_CA']\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	useHLOrders(t, hlReadsPython, v)
+	t.Setenv("HYPERLIQUID_ACCOUNT_ADDRESS", hlReadsAccount)
+	t.Setenv("FIXTURE_CA", caFile)
+	t.Setenv("FIXTURE_LOG", launches)
+	t.Setenv("PYTHONPATH", dir)
+	sentinel := egressSentinel(t)
+	proxy := startEgressTestProxy(t, "http", egressTestUser, sentinel, site.Listener.Addr().String(), nil)
+	installTestEgress(t, proxy.url("localhost"), ca.pool, nil)
+
+	sc := hlOrdersStrategy("perps")
+	missed := pythonContractKey{hyperliquidCheckScript, "update_stop_loss"}
+	set := pythonContractsForConfig(&Config{Strategies: []StrategyConfig{sc}, HyperliquidClient: &HyperliquidClientConfig{Reads: hlReadsPython, Orders: hlReadsPython}})
+	for key, c := range set {
+		if key == missed || c.Use == pythonContractOptional && key.Operation != pythonToolPreview && key.Operation != pythonToolTunerMetadata {
+			delete(set, key)
+		}
+	}
+	previous, previousNotify, previousFamilies := pythonContracts.active.Load(), pythonContracts.notify.Load(), pythonFamilies
+	t.Cleanup(func() {
+		pythonContracts.waitSent(time.Minute)
+		pythonContracts.active.Store(previous)
+		pythonContracts.notify.Store(previousNotify)
+		pythonContracts.reported.Delete(missed)
+		pythonContracts.failing = nil
+		pythonFamilies = previousFamilies
+	})
+	pythonFamilies = &pythonFamilyApprovals{approved: map[string]bool{}, refused: map[string]pythonFamilyRefusal{}, reported: map[string]bool{}}
+	var sentMu sync.Mutex
+	var messages []string
+	pythonContracts.bind(func(msg string) {
+		sentMu.Lock()
+		defer sentMu.Unlock()
+		messages = append(messages, msg)
+	})
+	pythonContracts.publish(newPythonContractGeneration(set, false))
+
+	stop := func() (*HyperliquidStopLossUpdateResult, error) {
+		res, _, err := RunHyperliquidUpdateStopLoss(hlStrategyWriteAuth(sc, "ETH", hlWriteStop), sc.Script, "ETH", "long", 0.5, 1912, 4401)
+		return res, err
+	}
+	res, err := stop()
+	if denied {
+		for range 2 {
+			if res != nil || !isVenueWriteRefused(err) || !strings.Contains(err.Error(), "no order was sent") {
+				t.Errorf("the denied client gave %+v, %v", res, err)
+			}
+			res, err = stop()
+		}
+	} else if err != nil || res == nil || res.StopLossOID == 0 || !slices.Contains(v.restingStops(), res.StopLossOID) {
+		t.Errorf("the stop gave %+v, %v, the venue rests %v", res, err, v.restingStops())
+	}
+	orders, venueRequests := len(v.sentTypes()), v.count("", "")
+	pythonContracts.startToolPass(context.Background())
+	pythonContracts.waitSent(2 * time.Minute)
+	tools := pythonContracts.status().Tools
+
+	raw, err := os.ReadFile(launches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyChecks, stops, previews := 0, 0, 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		switch {
+		case strings.Contains(line, "--check-policy") && strings.Contains(line, "hyperliquid"):
+			policyChecks++
+		case strings.Contains(line, "--update-stop-loss"):
+			stops++
+		case strings.Contains(line, pythonPreviewScript):
+			previews++
+		}
+	}
+	about := func(text string) int {
+		sentMu.Lock()
+		defer sentMu.Unlock()
+		return len(slices.DeleteFunc(slices.Clone(messages), func(m string) bool { return !strings.Contains(m, text) }))
+	}
+	if about("**Python contract missed** "+missed.String()) != 1 || tools[pythonToolTunerMetadata].State != "available" || strings.Contains(strings.Join(messages, " "), sentinel) {
+		t.Errorf("owner messages %q, tools %+v", messages, tools)
+	}
+	if denied {
+		if orders != 0 || venueRequests != 0 || len(proxy.records()) != 0 || stops != 0 || previews != 0 || policyChecks != 2 || about("**Python proxy check failed**") != 1 || tools[pythonToolPreview].State != "disabled" {
+			t.Errorf("%d orders, %d venue requests, %d stop launches, %d preview launches, %d policy checks, tools %+v, messages %q", orders, venueRequests, stops, previews, policyChecks, tools, messages)
+		}
+		return
+	}
+	if orders != 1 || stops != 1 || policyChecks != 1 || len(proxy.records()) == 0 || tools[pythonToolPreview].State != "available" || len(messages) != 1 {
+		t.Errorf("%d orders, %d stop launches, %d policy checks, tools %+v, messages %q\n%s", orders, stops, policyChecks, tools, messages, raw)
+	}
 }

@@ -5,11 +5,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -140,7 +143,8 @@ func pcCases(t *testing.T) {
 		t.Run("required_by_config", pcCaseRequiredByConfig)
 		t.Run("interpreter", pcCaseInterpreter)
 		t.Run("refused_start", pcCaseRefusedStart)
-		t.Run("warned_start", pcCaseWarnedStart)
+		t.Run("optional_tools", pcCaseOptionalTools)
+		t.Run("once_without_checks", pcCaseOnceWithoutChecks)
 	})
 }
 
@@ -268,17 +272,18 @@ func pcCaseInterpreter(t *testing.T) {
 		want   []string
 	}{
 		{"usable_with_a_broken_optional_tool", "usable", pythonPreviewScript, goOnly, ExitProbeFailure, []string{"probe: shared_scripts/simulate_strategy.py preview:", pcBrokenOnPurpose}},
-		{"absent_with_optional_tools_only", "absent", "", goOnly, ExitProbeFailure, []string{"required=0 ", "is not installed, but these Python checks need it", "simulate_strategy.py preview", "tune_live.py tuning"}},
+		{"absent_with_optional_tools_only", "absent", "", goOnly, 0, []string{"required=0 ", "is not installed; this command cannot see", "\nprobe: disabled without .venv/bin/python3: preview (shared_scripts/simulate_strategy.py)", "\nprobe: disabled without .venv/bin/python3: tuning (backtest/tune_live.py)", "\nprobe: OK ("}},
 		{"absent_with_a_required_check", "absent", "", python, ExitProbeFailure, []string{"is not installed, but these Python checks need it", "check_hyperliquid.py check", "saved state"}},
 		{"absent_with_no_strategy", "absent", "", nil, 0, []string{"is not installed; this command cannot see", "\nprobe: OK (0 unique check scripts"}},
 		{"dangling_link_with_a_required_check", "dangling", "", python, ExitProbeFailure, []string{"is present but is not a usable executable", "check_hyperliquid.py check"}},
+		{"dangling_link_with_optional_tools_only", "dangling", "", goOnly, ExitProbeFailure, []string{"required=0 ", "is present but is not a usable executable"}},
 		{"does_not_run_with_no_strategy", "failing", "", nil, ExitProbeFailure, []string{"is present but does not run"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f := newBNDaemonFixture(t)
 			f.root = pcStage(t)
-			f.env = append(f.env, pythonContractOmitTestEnv+"=")
+			f.env = append(f.env, pythonContractUnprobeTestEnv+"=")
 			f.writeChecks("go", nil, c.scs...)
 			f.editConfig(func(doc map[string]any) {
 				doc["market_feed"], doc["hyperliquid_client"] = "websocket", map[string]any{"reads": "go", "orders": "go"}
@@ -323,15 +328,13 @@ func pcCaseRefusedStart(t *testing.T) {
 	}{
 		{"required", hyperliquidCheckScript, "check", nil},
 		{"required_once", hyperliquidCheckScript, "check", []string{"--once"}},
-		{"optional", pythonPreviewScript, "preview", nil},
-		{"optional_once", pythonPreviewScript, "preview", []string{"--once"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f, tg, venue := newBNDaemonFixture(t), newPCTelegram(t), newHLReadsVenue(t)
 			f.root = pcStage(t)
 			pcReplace(t, f.root, c.script, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
-			f.env = append(f.env, manualRegimeTestHLInfoEnv+"="+venue.srv.URL, pythonContractOmitTestEnv+"=")
+			f.env = append(f.env, manualRegimeTestHLInfoEnv+"="+venue.srv.URL, pythonContractUnprobeTestEnv+"=")
 			f.writeChecks("go", nil, pcHyperliquid("hl-a", "paper", map[string]any{"strategy_engine": "python"}))
 			tg.attach(f)
 			out, code := f.command(append([]string{"--config", f.cfgPath, "--status-port", fmt.Sprint(htfITFreePort(t))}, c.args...)...)
@@ -340,9 +343,6 @@ func pcCaseRefusedStart(t *testing.T) {
 			}
 			if sent := tg.matching("**Startup probe failed**"); len(sent) != 1 || !strings.Contains(sent[0], "refusing to start (exit 78") || !strings.Contains(sent[0], pcBrokenOnPurpose) {
 				t.Errorf("owner messages %q", sent)
-			}
-			if c.script == pythonPreviewScript {
-				return
 			}
 			venue.mu.Lock()
 			defer venue.mu.Unlock()
@@ -356,66 +356,351 @@ func pcCaseRefusedStart(t *testing.T) {
 	}
 }
 
-func pcCaseWarnedStart(t *testing.T) {
-	t.Parallel()
-	const warning, title = "[python-contracts] WARN: an optional tool failed its check; trading continues: ", "**Optional Python tool check failed**"
-	setup := func(t *testing.T, broken ...string) (*bnDaemonFixture, *pcTelegram) {
-		f, tg := newBNDaemonFixture(t), newPCTelegram(t)
-		f.root = pcStage(t)
-		for _, script := range broken {
-			pcReplace(t, f.root, script, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
-		}
-		f.env = append(f.env, pythonContractOmitTestEnv+"=", "HYPERLIQUID_ACCOUNT_ADDRESS=", manualRegimeTestHLInfoEnv+"="+newHLReadsVenue(t).srv.URL, manualRegimeTestHLWSEnv+"=ws://127.0.0.1:1")
-		return f, tg
+func pcUnprobed(probed ...string) string {
+	return pythonContractUnprobeTestEnv + "=" + strings.Join(slices.DeleteFunc(slices.Clone(slowOptionalPythonContracts), func(key string) bool {
+		_, operation, _ := strings.Cut(key, " ")
+		return slices.Contains(probed, operation)
+	}), ",")
+}
+
+func pcPythonStatus(t *testing.T, port int) pythonStatusView {
+	t.Helper()
+	var body struct {
+		Python *pythonStatusView `json:"python"`
 	}
-	t.Run("once", func(t *testing.T) {
-		t.Parallel()
-		f, tg := setup(t, pythonDriftScript, improvementScript)
-		f.writeChecks("go", nil, bnStrategy("bn-a", "hold", "A/USDT", nil))
-		tg.attach(f)
-		out, code := f.once()
-		if code != 0 || !strings.Contains(out, "exiting after single cycle") || strings.Count(out, warning) != 2 {
-			t.Errorf("exit %d\n%s", code, out)
+	code, _, raw := bnRequestDaemon(t, port, http.MethodGet, "/status", "")
+	if err := json.Unmarshal(raw, &body); err != nil || code != http.StatusOK || body.Python == nil {
+		t.Fatalf("status %d %v: %s", code, err, raw)
+	}
+	return *body.Python
+}
+
+func bnRequestDaemon(t *testing.T, port int, method, path, body string) (int, http.Header, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer fixture-status-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header, raw
+}
+
+func pcWaitTools(t *testing.T, d *mrpDaemon, generation int64, want map[string]string) pythonStatusView {
+	t.Helper()
+	var got pythonStatusView
+	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		got = pcPythonStatus(t, d.port)
+		ready := got.Generation == generation
+		for tool, state := range want {
+			ready = ready && got.Tools[tool].State == state
 		}
-		sent := tg.matching(title)
-		if len(sent) != 1 {
-			t.Fatalf("owner messages %q", sent)
+		if ready {
+			return got
 		}
-		for _, key := range []string{pythonDriftScript + " drift:", improvementScript + " improvement_analysis:"} {
-			if !strings.Contains(out, warning+key) || !strings.Contains(sent[0], key) {
-				t.Errorf("%s is not reported in %q\n%s", key, sent[0], out)
-			}
-		}
-	})
-	t.Run("daemon_and_reload", func(t *testing.T) {
-		t.Parallel()
-		f, tg := setup(t, pythonDriftScript, diMomentumScript)
-		f.writeChecks("go", nil, pcHyperliquid("hl-a", "paper", map[string]any{"strategy_engine": "python", "stop_loss_atr_mult": 1,
-			"di_momentum_alert": map[string]any{"enabled": true, "profiles": []DIMomentumProfile{diMomProfile5m}}}))
-		tg.attach(f)
-		engine := func(name string) {
-			f.editConfig(func(doc map[string]any) {
-				doc["market_feed"], doc["support_jobs"] = "websocket", map[string]any{"di_momentum": name}
-			})
-		}
-		engine(supportJobEngineGo)
-		d := f.start()
-		d.waitCycles(1)
-		d.waitLog("the drift warning", 60*time.Second, func(out string) bool { return strings.Contains(out, warning+pythonDriftScript+" drift:") })
-		if out := d.output(); strings.Count(out, warning) != 1 {
-			t.Errorf("more than the drift tool is reported\n%s", out)
-		}
-		engine(supportJobEnginePython)
+	}
+	t.Fatalf("generation %d with %v did not come, the daemon shows %+v\n%s", generation, want, got, d.output())
+	return got
+}
+
+func pcCaseOptionalTools(t *testing.T) {
+	t.Parallel()
+	const warning, title = "[python-contracts] WARN: ", "**Optional Python tool check failed**"
+	const available, disabled, pending = "available", "disabled", "pending"
+	f, tg := newBNDaemonFixture(t), newPCTelegram(t)
+	f.root = pcStage(t)
+	secrets := []string{"fixture-status-token", hlReadsAccount, hlOrdersTestKey, "fixture-provider-key"}
+	broken := "raise SystemExit('" + pcBrokenOnPurpose + " " + strings.Join(secrets, " ") + "')\n"
+	for _, script := range []string{pythonPreviewScript, pythonTuningScript, pythonDriftScript, diMomentumScript} {
+		pcReplace(t, f.root, script, broken)
+	}
+	pcReplace(t, f.root, pythonDriftScript, "import time\ntime.sleep(60)\n")
+	f.env = append(f.env, pcUnprobed("preview", "drift", "tuning"), "HYPERLIQUID_ACCOUNT_ADDRESS="+hlReadsAccount, "HYPERLIQUID_SECRET_KEY="+hlOrdersTestKey, llmEntryAnalysisAPIKeyEnv+"=fixture-provider-key",
+		manualRegimeTestHLInfoEnv+"="+newHLReadsVenue(t).srv.URL, manualRegimeTestHLWSEnv+"=ws://127.0.0.1:1")
+	archive, latest := t.TempDir(), time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	writeTestCandleArchive(t, archive, testArchiveSpec{Series: []testArchiveSeries{{ID: hlTestIdentity("BTC", "1h"), Bars: testArchiveBars(latest.Add(-600*time.Hour), latest, time.Hour)}}})
+	f.writeChecks("go", nil, pcHyperliquid("hl-a", "paper", map[string]any{"args": []any{"sma_crossover", "BTC", "1h", "--mode=paper"}, "stop_loss_atr_mult": 1,
+		"di_momentum_alert": map[string]any{"enabled": true, "profiles": []DIMomentumProfile{diMomProfile5m}}}))
+	tg.attach(f)
+	momentum := func(engine string) {
+		f.editConfig(func(doc map[string]any) {
+			doc["market_feed"], doc["support_jobs"] = "websocket", map[string]any{"di_momentum": engine}
+			doc["hyperliquid_client"] = map[string]any{"reads": "go", "orders": "go"}
+			doc["dashboard_candles"] = map[string]any{"archive_dir": archive}
+		})
+	}
+	momentum(supportJobEngineGo)
+	d := f.start()
+	reload := func() {
 		if err := d.cmd.Process.Signal(syscall.SIGHUP); err != nil {
 			t.Fatal(err)
 		}
-		d.waitLog("the accepted reload and its warning", 60*time.Second, func(out string) bool {
-			return strings.Contains(out, "support_jobs.di_momentum: go (config) -> python (config)") && strings.Contains(out, warning+diMomentumScript+" momentum:")
-		})
-		d.waitFreshCycle()
+	}
+	preview := func() (int, string) {
+		code, _, raw := bnRequestDaemon(t, d.port, http.MethodPost, "/api/strategies/hl-a/simulate", `{"limit":200}`)
+		return code, string(raw)
+	}
+	d.waitCycles(1)
+	d.waitLog("the candle archive", 60*time.Second, func(out string) bool { return strings.Contains(out, "[candle-archive] admitted generation") })
+	first := pcWaitTools(t, d, 1, map[string]string{"preview": disabled, "drift": disabled, "tuning": disabled, "backtest": available})
+	if first.Interpreter != "present" || len(first.Required) != 0 || first.Tools["preview"].CheckedAt == nil {
+		t.Errorf("the status shows %+v", first)
+	}
+	if code, text := preview(); code != http.StatusServiceUnavailable || !strings.Contains(text, "strategy preview is unavailable: its check failed: ") || !strings.Contains(text, pcBrokenOnPurpose) {
+		t.Errorf("the broken preview gave %d %s", code, text)
+	}
+	if code, _, raw := bnRequestDaemon(t, d.port, http.MethodPost, "/api/drift/runs", `{"partition":"paper","strategy_ids":["hl-a"]}`); code != http.StatusServiceUnavailable || !strings.Contains(string(raw), "backtest drift is unavailable: ") || !strings.Contains(string(raw), "timed out after "+probeTimeout.String()) {
+		t.Errorf("the drift tool with a check that does not end gave %d %s", code, raw)
+	}
+	pcReplace(t, f.root, pythonDriftScript, broken)
+	tuning := func() (int, string) {
+		code, _, raw := bnRequestDaemon(t, d.port, http.MethodPost, "/api/tuning/runs", `{"strategy_ids":["hl-a"]}`)
+		return code, string(raw)
+	}
+	if code, text := tuning(); code != http.StatusServiceUnavailable || !strings.Contains(text, "tuning is unavailable: its check failed: ") || !strings.Contains(text, "no tuning run was started") {
+		t.Errorf("the broken tuning gave %d %s", code, text)
+	}
+	reload()
+	pcWaitTools(t, d, 2, map[string]string{"preview": disabled, "drift": disabled})
+	d.waitFreshCycle()
+
+	pcRepair(t, f.root, pythonPreviewScript)
+	momentum(supportJobEnginePython)
+	reload()
+	pcWaitTools(t, d, 3, map[string]string{"preview": available, "drift": disabled, "momentum": disabled})
+	if code, text := preview(); code != http.StatusOK || !strings.Contains(text, `"simulated_markers"`) {
+		t.Errorf("the repaired preview gave %d %s", code, text)
+	}
+
+	pcReplace(t, f.root, hyperliquidCheckScript, broken)
+	f.editConfig(func(doc map[string]any) { doc["strategy_engine"] = "python" })
+	reload()
+	d.waitLog("the rejected reload", 60*time.Second, func(out string) bool {
+		return strings.Contains(out, "[reload] ERROR: reload rejected; keeping previous config: the required Python check failed: ")
+	})
+	if got := pcWaitTools(t, d, 3, map[string]string{"preview": available, "momentum": disabled}); len(got.Required) != 0 {
+		t.Errorf("the rejected reload left %+v", got)
+	}
+
+	f.editConfig(func(doc map[string]any) { delete(doc, "strategy_engine") })
+	started := filepath.Join(f.dir, "late")
+	pcReplace(t, f.root, pythonPreviewScript, fmt.Sprintf("import time\nopen(%q, 'w').close()\ntime.sleep(8)\nraise SystemExit('a late result')\n", started))
+	reload()
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the slow check did not start\n%s", d.output())
+		}
+	}
+	pcWaitTools(t, d, 4, map[string]string{"preview": pending})
+	if code, text := preview(); code != http.StatusServiceUnavailable || !strings.Contains(text, "strategy preview is unavailable: "+pythonToolReasonPending) {
+		t.Errorf("the pending preview gave %d %s", code, text)
+	}
+	pcRepair(t, f.root, pythonPreviewScript)
+	reload()
+	pcWaitTools(t, d, 5, map[string]string{"preview": available, "momentum": disabled})
+	time.Sleep(8 * time.Second)
+	pcWaitTools(t, d, 5, map[string]string{"preview": available})
+	_, _, status := bnRequestDaemon(t, d.port, http.MethodGet, "/status", "")
+	d.stop()
+
+	out, sent := d.output(), tg.matching(title)
+	if strings.Count(out, warning) != 4 || strings.Count(out, "[python-contracts] optional tool works again: "+pythonPreviewScript+" preview") != 1 || strings.Contains(out, "a late result") {
+		t.Errorf("the log does not hold one warning for each failure\n%s", out)
+	}
+	if len(sent) != 2 || !strings.Contains(sent[0], pythonPreviewScript+" preview: ") || !strings.Contains(sent[0], pythonDriftScript+" drift: ") || !strings.Contains(sent[0], pythonTuningScript+" tuning: ") || !strings.Contains(sent[1], diMomentumScript+" momentum: ") || strings.Contains(sent[1], pythonDriftScript) {
+		t.Errorf("owner messages %q", sent)
+	}
+	launched, err := os.ReadFile(f.launches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspected, code := f.command("inspect", "--config", f.cfgPath, "hl-a")
+	asJSON, jsonCode := f.command("inspect", "--config", f.cfgPath, "--json", "hl-a")
+	if code != 0 || jsonCode != 0 || !strings.Contains(inspected, "Python requirements (from this config and this environment)") || !strings.HasSuffix(inspected, "Runtime state: "+pythonInspectRuntimeState+"\n") ||
+		!strings.Contains(asJSON, `"runtime_state": "`+pythonInspectRuntimeState+`"`) || !strings.Contains(asJSON, `"tool": "momentum"`) {
+		t.Errorf("inspect %d %s\ninspect JSON %d %s", code, inspected, jsonCode, asJSON)
+	}
+	if after, _ := os.ReadFile(f.launches); string(after) != string(launched) {
+		t.Errorf("inspect started Python: %s", strings.TrimPrefix(string(after), string(launched)))
+	}
+	for _, secret := range secrets {
+		for where, text := range map[string]string{"log": out, "owner messages": strings.Join(tg.matching(""), "\n"), "status": string(status), "inspect": inspected, "inspect JSON": asJSON} {
+			if strings.Contains(strings.ToLower(text), strings.ToLower(secret)) {
+				t.Errorf("the %s holds the secret %s", where, secret)
+			}
+		}
+	}
+}
+
+func pcCaseOnceWithoutChecks(t *testing.T) {
+	t.Parallel()
+	f, tg := newBNDaemonFixture(t), newPCTelegram(t)
+	f.root = pcStage(t)
+	for _, script := range []string{pythonPreviewScript, pythonDriftScript, improvementScript} {
+		pcReplace(t, f.root, script, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
+	}
+	f.env = append(f.env, pythonContractUnprobeTestEnv+"=")
+	f.writeChecks("go", nil, bnStrategy("bn-a", "hold", "A/USDT", nil))
+	tg.attach(f)
+	out, code := f.once()
+	if code != 0 || !strings.Contains(out, "exiting after single cycle") || strings.Contains(out, pcBrokenOnPurpose) || len(tg.matching("Python")) != 0 || len(f.childRuns()) != 0 {
+		t.Errorf("exit %d, children %v, owner messages %q\n%s", code, f.childRuns(), tg.matching(""), out)
+	}
+}
+
+func pcWithoutInterpreter(t *testing.T, root string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(root, ".venv")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pcGoRoutes(t *testing.T, liveClose map[string]any) (*bnDaemonFixture, *pcTelegram, *hlOrdersVenue, *Config) {
+	t.Helper()
+	f, yahoo := rhYahooDaemon(t)
+	tg, v, socket := newPCTelegram(t), newHLOrdersVenue(t, true), newMRPSocket(t)
+	yahoo.scene("live", rhYahooScene{fixture: rhYahooBuyRows})
+	f.v.optionMarkets(time.Now())
+	f.root = pcStage(t)
+	pcWithoutInterpreter(t, f.root)
+	mark := mrpMark()
+	v.stop(4401, "BTC", "A", "0.5", "50")
+	v.set(func() {
+		v.mids["BTC"], v.position = strconv.FormatFloat(mark, 'f', 4, 64), hlReadsPosition("BTC", "0.5")
+		v.fault = func(r hlReadsRequest, _ int, w http.ResponseWriter) bool {
+			switch r.Type {
+			case "userRole":
+				_ = json.NewEncoder(w).Encode(map[string]any{"role": "agent", "data": map[string]any{"user": hlReadsAccount}})
+			case "extraAgents":
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{"name": "fixture", "address": v.signer, "validUntil": time.Now().Add(100 * 24 * time.Hour).UnixMilli()}})
+			case "candleSnapshot":
+				rows, last := []any{}, time.Now().UnixMilli()/mrpIntervalMs*mrpIntervalMs
+				for open := last - 200*mrpIntervalMs; open <= last; open += mrpIntervalMs {
+					rows = append(rows, mrpCandle("BTC", open))
+				}
+				_ = json.NewEncoder(w).Encode(rows)
+			case "fundingHistory":
+				_, _ = w.Write([]byte("[]"))
+			default:
+				return false
+			}
+			return true
+		}
+	})
+	takeProfit := map[string]any{"name": "tiered_tp_pct", "params": map[string]any{"tp_tiers": []any{map[string]any{"profit_pct": 0.03, "close_fraction": 1.0}}}}
+	live := pcHyperliquid("hl-live", "live", map[string]any{"args": []any{"hold", "BTC", "1m", "--mode=live"}, "capital": 10000, "trailing_stop_pct": 3})
+	maps.Copy(live, liveClose)
+	f.writeChecks("go", nil, live, pcHyperliquid("hl-paper", "paper", map[string]any{"args": []any{"hold", "BTC", "1m", "--mode=paper"}, "stop_loss_atr_mult": 2, "close_strategy": takeProfit}),
+		bnStrategy("bn-buy", "sma_crossover", "A/USDT", nil), rhYahooEntry("rh-buy", "sma_crossover", "BTC", "1h", nil), ibStrategy("ib-btc", "wheel", "BTC", nil))
+	f.editConfig(func(doc map[string]any) {
+		doc["market_feed"], doc["hyperliquid_client"] = "websocket", map[string]any{"reads": "go", "orders": "go"}
+		doc["support_jobs"] = map[string]any{"di_momentum": "go", "model_calls": "go"}
+	})
+	f.env = append(f.env, "HYPERLIQUID_ACCOUNT_ADDRESS="+hlReadsAccount, "HYPERLIQUID_SECRET_KEY="+hlOrdersTestKey, "HYPERLIQUID_TESTNET=",
+		manualRegimeTestHLInfoEnv+"="+v.srv.URL, manualRegimeTestHLWSEnv+"="+socket.url())
+	tg.attach(f)
+	cfg, err := LoadConfig(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := openEntryTestEnv(t, cfg)
+	opened := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for id, cost := range map[string]float64{"hl-live": mark * 0.96, "hl-paper": mark * 0.9} {
+		env.strat(id).Positions["BTC"] = &Position{Symbol: "BTC", TradePositionID: "seed-" + id, Quantity: 0.5, InitialQuantity: 0.5, AvgCost: cost, EntryATR: 1, Side: "long", Multiplier: 1, Leverage: 1,
+			OwnerStrategyID: id, OpenedAt: opened, RiskAnchorPrice: cost, ATRMethodAtOpen: ATRMethodSimple}
+	}
+	p := env.strat("hl-live").Positions["BTC"]
+	p.StopLossOID, p.StopLossTriggerPx, p.StopLossHighWaterPx = 4401, 50, mark*0.96
+	env.saveAll()
+	env.store.Close()
+	return f, tg, v, cfg
+}
+
+func pcGoRoutesResult(t *testing.T, f *bnDaemonFixture, v *hlOrdersVenue, cfg *Config, out string) {
+	t.Helper()
+	blob, err := os.ReadFile(f.launches)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(blob) != 0 || strings.Contains(out, "[python-contracts] CRITICAL") || !strings.Contains(out, "[python-contracts] required=0 ") || !strings.Contains(out, "paper go=4 python=0") || !strings.Contains(out, "live go=1 python=0") {
+		t.Errorf("a route did not stay in Go, Python started as %q\n%s", blob, out)
+	}
+	if v.count("", "python") != 0 || v.count("", "Go-http-client") == 0 || len(v.sentTypes()) == 0 {
+		t.Errorf("the venue got %v", v.sentTypes())
+	}
+	q := f.quantities(cfg)
+	if q["hl-paper"] != 0 || q["bn-buy"] <= 0 || q["rh-buy"] <= 0 {
+		t.Errorf("the saved books hold %v\n%s", q, out)
+	}
+	f.optionBook(cfg, "ib-btc", func(s *StrategyState, trades []esTrade) {
+		if len(s.OptionPositions) == 0 || len(trades) == 0 {
+			t.Errorf("the option book holds %v\n%s", ocBookSnapshot(s), out)
+		}
+	})
+}
+
+func pcCaseGoOnlyRuns(t *testing.T) {
+	t.Setenv("HYPERLIQUID_SECRET_KEY", hlOrdersTestKey)
+	absent := pythonInterpreterPath + " is not installed; these optional tools are disabled and trading continues: "
+	t.Run("once", func(t *testing.T) {
+		t.Parallel()
+		f, tg, v, cfg := pcGoRoutes(t, map[string]any{"close_strategy": map[string]any{"name": "tiered_tp_pct", "params": map[string]any{"tp_tiers": []any{map[string]any{"profit_pct": 0.03, "close_fraction": 1.0}}}}})
+		out, code := f.once()
+		if code != 0 || strings.Count(out, "[python-contracts] WARN: "+absent) != 1 || len(tg.matching(absent)) != 0 {
+			t.Errorf("exit %d, owner messages %q\n%s", code, tg.matching(""), out)
+		}
+		pcGoRoutesResult(t, f, v, cfg, out)
+		if q := f.quantities(cfg); q["hl-live"] != 0 || v.size("BTC") != 0 {
+			t.Errorf("the live close left %v in the book and %v at the venue\n%s", q["hl-live"], v.size("BTC"), out)
+		}
+	})
+	t.Run("daemon", func(t *testing.T) {
+		t.Parallel()
+		f, tg, v, cfg := pcGoRoutes(t, nil)
+		d := f.start()
+		d.waitLog("the disabled tools", 90*time.Second, func(out string) bool { return strings.Contains(out, "[python-contracts] WARN: "+absent) })
+		shim := filepath.Join(f.root, pythonInterpreterPath)
+		if err := os.MkdirAll(filepath.Dir(shim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(shim, []byte(fmt.Sprintf("#!/bin/sh\necho \"shim $*\" >>%q\nexit 1\n", f.launches)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		d.waitCycles(3)
+		status := pcPythonStatus(t, d.port)
+		for name, tool := range status.Tools {
+			if tool.State != "interpreter_absent" || tool.Reason != pythonToolReasonAbsent {
+				t.Errorf("%s is %+v", name, tool)
+			}
+		}
+		if status.Interpreter != "absent" || len(status.Required) != 0 || len(status.Tools) < 8 {
+			t.Errorf("the status shows %+v", status)
+		}
+		code, _, raw := bnRequestDaemon(t, d.port, http.MethodPost, "/api/strategies/hl-paper/simulate", `{"limit":100}`)
+		if code != http.StatusServiceUnavailable || !strings.Contains(string(raw), "strategy preview is unavailable: "+pythonToolReasonAbsent) {
+			t.Errorf("the preview gave %d %s", code, raw)
+		}
 		d.stop()
-		if out, sent := d.output(), tg.matching(title); strings.Count(out, warning) != 2 || strings.Contains(out, "[reload] ERROR") || len(sent) != 2 || !strings.Contains(sent[1], diMomentumScript) {
-			t.Errorf("owner messages %q\n%s", sent, out)
+		pcGoRoutesResult(t, f, v, cfg, d.output())
+		if sent := tg.matching(absent); len(sent) != 1 || !strings.Contains(sent[0], "preview") || !strings.Contains(sent[0], "tuning") {
+			t.Errorf("owner messages %q", sent)
+		}
+		env := openEntryTestEnv(t, cfg)
+		defer env.store.Close()
+		if p := env.strat("hl-live").Positions["BTC"]; p == nil || p.StopLossTriggerPx <= 50 || p.StopLossOID == 4401 || !slices.Contains(v.restingStops(), p.StopLossOID) {
+			t.Errorf("the book holds %+v, the venue rests %v\n%s", p, v.restingStops(), d.output())
 		}
 	})
 }

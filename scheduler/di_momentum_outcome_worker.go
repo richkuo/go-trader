@@ -369,7 +369,7 @@ func (l *diMomentumOutcomeLane) pass(ctx context.Context) diMomentumOutcomePassS
 	budgetHit := false
 	if len(envJobs) > 0 {
 		results, failures, err := l.calculate(ctx, engine, envJobs, frames, deadline)
-		if err != nil {
+		if err != nil && !pythonToolUnavailable(err) {
 			budgetHit = true
 			stats.Errors = append(stats.Errors, err.Error())
 		}
@@ -485,7 +485,12 @@ func (l *diMomentumOutcomeLane) calculate(ctx context.Context, engine diMomentum
 	cctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if !engine.useGo() {
-		results, err := l.callChild(cctx, stdin)
+		pythonContracts.awaitTool(cctx, pythonToolMomentum, pythonToolCheckWait)
+		lease := admitPythonTool(pythonToolMomentum)
+		if err := lease.refusal(pythonToolMomentum); err != nil {
+			return nil, nil, err
+		}
+		results, err := l.callChild(lease.context(cctx), stdin)
 		return results, nil, err
 	}
 	b := diMomentumEngineBatch{frames: frames, ready: make(map[string]diMomentumEngineFrame), logf: l.logf}

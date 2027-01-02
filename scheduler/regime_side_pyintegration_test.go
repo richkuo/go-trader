@@ -772,7 +772,7 @@ func TestRegimeSideConfigAndReloadIntegration(t *testing.T) {
 			px := 120 + float64(i%13) - float64(i%5)
 			candles = append(candles, UICandle{Time: candles[len(candles)-1].Time + 3600, Open: px, High: px + 1, Low: px - 1, Close: px + 0.5, Volume: 10})
 		}
-		run, err := runStrategySimulateArms(candles, map[string]map[string]interface{}{"live": lp, "simulated": pp})
+		run, err := runStrategySimulateArms(admitPythonTool(pythonToolPreview), candles, map[string]map[string]interface{}{"live": lp, "simulated": pp})
 		if err != nil || len(run.Refusals) != 0 {
 			t.Fatalf("both regime_side preview arms must run, err=%v refusals=%v", err, run.Refusals)
 		}

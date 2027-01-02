@@ -286,8 +286,17 @@ func (svc *strategyImprovementService) launch(ctx context.Context, p RiskPartiti
 	if rerr != nil {
 		return rerr
 	}
+	lease := admitPythonTool(pythonToolTuning)
+	unavailable := lease.refusal(pythonToolTuning)
+	if !sync && (pythonToolUnchecked(unavailable) || pythonContracts.toolPending(pythonToolImprovementMetadata)) {
+		return reviewErr(http.StatusServiceUnavailable, "the check of the Python tools has not finished; the next sweep starts the research")
+	}
 	buildCtx, cancel := context.WithTimeout(ctx, improvementLaunchBuild)
-	build, brerr := svc.ss.buildImprovementBundle(buildCtx, p, st.settings, st.cutoff)
+	var build *improvementBuild
+	var brerr *tradeReviewError
+	if unavailable == nil {
+		build, brerr = svc.ss.buildImprovementBundle(buildCtx, p, st.settings, st.cutoff)
+	}
 	cancel()
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
@@ -303,6 +312,9 @@ func (svc *strategyImprovementService) launch(ctx context.Context, p RiskPartiti
 			svc.appendEnd(cur.db, p, requestID, cur.attempt, improvementTuningFailed, "", "", msg+"; nothing was started")
 		}
 		return reviewErr(status, "%s; nothing was started", msg)
+	}
+	if unavailable != nil {
+		return refuse(http.StatusServiceUnavailable, unavailable.Error())
 	}
 	if brerr != nil {
 		return refuse(brerr.Status, "rebuild the accepted input: "+brerr.Msg)
@@ -350,7 +362,7 @@ func (svc *strategyImprovementService) launch(ctx context.Context, p RiskPartiti
 	if err := svc.tuning.reserveSlot(); err != nil {
 		return fail(http.StatusTooManyRequests, "the tuning queue is full; nothing was started")
 	}
-	rec, job, err := svc.tuning.admit(spec)
+	rec, job, err := svc.tuning.admit(spec, lease)
 	if err != nil {
 		svc.tuning.releaseSlot()
 		return fail(http.StatusInternalServerError, "admit the tuning run: "+err.Error())

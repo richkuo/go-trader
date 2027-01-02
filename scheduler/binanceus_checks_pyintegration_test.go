@@ -674,7 +674,7 @@ func bnCaseCheckFaults(t *testing.T) {
 	status := func(code int) func(http.ResponseWriter) { return func(w http.ResponseWriter) { w.WriteHeader(code) } }
 	noChildren := func(t *testing.T, f *bnDaemonFixture) {
 		t.Helper()
-		if runs := f.childRuns(); runs["probe"] == 0 || runs["check_strategy.py"]+runs["check_price.py"]+runs["check_regime.py"] != 0 {
+		if runs := f.childRuns(); len(runs) != 0 {
 			t.Errorf("Python runs beside the Go checks: %v", runs)
 		}
 	}
@@ -899,7 +899,7 @@ func bnCaseChecksProcessTrace(t *testing.T) {
 			}
 		}
 		d.waitLog("two Go cycles", 180*time.Second, func(out string) bool { return cycles(out) >= 3 })
-		if runs := f.childRuns(); runs["probe"] == 0 || runs["check_strategy.py"]+runs["check_price.py"]+runs["check_regime.py"] != 0 {
+		if runs := f.childRuns(); len(runs) != 0 {
 			t.Fatalf("Python runs in Go cycles: %v", runs)
 		}
 		if out := d.output(); !strings.Contains(out, "Strategy engine: go") || strings.Contains(out, "strategy engine: ") {
