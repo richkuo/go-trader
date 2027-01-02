@@ -26,6 +26,13 @@ const (
 	testBatchCap    = 12
 )
 
+const omitPythonContractsEnv = "GO_TRADER_TEST_OMIT_PYTHON_CONTRACT"
+
+var slowOptionalPythonContracts = []string{
+	tradeFeedbackMetaScript + " improvement_metadata", pythonTuningScript + " tuning", pythonBacktestScript + " backtest", pythonDriftScript + " drift",
+	tradeFeedbackValidatorScript + " trade_mark_analysis", improvementScript + " improvement_analysis",
+}
+
 func TestMain(m *testing.M) {
 	flag.Parse()
 	workers, _ := strconv.Atoi(os.Getenv(testWorkersEnv))
@@ -35,6 +42,9 @@ func TestMain(m *testing.M) {
 		if os.Getenv(name) == "" {
 			os.Setenv(name, "http://127.0.0.1:1")
 		}
+	}
+	if _, set := os.LookupEnv(omitPythonContractsEnv); !set {
+		os.Setenv(omitPythonContractsEnv, strings.Join(slowOptionalPythonContracts, ","))
 	}
 	prebuild := strings.Fields(os.Getenv(testPrebuildEnv))
 	os.Unsetenv(testPrebuildEnv)

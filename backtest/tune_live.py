@@ -1971,11 +1971,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "evidence cutoff (ISO UTC)")
     p.add_argument("--improvement-rank", action="store_true", dest="improvement_rank",
                    help="Add the comparable improvement_rank measure to each ranked candidate")
+    p.add_argument("--probe-only", action="store_true", dest="probe_only",
+                   help="Scheduler compatibility probe: validate the argv shape and the imports and exit 0 "
+                        "without reading --config")
     return p
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.probe_only:
+        print(json.dumps({"contract": "tune_live_v1", "probe": True}))
+        return 0
     args.windows = ([w.strip() for w in args.windows.split(",") if w.strip()]
                     if args.windows else list(DEFAULT_STAGE2_WINDOWS))
     args.datasets = ([d.strip() for d in args.datasets.split(",") if d.strip()]

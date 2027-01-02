@@ -4414,7 +4414,13 @@ def main():
         parser.add_argument("--mode", default="live")
         parser.add_argument("--cancel-stop-loss-oid", type=int, default=0,
                             help="the resting stop OID to modify in place; a fresh stop is placed only when it is already gone")
+        parser.add_argument("--probe-only", action="store_true",
+                            help="startup compatibility probe: validate the argv shape and the imports and exit 0 without trading")
         args = parser.parse_args()
+        if args.probe_only:
+            from platforms.hyperliquid.adapter import HyperliquidExchangeAdapter
+            print(json.dumps({"contract": "hl_update_stop_loss_v1", "probe": True}))
+            sys.exit(0)
         run_update_stop_loss(args.symbol, args.side, args.size, args.trigger_px, args.mode,
                              cancel_oid=args.cancel_stop_loss_oid)
     elif "--list-open-order-oids" in sys.argv:

@@ -220,6 +220,7 @@ func main() {
 	}
 	applyProcessVenueWritePolicy(cfg)
 	exportRobinhoodSessionDir(*configPath, cfg)
+	pythonConfigContracts := pythonContractsForConfig(cfg)
 	if code := startEgress(cfg, *configPath, false); code != 0 {
 		os.Exit(code)
 	}
@@ -378,6 +379,24 @@ func main() {
 		}
 	}
 
+	requirePythonContracts := func(contracts []pythonContract) {
+		err := checkPythonContracts(contracts)
+		if err == nil {
+			return
+		}
+		detail := processEgress.redact(err.Error())
+		fmt.Fprintf(os.Stderr, "[startup] check-script compatibility probe failed: %s\n", detail)
+		sendStartupRefusalDM(notifier, "Startup probe failed", fmt.Sprintf("refusing to start (exit %d; fix deploy, then restart):\n```\n%s\n```", ExitProbeFailure, clipPythonFailure(detail)))
+		cleanupNotifier()
+		os.Exit(ExitProbeFailure)
+	}
+	if !readOnlyReport {
+		for _, line := range pythonConfigContracts.lines() {
+			fmt.Println(line)
+		}
+		requirePythonContracts(pythonConfigContracts.list(pythonContractRequired))
+	}
+
 	var missingStateWarning string
 	if msg := CheckStatePresence(cfg.DBFile, cfg.Strategies); msg != "" && !AllowMissingState() {
 		fmt.Fprintln(os.Stderr, msg)
@@ -518,6 +537,22 @@ func main() {
 	persistedStrategyIDs := make(map[string]bool, len(state.Strategies))
 	for id := range state.Strategies {
 		persistedStrategyIDs[id] = true
+	}
+
+	if !readOnlyReport {
+		contracts := pythonConfigContracts.with(pythonContractsFromState(cfg, state, &sync.RWMutex{}, store))
+		added := contracts.addedTo(pythonConfigContracts).list(pythonContractRequired)
+		for _, c := range added {
+			fmt.Printf("[python-contracts] required by the saved state: %s (%s)\n", c.Key, c.reasonText())
+		}
+		requirePythonContracts(added)
+		pythonContracts.bind(func(msg string) {
+			if notifier.HasOwner() {
+				notifier.SendOwnerDM(msg)
+			}
+		})
+		defer pythonContracts.waitSent(pythonContractNoticeWait)
+		pythonContracts.publish(contracts)
 	}
 
 	resolveCapitalPct(cfg.Strategies, feedRestHLCapitalBasis)
@@ -1063,12 +1098,11 @@ func main() {
 		go runConfigMigrationDM(cfg, notifier, *configPath)
 	}
 
-	if err := probeCheckScripts(cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "[startup] check-script compatibility probe failed: %v\n", err)
-		if notifier != nil && notifier.HasOwner() {
-			notifier.SendOwnerDM(fmt.Sprintf("**Startup probe failed** — refusing to start (exit %d; fix deploy, then restart):\n```\n%v\n```", ExitProbeFailure, err))
-		}
-		os.Exit(ExitProbeFailure)
+	requirePythonContracts(pythonConfigContracts.optional(true))
+	if *once {
+		pythonContracts.warn(shutdownReadOnlyCtx, pythonConfigContracts.optional(false))
+	} else {
+		pythonContracts.warnInBackground(shutdownReadOnlyCtx, pythonConfigContracts.optional(false))
 	}
 
 	if hlAgentStatusEnabled(cfg) {
@@ -1181,17 +1215,12 @@ func main() {
 			fmt.Fprintf(os.Stderr, "[reload] ERROR: %s; keeping previous config: %v\n", reloadErrorVerb(err), err)
 			return err
 		}
-		mu.RLock()
-		candleProbes := addedCandleScriptProbes(cfg, nextCfg)
-		reviewProbe := modelCallsNeedReviewScript(nextCfg) && !modelCallsNeedReviewScript(cfg)
-		mu.RUnlock()
-		if err := probeCandleScript(candleProbes); err != nil {
-			fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: the candle script probe failed: %v\n", err)
-			return err
-		}
-		if reviewProbe {
-			if err := probeOneCheckScriptFn(llmEntryAnalysisScript, llmReviewProbeArgv); err != nil {
-				fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: the entry review script probe failed: %v\n", err)
+		nextContracts := pythonContractsForConfig(nextCfg).with(pythonContractsFromState(nextCfg, state, &mu, store))
+		addedContracts := nextContracts.addedTo(pythonContracts.current())
+		for _, contracts := range [][]pythonContract{addedContracts.list(pythonContractRequired), addedContracts.optional(true)} {
+			if err := checkPythonContracts(contracts); err != nil {
+				err = fmt.Errorf("the %s Python check failed: %s", contracts[0].Use, processEgress.redact(err.Error()))
+				fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", err)
 				return err
 			}
 		}
@@ -1216,12 +1245,14 @@ func main() {
 		publishHLReadSelection(cfg)
 		publishModelCallsSelection(cfg)
 		publishDIMomentumEngine(cfg)
+		pythonContracts.publish(nextContracts)
 		binanceUSVenue.budget.setTradingDemand(binanceUSTradingDemand(cfg, state, buildPricePlan(cfg.Strategies, state, publishBinanceUSReadSelection(cfg))))
 		entryStylesCommitted := globalEntryStyles.commit(entryStyles)
 		mu.Unlock()
 		if entryStylesCommitted {
 			globalEntryStyles.reportFailure(entryStyles)
 		}
+		pythonContracts.warnInBackground(shutdownReadOnlyCtx, addedContracts.optional(false))
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 		settingsJournalRun.finishAdoption(cfg, true)
 		recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "fixed_capital_reload")

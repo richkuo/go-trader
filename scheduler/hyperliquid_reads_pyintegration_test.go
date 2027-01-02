@@ -397,7 +397,8 @@ func TestHLAccountReadsSchedulerProcessTrace(t *testing.T) {
 }
 
 func TestHLReadsSchedulerProcessTrace(t *testing.T) {
-	root := entryOperatorRepoRoot(t)
+	t.Run("python_contracts", pcCases)
+	root := pcStage(t)
 	v, at := hlReadsRichVenue(t)
 	dir, site := t.TempDir(), hlReadsPythonDir(t)
 	cfgPath := filepath.Join(dir, "config.json")
@@ -458,6 +459,7 @@ func TestHLReadsSchedulerProcessTrace(t *testing.T) {
 			<-d.exited
 		}
 	})
+	book := json.RawMessage(nil)
 	status := func() *hlReadStatusView {
 		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/status", port), nil)
 		req.Header.Set("Authorization", "Bearer fixture-status-token")
@@ -467,9 +469,11 @@ func TestHLReadsSchedulerProcessTrace(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		var body struct {
-			Client *hlReadStatusView `json:"hyperliquid_client"`
+			Client     *hlReadStatusView `json:"hyperliquid_client"`
+			Strategies json.RawMessage   `json:"strategies"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&body)
+		book = body.Strategies
 		return body.Client
 	}
 	waitFor := func(what string, cond func() bool) {
@@ -500,15 +504,29 @@ func TestHLReadsSchedulerProcessTrace(t *testing.T) {
 	if s := status(); s == nil || s.Configured != hlReadsGo || s.Generation != 1 {
 		t.Fatalf("a refused reload changed the read mode: %+v", s)
 	}
+	before := string(book)
+	pcBreakOperation(t, root, hyperliquidCheckScript, "--limit-status")
+	reload(hlReadsPython)
+	d.waitLog("the reload that the broken operation stops", 60*time.Second, func(out string) bool {
+		return strings.Contains(out, "[reload] ERROR: reload rejected; keeping previous config: the required Python check failed: "+hyperliquidCheckScript+" limit_status:")
+	})
+	if s := status(); s == nil || s.Configured != hlReadsGo || s.Generation != 1 || len(before) < 3 || string(book) != before || len(hlReadsPythonLaunches(t, launches)) != 0 {
+		t.Fatalf("a refused Python check changed the scheduler: %+v, launches %v\nbefore %s\nafter  %s", s, hlReadsPythonLaunches(t, launches), before, book)
+	}
+	pcRepair(t, root, hyperliquidCheckScript)
 	reload(hlReadsPython)
 	waitFor("the python limit pass", func() bool { return hlReadsPythonLaunches(t, launches)["--limit-status"] > 0 })
 	s = status()
 	if s == nil || s.Configured != hlReadsPython || s.Generation != 2 || s.Budget.ByReason[string(feedRestHLLimitStatus)] == 0 || s.Budget.ProtectiveDemand == 0 || s.Budget.ActionDemand != 0 {
 		t.Fatalf("status after the reload to python %+v", s)
 	}
+	pcReplace(t, root, hyperliquidCheckScript, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
 	reload(hlReadsGo)
 	waitFor("the third generation", func() bool { s := status(); return s != nil && s.Generation == 3 && s.Configured == hlReadsGo })
 	d.stop()
+	if strings.Contains(d.output(), "[python-contracts] CRITICAL") {
+		t.Fatalf("a listed route was reported as missed:\n%s", d.output())
+	}
 	if strings.Contains(strings.ToLower(d.output()), hlReadsAccount) {
 		t.Fatalf("the scheduler log carries the account address")
 	}

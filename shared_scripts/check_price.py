@@ -11,8 +11,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared_tools")
 import egress_policy
 
 
+PROBE_CONTRACT = "price_batch_v1"
+
+
 def main():
     symbols = sys.argv[1:]
+    if symbols == ["--probe-only"]:
+        from ccxt import binanceus
+        print(json.dumps({"contract": PROBE_CONTRACT, "probe": True}))
+        return
     if not symbols:
         print(json.dumps({}))
         return

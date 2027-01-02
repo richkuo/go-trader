@@ -771,7 +771,7 @@ func tdDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := bnGetStatus(t, d.port).Client
-	reload("python", "the candle script probe failed")
+	reload("python", "the required Python check failed: shared_scripts/fetch_candles.py candles:")
 	if after := bnGetStatus(t, d.port).Client; after.Effective != "go" || after.Generation != before.Generation {
 		t.Errorf("a failed probe changed the reader from %+v to %+v", before, after)
 	}

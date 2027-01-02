@@ -250,7 +250,8 @@ func (b *pythonBoundedBuffer) Write(p []byte) (int, error) {
 }
 
 func spawnPythonProcessWithEnvLimited(parentCtx context.Context, script string, args []string, stdinData []byte, timeout time.Duration, envOverrides map[string]string, limits pythonOutputLimits) ([]byte, []byte, error) {
-	stdout, stderr, err := spawnPythonProcessRawLimited(parentCtx, ".venv/bin/python3", egressPythonArgv(script, args), stdinData, timeout, egressChildEnvironment(envOverrides), limits)
+	admitPythonLaunch(script, args)
+	stdout, stderr, err := spawnPythonProcessRawLimited(parentCtx, pythonInterpreterPath, egressPythonArgv(script, args), stdinData, timeout, egressChildEnvironment(envOverrides), limits)
 	return stdout, processEgress.recordChildOutcome(stderr), err
 }
 
@@ -301,7 +302,8 @@ func (e pythonAllowlistEnv) list() []string {
 }
 
 func spawnPythonProcessAllowlisted(parentCtx context.Context, script string, args []string, stdinData []byte, timeout time.Duration, env pythonAllowlistEnv, limits pythonOutputLimits) ([]byte, []byte, error) {
-	stdout, stderr, err := spawnPythonProcessRawLimited(parentCtx, ".venv/bin/python3", egressPythonArgv(script, args), stdinData, timeout, env.list(), limits)
+	admitPythonLaunch(script, args)
+	stdout, stderr, err := spawnPythonProcessRawLimited(parentCtx, pythonInterpreterPath, egressPythonArgv(script, args), stdinData, timeout, env.list(), limits)
 	return stdout, processEgress.recordChildOutcome(stderr), err
 }
 

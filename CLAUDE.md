@@ -12,14 +12,14 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 
 ## Area rules
 - Load per `paths:`;subagent/worktree/compaction/new area file:Read first
-- `.claude/rules/backtest.md`:harness,`shared_strategies/`,`shared_tools/`,registry
-- `.claude/rules/deploy.md`:update,layout+feed scripts,units
+- `.claude/rules/backtest.md`:harness,registry
+- `.claude/rules/deploy.md`:update,units
 - `.claude/rules/discord.md`:commands,config
 - `.claude/rules/hedge.md`:hedge
-- `.claude/rules/market-feed.md`:HL+Binance US reads,HL orders,`shared_scripts/`
-- `.claude/rules/merge-paper.md`:inspect,channel routing
+- `.claude/rules/market-feed.md`:HL+Binance US,`shared_scripts/`
+- `.claude/rules/merge-paper.md`:inspect,channels
 - `.claude/rules/robinhood.md`:session,Yahoo
-- `.claude/rules/ui.md`:server,tuning,partition reads
+- `.claude/rules/ui.md`:server,tuning
 - `.claude/rules/workflows.md`:`.github/`
 
 ## Env
@@ -82,7 +82,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
   - Shared floor:<$10 shared-coin close escalates ONLY if every peer flat on-chain(refetched)+in book,pre SL blocks,else 1 alert+hold;`venue_rejected` never resends;re-arm(7 owners) same-cycle ONLY after SUBMITTED cancel;any 2nd refusal holds;manual guard skips queued-row symbol;failed-close owner re-arms SL leg ONLY,3 blocks=CRITICAL;unknown TP place=armed,no re-place
   - Operator floor(`decideOperatorSharedCloseFloor`):same test+side+no larger,else refuse,no hold;unreadable mark skips escalation
 - OKX perps stop:opt-in;arm after save;geometry or refuse
-- `probeArgv`/`probeCompositeArgv`:new runtime CLI flag>both
+- `python_contracts.go`:unsure=required,never vetoes orders;`probeArgv`/`probeCompositeArgv`:new runtime CLI flag>both
 - `--bootstrap-md`=`AGENTS.generated.md`,NEVER `AGENTS.md`
 - New `run*Check`:failure notifier
 - Shared wallet:PRE-FEE `realized_pnl`,net via `tradeNetPnL*`

@@ -421,7 +421,7 @@ func entryReviewReloadDaemon(t *testing.T) {
 	if err := os.WriteFile(d.refuse, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d.reload("[reload] ERROR: reload rejected; keeping previous config: the entry review script probe failed:", support("python", "go"))
+	d.reload("[reload] ERROR: reload rejected; keeping previous config: the optional Python check failed: shared_scripts/llm_review.py entry_review:", support("python", "go"))
 	d.reload(`support_jobs.model_calls must be "go" or "python", got "rust"`, support("rust", "go"))
 	wantStatus("after two refused reloads", "go", 1, "python", 1)
 	if err := os.Remove(d.refuse); err != nil {

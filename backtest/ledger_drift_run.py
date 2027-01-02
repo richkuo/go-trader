@@ -938,7 +938,14 @@ def main(argv=None) -> int:
     p_plan.add_argument("--frozen-dir", default=None)
     p_cmp = sub.add_parser("compare", help="Package staged market inputs and run booked-vs-backtest comparison")
     p_cmp.add_argument("--strategy-dir", required=True)
+    for p in (p_plan, p_cmp):
+        p.add_argument("--probe-only", action="store_true",
+                       help="Scheduler compatibility probe: validate the argv shape and the imports and exit 0 "
+                            "without reading or writing --strategy-dir")
     args = parser.parse_args(argv)
+    if args.probe_only:
+        print(json.dumps({"contract": f"ledger_drift_{args.cmd}_v1", "probe": True}))
+        return 0
     try:
         if args.cmd == "plan":
             out = run_plan(args.strategy_dir, frozen_dir=args.frozen_dir)

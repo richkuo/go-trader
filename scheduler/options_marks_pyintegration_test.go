@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -141,7 +142,7 @@ func TestRobinhoodOptionMarksPyIntegration(t *testing.T) {
 		t.Setenv("RH_OFFLINE_STUB_ROUTES", routes)
 		t.Setenv("RH_OFFLINE_STUB_LOG", requests)
 		cfg := &Config{Strategies: []StrategyConfig{ocSC("rh-om-probe", "robinhood", "SPY")}}
-		if err := probeCheckScripts(cfg); err != nil {
+		if err := checkPythonContracts(pythonContractsForConfig(cfg).list()); err != nil {
 			t.Fatalf("probe with the real mark script: %v", err)
 		}
 		if raw, err := os.ReadFile(requests); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
@@ -353,8 +354,10 @@ func TestIBKROptionMarksPyIntegration(t *testing.T) {
 		sc := StrategyConfig{ID: "ib-once", Type: "options", Platform: "ibkr", Script: "shared_scripts/check_options.py", StrategyEngine: strategyEnginePython,
 			Args: []string{"wheel", "BTC", "--platform=ibkr", "--mode=paper"}, Capital: 100000, MaxDrawdownPct: 50}
 		cfg := &Config{DBFile: dbPath, Strategies: []StrategyConfig{sc}}
-		if anyRobinhoodOptions(cfg) || len(ibkrOptionsCheckScripts(cfg)) != 1 {
-			t.Fatal("an ibkr-only config must run the ibkr probes and no robinhood probe")
+		contracts := pythonContractsForConfig(cfg)
+		if contracts[pythonContractKey{optionMarksScript, "marks_ibkr"}] == nil || contracts[pythonContractKey{optionsCheckScript, pythonOpCheckCalendar}] == nil ||
+			slices.ContainsFunc(contracts.list(), func(c pythonContract) bool { return strings.Contains(c.Key.String(), "robinhood") }) {
+			t.Fatalf("an ibkr-only config must run the ibkr probes and no robinhood probe: %v", contracts.lines())
 		}
 		store := openSplitStore(t, cfg)
 		state := NewAppState()

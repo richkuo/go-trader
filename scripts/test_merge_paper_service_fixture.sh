@@ -40,28 +40,12 @@ cleanup() {
 trap cleanup EXIT
 
 useradd --system --no-create-home --shell /usr/sbin/nologin "$USER_NAME"
-mkdir -p "$DEPLOY/scheduler" "$DEPLOY/logs" "$DEPLOY/shared_scripts" "$DEPLOY/.venv/bin" "$STATE_BASE/live" "$STATE_BASE/paper" "$STATE_BASE/btc"
+mkdir -p "$DEPLOY/scheduler" "$DEPLOY/logs" "$DEPLOY/shared_scripts" "$DEPLOY/backtest" "$DEPLOY/.venv/bin" "$STATE_BASE/live" "$STATE_BASE/paper" "$STATE_BASE/btc"
 cp "$GO_TRADER_BIN" "$DEPLOY/go-trader"
 ln -s "$PY3" "$DEPLOY/.venv/bin/python3"
-for stub in check_hyperliquid.py fetch_candles.py strategy_tuner_schema.py check_regime.py simulate_strategy.py; do
-    cat > "$DEPLOY/shared_scripts/$stub" <<'PYSTUB'
-import json
-import sys
-
-argv = sys.argv[1:]
-if "--probe-only" in argv:
-    print(json.dumps({"ok": True}))
-    sys.exit(0)
-if "--market-stdin" in argv:
-    sys.stdin.read()
-print(json.dumps({
-    "strategy": "vwap", "symbol": "ETH", "timeframe": "1h", "signal": 0, "price": 100.0,
-    "indicators": {}, "mode": "paper", "platform": "hyperliquid", "timestamp": "2026-01-01T00:00:00Z",
-    "regime": "ranging", "score": 0.0, "classifier": "adx", "metrics": {"adx": 10.0},
-    "windows": {"default": {"regime": "ranging", "score": 0.0, "classifier": "adx", "metrics": {"adx": 10.0}}},
-    "atr": 1.0, "candles": [],
-}))
-PYSTUB
+for stub in shared_scripts/check_hyperliquid.py shared_scripts/fetch_candles.py shared_scripts/strategy_tuner_schema.py shared_scripts/check_regime.py shared_scripts/simulate_strategy.py \
+    shared_scripts/llm_strategy_feedback.py shared_scripts/llm_strategy_improvement.py backtest/tune_live.py backtest/run_backtest.py backtest/ledger_drift_run.py; do
+    cp "$SCRIPT_DIR/fixtures/python_stub.py" "$DEPLOY/$stub"
 done
 cat > "$STATE_BASE/live/config.json" <<JSON
 {

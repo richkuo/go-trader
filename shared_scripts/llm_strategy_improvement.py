@@ -25,6 +25,7 @@ from llm_strategy_feedback import (
 
 SCHEMA_PATH = os.path.join(_HERE, "schemas", "strategy_improvement_analysis.schema.json")
 BUNDLE_VERSION = 1
+PROBE_CONTRACT = "strategy_improvement_analysis_v1"
 TUNING_MODULES = ("tune_improvement", "tune_live", "tune_live_exit", "tune_live_gate", "optimizer", "eval_windows",
                   "run_backtest", "backtester", "exit_policy_ab", "regime")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -228,6 +229,22 @@ def run_validate(raw, config_path, expected_digest):
     return validate(envelope["bundle"], envelope["result"], load_schema(), snapshot)
 
 
+def probe():
+    import llm_review
+    from jsonschema import Draft202012Validator
+    from tune_live import config_strategy_entries, read_config_snapshot
+
+    for name in TUNING_MODULES:
+        importlib.import_module(name)
+    schema = load_schema()
+    Draft202012Validator.check_schema(schema)
+    system_prompt(schema)
+    for strategy_type in llm_strategy_feedback.PROBE_STRATEGY_TYPES:
+        llm_strategy_feedback.load_open_registry(strategy_type)
+    print(json.dumps({"contract": PROBE_CONTRACT, "probe": True}))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the Anthropic API provider on one frozen improvement bundle, with --check-ready check the bundle, the schema, the config and the validator without a model call, or with --validate-only validate one result and emit normalized tuning overrides.")
     mode = parser.add_mutually_exclusive_group()
@@ -239,7 +256,11 @@ def main(argv=None):
     parser.add_argument("--effort")
     parser.add_argument("--timeout-s", type=float)
     parser.add_argument("--api-url")
+    parser.add_argument("--probe-only", action="store_true",
+                        help="scheduler compatibility probe: validate the argv shape, the imports and the schema and exit 0 without standard input or a model call")
     args = parser.parse_args(argv)
+    if args.probe_only:
+        return probe()
     if not args.validate_only and not args.check_ready:
         out, code = run_api_provider(sys.stdin.read(), args.model, args.effort, args.timeout_s, args.api_url)
         print(json.dumps(out, sort_keys=True))

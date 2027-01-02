@@ -63,7 +63,10 @@ cat > "$DEPLOY/shared_scripts/check_price.py" <<'PYSTUB'
 import json
 import sys
 
-print(json.dumps({symbol: 100.0 for symbol in sys.argv[1:]}))
+if sys.argv[1:] == ["--probe-only"]:
+    print(json.dumps({"contract": "price_batch_v1", "probe": True}))
+else:
+    print(json.dumps({symbol: 100.0 for symbol in sys.argv[1:]}))
 PYSTUB
 
 echo "== install the project's pinned Python $PY_PIN inside the deployment"

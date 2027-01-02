@@ -15,6 +15,8 @@ sys.path.insert(0, os.path.join(ROOT, "backtest"))
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schemas", "trade_feedback_analysis.schema.json")
 MAX_REASONS = 50
 MAX_REASON_CHARS = 300
+PROBE_CONTRACT = "trade_mark_analysis_v1"
+PROBE_STRATEGY_TYPES = ("spot", "perps")
 
 API_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 API_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -319,6 +321,20 @@ def check_ready(raw):
     return ready_report(prompt)
 
 
+def probe():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import llm_review
+    from jsonschema import Draft202012Validator
+
+    schema = load_schema()
+    Draft202012Validator.check_schema(schema)
+    system_prompt(schema)
+    for strategy_type in PROBE_STRATEGY_TYPES:
+        load_open_registry(strategy_type)
+    print(json.dumps({"contract": PROBE_CONTRACT, "probe": True}))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the Anthropic API provider on one frozen bundle, with --check-ready check the bundle, the schema and the validator without a model call, or with --validate-only validate one result against the shared contract.")
     mode = parser.add_mutually_exclusive_group()
@@ -328,7 +344,11 @@ def main(argv=None):
     parser.add_argument("--effort")
     parser.add_argument("--timeout-s", type=float)
     parser.add_argument("--api-url")
+    parser.add_argument("--probe-only", action="store_true",
+                        help="scheduler compatibility probe: validate the argv shape, the imports and the schema and exit 0 without standard input or a model call")
     args = parser.parse_args(argv)
+    if args.probe_only:
+        return probe()
     if not args.validate_only and not args.check_ready:
         out, code = run_api_provider(sys.stdin.read(), args.model, args.effort, args.timeout_s, args.api_url)
         print(json.dumps(out, sort_keys=True))

@@ -3291,6 +3291,9 @@ def _build_parser() -> argparse.ArgumentParser:
                              "those simulator-only exits; results carry "
                              "close_validation with incomplete parity. Any other "
                              "value is an error.")
+    parser.add_argument("--probe-only", action="store_true", dest="probe_only",
+                        help="Scheduler compatibility probe: validate the argv shape and "
+                             "the imports and exit 0 without candles or a run.")
     return parser
 
 
@@ -3345,6 +3348,9 @@ def main():
 
 def _main():
     args = _build_parser().parse_args()
+    if args.probe_only:
+        print(json.dumps({"contract": "run_backtest_v1", "probe": True}))
+        return
     args.defaults = _resolve_defaults_mode(args)
     select_engine(args, args.config, _engine_config(args.config), args.strategy)
 
