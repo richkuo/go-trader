@@ -802,11 +802,8 @@ func (f *bnDaemonFixture) optionBook(cfg *Config, id string, read func(s *Strate
 
 func (f *bnDaemonFixture) noOptionChildren() {
 	f.t.Helper()
-	runs := f.childRuns()
-	probes := runs["probe"]
-	delete(runs, "probe")
-	if probes == 0 || len(runs) != 0 {
-		f.t.Errorf("Python runs beside the Go checks: %v after %d probes", runs, probes)
+	if runs := f.childRuns(); len(runs) != 0 {
+		f.t.Errorf("Python runs beside the Go checks: %v", runs)
 	}
 }
 

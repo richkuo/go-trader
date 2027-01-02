@@ -3,15 +3,12 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 )
 
 type pythonContractUse int
@@ -45,6 +42,7 @@ type pythonContract struct {
 	Use        pythonContractUse
 	Unverified bool
 	Probes     []pythonProbe
+	Families   []string
 	Reasons    []pythonContractReason
 }
 
@@ -85,11 +83,15 @@ func (s pythonContractSet) merge(c pythonContract) {
 	if pythonContractOmitted(c.Key) {
 		return
 	}
+	if pythonContractUnprobed(c.Key) {
+		c.Probes = nil
+	}
 	have := s[c.Key]
 	if have == nil {
-		have = &pythonContract{Key: c.Key, Use: c.Use, Unverified: c.Unverified}
+		have = &pythonContract{Key: c.Key, Use: c.Use, Unverified: c.Unverified, Families: c.Families}
 		s[c.Key] = have
 	}
+	have.Families = joinPythonFamilies(have.Families, c.Families)
 	have.Use = min(have.Use, c.Use)
 	have.Unverified = have.Unverified && c.Unverified
 	for _, p := range c.Probes {
@@ -131,7 +133,7 @@ func (s pythonContractSet) addedTo(current pythonContractSet) pythonContractSet 
 	out := pythonContractSet{}
 	for key, c := range s {
 		have := current[key]
-		if have == nil || c.Use < have.Use || c.Unverified != have.Unverified ||
+		if have == nil || c.Use < have.Use || c.Unverified != have.Unverified || !slices.Equal(joinPythonFamilies(have.Families, c.Families), have.Families) ||
 			slices.ContainsFunc(c.Probes, func(p pythonProbe) bool { return !slices.ContainsFunc(have.Probes, p.equal) }) {
 			out[key] = c
 		}
@@ -188,6 +190,7 @@ type pythonHelperScript struct {
 	Script    string
 	Use       pythonContractUse
 	Operation func(args []string) string
+	Platform  string
 }
 
 func pythonFixedOperation(name string) func([]string) string {
@@ -230,60 +233,118 @@ func pythonArgValue(args []string, flag string) string {
 var pythonHelperScripts = func() map[string]pythonHelperScript {
 	out := map[string]pythonHelperScript{}
 	for _, h := range []pythonHelperScript{
-		{regimeCheckScript, pythonContractRequired, pythonScopedOperation("regime_bundle", "--platform", "--asset-class")},
+		{regimeCheckScript, pythonContractRequired, pythonScopedOperation("regime_bundle", "--platform", "--asset-class"), ""},
 		{uiCandlesScript, pythonContractRequired, func(args []string) string {
 			if pythonArgValue(args, "--type") == "options" {
 				return "options_candles"
 			}
 			return "candles"
-		}},
-		{pythonPriceScript, pythonContractRequired, pythonFixedOperation("prices")},
-		{pythonBalanceScript, pythonContractRequired, pythonScopedOperation("balance", "--platform")},
-		{pythonFuturesMarksScript, pythonContractRequired, pythonFixedOperation("marks")},
-		{optionMarksScript, pythonContractRequired, pythonScopedOperation("marks", "--platform")},
-		{hyperliquidLiveCloseScript, pythonContractRequired, pythonFixedOperation("close_position")},
-		{hlUserFillsScript, pythonContractRequired, pythonFixedOperation("user_fills")},
-		{hlAgentStatusScript, pythonContractRequired, pythonFixedOperation("wallet_status")},
-		{okxLiveCloseScript, pythonContractRequired, pythonFixedOperation("close_position")},
-		{okxFetchPositionsScript, pythonContractRequired, pythonFlaggedOperation("--strict", "positions_strict", "positions")},
-		{okxBalanceScript, pythonContractRequired, pythonFixedOperation("balance")},
-		{okxFetchBillsScript, pythonContractRequired, pythonFixedOperation("bills")},
-		{topstepLiveCloseScript, pythonContractRequired, pythonFixedOperation("close_position")},
-		{topstepFetchPositionsScript, pythonContractRequired, pythonFixedOperation("positions")},
-		{topstepBalanceScript, pythonContractRequired, pythonFixedOperation("balance")},
-		{topstepFillsScript, pythonContractRequired, pythonFixedOperation("fills")},
-		{pythonPreviewScript, pythonContractOptional, pythonFixedOperation("preview")},
-		{tradeFeedbackMetaScript, pythonContractOptional, pythonFlaggedOperation("--improvement-allowlist", "improvement_metadata", "tuner_metadata")},
-		{pythonTuningScript, pythonContractOptional, pythonFixedOperation("tuning")},
-		{pythonBacktestScript, pythonContractOptional, pythonFixedOperation("backtest")},
-		{pythonDriftScript, pythonContractOptional, pythonFixedOperation("drift")},
-		{tradeFeedbackValidatorScript, pythonContractOptional, pythonFixedOperation("trade_mark_analysis")},
-		{improvementScript, pythonContractOptional, pythonFixedOperation("improvement_analysis")},
-		{llmEntryAnalysisScript, pythonContractOptional, pythonFixedOperation("entry_review")},
-		{diMomentumScript, pythonContractOptional, pythonFixedOperation("momentum")},
+		}, ""},
+		{pythonPriceScript, pythonContractRequired, pythonFixedOperation("prices"), markVenueBinanceUS},
+		{pythonBalanceScript, pythonContractRequired, pythonScopedOperation("balance", "--platform"), ""},
+		{pythonFuturesMarksScript, pythonContractRequired, pythonFixedOperation("marks"), markVenueTopStep},
+		{optionMarksScript, pythonContractRequired, pythonScopedOperation("marks", "--platform"), ""},
+		{hyperliquidLiveCloseScript, pythonContractRequired, pythonFixedOperation("close_position"), markVenueHyperliquid},
+		{hlUserFillsScript, pythonContractRequired, pythonFixedOperation("user_fills"), markVenueHyperliquid},
+		{hlAgentStatusScript, pythonContractRequired, pythonFixedOperation("wallet_status"), markVenueHyperliquid},
+		{okxLiveCloseScript, pythonContractRequired, pythonFixedOperation("close_position"), markVenueOKX},
+		{okxFetchPositionsScript, pythonContractRequired, pythonFlaggedOperation("--strict", "positions_strict", "positions"), markVenueOKX},
+		{okxBalanceScript, pythonContractRequired, pythonFixedOperation("balance"), markVenueOKX},
+		{okxFetchBillsScript, pythonContractRequired, pythonFixedOperation("bills"), markVenueOKX},
+		{topstepLiveCloseScript, pythonContractRequired, pythonFixedOperation("close_position"), markVenueTopStep},
+		{topstepFetchPositionsScript, pythonContractRequired, pythonFixedOperation("positions"), markVenueTopStep},
+		{topstepBalanceScript, pythonContractRequired, pythonFixedOperation("balance"), markVenueTopStep},
+		{topstepFillsScript, pythonContractRequired, pythonFixedOperation("fills"), markVenueTopStep},
+		{pythonPreviewScript, pythonContractOptional, pythonFixedOperation("preview"), ""},
+		{tradeFeedbackMetaScript, pythonContractOptional, pythonFlaggedOperation("--improvement-allowlist", "improvement_metadata", "tuner_metadata"), ""},
+		{pythonTuningScript, pythonContractOptional, pythonFixedOperation("tuning"), ""},
+		{pythonBacktestScript, pythonContractOptional, pythonFixedOperation("backtest"), ""},
+		{pythonDriftScript, pythonContractOptional, pythonFixedOperation("drift"), ""},
+		{tradeFeedbackValidatorScript, pythonContractOptional, pythonFixedOperation("trade_mark_analysis"), ""},
+		{improvementScript, pythonContractOptional, pythonFixedOperation("improvement_analysis"), ""},
+		{llmEntryAnalysisScript, pythonContractOptional, pythonFixedOperation("entry_review"), ""},
+		{diMomentumScript, pythonContractOptional, pythonFixedOperation("momentum"), ""},
 	} {
 		out[filepath.Base(h.Script)] = h
 	}
 	return out
 }()
 
+func pythonHelperFor(script string) (pythonHelperScript, bool) {
+	script = filepath.Clean(strings.TrimSpace(script))
+	h, ok := pythonHelperScripts[filepath.Base(script)]
+	return h, ok && (script == h.Script || strings.HasSuffix(script, "/"+h.Script))
+}
+
 func pythonContractKeyFor(script string, args []string) (pythonContractKey, pythonContractUse) {
-	script = strings.TrimSpace(script)
-	if h, ok := pythonHelperScripts[filepath.Base(script)]; ok {
+	if h, ok := pythonHelperFor(script); ok {
 		key := pythonContractKey{h.Script, h.Operation(args)}
 		if key.Operation == "options_candles" {
 			return key, pythonContractOptional
 		}
 		return key, h.Use
 	}
-	key := pythonContractKey{filepath.Clean(script), pythonOpCheck}
+	return pythonStrategyKey(script, args), pythonContractRequired
+}
+
+func pythonStrategyKey(script string, args []string) pythonContractKey {
+	key := pythonContractKey{filepath.Clean(strings.TrimSpace(script)), pythonOpCheck}
 	for _, a := range args {
 		if op := pythonOperationFlags[a]; op != "" {
 			key.Operation = op
 			break
 		}
 	}
-	return key, pythonContractRequired
+	return key
+}
+
+var pythonBuiltinPlatforms = map[string]string{
+	"check_hyperliquid.py": markVenueHyperliquid,
+	"check_okx.py":         markVenueOKX,
+	"check_topstep.py":     markVenueTopStep,
+	"check_robinhood.py":   markVenueRobinhood,
+	"check_strategy.py":    markVenueBinanceUS,
+}
+
+func pythonLaunchFamilies(script string, args []string) []string {
+	platform := pythonBuiltinPlatforms[filepath.Base(strings.TrimSpace(script))]
+	if h, ok := pythonHelperFor(script); ok {
+		platform = firstNonEmpty(h.Platform, pythonArgValue(args, "--platform"))
+	}
+	return pythonPlatformFamilies(platform)
+}
+
+func pythonPlatformFamilies(platform string) []string {
+	switch platform {
+	case markVenueHyperliquid:
+		return []string{"hyperliquid", "requests"}
+	case markVenueRobinhood:
+		return []string{"requests", "robinhood", "yfinance"}
+	case markVenueTopStep:
+		return []string{"requests", "topstep", "yfinance"}
+	case markVenueDeribit:
+		return []string{"ccxt", "deribit", "requests"}
+	case markVenueBinanceUS, markVenueOKX, "ibkr", "luno":
+		return []string{"ccxt", "requests"}
+	}
+	return nil
+}
+
+func joinPythonFamilies(a, b []string) []string {
+	if a == nil || b == nil {
+		return nil
+	}
+	out := slices.Concat([]string{}, a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func pythonContractFamilies(contracts []pythonContract) []string {
+	out := []string{}
+	for _, c := range contracts {
+		out = joinPythonFamilies(out, c.Families)
+	}
+	return out
 }
 
 type pythonContractBuilder struct {
@@ -295,19 +356,24 @@ type pythonContractBuilder struct {
 
 func (b pythonContractBuilder) add(script, strategy, why string, probes ...pythonProbe) {
 	key, use := pythonContractKeyFor(script, probes[0].Argv)
-	b.set.merge(pythonContract{Key: key, Use: use, Probes: probes, Reasons: []pythonContractReason{{why, strategy}}})
+	b.set.merge(pythonContract{Key: key, Use: use, Probes: probes, Families: pythonLaunchFamilies(script, probes[0].Argv), Reasons: []pythonContractReason{{why, strategy}}})
 }
 
-func (b pythonContractBuilder) named(script, operation, strategy, why string, probes ...pythonProbe) {
-	key := pythonContractKey{filepath.Clean(strings.TrimSpace(script)), operation}
-	b.set.merge(pythonContract{Key: key, Probes: probes, Reasons: []pythonContractReason{{why, strategy}}})
+func (b pythonContractBuilder) tool(script, why string, families []string, probes ...pythonProbe) {
+	key, use := pythonContractKeyFor(script, probes[0].Argv)
+	b.set.merge(pythonContract{Key: key, Use: use, Probes: probes, Families: joinPythonFamilies([]string{"requests"}, families), Reasons: []pythonContractReason{{why, ""}}})
+}
+
+func (b pythonContractBuilder) check(sc StrategyConfig, operation, why string, probes ...pythonProbe) {
+	key := pythonStrategyKey(sc.Script, nil)
+	key.Operation = operation
+	b.set.merge(pythonContract{Key: key, Probes: probes, Families: pythonPlatformFamilies(sc.Platform), Reasons: []pythonContractReason{{why, sc.ID}}})
 }
 
 func (b pythonContractBuilder) operations(script, builtin, strategy, why string, probes ...pythonProbe) {
 	for _, p := range probes {
-		key, use := pythonContractKeyFor(script, p.Argv)
-		c := pythonContract{Key: key, Use: use, Probes: []pythonProbe{p}, Reasons: []pythonContractReason{{why, strategy}}}
-		if filepath.Base(key.Script) != builtin {
+		c := pythonContract{Key: pythonStrategyKey(script, p.Argv), Probes: []pythonProbe{p}, Families: pythonLaunchFamilies(builtin, p.Argv), Reasons: []pythonContractReason{{why, strategy}}}
+		if filepath.Base(c.Key.Script) != builtin {
 			c.Unverified, c.Probes = true, nil
 		}
 		b.set.merge(c)
@@ -371,15 +437,15 @@ func (b pythonContractBuilder) checks(sc StrategyConfig) {
 	if builtinHL {
 		probes = append(probes, pythonExitProbe(hyperliquidMarketCheckProbeArgv...), pythonExitProbe(hyperliquidMarketCheckCompositeProbeArgv...))
 	}
-	b.add(sc.Script, sc.ID, why, probes...)
+	b.check(sc, pythonOpCheck, why, probes...)
 	if sc.RegimeOverrideAllowed {
-		b.named(sc.Script, pythonOpCheckRegimeOverride, sc.ID, "the strategy allows a regime override", regimeOverrideProbes()...)
+		b.check(sc, pythonOpCheckRegimeOverride, "the strategy allows a regime override", regimeOverrideProbes()...)
 	}
 	if sc.RegimeSide && builtinHL {
-		b.named(sc.Script, pythonOpCheckRegimeSide, sc.ID, "the strategy takes its side from the regime", regimeSideProbes()...)
+		b.check(sc, pythonOpCheckRegimeSide, "the strategy takes its side from the regime", regimeSideProbes()...)
 	}
 	if strategyEngineIBKROptions(sc) {
-		b.named(sc.Script, pythonOpCheckCalendar, sc.ID, "the check gets the option calendar", pythonDocumentProbe(optionCalendarContract, optionCalendarProbeArgv("ibkr")...))
+		b.check(sc, pythonOpCheckCalendar, "the check gets the option calendar", pythonDocumentProbe(optionCalendarContract, optionCalendarProbeArgv("ibkr")...))
 	}
 }
 
@@ -544,29 +610,31 @@ func (b pythonContractBuilder) batches() {
 }
 
 func (b pythonContractBuilder) tools() {
-	if len(uniqueCheckScripts(b.cfg)) == 0 {
-		return
+	research := pythonPlatformFamilies(markVenueBinanceUS)
+	for _, sc := range b.cfg.Strategies {
+		research = joinPythonFamilies(research, pythonPlatformFamilies(sc.Platform))
 	}
-	b.add(pythonPreviewScript, "", "dashboard strategy preview", pythonExitProbe(simulateStrategyProbeArgv...))
-	b.add(tradeFeedbackMetaScript, "", "dashboard strategy parameters", pythonExitProbe(strategyTunerSchemaProbeArgv...))
-	b.add(tradeFeedbackMetaScript, "", "strategy improvement parameters",
+	local, advisory := []string{}, []string{"advisory"}
+	b.tool(pythonPreviewScript, "dashboard strategy preview", research, pythonExitProbe(simulateStrategyProbeArgv...))
+	b.tool(tradeFeedbackMetaScript, "dashboard strategy parameters", local, pythonExitProbe(strategyTunerSchemaProbeArgv...))
+	b.tool(tradeFeedbackMetaScript, "strategy improvement parameters", local,
 		pythonDocumentProbe("improvement_allowlist_v1", "--improvement-allowlist", "--config", "probe.json", "--strategy-id", "probe", "--probe-only"))
-	b.add(pythonTuningScript, "", "dashboard tuning runs", pythonDocumentProbe("tune_live_v1", tuneLiveProbeArgv...))
-	b.add(pythonBacktestScript, "", "Discord backtest command",
+	b.tool(pythonTuningScript, "dashboard tuning runs", research, pythonDocumentProbe("tune_live_v1", tuneLiveProbeArgv...))
+	b.tool(pythonBacktestScript, "Discord backtest command", research,
 		pythonDocumentProbe("run_backtest_v1", "--strategy", "sma_crossover", "--symbol", "BTC/USDT", "--timeframe", "1h", "--mode", "single", "--probe-only"))
-	b.add(pythonDriftScript, "", "backtest drift runs", pythonDocumentProbe("ledger_drift_plan_v1", "plan", "--strategy-dir", "probe", "--frozen-dir", "probe", "--probe-only"),
+	b.tool(pythonDriftScript, "backtest drift runs", research, pythonDocumentProbe("ledger_drift_plan_v1", "plan", "--strategy-dir", "probe", "--frozen-dir", "probe", "--probe-only"),
 		pythonDocumentProbe("ledger_drift_compare_v1", "compare", "--strategy-dir", "probe", "--probe-only"))
 	paidSend := []string{"--model", "probe", "--effort", "low", "--timeout-s", "1", "--probe-only"}
 	identity := []string{"--config", "probe.json", "--expected-config-sha256", "probe"}
-	b.add(tradeFeedbackValidatorScript, "", "trade mark analysis", pythonDocumentProbe("trade_mark_analysis_v1", append([]string{paidAnalysisReadyArg}, paidSend...)...),
+	b.tool(tradeFeedbackValidatorScript, "trade mark analysis", advisory, pythonDocumentProbe("trade_mark_analysis_v1", append([]string{paidAnalysisReadyArg}, paidSend...)...),
 		pythonDocumentProbe("trade_mark_analysis_v1", "--validate-only", "--probe-only"))
-	b.add(improvementScript, "", "strategy improvement analysis", pythonDocumentProbe("strategy_improvement_analysis_v1", slices.Concat([]string{paidAnalysisReadyArg}, identity, paidSend)...),
+	b.tool(improvementScript, "strategy improvement analysis", advisory, pythonDocumentProbe("strategy_improvement_analysis_v1", slices.Concat([]string{paidAnalysisReadyArg}, identity, paidSend)...),
 		pythonDocumentProbe("strategy_improvement_analysis_v1", slices.Concat([]string{"--validate-only"}, identity, []string{"--probe-only"})...))
 	if modelCallsNeedReviewScript(b.cfg) {
-		b.add(llmEntryAnalysisScript, "", "entry reviews run in Python", pythonExitProbe(llmReviewProbeArgv...))
+		b.tool(llmEntryAnalysisScript, "entry reviews run in Python", joinPythonFamilies(research, advisory), pythonExitProbe(llmReviewProbeArgv...))
 	}
 	if anyStrategyUsesDIMomentum(b.cfg) && b.cfg.diMomentumEngine().Engine != supportJobEngineGo {
-		b.add(diMomentumScript, "", "momentum warnings run in Python", pythonMomentumProbe)
+		b.tool(diMomentumScript, "momentum warnings run in Python", local, pythonMomentumProbe)
 	}
 }
 
@@ -632,102 +700,15 @@ func pythonContractsFromState(cfg *Config, state *AppState, mu *sync.RWMutex, st
 	return b.set
 }
 
-var pythonOptionalOperationsThatRefuse = []string{"preview", "tuner_metadata", "entry_review", "options_candles"}
+var pythonReportScripts = []string{pythonPriceScript, pythonBalanceScript, pythonFuturesMarksScript, optionMarksScript, okxBalanceScript, topstepBalanceScript}
 
-func (s pythonContractSet) optional(refuse bool) []pythonContract {
-	return slices.DeleteFunc(s.list(pythonContractOptional), func(c pythonContract) bool {
-		return slices.Contains(pythonOptionalOperationsThatRefuse, c.Key.Operation) != refuse
-	})
+func pythonReportContracts(contracts []pythonContract) []pythonContract {
+	return slices.DeleteFunc(slices.Clone(contracts), func(c pythonContract) bool { return !slices.Contains(pythonReportScripts, c.Key.Script) })
 }
 
-var pythonContractOmitted = func(pythonContractKey) bool { return false }
+var pythonContractOmitted, pythonContractUnprobed = pythonContractUnfiltered, pythonContractUnfiltered
 
-type pythonContractGeneration struct {
-	Set   pythonContractSet
-	Known map[pythonContractKey]bool
-}
-
-const pythonContractNoticeWait = 5 * time.Second
-
-type pythonContractGuard struct {
-	active   atomic.Pointer[pythonContractGeneration]
-	reported sync.Map
-	notify   atomic.Pointer[func(string)]
-	sending  sync.WaitGroup
-}
-
-var pythonContracts pythonContractGuard
-
-func (g *pythonContractGuard) bind(notify func(string)) { g.notify.Store(&notify) }
-
-func (g *pythonContractGuard) warnInBackground(ctx context.Context, contracts []pythonContract) {
-	g.sending.Go(func() { g.warn(ctx, contracts) })
-}
-
-func (g *pythonContractGuard) warn(ctx context.Context, contracts []pythonContract) {
-	var notify func(string)
-	if bound := g.notify.Load(); bound != nil {
-		notify = *bound
-	}
-	warnPythonContracts(ctx, contracts, notify)
-}
-
-func (g *pythonContractGuard) waitSent(limit time.Duration) {
-	done := make(chan struct{})
-	go func() {
-		g.sending.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(limit):
-	}
-}
-
-func (g *pythonContractGuard) current() pythonContractSet {
-	if gen := g.active.Load(); gen != nil {
-		return gen.Set
-	}
-	return pythonContractSet{}
-}
-
-func (g *pythonContractGuard) publish(set pythonContractSet) {
-	next := &pythonContractGeneration{Set: set, Known: map[pythonContractKey]bool{}}
-	if prev := g.active.Load(); prev != nil {
-		for key := range prev.Known {
-			next.Known[key] = true
-		}
-	}
-	for key := range set {
-		next.Known[key] = true
-	}
-	g.active.Store(next)
-}
-
-func admitPythonLaunch(script string, args []string) {
-	gen := pythonContracts.active.Load()
-	if gen == nil {
-		return
-	}
-	key, use := pythonContractKeyFor(script, args)
-	if gen.Known[key] || use == pythonContractOptional {
-		return
-	}
-	pythonContracts.reportMissed(key)
-}
-
-func (g *pythonContractGuard) reportMissed(key pythonContractKey) {
-	if _, seen := g.reported.LoadOrStore(key, true); seen {
-		return
-	}
-	msg := fmt.Sprintf("%s was started, but the startup and reload checks did not list it, so its Python contract was never checked. The launch continues through its usual safeguards and nothing is sent again. Report this message as a defect.", key)
-	fmt.Printf("[python-contracts] CRITICAL: %s\n", msg)
-	notify := g.notify.Load()
-	if notify == nil {
-		return
-	}
-	g.sending.Go(func() { (*notify)("**Python contract missed** " + msg) })
-}
+func pythonContractUnfiltered(pythonContractKey) bool { return false }
 
 func (p pythonProbe) equal(other pythonProbe) bool {
 	return p.Expect == other.Expect && slices.Equal(p.Argv, other.Argv) && bytes.Equal(p.Stdin, other.Stdin)

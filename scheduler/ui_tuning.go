@@ -114,6 +114,7 @@ type tuningRunJob struct {
 	ConfigPath  string
 	CacheDBPath string
 	Spec        tuningRunSpec
+	Lease       pythonToolLease
 }
 
 type tuningRunRunner func(context.Context, tuningRunJob) error
@@ -275,7 +276,7 @@ func (m *tuningRunManager) loadPersistedRuns() error {
 	return nil
 }
 
-func (m *tuningRunManager) admit(spec tuningRunSpec) (tuningRunRecord, tuningRunJob, error) {
+func (m *tuningRunManager) admit(spec tuningRunSpec, lease pythonToolLease) (tuningRunRecord, tuningRunJob, error) {
 	if spec.SchemaVersion == 0 {
 		spec.SchemaVersion = tuningRunSchemaVersion
 	}
@@ -315,7 +316,7 @@ func (m *tuningRunManager) admit(spec tuningRunSpec) (tuningRunRecord, tuningRun
 	jobSpec.Overrides = cloneTuningOverridesMap(spec.Overrides)
 	jobSpec.Origin = spec.Origin.clone()
 	job := tuningRunJob{ID: id, RunDir: runDir, ConfigPath: m.configPath,
-		CacheDBPath: m.cacheDBPath, Spec: jobSpec}
+		CacheDBPath: m.cacheDBPath, Spec: jobSpec, Lease: lease}
 	return rec, job, nil
 }
 
@@ -355,7 +356,11 @@ func (m *tuningRunManager) abandon(rec tuningRunRecord, reason string) error {
 }
 
 func (m *tuningRunManager) enqueue(spec tuningRunSpec) (tuningRunRecord, error) {
-	rec, job, err := m.admit(spec)
+	lease := admitPythonTool(pythonToolTuning)
+	if err := lease.refusal(pythonToolTuning); err != nil {
+		return tuningRunRecord{}, err
+	}
+	rec, job, err := m.admit(spec, lease)
 	if err != nil {
 		return tuningRunRecord{}, err
 	}
@@ -760,7 +765,7 @@ func runTuningProcess(ctx context.Context, job tuningRunJob) error {
 	if envErr != nil {
 		return envErr
 	}
-	_, stderr, processErr := tuningProcessSpawner(ctx, "backtest/tune_live.py", args, env)
+	_, stderr, processErr := tuningProcessSpawner(job.Lease.context(ctx), pythonTuningScript, args, env)
 	resultsPath := filepath.Join(job.RunDir, tuningRunResultsFile)
 	results, resultsErr := readTuningResults(resultsPath)
 	if processErr != nil {
@@ -947,6 +952,10 @@ func (ss *StatusServer) handleAPITuningRuns(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		rec, err := ss.tuning.enqueue(spec)
+		if pythonToolUnavailable(err) {
+			writeJSONError(w, http.StatusServiceUnavailable, err.Error()+"; no tuning run was started")
+			return
+		}
 		if errors.Is(err, errTuningQueueFull) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)

@@ -71,6 +71,10 @@ func (ss *StatusServer) handleAPIDriftRuns(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		rec, err := ss.drift.enqueue(spec)
+		if pythonToolUnavailable(err) {
+			writeJSONError(w, http.StatusServiceUnavailable, err.Error()+"; no backtest drift run was started")
+			return
+		}
 		if errors.Is(err, errDriftQueueFull) {
 			writeJSONError(w, http.StatusTooManyRequests, err.Error())
 			return

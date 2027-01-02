@@ -61,19 +61,24 @@ func runInspect(args []string) int {
 	}
 
 	var inspectState *AppState
+	var python pythonContractSet
 	if *jsonOut {
 		saved := os.Stdout
 		os.Stdout = os.Stderr
 		inspectState = loadInspectState(cfg)
+		python = inspectPythonContracts(cfg)
 		os.Stdout = saved
 	} else {
 		inspectState = loadInspectState(cfg)
+		python = inspectPythonContracts(cfg)
 	}
 
 	if *jsonOut {
 		out := make([]map[string]interface{}, 0, len(targets))
 		for _, sc := range targets {
-			out = append(out, buildStrategyInspectionJSON(sc, explicit[sc.ID], cfg, inspectState))
+			view := buildStrategyInspectionJSON(sc, explicit[sc.ID], cfg, inspectState)
+			view["python"] = inspectPython(python, sc.ID)
+			out = append(out, view)
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -90,6 +95,11 @@ func runInspect(args []string) int {
 		}
 		fmt.Print(formatStrategyInspection(sc, explicit[sc.ID], cfg, inspectState))
 	}
+	ids := make([]string, len(targets))
+	for i, sc := range targets {
+		ids[i] = sc.ID
+	}
+	fmt.Print("\n" + inspectPython(python, ids...).text())
 	return 0
 }
 

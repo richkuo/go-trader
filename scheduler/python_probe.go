@@ -33,6 +33,16 @@ const (
 	pythonInterpreterPresent
 )
 
+func (s pythonInterpreterState) String() string {
+	switch s {
+	case pythonInterpreterAbsent:
+		return "absent"
+	case pythonInterpreterPresent:
+		return "present"
+	}
+	return "unusable"
+}
+
 func currentPythonInterpreter() pythonInterpreterState {
 	if _, err := os.Lstat(pythonInterpreterPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -287,6 +297,9 @@ func checkPythonContracts(contracts []pythonContract) error {
 	if err := pythonInterpreterProblem(contracts); err != nil {
 		return err
 	}
+	if err := pythonFamilies.approve(context.Background(), pythonContractFamilies(contracts)); err != nil {
+		return err
+	}
 	var failures []string
 	for _, job := range runPythonContractProbes(context.Background(), contracts, true) {
 		if text := job.failure(); !slices.Contains(failures, text) {
@@ -301,35 +314,4 @@ func checkPythonContracts(contracts []pythonContract) error {
 
 func (job *pythonProbeJob) failure() string {
 	return fmt.Sprintf("%s: %v (used because: %s)", job.Contract.Key, job.Err, job.Contract.reasonText())
-}
-
-func cleanPythonFailure(text string) string {
-	return processEgress.redact(tradeFeedbackRedact(maskHLKeyLike(redactModelCallText(text)), ""))
-}
-
-func warnPythonContracts(ctx context.Context, contracts []pythonContract, notify func(string)) {
-	if len(contracts) == 0 {
-		return
-	}
-	var failures []string
-	if err := pythonInterpreterProblem(contracts); err != nil {
-		failures = append(failures, cleanPythonFailure(err.Error()))
-	} else {
-		reported := map[pythonContractKey]bool{}
-		for _, job := range runPythonContractProbes(ctx, contracts, false) {
-			if !reported[job.Contract.Key] {
-				reported[job.Contract.Key] = true
-				failures = append(failures, cleanPythonFailure(job.failure()))
-			}
-		}
-	}
-	if len(failures) == 0 || ctx.Err() != nil {
-		return
-	}
-	for _, text := range failures {
-		fmt.Printf("[python-contracts] WARN: an optional tool failed its check; trading continues: %s\n", strings.Join(strings.Fields(text), " "))
-	}
-	if notify != nil {
-		notify(fmt.Sprintf("**Optional Python tool check failed** — trading continues, but these tools may not work until the deploy is fixed (`bash scripts/update.sh --restart`):\n```\n%s\n```", clipPythonFailure(strings.Join(failures, "\n"))))
-	}
 }

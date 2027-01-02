@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -320,6 +321,17 @@ func startSettingsJournal(store *StateStore, runID string) *settingsJournal {
 
 func (j *settingsJournal) active() bool {
 	return j != nil && !j.closed.Load()
+}
+
+func (j *settingsJournal) awaitOpening(limit time.Duration) {
+	if !j.active() {
+		return
+	}
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if !slices.ContainsFunc(j.order, func(role storageRole) bool { return j.files[role].open.Load() == nil }) {
+			return
+		}
+	}
 }
 
 func (j *settingsJournal) ownerRef(sc StrategyConfig) (settingsJournalOwnerRef, bool) {

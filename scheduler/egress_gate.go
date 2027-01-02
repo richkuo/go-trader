@@ -111,7 +111,7 @@ func probeEgressEnforcement() error {
 	return nil
 }
 
-func startEgress(cfg *Config, configPath string, feedRole bool) int {
+func startEgress(cfg *Config, configPath string, feedRole bool, families []string) int {
 	if err := establishProcessEgress(context.Background(), cfg.Egress, true); err != nil {
 		fmt.Fprintf(os.Stderr, "[egress] CRITICAL: refusing to start: %v\n", err)
 		return 1
@@ -128,8 +128,8 @@ func startEgress(cfg *Config, configPath string, feedRole bool) int {
 	}
 	ctx := context.Background()
 	err := egressStartupCheck(ctx, egressStartupTargets(cfg, feedRole))
-	if err == nil && !feedRole {
-		err = egressPythonPolicyCheck(ctx, egressPythonFamilies(cfg))
+	if err == nil && len(families) > 0 {
+		err = pythonFamilies.approve(ctx, families)
 	}
 	dmPath := egressRefusalDMPath(configPath)
 	if err != nil {

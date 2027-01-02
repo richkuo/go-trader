@@ -1315,7 +1315,7 @@ def normalize(doc):
     if isinstance(doc, dict):
         out = {}
         for k, v in doc.items():
-            if k in ("id", "storage_strategy_id", "partition", "paper_source") or k.endswith("_explicit"):
+            if k in ("id", "storage_strategy_id", "partition", "paper_source", "python") or k.endswith("_explicit"):
                 continue
             if k == "replay":
                 v = dict((kk, vv) for kk, vv in v.items() if kk != "source_id")

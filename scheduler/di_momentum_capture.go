@@ -68,6 +68,7 @@ type diMomentumJob struct {
 	CutoffMs   int64
 	CapturedAt time.Time
 	Engine     diMomentumEngineSelection
+	Lease      pythonToolLease
 	Items      []diMomentumItem
 	Frames     map[marketFeedKey]*diMomentumFrameRef
 }
@@ -247,5 +248,9 @@ func diMomentumCaptureLine(job diMomentumJob) string {
 	for _, n := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", n, counts[n]))
 	}
-	return fmt.Sprintf("[di-momentum] cycle=%d capture items=%d frames=%d provenance=%s engine=%s", job.Cycle, len(job.Items), len(job.Frames), strings.Join(parts, ","), job.Engine.view().Engine)
+	line := fmt.Sprintf("[di-momentum] cycle=%d capture items=%d frames=%d provenance=%s engine=%s", job.Cycle, len(job.Items), len(job.Frames), strings.Join(parts, ","), job.Engine.view().Engine)
+	if !job.Engine.useGo() && job.Lease.refused != nil && !pythonToolUnchecked(job.Lease.refused) {
+		line += " held: " + job.Lease.refused.Error()
+	}
+	return line
 }

@@ -38,7 +38,7 @@ func (a *improvementAPIAdapter) Prepare(req tradeFeedbackAnalysisSubmit, build *
 }
 
 func (a *improvementAPIAdapter) Run(ctx context.Context, job *tradeFeedbackAnalysisJob) (tradeFeedbackProviderOutput, error) {
-	return runPaidAnalysis(ctx, job, paidAnalysisSpec{Script: improvementScript,
+	return runPaidAnalysis(ctx, job, paidAnalysisSpec{Tool: pythonToolImprovementAnalysis, Script: improvementScript,
 		CheckArgs: []string{paidAnalysisReadyArg, "--config", job.ConfigPath, "--expected-config-sha256", job.ConfigSHA256},
 		Prompt:    func(p paidAnalysisPromptSet) string { return p.Improvement }, StatusToken: a.ss.statusToken})
 }

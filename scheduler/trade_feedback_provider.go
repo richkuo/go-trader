@@ -47,6 +47,7 @@ type paidAnalysisPromptSet struct {
 }
 
 type paidAnalysisSpec struct {
+	Tool        string
 	Script      string
 	CheckArgs   []string
 	Prompt      func(paidAnalysisPromptSet) string
@@ -202,6 +203,9 @@ func runPaidAnalysis(ctx context.Context, job *tradeFeedbackAnalysisJob, spec pa
 	if err != nil {
 		return out, err
 	}
+	if err := job.Lease.refusal(spec.Tool); err != nil {
+		return out, fmt.Errorf("%w; %s", err, paidAnalysisNotCalled)
+	}
 	send := sendPaidPython
 	if job.Admission.Engine == supportJobEngineGo {
 		send = sendPaidGo
@@ -210,6 +214,7 @@ func runPaidAnalysis(ctx context.Context, job *tradeFeedbackAnalysisJob, spec pa
 	if err != nil {
 		return out, err
 	}
+	job.Lease = paidPythonToolLease(spec.Tool)
 	if text = cleanPaidText(text, spec.StatusToken); modelCallKeyRemains(text) {
 		return out, errors.New(paidAnalysisAnswerWithheld)
 	}
@@ -222,6 +227,9 @@ func checkPaidAnalysisReady(ctx context.Context, spec paidAnalysisSpec, bundle [
 		pythonOutputLimits{Stdout: tradeFeedbackValidatorStdoutCap, Stderr: tradeFeedbackValidatorStderrCap})
 	var refused struct {
 		Error string `json:"error"`
+	}
+	if pythonToolUnavailable(runErr) {
+		return "", runErr
 	}
 	if runErr != nil {
 		if json.Unmarshal(stdout, &refused) == nil && refused.Error != "" {

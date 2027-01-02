@@ -483,7 +483,7 @@ comparison report. It is read-only and never alters config, state, or orders
 
 ## Build & Deploy
 
-Canonical path: `scripts/update.sh` — pre-update snapshot → `git pull --ff-only` (or `--rsync-from`, which keeps the deployment `.git` frozen) → `uv sync --no-dev` → version-stamped `go build` → pre-swap `probe` → atomic binary swap → optional restart with `/health` verify and full snapshot recovery (code, git HEAD and index, `.venv`, binary, unit, journal, and egress controller, followed by an owner `probe` and `/health` check) on failure at any phase. Startup `probe` checks script CLI argument compatibility only and does not detect a Go/Python release mismatch — always deploy with `scripts/update.sh` rather than hand-rolled rebuilds.
+Canonical path: `scripts/update.sh` — pre-update snapshot → `git pull --ff-only` (or `--rsync-from`, which keeps the deployment `.git` frozen) → `uv sync --no-dev` → version-stamped `go build` → pre-swap `probe` → atomic binary swap → optional restart with `/health` verify and full snapshot recovery (code, git HEAD and index, `.venv`, binary, unit, journal, and egress controller, followed by an owner `probe` and `/health` check) on failure at any phase. `probe` checks each Python operation that the config can use, and a broken optional tool also stops the update. At a start only the operations that trading needs can refuse; a broken optional tool is disabled with a reason, and a config that trades only in Go starts without Python. These checks do not detect a Go/Python release mismatch — always deploy with `scripts/update.sh` rather than hand-rolled rebuilds.
 
 ```bash
 sudo bash scripts/update.sh --restart                              # systemd (default)

@@ -35,6 +35,7 @@ type tradeFeedbackAnalysisJob struct {
 	Settings     tradeFeedbackAnalysisSettings
 	ConfigPath   string
 	ConfigSHA256 string
+	Lease        pythonToolLease
 	db           *StateDB
 
 	validator      tradeFeedbackValidator
@@ -213,7 +214,7 @@ func (m *tradeFeedbackAnalysisManager) process(job *tradeFeedbackAnalysisJob) {
 		fail(cause(ctx.Err()))
 		return
 	}
-	out, err := job.Adapter.Run(ctx, job)
+	out, err := job.Adapter.Run(job.Lease.context(ctx), job)
 	if err != nil {
 		term := tradeFeedbackAnalysisTerminal{Status: tradeFeedbackAnalysisFailed, Error: "provider: " + cause(err)}
 		if len(out.Usage) > 0 && json.Valid(out.Usage) {
@@ -247,7 +248,7 @@ func (m *tradeFeedbackAnalysisManager) process(job *tradeFeedbackAnalysisJob) {
 	if job.validator != nil {
 		validate = job.validator
 	}
-	validation, outcome, err := validate(ctx, job.Bundle, wrapped, time.Until(job.Deadline))
+	validation, outcome, err := validate(job.Lease.context(ctx), job.Bundle, wrapped, time.Until(job.Deadline))
 	if err != nil {
 		term.Status = tradeFeedbackAnalysisFailed
 		term.Error = truncateUTF8(tradeFeedbackRedact("validator: "+cause(err), m.statusToken), tradeFeedbackAnalysisErrorLimit)

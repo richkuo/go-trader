@@ -378,6 +378,7 @@ func entryReviewReloadDaemon(t *testing.T) {
 	d := newEntryReviewDaemon(t, newBNDaemonFixture(t))
 	d.buyMarket("A")
 	d.v.market("C", "USDT", "TRADING", `"100"`)
+	d.v.market("D", "USDT", "TRADING", `"100"`)
 	gates := map[string]chan struct{}{"go": make(chan struct{}), "python": make(chan struct{}), "never": make(chan struct{})}
 	t.Cleanup(func() { close(gates["never"]) })
 	reply := func(w http.ResponseWriter, r *http.Request, judge bool, _ int) {
@@ -400,7 +401,7 @@ func entryReviewReloadDaemon(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	}
-	d.writeChecks("go", nil, entryReviewed(bnStrategy("bn-a", "sma_crossover", "A/USDT", nil)), entryReviewed(bnStrategy("bn-c", "sma_crossover", "C/USDT", nil)))
+	d.writeChecks("go", nil, entryReviewed(bnStrategy("bn-a", "sma_crossover", "A/USDT", nil)), entryReviewed(bnStrategy("bn-c", "sma_crossover", "C/USDT", nil)), entryReviewed(bnStrategy("bn-d", "sma_crossover", "D/USDT", nil)))
 	d.configure("go")
 	support := func(calls, momentum string) func(doc map[string]any) {
 		return func(doc map[string]any) {
@@ -421,20 +422,27 @@ func entryReviewReloadDaemon(t *testing.T) {
 	if err := os.WriteFile(d.refuse, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d.reload("[reload] ERROR: reload rejected; keeping previous config: the optional Python check failed: shared_scripts/llm_review.py entry_review:", support("python", "go"))
+	d.reload("[python-contracts] WARN: an optional tool failed its check; it is disabled and trading continues: shared_scripts/llm_review.py entry_review:", support("python", "go"))
+	if out := d.output(); !strings.Contains(out, "support_jobs.model_calls: go (config) -> python (config) (a queued or running entry review keeps its engine)") || strings.Contains(out, "[reload] ERROR") {
+		t.Errorf("the reload with a broken review script was not accepted\n%s", out)
+	}
+	wantStatus("with a broken review script", "python", 2, "go", 2)
+	tools := pcWaitTools(t, d.mrpDaemon, 2, map[string]string{"entry_review": "disabled", "tuning": "available", "preview": "available"})
+	d.buyMarket("D")
+	d.until("an entry with no review", func() bool { return len(d.query(`SELECT position_id FROM positions WHERE strategy_id = 'bn-d'`)) == 1 })
 	d.reload(`support_jobs.model_calls must be "go" or "python", got "rust"`, support("rust", "go"))
-	wantStatus("after two refused reloads", "go", 1, "python", 1)
+	wantStatus("after a refused reload", "python", 2, "go", 2)
+	pcWaitTools(t, d.mrpDaemon, 2, map[string]string{"entry_review": "disabled"})
 	if err := os.Remove(d.refuse); err != nil {
 		t.Fatal(err)
 	}
-	d.reload("support_jobs.model_calls: go (config) -> python (config) (a queued or running entry review keeps its engine)", func(doc map[string]any) {
+	d.reload("[python-contracts] optional tool works again: shared_scripts/llm_review.py entry_review", func(doc map[string]any) {
 		support("python", "go")(doc)
 		doc["hyperliquid_client"] = map[string]any{"reads": "python"}
 	})
-	d.until("the new generation", func() bool { return d.status().SupportJobs.ModelCalls.Generation == 2 })
-	wantStatus("after the reload", "python", 2, "go", 2)
+	wantStatus("after the repair", "python", 3, "go", 2)
 	if probes, runs := d.reviewChildren(); probes != 2 || runs != 0 {
-		t.Errorf("%d review probes and %d review children, want one refused and one accepted probe", probes, runs)
+		t.Errorf("%d review probes and %d review children, want one failed and one accepted probe", probes, runs)
 	}
 	positions := func() [][]string {
 		return d.query(`SELECT position_id, llm_analysis_requested, llm_verdict FROM positions WHERE strategy_id = 'bn-a'`)
@@ -467,22 +475,26 @@ func entryReviewReloadDaemon(t *testing.T) {
 		!strings.Contains(out, "bn-a A/USDT: verdict bearish; usage calls=2 input_tokens=200 output_tokens=20; engine=python") {
 		t.Errorf("outcome lines:\n%s", out)
 	}
-	wantStatus("after the second reload", "go", 3, "go", 2)
+	wantStatus("after the second reload", "go", 4, "go", 2)
 
 	d.buyMarket("C")
 	d.until("the request that the stop cancels", func() bool {
-		return len(d.model.sent("go", "bn-c")) == 1 && d.verdicts()["bn-a"] == "bearish" && len(d.verdicts()) == 2
+		return len(d.model.sent("go", "bn-c")) == 1 && d.verdicts()["bn-a"] == "bearish" && len(d.verdicts()) == 3
 	})
 	stopped := time.Now()
 	d.stop()
 	if waited := time.Since(stopped); waited > 30*time.Second {
 		t.Errorf("the stop waited %s for a review", waited)
 	}
+	daemonLog := d.output()
 	d.noKey()
 	d.begin()
 	d.waitCycles(3)
 	d.stop()
-	if got := d.verdicts(); got["bn-c"] != "" || got["bn-a"] != "bearish" || len(d.model.sent("go", "bn-c")) != 1 || len(d.model.sent("go", "bn-a")) != 2 || len(d.model.sent("python", "bn-a")) != 2 {
+	if out := daemonLog; strings.Count(out, "bn-d D/USDT: the entry review is unavailable: "+tools.Tools["entry_review"].Reason+"; this entry gets no review") != 1 || len(d.model.sent("python", "bn-d"))+len(d.model.sent("go", "bn-d")) != 0 {
+		t.Errorf("the entry with the broken review has no single warning, or its review ran\n%s", out)
+	}
+	if got := d.verdicts(); got["bn-c"] != "" || got["bn-d"] != "" || got["bn-a"] != "bearish" || len(d.model.sent("go", "bn-c")) != 1 || len(d.model.sent("go", "bn-a")) != 2 || len(d.model.sent("python", "bn-a")) != 2 {
 		t.Errorf("the restart repeated a paid request or lost a verdict: %v", got)
 	}
 }
@@ -490,12 +502,14 @@ func entryReviewReloadDaemon(t *testing.T) {
 func entryReviewProxyDaemon(t *testing.T) {
 	t.Parallel()
 	d := newEntryReviewDaemon(t, newBNDaemonFixture(t))
-	d.buyMarket("A")
+	d.sellMarket("A")
 	d.writeChecks("go", nil, entryReviewed(bnStrategy("bn-a", "sma_crossover", "A/USDT", nil)))
 	d.configure("go")
 	d.env = append(d.env, "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=http://127.0.0.1:9")
 	const reason = "only ALL_PROXY names a proxy, and Go requests do not use it; set HTTPS_PROXY too"
 	d.begin()
+	pcWaitTools(t, d.mrpDaemon, 1, map[string]string{"entry_review": "available"})
+	d.buyMarket("A")
 	d.until("the verdict", func() bool { return maps.Equal(d.verdicts(), map[string]string{"bn-a": "mixed"}) })
 	if view := d.status().SupportJobs.ModelCalls; view.Engine != "go" || view.Hold != reason || len(view.Routes) != 1 || view.Routes[0].Engine != "python" || view.Routes[0].Reason != reason {
 		t.Errorf("status %+v", view)

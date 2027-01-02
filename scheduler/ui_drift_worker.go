@@ -120,7 +120,7 @@ func resolveDriftScriptPath(explicit string) string {
 
 func makeDriftWorkerRunner(deps driftWorkerDeps) driftRunRunner {
 	return func(ctx context.Context, job driftRunJob) (*driftRunSummary, error) {
-		return executeDriftRun(ctx, deps, job)
+		return executeDriftRun(job.Lease.context(ctx), deps, job)
 	}
 }
 

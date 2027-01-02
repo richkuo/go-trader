@@ -584,35 +584,6 @@ func egressStartupCheck(ctx context.Context, hosts []string) error {
 	return nil
 }
 
-func egressPythonFamilies(cfg *Config) []string {
-	set := map[string]bool{"requests": true}
-	if cfg != nil {
-		for _, sc := range cfg.Strategies {
-			switch sc.Platform {
-			case "hyperliquid":
-				set["hyperliquid"] = true
-			case "robinhood":
-				set["robinhood"] = true
-				set["yfinance"] = true
-			case "topstep":
-				set["topstep"] = true
-				set["yfinance"] = true
-			case "deribit":
-				set["deribit"] = true
-				set["ccxt"] = true
-			default:
-				set["ccxt"] = true
-			}
-		}
-	}
-	out := make([]string, 0, len(set))
-	for f := range set {
-		out = append(out, f)
-	}
-	sort.Strings(out)
-	return out
-}
-
 type egressStartupError struct {
 	msg    string
 	reason string
@@ -629,24 +600,6 @@ func egressFailureClass(err error) string {
 		return pe.Stage + ": the proxy connection failed"
 	}
 	return pe.Stage + ": " + pe.Reason
-}
-
-func egressPythonPolicyCheck(ctx context.Context, families []string) error {
-	if !processEgress.isActive() {
-		return nil
-	}
-	args := append([]string{"--check-policy"}, families...)
-	stdout, stderr, err := spawnPythonProcessRaw(ctx, ".venv/bin/python3", append([]string{egressBootstrapScript}, args...), nil, egressStartupTimeout, egressChildEnvironment(nil))
-	if err != nil {
-		detail := strings.TrimSpace(string(stdout))
-		if detail == "" {
-			detail = strings.TrimSpace(string(stderr))
-		}
-		check := fmt.Sprintf("python client policy check (%s)", strings.Join(families, ", "))
-		return &egressStartupError{msg: check + ": " + processEgress.redact(detail), reason: check + " failed"}
-	}
-	fmt.Printf("[egress] python client policy check passed: %s\n", strings.Join(families, ", "))
-	return nil
 }
 
 func formatEgressStartupLine() string {

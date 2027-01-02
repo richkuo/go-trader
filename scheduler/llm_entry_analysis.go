@@ -136,6 +136,7 @@ type llmEntryAnalysisJob struct {
 	IsLive      bool
 	Params      llmEntryAnalysisParams
 	Engine      string
+	Lease       pythonToolLease
 	HLReads     hlReadSelection
 	Input       []byte
 	InputErr    error
@@ -156,6 +157,14 @@ func queueLLMEntryAnalysisIfOpened(sc StrategyConfig, s *StrategyState, symbol s
 	}
 	pos.LLMAnalysisRequested = true
 	engine, _ := currentModelCalls().route(sc.Platform)
+	var lease pythonToolLease
+	if engine != supportJobEngineGo {
+		lease = admitPythonTool(pythonToolEntryReview)
+		if err := lease.refusal(pythonToolEntryReview); err != nil {
+			log.Printf("[WARN] [llm-analysis] %s %s: the %v; this entry gets no review (advisory only, no trade impact)", s.ID, symbol, err)
+			return
+		}
+	}
 	job := llmEntryAnalysisJob{
 		StrategyID:  s.ID,
 		Symbol:      symbol,
@@ -173,6 +182,7 @@ func queueLLMEntryAnalysisIfOpened(sc StrategyConfig, s *StrategyState, symbol s
 		IsLive:      isLiveArgs(sc.Args),
 		Params:      resolveLLMEntryAnalysisParams(sc),
 		Engine:      engine,
+		Lease:       lease,
 		HLReads:     currentHLReadSelection(),
 	}
 	job.Input, job.InputErr = llmEntryAnalysisInput(job, indicators)
@@ -395,7 +405,7 @@ func runEntryAnalysis(ctx context.Context, job llmEntryAnalysisJob) (*LLMEntryAn
 }
 
 func runLLMEntryAnalysisScript(ctx context.Context, job llmEntryAnalysisJob) (*LLMEntryAnalysisResult, error) {
-	stdout, stderr, runErr := spawnPythonProcess(ctx, llmEntryAnalysisScript, nil, job.Input, job.Params.Timeout)
+	stdout, stderr, runErr := spawnPythonProcess(job.Lease.context(ctx), llmEntryAnalysisScript, nil, job.Input, job.Params.Timeout)
 	res, parseErr := parseLLMEntryAnalysisOutput(stdout)
 	var failErr error
 	switch {

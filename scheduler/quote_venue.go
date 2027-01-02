@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -447,7 +448,11 @@ func (v *quoteLiveVenue) writeRefusal(op hlWriteOp, req quoteOrderRequest, args 
 func (v *quoteLiveVenue) sideEffect(args []string) (quoteOrderOutcome, error) {
 	stdout, stderr, err := runPythonSideEffectWithTimeout(v.script, args, quoteVenueScriptTimeout)
 	if isVenueWriteRefused(err) {
-		return quoteOrderOutcome{Status: quoteOutcomeRejected, Detail: err.Error()}, nil
+		refused := quoteOutcomeRejected
+		if slices.Contains(args, "--quote-cancel") {
+			refused = quoteOutcomeUnknown
+		}
+		return quoteOrderOutcome{Status: refused, Detail: err.Error()}, nil
 	}
 	out, perr := parseQuoteScriptOutput(stdout, stderr, err)
 	if out.Outcome != nil && perr != nil && out.Outcome.Status == quoteOutcomeRejected {

@@ -153,6 +153,12 @@ func (ss *StatusServer) handleAPIStrategySimulate(w http.ResponseWriter, r *http
 		return
 	}
 
+	lease := admitPythonTool(pythonToolPreview)
+	if err := lease.refusal(pythonToolPreview); err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+
 	from, to, _ := parseUITimeQuery(r)
 	var fromUnix, toUnix int64
 	if !from.IsZero() {
@@ -182,7 +188,11 @@ func (ss *StatusServer) handleAPIStrategySimulate(w http.ResponseWriter, r *http
 	if _, ok := req.Overrides["leverage"]; ok {
 		simPayload["leverage_source"] = "tuner_override"
 	}
-	result, simErr := runTunerPreviewSimulate(candles, livePayload, simPayload)
+	result, simErr := runTunerPreviewSimulate(lease, candles, livePayload, simPayload)
+	if pythonToolUnavailable(simErr) {
+		writeJSONError(w, http.StatusServiceUnavailable, simErr.Error())
+		return
+	}
 	if simErr != nil {
 		writeJSONError(w, http.StatusBadGateway, simErr.Error())
 		return
@@ -875,14 +885,14 @@ func tunerPreviewNote(liveRefusal, simulatedRefusal string) string {
 	return "Gray markers replay the live config over fetched candles; they are not recorded trade history."
 }
 
-func runTunerPreviewSimulate(candles []UICandle, livePayload, simPayload map[string]interface{}) (tunerPreviewResult, error) {
-	run, err := runStrategySimulateArms(candles, map[string]map[string]interface{}{
+func runTunerPreviewSimulate(lease pythonToolLease, candles []UICandle, livePayload, simPayload map[string]interface{}) (tunerPreviewResult, error) {
+	run, err := runStrategySimulateArms(lease, candles, map[string]map[string]interface{}{
 		"live":      livePayload,
 		"simulated": simPayload,
 	})
 	var refusal *simulateLabelRefusal
 	if errors.As(err, &refusal) && refusal.Label == "live" {
-		run, err = runStrategySimulateArms(candles, map[string]map[string]interface{}{
+		run, err = runStrategySimulateArms(lease, candles, map[string]map[string]interface{}{
 			"simulated": simPayload,
 		})
 		run.Refusals["live"] = refusal.Error()
@@ -902,8 +912,8 @@ type simulateArmsResult struct {
 	Refusals map[string]string
 }
 
-func runStrategySimulate(candles []UICandle, configs map[string]map[string]interface{}) (map[string][]UITradeMarker, error) {
-	run, err := runStrategySimulateArms(candles, configs)
+func runStrategySimulate(lease pythonToolLease, candles []UICandle, configs map[string]map[string]interface{}) (map[string][]UITradeMarker, error) {
+	run, err := runStrategySimulateArms(lease, candles, configs)
 	if err != nil {
 		return nil, err
 	}
@@ -918,7 +928,7 @@ func runStrategySimulate(candles []UICandle, configs map[string]map[string]inter
 	return run.Markers, nil
 }
 
-func runStrategySimulateArms(candles []UICandle, configs map[string]map[string]interface{}) (simulateArmsResult, error) {
+func runStrategySimulateArms(lease pythonToolLease, candles []UICandle, configs map[string]map[string]interface{}) (simulateArmsResult, error) {
 	result := simulateArmsResult{Markers: map[string][]UITradeMarker{}, Refusals: map[string]string{}}
 	type cfgItem struct {
 		Label  string                 `json:"label"`
@@ -941,7 +951,10 @@ func runStrategySimulateArms(candles []UICandle, configs map[string]map[string]i
 	if err != nil {
 		return result, err
 	}
-	stdout, stderr, runErr := runPythonReadOnlyWithStdin("shared_scripts/simulate_strategy.py", nil, stdin)
+	stdout, stderr, runErr := runPython(lease.context(shutdownReadOnlyCtx), pythonPreviewScript, nil, stdin)
+	if pythonToolUnavailable(runErr) {
+		return result, runErr
+	}
 	var resp struct {
 		pythonErrorResponse
 		Markers         map[string][]UITradeMarker `json:"markers"`

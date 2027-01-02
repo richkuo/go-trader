@@ -238,7 +238,14 @@ func (w *diMomentumWorker) calculate(ctx context.Context, job diMomentumJob) map
 		results, failures, err = w.runEngine(ctx, stdin, envJobs, frames)
 	} else {
 		missing = "the advisory child returned no result"
-		results, err = w.runChild(ctx, stdin)
+		lease := job.Lease
+		if pythonToolUnchecked(lease.refused) {
+			pythonContracts.awaitTool(ctx, pythonToolMomentum, pythonToolCheckWait)
+			lease = admitPythonTool(pythonToolMomentum)
+		}
+		if err = lease.refusal(pythonToolMomentum); err == nil {
+			results, err = w.runChild(lease.context(ctx), stdin)
+		}
 	}
 	if err != nil {
 		for _, ck := range expected {

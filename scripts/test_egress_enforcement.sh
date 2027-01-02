@@ -14,7 +14,7 @@ skip() {
 }
 [[ "$(uname -s)" == "Linux" ]] || skip "Linux required"
 [[ "$(id -u)" == "0" ]] || skip "root required"
-for tool in ip nft setpriv unshare openssl curl python3 useradd; do
+for tool in ip nft setpriv unshare openssl curl python3 useradd strace; do
     command -v "$tool" >/dev/null 2>&1 || skip "$tool required"
 done
 : "${GO_TRADER_BIN:?set GO_TRADER_BIN to a built go-trader binary}"
@@ -469,6 +469,16 @@ else
 fi
 daemon_pids | xargs -r kill || true
 wait_for 60 "the environment-only proxy daemon stopped" no_daemon
+
+echo "== a configuration that runs in Go starts no Python"
+if grep -q 'python client policy check' "$WORK/proxy-env.log"; then bad "the Go-only daemon checked a Python client at startup"; else pass "the Go-only daemon checked no Python client at startup"; fi
+expect_rc 0 "a Go-only --once run completes under strace" as_worker env "GO_TRADER_EGRESS_PROXY=$PROXY_URL" "SSL_CERT_FILE=$WORK/ca.pem" /bin/sh -c "cd '$TREE' && exec timeout 120 strace -f -qq -e trace=execve,execveat -o '$WORK/logs/execve.log' '$WORK/go-trader' --config '$WORK/proxy-env.json' --once"
+expect_out '\[python-contracts\] required=0 ' "the Go-only run requires no Python script"
+if grep -q "execve(\"$WORK/go-trader\"" "$WORK/logs/execve.log" && ! grep -qi 'python' "$WORK/logs/execve.log"; then
+    pass "strace saw the scheduler start and no Python process"
+else
+    bad "strace saw a Python process or no scheduler: $(head -c 2000 "$WORK/logs/execve.log")"
+fi
 
 echo "== controller loss keeps the namespace closed"
 kill -9 "$ctl_pid"

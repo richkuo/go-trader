@@ -2,18 +2,28 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
-### Issue 2348 part 1: one list of the Python operations that trading can use
+### Issue 2348: a broken or missing Python tool no longer stops trading
 
-Runtime default. Restart required. No config key, SQLite schema, ledger export or comparison input change. No migration. No engine and no default changes.
-Before this change the start ran a fixed set of checks for each check script, also when Go did the work. `--update-stop-loss`, the fill history, the price, balance and futures mark scripts, the plain OKX position read, the OKX and TopStep close, balance and history scripts, the TopStep order, tuning, backtest, drift and both dashboard analyses had no check.
+Runtime default. Restart required. No config key, SQLite schema, ledger export or comparison input change. No migration. No engine and no default changes. The change came in two parts.
+
+**Part 1: one list of the Python operations that trading can use.**
+Before it, the start ran a fixed set of checks for each check script, also when Go did the work. `--update-stop-loss`, the fill history, the price, balance and futures mark scripts, the plain OKX position read, the OKX and TopStep close, balance and history scripts, the TopStep order, tuning, backtest, drift and both dashboard analyses had no check.
 Now each of them has a local `--probe-only` path that stops before any client, network call or write. Momentum warnings in Python are checked with an empty job list on standard input.
 The binary derives one list of contracts from the config, the environment and the saved state. Required contracts are checked before the state opens (`SKILL.md` § Startup checks of the Python scripts).
-Optional contracts that the older release also checked (preview, strategy parameters, entry reviews in Python, candles for an assigned option) are checked before the first cycle. A failure still refuses the start and still rejects a reload, so the outage that the issue describes is not fixed until part 2.
-The other optional contracts (tuning, backtest, drift, both dashboard analyses, the strategy improvement parameters, momentum warnings in Python) only warn: one `[python-contracts] WARN` line for each broken tool and one owner message. They run in the background, and trading continues. `probe` and `update.sh` stop on any of them.
 Strategies that always run in Go no longer check `check_hyperliquid.py`, `check_strategy.py`, `check_robinhood.py`, `check_options.py`, the regime worker or the candle script.
-A reload checks each new or changed contract that can refuse before it applies anything. Its error text is now `the required Python check failed:` or `the optional Python check failed:`. The texts `the candle script probe failed` and `the entry review script probe failed` no longer exist, so a log filter on them needs an edit.
+A reload checks each new or changed required contract before it applies anything. Its error text is `the required Python check failed:`. The texts `the candle script probe failed` and `the entry review script probe failed` no longer exist, so a log filter on them needs an edit.
 The start prints `[python-contracts]` lines. `probe` prints them too, and its last line still starts with `probe: OK (`.
 `probe` cannot see the environment of the service unit or the saved state. A live Hyperliquid strategy without `HYPERLIQUID_ACCOUNT_ADDRESS` in the `probe` process is listed as Python work, and the reason names the variable.
+
+**Part 2: optional tools are checked in the background and disabled one by one.**
+Preview, strategy parameters, entry reviews in Python and the candles for an assigned option stopped the start and rejected a reload. Now no optional tool does. The daemon checks the optional tools in the background after the start and after each accepted reload, and a tool runs only when its check passed.
+A tool that is pending or disabled refuses with its reason: HTTP 503 from the dashboard, a text reply in Discord, one warning for an entry review that is not run. Momentum warnings and outcomes in Python wait up to 1 minute for a pending check, in their own workers. Each failure gives one `[python-contracts] WARN` line and one owner message until the tool passes again. The text of that line is now `an optional tool failed its check; it is disabled and trading continues:`.
+A config with no required contract starts and trades without `.venv/bin/python3`. `probe` then passes and lists the disabled tools.
+`--once` checks no optional tool, so it runs no Python entry review. Before part 2 it did.
+In proxy mode the start checks only the client families of the required contracts. The families of the optional tools are checked in the background. A family without an approval is checked before the launch that needs it, and a failure refuses that launch.
+`/status` has a new `python` object, and `inspect` has a new text block and a new `python` key in each JSON object.
+`scripts/merge-paper-instance.sh` leaves that key out of its comparison of the settings.
+The start is faster without the checks of the optional tools, so the first cycle waits at most 1 second until the settings journal files are open.
 Rollback: install the older release. It reads the same state.
 
 ### Issue 2347: both dashboard analyses can call the model from Go

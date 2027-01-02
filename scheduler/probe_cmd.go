@@ -11,10 +11,22 @@ func probePythonContracts(set pythonContractSet) error {
 	for _, line := range set.lines() {
 		fmt.Println(line)
 	}
+	required := set.list(pythonContractRequired)
 	if currentPythonInterpreter() == pythonInterpreterAbsent {
 		fmt.Printf("probe: %s is not installed; this command cannot see a Python route that depends on the service environment or on the saved state\n", pythonInterpreterPath)
-	} else if len(set) == 0 {
-		return runPythonInterpreterCheck()
+		if len(required) > 0 {
+			return pythonInterpreterProblem(required)
+		}
+		for _, c := range set.list(pythonContractOptional) {
+			fmt.Printf("probe: disabled without %s: %s (%s)\n", pythonInterpreterPath, c.Key.Operation, c.Key.Script)
+		}
+		return nil
+	}
+	if currentPythonInterpreter() == pythonInterpreterUnusable && len(required) > 0 {
+		return pythonInterpreterProblem(required)
+	}
+	if err := runPythonInterpreterCheck(); err != nil {
+		return err
 	}
 	for _, use := range []pythonContractUse{pythonContractRequired, pythonContractOptional} {
 		if err := checkPythonContracts(set.list(use)); err != nil {
@@ -46,8 +58,9 @@ func runProbe(args []string) int {
 		return 1
 	}
 
+	holdPythonStatusToken(cfg)
 	if err := probePythonContracts(pythonContractsForConfig(cfg)); err != nil {
-		fmt.Fprintf(os.Stderr, "probe: %s\n", processEgress.redact(err.Error()))
+		fmt.Fprintf(os.Stderr, "probe: %s\n", cleanPythonDetail(err.Error()))
 		return ExitProbeFailure
 	}
 	if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil && cfg.marketFeedWebsocketEnabled() {

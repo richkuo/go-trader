@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	diMomTraceCapture = regexp.MustCompile(`\[di-momentum\] cycle=\d+ capture items=[1-9]\d* frames=[1-9]\d* provenance=snapshot=\d+ engine=(\w+)`)
+	diMomTraceCapture = regexp.MustCompile(`\[di-momentum\] cycle=\d+ capture items=[1-9]\d* frames=[1-9]\d* provenance=snapshot=\d+ engine=(\w+)$`)
 	diMomTracePass    = regexp.MustCompile(`\[di-momentum\] outcome pass scanned=\d+ jobs=[1-9].* engine=(\w+)`)
 )
 
@@ -43,6 +43,10 @@ func diMomEngineDaemon(t *testing.T) {
 	root := e.root
 	stage, shimLog := dcIsoStageRoot(t, root)
 	e.root = stage
+	if err := os.Remove(filepath.Join(stage, "shared_scripts")); err != nil {
+		t.Fatal(err)
+	}
+	pcLink(t, filepath.Join(root, "shared_scripts"), filepath.Join(stage, "shared_scripts"))
 	children := func() int {
 		n := 0
 		for _, line := range dcIsoShimLines(t, shimLog) {
@@ -52,10 +56,11 @@ func diMomEngineDaemon(t *testing.T) {
 		}
 		return n
 	}
-	port := htfITFreePort(t)
+	port, seconds := htfITFreePort(t), 60
 	write := func(name, db string, supportJobs any) string {
 		return e.writeConfig(name, func(doc map[string]any) {
 			delete(doc, "regime")
+			doc["interval_seconds"] = seconds
 			doc["db_file"], doc["status_port"], doc["strategy_engine"] = filepath.Join(e.dir, db), port, "go"
 			doc["di_momentum_outcome"] = map[string]any{"horizon_bars": 50, "pullback_atr": 1000, "retention_days": 30}
 			if supportJobs != nil {
@@ -113,6 +118,7 @@ func diMomEngineDaemon(t *testing.T) {
 	closedBars := func() int { return int((time.Now().UnixMilli()-anchor)/minute) - 1 }
 
 	type status struct {
+		Python      *pythonStatusView     `json:"python"`
 		SupportJobs supportJobsStatusView `json:"support_jobs"`
 		Strategies  map[string]struct {
 			DIMomentum []diMomentumProfileView `json:"di_momentum"`
@@ -200,12 +206,30 @@ func diMomEngineDaemon(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	beforeRestart := children()
+	tool := func(state string) func() bool {
+		return func() bool { return readStatus().Python.Tools["momentum"].State == state }
+	}
+	pcReplace(t, stage, diMomentumScript, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
+	seconds = 10
+	write("config.json", "trace.db", map[string]any{"di_momentum": "python"})
 	d = e.startDaemon(cfgPath, port)
+	d.waitCycles(1)
+	waitFor(d, "the failed momentum check", tool("disabled"))
+	held := "momentum calculation is unavailable: its check failed: "
+	d.waitLog("a held warning and a held outcome row", 60*time.Second, func(out string) bool {
+		return strings.Contains(out, "engine=python held: "+held) && strings.Contains(out, "the row stays pending: "+held)
+	})
+	if barsDone() != second || children() != beforeRestart+1 {
+		t.Errorf("a disabled momentum tool moved the row from %d to %d bars with %d children", second, barsDone(), children()-beforeRestart)
+	}
+	pcRepair(t, stage, diMomentumScript)
+	reload(d, "[reload] Config reload applied", map[string]any{"di_momentum": "python"})
+	waitFor(d, "the repaired momentum check", tool("available"))
 	waitFor(d, "the restarted Python engine to advance the row", func() bool {
 		status, _, _ := diMomOutcomeStatus(t, cfg.DBFile, rows[21])
 		return barsDone() > second && status != diMomentumOutcomePending
 	})
-	waitFor(d, "one child for each eligible batch after the restart", counted(d, beforeRestart, 1))
+	waitFor(d, "one child for each eligible batch after the restart", counted(d, beforeRestart, 2))
 	expectStatus(d, supportJobEnginePython, supportJobSourceConfig, 1)
 	d.stop()
 
@@ -366,7 +390,7 @@ func diMomOtherCommands(t *testing.T, e *mrpEnv, children func() int, write func
 	if out, code := run("--config", feedCfg); code == 0 || !strings.Contains(out, "support_jobs") {
 		t.Errorf("the feed service accepted support_jobs in its own file: exit %d\n%s", code, out)
 	}
-	if n := children() - before; n != 2 {
-		t.Errorf("the other commands started %d momentum children, want one contract check of --once and one of probe with the Python engine", n)
+	if n := children() - before; n != 1 {
+		t.Errorf("the other commands started %d momentum children, want one contract check of probe with the Python engine", n)
 	}
 }

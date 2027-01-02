@@ -75,11 +75,15 @@ func cloneImprovementStrategy(s improvementAllowlistStrategy) improvementAllowli
 }
 
 func runImprovementAllowlistScript(ctx context.Context, configPath string, ids []string) (*improvementAllowlist, error) {
+	lease := admitPythonTool(pythonToolImprovementMetadata)
+	if err := lease.refusal(pythonToolImprovementMetadata); err != nil {
+		return nil, err
+	}
 	args := []string{"--improvement-allowlist", "--config", configPath}
 	for _, id := range ids {
 		args = append(args, "--strategy-id", id)
 	}
-	stdout, stderr, runErr := spawnPythonProcessWithEnvLimited(ctx, tradeFeedbackMetaScript, args, nil, improvementMetaTimeout, nil,
+	stdout, stderr, runErr := spawnPythonProcessWithEnvLimited(lease.context(ctx), tradeFeedbackMetaScript, args, nil, improvementMetaTimeout, nil,
 		pythonOutputLimits{Stdout: improvementMetaStdoutLimit, Stderr: improvementMetaStderrLimit})
 	var out improvementAllowlist
 	parseErr := json.Unmarshal(stdout, &out)

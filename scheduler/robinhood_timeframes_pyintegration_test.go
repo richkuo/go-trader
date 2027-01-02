@@ -188,6 +188,7 @@ func TestRobinhoodTimeframeRealBinary(t *testing.T) {
 	t.Run("GoYahooChecksMatchPython", rhYahooChecksMatchPython)
 	t.Run("GoYahooReadFaults", rhYahooReadFaults)
 	t.Run("GoYahooProcessTrace", rhYahooProcessTrace)
+	t.Run("GoRoutesWithoutAnInterpreter", pcCaseGoOnlyRuns)
 	t.Run("GoYahooSlowReadHoldsOnlyItsReaders", rhYahooSlowReadHoldsOnlyItsReaders)
 	t.Run("GoYahooSelectionAndReporting", rhYahooSelectionAndReporting)
 	t.Run("GoOptionsMatchPython", rsOptionsMatchPython)
