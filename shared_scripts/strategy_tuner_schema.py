@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.join(ROOT, "backtest"))
 
 from registry_loader import load_registry, registry_for_strategy_type
 
+ALLOWLIST_CONTRACT = "improvement_allowlist_v1"
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -26,6 +28,11 @@ def main() -> None:
     args.strategy_id = strategy_ids[-1] if strategy_ids else ""
 
     if args.improvement_allowlist:
+        if args.probe_only:
+            from tune_live import read_config_snapshot
+            from tune_improvement import allowlist
+            print(json.dumps({"contract": ALLOWLIST_CONTRACT, "probe": True}))
+            return
         if not args.config:
             print(json.dumps({"error": "--improvement-allowlist needs --config"}))
             sys.exit(1)

@@ -7,6 +7,23 @@ import (
 	"slices"
 )
 
+func probePythonContracts(set pythonContractSet) error {
+	for _, line := range set.lines() {
+		fmt.Println(line)
+	}
+	if currentPythonInterpreter() == pythonInterpreterAbsent {
+		fmt.Printf("probe: %s is not installed; this command cannot see a Python route that depends on the service environment or on the saved state\n", pythonInterpreterPath)
+	} else if len(set) == 0 {
+		return runPythonInterpreterCheck()
+	}
+	for _, use := range []pythonContractUse{pythonContractRequired, pythonContractOptional} {
+		if err := checkPythonContracts(set.list(use)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func runProbe(args []string) int {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	configPath := fs.String("config", "scheduler/config.json", "Path to config file")
@@ -29,8 +46,8 @@ func runProbe(args []string) int {
 		return 1
 	}
 
-	if err := probeCheckScripts(cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "probe: %v\n", err)
+	if err := probePythonContracts(pythonContractsForConfig(cfg)); err != nil {
+		fmt.Fprintf(os.Stderr, "probe: %s\n", processEgress.redact(err.Error()))
 		return ExitProbeFailure
 	}
 	if policy := cfg.MarketFeedWeightBudget.budget().weightPolicy(); policy != nil && cfg.marketFeedWebsocketEnabled() {

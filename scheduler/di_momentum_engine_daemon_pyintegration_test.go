@@ -156,8 +156,10 @@ func diMomEngineDaemon(t *testing.T) {
 		t.Helper()
 		d.waitLog(what, 150*time.Second, func(string) bool { return cond() })
 	}
-	counted := func(d *mrpDaemon, before int) func() bool {
-		return func() bool { return diMomTraceBatches(d.output())[supportJobEnginePython] == children()-before }
+	counted := func(d *mrpDaemon, before, contractChecks int) func() bool {
+		return func() bool {
+			return diMomTraceBatches(d.output())[supportJobEnginePython] == children()-before-contractChecks
+		}
 	}
 	reload := func(d *mrpDaemon, line string, supportJobs any) {
 		t.Helper()
@@ -172,7 +174,7 @@ func diMomEngineDaemon(t *testing.T) {
 	d := e.startDaemon(cfgPath, port)
 	d.waitCycles(1)
 	waitFor(d, "the default engine to advance the row", func() bool { return barsDone() >= 19 })
-	waitFor(d, "one child for each eligible batch", counted(d, 0))
+	waitFor(d, "one child for each eligible batch", counted(d, 0, 1))
 	expectStatus(d, supportJobEnginePython, supportJobSourceDefault, 1)
 	first := barsDone()
 	reload(d, "[reload] ERROR:", map[string]any{"di_momentum": "Go"})
@@ -182,15 +184,15 @@ func diMomEngineDaemon(t *testing.T) {
 		return barsDone() > first && barsDone() == closedBars() && diMomTraceBatches(d.output())[supportJobEngineGo] >= 2
 	})
 	expectStatus(d, supportJobEngineGo, supportJobSourceConfig, 2)
-	if n, batches := children(), diMomTraceBatches(d.output()); batches[supportJobEnginePython] != n {
-		t.Errorf("a Go batch started a child: %d children, batches %v", n, batches)
+	if n, batches := children(), diMomTraceBatches(d.output()); batches[supportJobEnginePython] != n-1 {
+		t.Errorf("a Go batch started a child: %d children with one contract check, batches %v", n, batches)
 	}
 	second := barsDone()
 	reload(d, "support_jobs.di_momentum: go (config) -> python (config)", map[string]any{"di_momentum": "python"})
 	if got := readStatus().SupportJobs.DIMomentum; got.Engine != supportJobEnginePython || got.Generation != 3 {
 		t.Errorf("/status after the second reload: %+v", got)
 	}
-	waitFor(d, "one child for each Python batch of the first run", counted(d, 0))
+	waitFor(d, "one child for each Python batch of the first run", counted(d, 0, 2))
 	d.stop()
 	firstRun, firstChildren := d.output(), children()
 	diMomOtherCommands(t, e, children, write)
@@ -203,7 +205,7 @@ func diMomEngineDaemon(t *testing.T) {
 		status, _, _ := diMomOutcomeStatus(t, cfg.DBFile, rows[21])
 		return barsDone() > second && status != diMomentumOutcomePending
 	})
-	waitFor(d, "one child for each eligible batch after the restart", counted(d, beforeRestart))
+	waitFor(d, "one child for each eligible batch after the restart", counted(d, beforeRestart, 1))
 	expectStatus(d, supportJobEnginePython, supportJobSourceConfig, 1)
 	d.stop()
 
@@ -364,7 +366,7 @@ func diMomOtherCommands(t *testing.T, e *mrpEnv, children func() int, write func
 	if out, code := run("--config", feedCfg); code == 0 || !strings.Contains(out, "support_jobs") {
 		t.Errorf("the feed service accepted support_jobs in its own file: exit %d\n%s", code, out)
 	}
-	if n := children(); n != before {
-		t.Errorf("the other commands started %d momentum children", n-before)
+	if n := children() - before; n != 2 {
+		t.Errorf("the other commands started %d momentum children, want one contract check of --once and one of probe with the Python engine", n)
 	}
 }

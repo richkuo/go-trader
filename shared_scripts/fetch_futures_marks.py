@@ -6,8 +6,12 @@ import sys
 import traceback
 
 
+PROBE_CONTRACT = "futures_marks_v1"
+
+
 def main():
     symbols = sys.argv[1:]
+    probe = symbols == ["--probe-only"]
     if not symbols:
         print(json.dumps({}))
         return
@@ -26,6 +30,10 @@ def main():
         traceback.print_exc(file=sys.stderr)
         print(json.dumps({}))
         sys.exit(1)
+
+    if probe:
+        print(json.dumps({"contract": PROBE_CONTRACT, "probe": True}))
+        return
 
     if (
         os.environ.get("TOPSTEP_API_KEY")

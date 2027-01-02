@@ -2,6 +2,19 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2348 part 1: one list of the Python operations that trading can use
+
+Runtime default. Restart required. No config key, SQLite schema, ledger export or comparison input change. No migration. No engine and no default changes.
+Before this change the start ran a fixed set of checks for each check script, also when Go did the work. `--update-stop-loss`, the fill history, the price, balance and futures mark scripts, the plain OKX position read, the OKX and TopStep close, balance and history scripts, the TopStep order, tuning, backtest, drift and both dashboard analyses had no check.
+Now each of them has a local `--probe-only` path that stops before any client, network call or write. Momentum warnings in Python are checked with an empty job list on standard input.
+The binary derives one list of contracts from the config, the environment and the saved state. Required contracts are checked before the state opens, optional ones before the first cycle (`SKILL.md` § Startup checks of the Python scripts).
+Strict in this part: a failed optional check still refuses the start and still rejects a reload. The outage that the issue describes is not fixed until part 2.
+Strategies that always run in Go no longer check `check_hyperliquid.py`, `check_strategy.py`, `check_robinhood.py`, `check_options.py`, the regime worker or the candle script.
+A reload checks each new or changed contract before it applies anything. Its error text is now `the required Python check failed:` or `the optional Python check failed:`. The texts `the candle script probe failed` and `the entry review script probe failed` no longer exist, so a log filter on them needs an edit.
+The start prints `[python-contracts]` lines. `probe` prints them too, and its last line still starts with `probe: OK (`.
+`probe` cannot see the environment of the service unit or the saved state. A live Hyperliquid strategy without `HYPERLIQUID_ACCOUNT_ADDRESS` in the `probe` process is listed as Python work, and the reason names the variable.
+Rollback: install the older release. It reads the same state.
+
 ### Issue 2347: both dashboard analyses can call the model from Go
 
 Opt-in engine, plus a check before the paid call in both engines. Hot-reloadable. No new config key, SQLite schema, ledger export or comparison input change. No migration and no operator action.

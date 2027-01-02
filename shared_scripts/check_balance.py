@@ -68,6 +68,8 @@ def fetch_robinhood_balance():
             rh.logout()
 
 
+PROBE_CONTRACT = "platform_balance_v1"
+
 PLATFORM_FETCHERS = {
     "okx": fetch_okx_balance,
     "robinhood": fetch_robinhood_balance,
@@ -86,6 +88,12 @@ def main():
             sys.exit(1)
 
         fetcher = PLATFORM_FETCHERS.get(platform)
+        if "--probe-only" in sys.argv[1:]:
+            if platform == "okx":
+                from ccxt import okx
+            emit({"contract": PROBE_CONTRACT, "probe": True, "supported": fetcher is not None})
+            return
+
         if not fetcher:
             emit({"balance": 0, "error": f"unsupported platform: {platform}"})
             sys.exit(1)

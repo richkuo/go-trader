@@ -11,11 +11,20 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "platforms", "topstep"))
 
 
+PROBE_CONTRACT = "topstep_close_position_v1"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", required=True)
     parser.add_argument("--mode", default="live")
+    parser.add_argument("--probe-only", action="store_true",
+                        help="startup compatibility probe: validate the argv shape and the imports and exit 0 without trading")
     args = parser.parse_args()
+    if args.probe_only:
+        from adapter import TopStepExchangeAdapter
+        print(json.dumps({"contract": PROBE_CONTRACT, "probe": True}))
+        return
 
     if args.mode != "live":
         print(json.dumps({

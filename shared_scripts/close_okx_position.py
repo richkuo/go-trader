@@ -11,6 +11,9 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "platforms", "okx"))
 
 
+PROBE_CONTRACT = "okx_close_position_v1"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", required=True)
@@ -21,7 +24,13 @@ def main():
         default=None,
         help="partial close size in contract units (omit for full position)",
     )
+    parser.add_argument("--probe-only", action="store_true",
+                        help="startup compatibility probe: validate the argv shape and the imports and exit 0 without trading")
     args = parser.parse_args()
+    if args.probe_only:
+        from adapter import OKXExchangeAdapter
+        print(json.dumps({"contract": PROBE_CONTRACT, "probe": True}))
+        return
 
     if args.mode != "live":
         print(json.dumps({

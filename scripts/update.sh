@@ -203,7 +203,8 @@ while [[ $# -gt 0 ]]; do
             echo "  GO_TRADER_UPDATE_ALL_ROOT=<dir>  pin --all to the <dir>/go-trader-*/ glob (skips systemd auto-discovery; default: parent of this repo)"
             echo "  STATUS_PORT=<n>            override /health port (default: read from config, else 8099)"
             echo "  ACTIVE_TIMEOUT=<sec>       systemd is-active or signal SIGTERM wait (default: 30)"
-            echo "  HEALTH_TIMEOUT=<sec>       /health version-match poll timeout (default: 60)"
+            echo "  HEALTH_TIMEOUT=<sec>       /health version-match poll timeout (default: 60); the new version also gets"
+            echo "                      the measured seconds of the probe phase, because it answers after the same checks"
             echo ""
             echo "Go is resolved from: PATH, then /opt/homebrew/bin/go, then /usr/local/go/bin/go"
             exit 0
@@ -1617,6 +1618,7 @@ if ! update_feed_weight_grant_check "$grant_unit" "$probe_grant_config" ./go-tra
     fail "the shared feed weight record needs a writable /var/lib/go-trader/shared that the service account owns for this participating config — refusing to swap; the binary and the running service are unchanged"
 fi
 update_feed_weight_rollout_notice ./go-trader ./go-trader.new "$probe_grant_config"
+verify_health_timeout=$((health_timeout + SECONDS - phase_start + 1))
 end_phase
 
 if [[ -n "$tree_owner" ]]; then
@@ -1881,7 +1883,8 @@ fi
 url="http://localhost:${status_port}/health"
 waited=0
 verified=0
-while [[ $waited -lt $health_timeout ]]; do
+echo "[update] /health: waits up to ${verify_health_timeout}s for $ver (HEALTH_TIMEOUT ${health_timeout}s plus the probe phase)"
+while [[ $waited -lt $verify_health_timeout ]]; do
     body=$(curl -fsS --max-time 2 "$url" 2>/dev/null || true)
     if [[ -n "$body" ]]; then
         if [[ "$body" == *"\"version\":\"$ver\""* ]]; then

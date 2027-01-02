@@ -33,6 +33,7 @@ def _float_field(value):
 
 
 STRICT_CONTRACT = "okx_swap_positions_strict_v1"
+POSITIONS_CONTRACT = "okx_positions_v1"
 STRICT_POS_SIDES = ("long", "short", "net")
 STRICT_MARGIN_MODES = ("cross", "isolated")
 
@@ -110,12 +111,12 @@ def main():
     parser.add_argument("--strict", action="store_true",
                         help="emit the raw authenticated swap position rows under the strict kill-switch contract")
     parser.add_argument("--probe-only", action="store_true",
-                        help="startup compatibility probe: validate the argv shape, print the strict contract and exit 0 without a venue read")
+                        help="startup compatibility probe: validate the argv shape and the imports, print the contract and exit 0 without a venue read")
     args = parser.parse_args()
     if args.probe_only:
-        if not args.strict:
-            parser.error("--probe-only requires --strict")
-        print(json.dumps({"contract": STRICT_CONTRACT, "probe": True}))
+        from adapter import OKXExchangeAdapter
+        _okx_account_key_module()
+        print(json.dumps({"contract": STRICT_CONTRACT if args.strict else POSITIONS_CONTRACT, "probe": True}))
         return
     if args.strict:
         strict_main()

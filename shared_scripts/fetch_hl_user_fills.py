@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "platforms", "h
 
 
 PAGE_LIMIT_HARD = 200
+PROBE_CONTRACT = "hl_user_fills_v1"
 
 
 def _safe_int(v):
@@ -44,7 +45,12 @@ def main():
     parser.add_argument("--since-ms", type=int, required=True)
     parser.add_argument("--end-ms", type=int, default=0,
                         help="upper bound (ms epoch); defaults to now")
+    parser.add_argument("--probe-only", action="store_true",
+                        help="startup compatibility probe: validate the argv shape and the imports and exit 0 without a venue read")
     args = parser.parse_args()
+    if args.probe_only:
+        from adapter import HyperliquidExchangeAdapter
+        _emit({"contract": PROBE_CONTRACT, "probe": True})
 
     since_ms = args.since_ms
     end_ms = args.end_ms or int(time.time() * 1000)

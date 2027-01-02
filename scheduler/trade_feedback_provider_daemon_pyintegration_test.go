@@ -327,7 +327,7 @@ func (d *paidDaemon) scenario(t *testing.T) {
 	}
 	providers, checks := 0, 0
 	for _, line := range strings.Split(d.launchLog(), "\n") {
-		if strings.Contains(line, tradeFeedbackValidatorScript) || strings.Contains(line, improvementScript) {
+		if !strings.Contains(line, "--probe-only") && (strings.Contains(line, tradeFeedbackValidatorScript) || strings.Contains(line, improvementScript)) {
 			if strings.Contains(line, "--timeout-s") {
 				providers++
 			} else if strings.Contains(line, paidAnalysisReadyArg) {

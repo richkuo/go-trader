@@ -21,6 +21,7 @@ from htf_filter import (
 )
 from regime import latest_regime, parse_regime_windows_spec_json, prepare_check_regime
 
+EXECUTE_CONTRACT = "topstep_execute_v1"
 TEXT_INDICATOR_COLUMNS = ("eom_reason", "vsb_reason", "invfvg_reason")
 FULL_PRECISION_INDICATOR_PREFIXES = ("vsb_", "invfvg_")
 
@@ -377,7 +378,13 @@ def main():
         parser.add_argument("--side", required=True, choices=["buy", "sell"])
         parser.add_argument("--contracts", type=int, required=True)
         parser.add_argument("--mode", default="live")
+        parser.add_argument("--probe-only", action="store_true",
+                            help="startup compatibility probe: validate the argv shape and the imports and exit 0 without trading")
         args = parser.parse_args()
+        if args.probe_only:
+            from adapter import TopStepExchangeAdapter
+            print(json.dumps({"contract": EXECUTE_CONTRACT, "probe": True}))
+            return
         run_execute(args.symbol, args.side, args.contracts, args.mode)
     else:
         import argparse

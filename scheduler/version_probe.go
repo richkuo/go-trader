@@ -1,18 +1,7 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"sort"
-	"strings"
-	"syscall"
-	"time"
 )
 
 var probeArgv = []string{
@@ -128,6 +117,25 @@ var okxStopProbeArgv = []string{
 
 var okxStrictPositionsProbeArgv = []string{"--strict", "--probe-only"}
 
+var updateStopLossProbeArgv = []string{
+	"--update-stop-loss",
+	"--symbol=BTC", "--side=long", "--size=0", "--trigger-px=1",
+	"--cancel-stop-loss-oid=1",
+	"--mode=paper",
+	"--probe-only",
+}
+
+var topstepExecuteProbeArgv = []string{
+	"--execute", "--symbol=ES", "--side=buy", "--contracts=0", "--mode=paper", "--probe-only",
+}
+
+var tuneLiveProbeArgv = []string{
+	"--config", "probe.json", "--strategy", "probe", "--out-dir", "probe", "--json", "probe.json", "--overrides", "probe.json",
+	"--expected-config-sha256", "probe", "--evidence-before", "probe", "--improvement-rank", "--probe-only",
+}
+
+var ibkrOptionMarksProbeArgv = []string{"--platform=ibkr", "--probe-only"}
+
 var sizedCloseProbeArgv = []string{
 	"--symbol=BTC", "--mode=live", "--sz=0.01",
 	"--side=sell", "--close-mode=reduce_only",
@@ -193,6 +201,8 @@ var quotePositionProbeArgv = []string{
 	"--quote-position", "--symbol=BTC", "--mode=live", "--probe-only",
 }
 
+const quoteOrderProbeArgvs = 3
+
 var quoteProbeArgvs = [][]string{quotePlaceProbeArgv, quoteStopPlaceProbeArgv, quoteCancelProbeArgv, quoteStatusProbeArgv, quoteRecoverProbeArgv, quotePositionProbeArgv}
 
 var cancelOrderProbeArgv = []string{
@@ -217,39 +227,23 @@ var fetchCandlesProbeArgv = []string{
 	"--platform=binanceus", "--type=spot", "--symbol=BTC/USDT", "--timeframe=1h", "--limit=1", "--probe-only",
 }
 
-var checkRegimeProbeArgv = []string{
-	"--platform=binanceus", "--symbol=BTC/USDT", "--timeframe=1h",
-	"--regime-windows-spec-json", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`,
-	"--ohlcv-limit", "200", "--min-bars", "30",
-	regimeClosedHistoryFlag,
-	"--probe-only",
+func regimeBundleProbeArgv(platform, assetClass string, market bool) []string {
+	symbol, timeframe, spec := "BTC", "1h", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`
+	if assetClass == robinhoodAssetClassStock {
+		symbol, timeframe, spec = "SPY", optionsRegimeTimeframe, optionsRegimeWindowsSpecJSON
+	}
+	args := []string{"--platform=" + platform, "--symbol=" + symbol, "--timeframe=" + timeframe, "--regime-windows-spec-json", spec, "--ohlcv-limit", "200", "--min-bars", "30"}
+	if assetClass != "" {
+		args = append(args, "--asset-class", assetClass)
+	}
+	if market {
+		args = append(args, "--market-stdin")
+	}
+	return append(args, regimeClosedHistoryFlag, "--probe-only")
 }
 
-var checkRegimeMarketProbeArgv = []string{
-	"--platform=hyperliquid", "--symbol=BTC", "--timeframe=1h",
-	"--regime-windows-spec-json", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`,
-	"--ohlcv-limit", "200", "--min-bars", "30",
-	"--market-stdin",
-	regimeClosedHistoryFlag,
-	"--probe-only",
-}
-
-var checkRegimeRobinhoodCryptoProbeArgv = []string{
-	"--platform=robinhood", "--symbol=BTC", "--timeframe=1h",
-	"--regime-windows-spec-json", `{"default":{"classifier":"adx","period":14,"adx_threshold":20}}`,
-	"--ohlcv-limit", "200", "--min-bars", "30",
-	"--asset-class", robinhoodAssetClassCrypto,
-	regimeClosedHistoryFlag,
-	"--probe-only",
-}
-
-var checkRegimeRobinhoodStockProbeArgv = []string{
-	"--platform=robinhood", "--symbol=SPY", "--timeframe=" + optionsRegimeTimeframe,
-	"--regime-windows-spec-json", optionsRegimeWindowsSpecJSON,
-	"--ohlcv-limit", "100", "--min-bars", "30",
-	"--asset-class", robinhoodAssetClassStock,
-	regimeClosedHistoryFlag,
-	"--probe-only",
+var fetchCandlesOptionsProbeArgv = []string{
+	"--platform=deribit", "--type=options", "--symbol=BTC", "--timeframe=1d", "--limit=1", "--probe-only",
 }
 
 var fetchCandlesRobinhoodStockProbeArgv = []string{
@@ -262,157 +256,6 @@ var strategyTunerSchemaProbeArgv = []string{
 
 var simulateStrategyProbeArgv = []string{"--probe-only"}
 
-const probeTimeout = 15 * time.Second
-
-var probeOneCheckScriptFn = probeOneCheckScript
-
-func probeCheckScripts(cfg *Config) error {
-	scripts := uniqueCheckScripts(cfg)
-	for _, script := range scripts {
-		if err := probeOneCheckScriptFn(script, probeArgv); err != nil {
-			return err
-		}
-		if err := probeOneCheckScriptFn(script, probeCompositeArgv); err != nil {
-			return err
-		}
-		if configUsesRegimeOverrideScript(cfg, script) {
-			if err := probeRegimeOverrideContract(script); err != nil {
-				return err
-			}
-		}
-		if filepath.Base(script) == "check_hyperliquid.py" {
-			if err := probeOneCheckScriptFn(script, fetchATRProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, executeProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, limitOpenProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, limitStatusProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, syncProtectionProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, cancelOrderProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, listOpenOrdersProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, hyperliquidBatchProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, hyperliquidMarketCheckProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, hyperliquidMarketCheckCompositeProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, recoverEntryProbeArgv); err != nil {
-				return err
-			}
-			if configUsesRegimeSide(cfg) {
-				if err := probeRegimeSideContract(script); err != nil {
-					return err
-				}
-			}
-			for _, argv := range quoteProbeArgvs {
-				if err := probeOneCheckScriptFn(script, argv); err != nil {
-					return err
-				}
-			}
-		}
-		if filepath.Base(script) == "check_okx.py" {
-			if err := probeOneCheckScriptFn(script, okxExecuteProbeArgv); err != nil {
-				return err
-			}
-			if err := probeOneCheckScriptFn(script, okxRecoverEntryProbeArgv); err != nil {
-				return err
-			}
-		}
-	}
-	if ibkrScripts := ibkrOptionsCheckScripts(cfg); len(ibkrScripts) > 0 {
-		if err := probeOneScriptContractFn(optionMarksScript, ibkrOptionMarksProbeArgv, optionMarksContract); err != nil {
-			return err
-		}
-		for _, script := range ibkrScripts {
-			if err := probeOneScriptContractFn(script, optionCalendarProbeArgv("ibkr"), optionCalendarContract); err != nil {
-				return err
-			}
-		}
-	}
-	if anyHLLiveReconcilable(cfg) {
-		if err := probeOneCheckScriptFn(hyperliquidLiveCloseScript, sizedCloseProbeArgv); err != nil {
-			return err
-		}
-	}
-	if anyOKXLivePerps(cfg) {
-		if err := probeOneScriptContractFn(okxFetchPositionsScript, okxStrictPositionsProbeArgv, okxStrictPositionsContract); err != nil {
-			return err
-		}
-	}
-	if anyOKXLiveStop(cfg) {
-		if err := probeOneScriptContractFn(okxStopScript, okxStopProbeArgv, okxStopContract); err != nil {
-			return err
-		}
-	}
-	if anyHyperliquidLive(cfg) {
-		if err := probeOneCheckScriptFn(hlAgentStatusScript, hlAgentStatusProbeArgv); err != nil {
-			return err
-		}
-	}
-	if modelCallsNeedReviewScript(cfg) {
-		if err := probeOneCheckScriptFn(llmEntryAnalysisScript, llmReviewProbeArgv); err != nil {
-			return err
-		}
-	}
-	if len(scripts) > 0 {
-		if err := probeCandleScript(candleScriptProbes(cfg)); err != nil {
-			return err
-		}
-		if err := probeOneCheckScriptFn("shared_scripts/strategy_tuner_schema.py", strategyTunerSchemaProbeArgv); err != nil {
-			return err
-		}
-		if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeProbeArgv); err != nil {
-			return err
-		}
-		if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeMarketProbeArgv); err != nil {
-			return err
-		}
-		if anyRobinhoodSpot(cfg) {
-			if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeRobinhoodCryptoProbeArgv); err != nil {
-				return err
-			}
-		}
-		if anyRobinhoodOptionsInPython(cfg) {
-			if err := probeOneCheckScriptFn(regimeCheckScript, checkRegimeRobinhoodStockProbeArgv); err != nil {
-				return err
-			}
-		}
-		if err := probeOneCheckScriptFn("shared_scripts/simulate_strategy.py", simulateStrategyProbeArgv); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func candleScriptProbes(cfg *Config) [][]string {
-	if len(uniqueCheckScripts(cfg)) == 0 {
-		return nil
-	}
-	var out [][]string
-	if slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool { return diagnosticsUsesCandleScript(cfg, sc) }) {
-		out = append(out, fetchCandlesProbeArgv)
-	}
-	if anyRobinhoodOptions(cfg) {
-		out = append(out, fetchCandlesRobinhoodStockProbeArgv)
-	}
-	return out
-}
-
 func diagnosticsUsesCandleScript(cfg *Config, sc StrategyConfig) bool {
 	switch {
 	case sc.Platform == markVenueHyperliquid:
@@ -421,49 +264,6 @@ func diagnosticsUsesCandleScript(cfg *Config, sc StrategyConfig) bool {
 		return binanceUSClientReads(cfg) != binanceUSReadsGo
 	}
 	return !strategyEngineRobinhood(sc)
-}
-
-func addedCandleScriptProbes(cfg, next *Config) [][]string {
-	current := candleScriptProbes(cfg)
-	return slices.DeleteFunc(candleScriptProbes(next), func(argv []string) bool {
-		return slices.ContainsFunc(current, func(known []string) bool { return slices.Equal(known, argv) })
-	})
-}
-
-func probeCandleScript(probes [][]string) error {
-	for _, argv := range probes {
-		if err := probeOneCheckScriptFn(uiCandlesScript, argv); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func anyHLLiveReconcilable(cfg *Config) bool {
-	for _, sc := range cfg.Strategies {
-		if isHLLiveReconcilable(sc) {
-			return true
-		}
-	}
-	return false
-}
-
-func anyOKXLivePerps(cfg *Config) bool {
-	for _, sc := range cfg.Strategies {
-		if sc.Platform == "okx" && sc.Type == "perps" && okxIsLive(sc.Args) {
-			return true
-		}
-	}
-	return false
-}
-
-func anyOKXLiveStop(cfg *Config) bool {
-	for _, sc := range cfg.Strategies {
-		if okxPerpsStrategy(sc) && okxIsLive(sc.Args) && okxStopWanted(sc) {
-			return true
-		}
-	}
-	return false
 }
 
 func uniqueCheckScripts(cfg *Config) []string {
@@ -482,6 +282,15 @@ func uniqueCheckScripts(cfg *Config) []string {
 	return out
 }
 
+func anyRobinhoodOptions(cfg *Config) bool {
+	for _, sc := range cfg.Strategies {
+		if sc.Type == "options" && sc.Platform == "robinhood" {
+			return true
+		}
+	}
+	return false
+}
+
 func regimeSideProbeArgv(base []string, openSide string) []string {
 	out := append([]string{}, base...)
 	for i := 0; i+1 < len(out); i++ {
@@ -492,182 +301,6 @@ func regimeSideProbeArgv(base []string, openSide string) []string {
 	return out
 }
 
-var probeOneCheckScriptRejectsFn = probeOneCheckScriptRejects
-
-func probeRegimeSideContract(script string) error {
-	for _, base := range [][]string{probeArgv, probeCompositeArgv} {
-		for _, side := range []string{regimeSideLong, regimeSideShort, regimeSideNone} {
-			if err := probeOneCheckScriptFn(script, regimeSideProbeArgv(base, side)); err != nil {
-				return err
-			}
-		}
-		if err := probeOneCheckScriptRejectsFn(script, regimeSideProbeArgv(base, "sideways")); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func probeOneCheckScriptRejects(script string, argv []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ".venv/bin/python3", egressPythonArgv(script, argv)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = egressChildEnvironment(nil)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return fmt.Errorf("%s: probe timed out after %s", script, probeTimeout)
-	}
-	if err == nil {
-		return fmt.Errorf("%s accepted an invalid regime_side open_side request under --probe-only (binary/Python version mismatch: the check script does not validate open_side; sync Python with scripts/update.sh)", script)
-	}
-	if !strings.Contains(stderr.String(), "open_side") {
-		return formatProbeFailure(script, err, stderr.String(), stdout.String())
-	}
-	return nil
-}
-
-func probeOneCheckScript(script string, argv []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, ".venv/bin/python3", egressPythonArgv(script, argv)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = egressChildEnvironment(nil)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return fmt.Errorf("%s: probe timed out after %s", script, probeTimeout)
-	}
-	if err != nil {
-		return formatProbeFailure(script, err, stderr.String(), stdout.String())
-	}
-	return nil
-}
-
-var ibkrOptionMarksProbeArgv = []string{"--platform=ibkr", "--probe-only"}
-
-func ibkrOptionsCheckScripts(cfg *Config) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, sc := range cfg.Strategies {
-		if sc.Type == "options" && sc.Platform == "ibkr" && sc.Script != "" && !seen[sc.Script] {
-			seen[sc.Script] = true
-			out = append(out, sc.Script)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-var probeOneScriptContractFn = probeOneScriptContract
-
-func anyRobinhoodSpot(cfg *Config) bool {
-	for _, sc := range cfg.Strategies {
-		if sc.Type == "spot" && sc.Platform == "robinhood" {
-			return true
-		}
-	}
-	return false
-}
-
-func anyRobinhoodOptions(cfg *Config) bool {
-	for _, sc := range cfg.Strategies {
-		if sc.Type == "options" && sc.Platform == "robinhood" {
-			return true
-		}
-	}
-	return false
-}
-
-func anyRobinhoodOptionsInPython(cfg *Config) bool {
-	return slices.ContainsFunc(cfg.Strategies, func(sc StrategyConfig) bool {
-		return sc.Type == "options" && sc.Platform == regimePlatformRobinhood && !robinhoodDecidesInGo(sc, cfg.Regime)
-	})
-}
-
-func probeOneScriptContract(script string, argv []string, contract string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ".venv/bin/python3", egressPythonArgv(script, argv)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = egressChildEnvironment(nil)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return fmt.Errorf("%s: probe timed out after %s", script, probeTimeout)
-	}
-	if err != nil {
-		return formatProbeFailure(script, err, stderr.String(), stdout.String())
-	}
-	dec := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-	var doc struct {
-		Contract string `json:"contract"`
-		Probe    bool   `json:"probe"`
-	}
-	if derr := dec.Decode(&doc); derr != nil {
-		return fmt.Errorf("%s --probe-only wrote no %s document (binary/Python version mismatch; sync Python with scripts/update.sh): %v; stdout: %s", script, contract, derr, strings.TrimSpace(stdout.String()))
-	}
-	var extra json.RawMessage
-	if derr := dec.Decode(&extra); derr != io.EOF {
-		return fmt.Errorf("%s --probe-only wrote more than one JSON document (binary/Python version mismatch)", script)
-	}
-	if doc.Contract != contract || !doc.Probe {
-		return fmt.Errorf("%s --probe-only reports contract %q, want %q (binary/Python version mismatch; sync Python with scripts/update.sh)", script, doc.Contract, contract)
-	}
-	return nil
-}
-
-func formatProbeFailure(script string, runErr error, stderr, stdout string) error {
-	stderr = strings.TrimSpace(stderr)
-	stdout = strings.TrimSpace(stdout)
-	detail := stderr
-	if detail == "" {
-		detail = stdout
-	}
-	if detail == "" {
-		detail = runErr.Error()
-	}
-	if probeFailureScriptMissing(detail) {
-		return fmt.Errorf("%s missing from deploy tree (sync Python with binary, e.g. scripts/update.sh): %s", script, detail)
-	}
-	return fmt.Errorf("%s rejected --probe-only argv (binary/Python version mismatch?): %s", script, detail)
-}
-
-func probeFailureScriptMissing(detail string) bool {
-	return strings.Contains(detail, "can't open file")
-}
-
-func configUsesRegimeOverrideScript(cfg *Config, script string) bool {
-	if cfg == nil {
-		return false
-	}
-	for _, sc := range cfg.Strategies {
-		if sc.RegimeOverrideAllowed && sc.Script == script {
-			return true
-		}
-	}
-	return false
-}
-
 func regimeOverrideProbeArgv(base []string, override string) []string {
 	out := append([]string{}, base...)
 	for i := 0; i+1 < len(out); i++ {
@@ -676,43 +309,4 @@ func regimeOverrideProbeArgv(base []string, override string) []string {
 		}
 	}
 	return out
-}
-
-func probeRegimeOverrideContract(script string) error {
-	for _, base := range [][]string{probeArgv, probeCompositeArgv} {
-		if err := probeOneCheckScriptFn(script, regimeOverrideProbeArgv(base, `{"revision":1,"label":"ranging","windows":["default"]}`)); err != nil {
-			return err
-		}
-		if err := probeOneCheckScriptRejectsContractFn(script, regimeOverrideProbeArgv(base, `{"revision":0,"label":"ranging","windows":["default"]}`), "regime_override"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-var probeOneCheckScriptRejectsContractFn = probeOneCheckScriptRejectsContract
-
-func probeOneCheckScriptRejectsContract(script string, argv []string, field string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ".venv/bin/python3", egressPythonArgv(script, argv)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = egressChildEnvironment(nil)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return fmt.Errorf("%s: probe timed out after %s", script, probeTimeout)
-	}
-	if err == nil {
-		return fmt.Errorf("%s accepted an invalid %s request under --probe-only (binary/Python version mismatch: the check script does not read %s; sync Python with scripts/update.sh)", script, field, field)
-	}
-	if !strings.Contains(stderr.String(), field) {
-		return formatProbeFailure(script, err, stderr.String(), stdout.String())
-	}
-	return nil
 }
