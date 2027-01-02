@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -631,6 +632,14 @@ func pythonContractsFromState(cfg *Config, state *AppState, mu *sync.RWMutex, st
 	return b.set
 }
 
+var pythonOptionalOperationsThatRefuse = []string{"preview", "tuner_metadata", "entry_review", "options_candles"}
+
+func (s pythonContractSet) optional(refuse bool) []pythonContract {
+	return slices.DeleteFunc(s.list(pythonContractOptional), func(c pythonContract) bool {
+		return slices.Contains(pythonOptionalOperationsThatRefuse, c.Key.Operation) != refuse
+	})
+}
+
 var pythonContractOmitted = func(pythonContractKey) bool { return false }
 
 type pythonContractGeneration struct {
@@ -650,6 +659,18 @@ type pythonContractGuard struct {
 var pythonContracts pythonContractGuard
 
 func (g *pythonContractGuard) bind(notify func(string)) { g.notify.Store(&notify) }
+
+func (g *pythonContractGuard) warnInBackground(ctx context.Context, contracts []pythonContract) {
+	g.sending.Go(func() { g.warn(ctx, contracts) })
+}
+
+func (g *pythonContractGuard) warn(ctx context.Context, contracts []pythonContract) {
+	var notify func(string)
+	if bound := g.notify.Load(); bound != nil {
+		notify = *bound
+	}
+	warnPythonContracts(ctx, contracts, notify)
+}
 
 func (g *pythonContractGuard) waitSent(limit time.Duration) {
 	done := make(chan struct{})

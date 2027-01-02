@@ -1098,7 +1098,12 @@ func main() {
 		go runConfigMigrationDM(cfg, notifier, *configPath)
 	}
 
-	requirePythonContracts(pythonConfigContracts.list(pythonContractOptional))
+	requirePythonContracts(pythonConfigContracts.optional(true))
+	if *once {
+		pythonContracts.warn(shutdownReadOnlyCtx, pythonConfigContracts.optional(false))
+	} else {
+		pythonContracts.warnInBackground(shutdownReadOnlyCtx, pythonConfigContracts.optional(false))
+	}
 
 	if hlAgentStatusEnabled(cfg) {
 		firstDelay := runHLAgentStatusStartup(notifier)
@@ -1211,9 +1216,10 @@ func main() {
 			return err
 		}
 		nextContracts := pythonContractsForConfig(nextCfg).with(pythonContractsFromState(nextCfg, state, &mu, store))
-		for _, use := range []pythonContractUse{pythonContractRequired, pythonContractOptional} {
-			if err := checkPythonContracts(nextContracts.addedTo(pythonContracts.current()).list(use)); err != nil {
-				err = fmt.Errorf("the %s Python check failed: %s", use, processEgress.redact(err.Error()))
+		addedContracts := nextContracts.addedTo(pythonContracts.current())
+		for _, contracts := range [][]pythonContract{addedContracts.list(pythonContractRequired), addedContracts.optional(true)} {
+			if err := checkPythonContracts(contracts); err != nil {
+				err = fmt.Errorf("the %s Python check failed: %s", contracts[0].Use, processEgress.redact(err.Error()))
 				fmt.Fprintf(os.Stderr, "[reload] ERROR: reload rejected; keeping previous config: %v\n", err)
 				return err
 			}
@@ -1246,6 +1252,7 @@ func main() {
 		if entryStylesCommitted {
 			globalEntryStyles.reportFailure(entryStyles)
 		}
+		pythonContracts.warnInBackground(shutdownReadOnlyCtx, addedContracts.optional(false))
 		reportHLReadBudget(cfg, refreshHLProtectiveDemand(cfg, state, store, &mu))
 		settingsJournalRun.finishAdoption(cfg, true)
 		recordCashChanges(settingsJournalRun, cfg, reloadCashBefore, reloadCashAfter, "fixed_capital_reload")

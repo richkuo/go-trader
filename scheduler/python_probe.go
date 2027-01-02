@@ -116,7 +116,7 @@ func regimeSideProbes() []pythonProbe {
 }
 
 func probeOneCheckScript(script string, argv []string) error {
-	return runPythonProbe(script, pythonExitProbe(argv...))
+	return runPythonProbe(context.Background(), script, pythonExitProbe(argv...))
 }
 
 func execPythonProbe(parent context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
@@ -151,8 +151,8 @@ func clipPythonFailure(text string) string {
 	return strings.ToValidUTF8(text[:pythonFailureNoticeSize], "") + "\n... (the service log has the full text)"
 }
 
-func runPythonProbe(script string, p pythonProbe) error {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+func runPythonProbe(parent context.Context, script string, p pythonProbe) error {
+	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
 	stdout, stderr, err := execPythonProbe(ctx, egressPythonArgv(script, p.Argv), p.Stdin)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -228,20 +228,24 @@ type pythonProbeJob struct {
 	Err      error
 }
 
-func checkPythonContracts(contracts []pythonContract) error {
-	if len(contracts) == 0 {
+func pythonInterpreterProblem(contracts []pythonContract) error {
+	problem := ""
+	switch currentPythonInterpreter() {
+	case pythonInterpreterPresent:
 		return nil
+	case pythonInterpreterAbsent:
+		problem = "is not installed, but these Python checks need it"
+	default:
+		problem = "is present but is not a usable executable; these Python checks need it"
 	}
 	names := make([]string, len(contracts))
 	for i, c := range contracts {
 		names[i] = fmt.Sprintf("%s (%s)", c.Key, c.reasonText())
 	}
-	switch currentPythonInterpreter() {
-	case pythonInterpreterAbsent:
-		return fmt.Errorf("%s is not installed, but these Python checks need it:\n%s", pythonInterpreterPath, strings.Join(names, "\n"))
-	case pythonInterpreterUnusable:
-		return fmt.Errorf("%s is present but is not a usable executable; these Python checks need it:\n%s", pythonInterpreterPath, strings.Join(names, "\n"))
-	}
+	return fmt.Errorf("%s %s:\n%s", pythonInterpreterPath, problem, strings.Join(names, "\n"))
+}
+
+func runPythonContractProbes(ctx context.Context, contracts []pythonContract, stopAtFailure bool) []*pythonProbeJob {
 	var jobs []*pythonProbeJob
 	started := time.Now()
 	for _, c := range contracts {
@@ -257,31 +261,75 @@ func checkPythonContracts(contracts []pythonContract) error {
 	var wg sync.WaitGroup
 	for range min(pythonProbeWorkers, len(jobs)) {
 		wg.Go(func() {
-			for !failed.Load() {
+			for ctx.Err() == nil && !(stopAtFailure && failed.Load()) {
 				i := int(next.Add(1)) - 1
 				if i >= len(jobs) {
 					return
 				}
 				job := jobs[i]
-				if job.Err = runPythonProbe(job.Contract.Key.Script, job.Probe); job.Err != nil {
+				if job.Err = runPythonProbe(ctx, job.Contract.Key.Script, job.Probe); job.Err != nil {
 					failed.Store(true)
 				}
 			}
 		})
 	}
 	wg.Wait()
+	if !failed.Load() && ctx.Err() == nil {
+		fmt.Printf("[python-contracts] checked %d contracts with %d probes in %s\n", len(contracts), len(jobs), time.Since(started).Round(time.Millisecond))
+	}
+	return slices.DeleteFunc(jobs, func(job *pythonProbeJob) bool { return job.Err == nil })
+}
+
+func checkPythonContracts(contracts []pythonContract) error {
+	if len(contracts) == 0 {
+		return nil
+	}
+	if err := pythonInterpreterProblem(contracts); err != nil {
+		return err
+	}
 	var failures []string
-	for _, job := range jobs {
-		if job.Err == nil {
-			continue
-		}
-		if text := fmt.Sprintf("%s: %v (used because: %s)", job.Contract.Key, job.Err, job.Contract.reasonText()); !slices.Contains(failures, text) {
+	for _, job := range runPythonContractProbes(context.Background(), contracts, true) {
+		if text := job.failure(); !slices.Contains(failures, text) {
 			failures = append(failures, text)
 		}
 	}
 	if len(failures) > 0 {
 		return errors.New(strings.Join(failures, "\n"))
 	}
-	fmt.Printf("[python-contracts] checked %d contracts with %d probes in %s\n", len(contracts), len(jobs), time.Since(started).Round(time.Millisecond))
 	return nil
+}
+
+func (job *pythonProbeJob) failure() string {
+	return fmt.Sprintf("%s: %v (used because: %s)", job.Contract.Key, job.Err, job.Contract.reasonText())
+}
+
+func cleanPythonFailure(text string) string {
+	return processEgress.redact(tradeFeedbackRedact(maskHLKeyLike(redactModelCallText(text)), ""))
+}
+
+func warnPythonContracts(ctx context.Context, contracts []pythonContract, notify func(string)) {
+	if len(contracts) == 0 {
+		return
+	}
+	var failures []string
+	if err := pythonInterpreterProblem(contracts); err != nil {
+		failures = append(failures, cleanPythonFailure(err.Error()))
+	} else {
+		reported := map[pythonContractKey]bool{}
+		for _, job := range runPythonContractProbes(ctx, contracts, false) {
+			if !reported[job.Contract.Key] {
+				reported[job.Contract.Key] = true
+				failures = append(failures, cleanPythonFailure(job.failure()))
+			}
+		}
+	}
+	if len(failures) == 0 || ctx.Err() != nil {
+		return
+	}
+	for _, text := range failures {
+		fmt.Printf("[python-contracts] WARN: an optional tool failed its check; trading continues: %s\n", strings.Join(strings.Fields(text), " "))
+	}
+	if notify != nil {
+		notify(fmt.Sprintf("**Optional Python tool check failed** — trading continues, but these tools may not work until the deploy is fixed (`bash scripts/update.sh --restart`):\n```\n%s\n```", clipPythonFailure(strings.Join(failures, "\n"))))
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -139,6 +140,7 @@ func pcCases(t *testing.T) {
 		t.Run("required_by_config", pcCaseRequiredByConfig)
 		t.Run("interpreter", pcCaseInterpreter)
 		t.Run("refused_start", pcCaseRefusedStart)
+		t.Run("warned_start", pcCaseWarnedStart)
 	})
 }
 
@@ -321,8 +323,8 @@ func pcCaseRefusedStart(t *testing.T) {
 	}{
 		{"required", hyperliquidCheckScript, "check", nil},
 		{"required_once", hyperliquidCheckScript, "check", []string{"--once"}},
-		{"optional", pythonTuningScript, "tuning", nil},
-		{"optional_once", pythonTuningScript, "tuning", []string{"--once"}},
+		{"optional", pythonPreviewScript, "preview", nil},
+		{"optional_once", pythonPreviewScript, "preview", []string{"--once"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -339,7 +341,7 @@ func pcCaseRefusedStart(t *testing.T) {
 			if sent := tg.matching("**Startup probe failed**"); len(sent) != 1 || !strings.Contains(sent[0], "refusing to start (exit 78") || !strings.Contains(sent[0], pcBrokenOnPurpose) {
 				t.Errorf("owner messages %q", sent)
 			}
-			if c.script == pythonTuningScript {
+			if c.script == pythonPreviewScript {
 				return
 			}
 			venue.mu.Lock()
@@ -352,6 +354,70 @@ func pcCaseRefusedStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func pcCaseWarnedStart(t *testing.T) {
+	t.Parallel()
+	const warning, title = "[python-contracts] WARN: an optional tool failed its check; trading continues: ", "**Optional Python tool check failed**"
+	setup := func(t *testing.T, broken ...string) (*bnDaemonFixture, *pcTelegram) {
+		f, tg := newBNDaemonFixture(t), newPCTelegram(t)
+		f.root = pcStage(t)
+		for _, script := range broken {
+			pcReplace(t, f.root, script, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
+		}
+		f.env = append(f.env, pythonContractOmitTestEnv+"=", "HYPERLIQUID_ACCOUNT_ADDRESS=", manualRegimeTestHLInfoEnv+"="+newHLReadsVenue(t).srv.URL, manualRegimeTestHLWSEnv+"=ws://127.0.0.1:1")
+		return f, tg
+	}
+	t.Run("once", func(t *testing.T) {
+		t.Parallel()
+		f, tg := setup(t, pythonDriftScript, improvementScript)
+		f.writeChecks("go", nil, bnStrategy("bn-a", "hold", "A/USDT", nil))
+		tg.attach(f)
+		out, code := f.once()
+		if code != 0 || !strings.Contains(out, "exiting after single cycle") || strings.Count(out, warning) != 2 {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		sent := tg.matching(title)
+		if len(sent) != 1 {
+			t.Fatalf("owner messages %q", sent)
+		}
+		for _, key := range []string{pythonDriftScript + " drift:", improvementScript + " improvement_analysis:"} {
+			if !strings.Contains(out, warning+key) || !strings.Contains(sent[0], key) {
+				t.Errorf("%s is not reported in %q\n%s", key, sent[0], out)
+			}
+		}
+	})
+	t.Run("daemon_and_reload", func(t *testing.T) {
+		t.Parallel()
+		f, tg := setup(t, pythonDriftScript, diMomentumScript)
+		f.writeChecks("go", nil, pcHyperliquid("hl-a", "paper", map[string]any{"strategy_engine": "python", "stop_loss_atr_mult": 1,
+			"di_momentum_alert": map[string]any{"enabled": true, "profiles": []DIMomentumProfile{diMomProfile5m}}}))
+		tg.attach(f)
+		engine := func(name string) {
+			f.editConfig(func(doc map[string]any) {
+				doc["market_feed"], doc["support_jobs"] = "websocket", map[string]any{"di_momentum": name}
+			})
+		}
+		engine(supportJobEngineGo)
+		d := f.start()
+		d.waitCycles(1)
+		d.waitLog("the drift warning", 60*time.Second, func(out string) bool { return strings.Contains(out, warning+pythonDriftScript+" drift:") })
+		if out := d.output(); strings.Count(out, warning) != 1 {
+			t.Errorf("more than the drift tool is reported\n%s", out)
+		}
+		engine(supportJobEnginePython)
+		if err := d.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		d.waitLog("the accepted reload and its warning", 60*time.Second, func(out string) bool {
+			return strings.Contains(out, "support_jobs.di_momentum: go (config) -> python (config)") && strings.Contains(out, warning+diMomentumScript+" momentum:")
+		})
+		d.waitFreshCycle()
+		d.stop()
+		if out, sent := d.output(), tg.matching(title); strings.Count(out, warning) != 2 || strings.Contains(out, "[reload] ERROR") || len(sent) != 2 || !strings.Contains(sent[1], diMomentumScript) {
+			t.Errorf("owner messages %q\n%s", sent, out)
+		}
+	})
 }
 
 func pcCaseMissedLiveStop(t *testing.T) {
