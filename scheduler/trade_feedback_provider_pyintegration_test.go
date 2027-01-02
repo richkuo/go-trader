@@ -102,8 +102,12 @@ func (r *paidRig) run(engines ...string) (views map[string]tradeFeedbackAnalysis
 	views, sends = map[string]tradeFeedbackAnalysisView{}, map[string][]tfaAPIStubRequest{}
 	for _, engine := range engines {
 		views[engine] = r.engines[engine].waitTerminalWithin(trSID, ids[engine], 120*time.Second)
-		if suffix := " " + ids[engine] + ": " + views[engine].Status + "; engine=" + engine + "\n"; !strings.Contains(r.logs.String(), suffix) {
-			r.t.Errorf("the log has no outcome line %q", suffix)
+		suffix := " " + ids[engine] + ": " + views[engine].Status + "; engine=" + engine + "\n"
+		for deadline := time.Now().Add(5 * time.Second); !strings.Contains(r.logs.String(), suffix); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				r.t.Errorf("the log has no outcome line %q", suffix)
+				break
+			}
 		}
 	}
 	for _, call := range r.stub.calls()[before:] {
