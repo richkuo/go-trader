@@ -1513,13 +1513,9 @@ update_recovery_run() {
     real_curl=$(command -v curl)
     cat >"$curl_wrap_dir/curl" <<EOS
 #!/usr/bin/env bash
-if [[ -n "\${CURL_FAIL_HEALTH_COUNT_FILE:-}" && "\$*" == *"/health"* ]]; then
-    n=\$(cat "\$CURL_FAIL_HEALTH_COUNT_FILE" 2>/dev/null || echo 0)
-    if [[ "\$n" -lt 3 ]]; then
-        echo \$((n + 1)) >"\$CURL_FAIL_HEALTH_COUNT_FILE"
-        printf '{"version":"wrong-version","pid":999999}\n'
-        exit 0
-    fi
+if [[ -n "\${CURL_FAIL_HEALTH_UNTIL_RECOVERY:-}" && "\$*" == *"/health"* ]] && ! grep -q 'recovery: starting recovery' "$WORK/last.out"; then
+    printf '{"version":"wrong-version","pid":999999}\n'
+    exit 0
 fi
 exec "$real_curl" "\$@"
 EOS
@@ -1558,7 +1554,7 @@ EOS
         base_prev=$(file_fp "$tree/go-trader.prev")
         base_idx=$(file_fp "$tree/.git/index")
         sql "$tree/scheduler/state.db" "INSERT INTO trades (strategy_id, timestamp, symbol, side, quantity, price, value, details) VALUES ('hl-$name-a', '2026-09-05T00:00:00Z', 'ETH', 'buy', 1, 100, 100, 'pre-rsync-$ID')"
-        expect_exit 1 run_update "$tree" PATH="$curl_wrap_dir:$STUBBIN:$PATH" CURL_FAIL_HEALTH_COUNT_FILE="$WORK/fail-health-1" HEALTH_TIMEOUT=3 UV_STUB_MUTATE_VENV=1 GO_TRADER_UPDATE_RECOVERY_DIR="$rec_root" GO_TRADER_SERVICE="$tunit" bash scripts/update.sh --rsync-from "$rsync_clone" --restart
+        expect_exit 1 run_update "$tree" PATH="$curl_wrap_dir:$STUBBIN:$PATH" CURL_FAIL_HEALTH_UNTIL_RECOVERY=1 HEALTH_TIMEOUT=3 UV_STUB_MUTATE_VENV=1 GO_TRADER_UPDATE_RECOVERY_DIR="$rec_root" GO_TRADER_SERVICE="$tunit" bash scripts/update.sh --rsync-from "$rsync_clone" --restart
         assert_baseline_restored "rsync-health-mismatch" "$stale_sha" "$base_idx" "$base_managed" "$base_venv" "$base_bin" "$base_prev"
         [[ -n "$(sql "$tree/scheduler/state.db" "SELECT 1 FROM trades WHERE details = 'pre-rsync-$ID'")" ]] || fail "rsync recovery lost state.db trade"
 
@@ -1581,7 +1577,7 @@ EOS
     base_idx=$(file_fp "$tree/.git/index")
 
     if [[ "$part" == "swap" ]]; then
-        expect_exit 1 run_update "$tree" PATH="$curl_wrap_dir:$STUBBIN:$PATH" CURL_FAIL_HEALTH_COUNT_FILE="$WORK/fail-health-git" HEALTH_TIMEOUT=3 UV_STUB_MUTATE_VENV=1 GO_TRADER_UPDATE_RECOVERY_DIR="$rec_root" GO_TRADER_SERVICE="$tunit" bash scripts/update.sh --restart
+        expect_exit 1 run_update "$tree" PATH="$curl_wrap_dir:$STUBBIN:$PATH" CURL_FAIL_HEALTH_UNTIL_RECOVERY=1 HEALTH_TIMEOUT=3 UV_STUB_MUTATE_VENV=1 GO_TRADER_UPDATE_RECOVERY_DIR="$rec_root" GO_TRADER_SERVICE="$tunit" bash scripts/update.sh --restart
         assert_baseline_restored "git-health-mismatch" "$v1_sha" "$base_idx" "$base_managed" "$base_venv" "$base_bin" "$base_prev"
         grep -q "staged-doc-edit" "$tree/SKILL.md" || fail "git recovery lost staged SKILL.md edit"
         grep -q "unstaged-readme-edit" "$tree/README.md" || fail "git recovery lost unstaged README.md edit"

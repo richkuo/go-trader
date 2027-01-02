@@ -276,6 +276,7 @@ func pcCaseInterpreter(t *testing.T) {
 			t.Parallel()
 			f := newBNDaemonFixture(t)
 			f.root = pcStage(t)
+			f.env = append(f.env, pythonContractOmitTestEnv+"=")
 			f.writeChecks("go", nil, c.scs...)
 			f.editConfig(func(doc map[string]any) {
 				doc["market_feed"], doc["hyperliquid_client"] = "websocket", map[string]any{"reads": "go", "orders": "go"}
@@ -314,21 +315,32 @@ func pcCaseInterpreter(t *testing.T) {
 
 func pcCaseRefusedStart(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"--once"}, {}} {
-		t.Run(strings.Join(append([]string{"start"}, args...), ""), func(t *testing.T) {
+	for _, c := range []struct {
+		name, script, operation string
+		args                    []string
+	}{
+		{"required", hyperliquidCheckScript, "check", nil},
+		{"required_once", hyperliquidCheckScript, "check", []string{"--once"}},
+		{"optional", pythonTuningScript, "tuning", nil},
+		{"optional_once", pythonTuningScript, "tuning", []string{"--once"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f, tg, venue := newBNDaemonFixture(t), newPCTelegram(t), newHLReadsVenue(t)
 			f.root = pcStage(t)
-			pcReplace(t, f.root, hyperliquidCheckScript, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
-			f.env = append(f.env, manualRegimeTestHLInfoEnv+"="+venue.srv.URL)
+			pcReplace(t, f.root, c.script, "raise SystemExit('"+pcBrokenOnPurpose+"')\n")
+			f.env = append(f.env, manualRegimeTestHLInfoEnv+"="+venue.srv.URL, pythonContractOmitTestEnv+"=")
 			f.writeChecks("go", nil, pcHyperliquid("hl-a", "paper", map[string]any{"strategy_engine": "python"}))
 			tg.attach(f)
-			out, code := f.command(append([]string{"--config", f.cfgPath, "--status-port", fmt.Sprint(htfITFreePort(t))}, args...)...)
-			if code != ExitProbeFailure || !strings.Contains(out, "compatibility probe failed: "+hyperliquidCheckScript+" check:") {
+			out, code := f.command(append([]string{"--config", f.cfgPath, "--status-port", fmt.Sprint(htfITFreePort(t))}, c.args...)...)
+			if code != ExitProbeFailure || !strings.Contains(out, "compatibility probe failed: "+c.script+" "+c.operation+":") {
 				t.Errorf("exit %d\n%s", code, out)
 			}
 			if sent := tg.matching("**Startup probe failed**"); len(sent) != 1 || !strings.Contains(sent[0], "refusing to start (exit 78") || !strings.Contains(sent[0], pcBrokenOnPurpose) {
 				t.Errorf("owner messages %q", sent)
+			}
+			if c.script == pythonTuningScript {
+				return
 			}
 			venue.mu.Lock()
 			defer venue.mu.Unlock()
