@@ -30,7 +30,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 ## Repo (`scheduler/*.go`=`main`)
 - Side effects via `runPythonSideEffect*`(HL `orders:go`:`hlOrderOp`,RH:`rhOrderOp`;unknown=hold,resend=`internal/ordersafety`),NEVER `runPython`.Live HL book needs `confirmHyperliquidExecuteFill`(finite `AvgPx`,`TotalSz`>0);`check_hyperliquid.py execute` exits 1 on no fill
 - Live RH book ONLY from settled `robinhood_order_attempts` fill(row pre-send,1 unresolved/coin);flat ONLY via fresh strict read;sells<=`quantity_available`,emergency<=book
-- `planHLCloseOrder`=SOLE size+mode for SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
+- `planHLCloseOrder`=SOLE size+mode of SIZED live closes(execute/`type=manual`/force-close/hedge/open cleanup,not whole/ForceFullClose);refetch fail=uncapped reduce_only;short fill books fill.Rearm ONLY `resolveHLCloseRemainderStop`;Q=0 verify-first cancels unconfirmed SL/TP;ONE CRITICAL;`order_outcome`=SOLE outcome
 - UI:`mu>strategiesMu`,loopback only(container wildcard+token)
 - `config*.go`:`close_strategy` canonical,unknown-key guard
   - On-chain TP gate!=`len(tiers)>0`
@@ -54,16 +54,16 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
   - `ResetPortfolioKillSwitchManual`=sole DM reset,applied cycle-boundary ONLY(prompt code+latch instance);`AutoResetConfirmedFlatKillSwitch` live+paper;`ClearLatchedKillSwitchSharedWallet` `ScopeLive` only
   - Every reset keeps peak+sets `PeakRebaselinePending`;new peak ONLY first eligible reading(`scopePeakRebaselineEligible`),ONE `SavePartition` tx;new latch cancels;pending blocks peak raise(zero peak still seeds)+basis migrations
   - `daily_loss.go`:hold-only,UNLATCHED pure read,PRE-FEE realized PnL,never force-closes,per partition;new `portfolio_risk` gates copy it
-  - `exposure_cap.go`:blocking-only,direction-aware;1 exposure model `computeAssetDeltas`(+`ComputeCorrelation`)
+  - `exposure_cap.go`:blocking-only,direction-aware;1 model `computeAssetDeltas`(+`ComputeCorrelation`)
   - `notional_cap.go`:hold-only via `pausedBlocksSignal`,never skips cycle,restart-required
   - `replay_{log,mirror}.go`:DEFAULT-OFF,HL perps,flat-only hot-reload,1 mirror/source
 - `hl_batch.go`:shared-state failure=same-cycle per-strategy fallback,never blank close/SL/ratchet/protection/hedge.Missing `closed_bar_decision`/`htf_filter` echo=script err,holds signal
 - Paper HL book ONLY via `mutatePaperPerpsBook`;never `DailyPnL`/CB/losses;unresolved=held,NEVER booked 0.`HLFillLookup.Px`=VWAP;`ClosedPnLGross` never into `Trade.RealizedPnL`;unconfirmed SL fills=gaps,never books
 - `strategy_engine*.go`/`strategyengine/`/`optionengine/`:HL perps+`manual`,RH,paper BinanceUS|IBKR options ONLY;own>root>`go`(RH:no setting);unrunnable=Python+reason,own spot|options `go`=refuse;`shadow`=own live key ONLY,never acts/waits/fetches;mirrors whole Python check+live lot gate,edit both;frames immutable;err fails check,no retry
-- `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing at all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
+- `pause.go`:paused!=`dueStrategies` skip;`pausedBlocksSignal` holds pos-increasing,all 6 regime-gated sites(+per-scope persistence hold,HTF `unavailable`);closes/trailing SL/ratchet/protection pass
 - `regime*.go`:stamp all 5 execute dispatches;strip `sl_after` pre ATR parse;`regime_unified.go` owns SL;directional policy DEFAULT-OFF;`regime_side` flat-start,live cert|ack,cert gate probe+changed-reload ONLY,echo-gated;profile allocation flat-only;dynamic/divergence HL-live only
   - Alert span=bundle spec(`tradeAlertRegimeConfig`):`regime.timeframe` else `Args[2]`,NEVER `sc.Timeframe`;options own fixed spec,never `cfg.Regime`
-  - Span windows(`regime_window_span.go`):`regimeConfigForStrategy` resolves pre any period read;check scripts get period-only specs;HL candle sources ONLY;reload in place ONLY if consumers resolve one spec;span directional window needs cert entry `window`
+  - Span windows(`regime_window_span.go`):`regimeConfigForStrategy` resolves pre period reads;check scripts get period-only specs;HL candle sources ONLY;in-place reload ONLY if consumers share one spec;span directional window needs cert entry `window`
 - `trailing_tp_ratchet*`:NO on-chain TP;HL perps+`manual`;it+`hedge.go` reload-blocked if open;hedge backtester-rejected
 - `hurst_gate.go`:DEFAULT-OFF,no shipped threshold;holds pos-increasing only,fail-closed FLAT-ONLY;`metrics["hurst"]` ONLY from composite classifier;stays in `run_backtest.py` `stop_keys`
 - LLM entry:advisory;`spawnPythonProcess` NEVER `runPython*`;paid send NEVER resent;sole `llm_verdict` writer
@@ -87,6 +87,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - `python_contracts.go`:unsure=required,never vetoes orders;optional=`admitPythonTool` lease;`probeArgv`/`probeCompositeArgv`:new runtime CLI flag>both
 - `--bootstrap-md`=`AGENTS.generated.md`,NEVER `AGENTS.md`
 - New `run*Check`:failure notifier
+- Queued alerts(feed,momentum,disk):`alertDeliveryService`,1 try
 - Shared wallet:PRE-FEE `realized_pnl`,net via `tradeNetPnL*`
 - Pool budgeting:2+ live HL/OKX perps omit capital fields,`margin_per_trade_usd`>0;allocated-pool flat-only
 - Kill switch:`planKillSwitchClose`>`OnChainConfirmedFlat`;HL/OKX perps flat ONLY via strict account-bound read after last close attempt(any nonzero row blocks,closer reply=report);reset prompt single-flight;cancel each `pending_limit_orders` ROW pre-flatten;never gate `reconcilePendingLimitOrders` on kill-switch;cancel!=adoption,never auto-delete unadopted fill
@@ -103,7 +104,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - Subprocess:stdout JSON,exit 1 on error,Go still parses.`egress*.go`:proxy mode attests first,no direct fallback,no creds in output
 - Locking:`mu RWMutex`,6 phases(RLock>Lock(CheckRisk)>no-lock subprocess>Lock(execute)>marks>RLock(status));symbol locks>`mu`
   - OUTSIDE `mu`:HL fill resolver,recon-close alerts,`cashflow_journal.go`
-  - Skip checks pre spawn;Phase 1 captures `posSide`+`posQty`;`liveExecFailed` guards live exec
+  - Skip checks pre spawn;Phase 1 captures `posSide`+`posQty`;`liveExecFailed` guards exec
   - Dispatch by `s.Platform`,never ID prefix
   - HL live=`RunHyperliquidExecute`;futures=`ExecuteFuturesSignalWithFillFee`
 - Single `CloseStrategy` owns exit;close pre open;partial close keeps `InitialQuantity`,suppresses SL replace
@@ -113,7 +114,7 @@ Limits:file<17500B,rule<=8000B,line<=400B,`AGENTS.md`<=28000B.Shorten,drop no gu
 - HL kill-switch shared-coin fill split fail-closed;close short=buy,else sell
 - Invert:composer ONLY(`invert_open_signal`+echo);same-side close zeroed
 - Output:`sort.Strings`
-- Regime:`adx` default,`composite` opt-in;bare `ranging_directional` covers `_up`/`_down` for gating,certs exact-match
+- Regime:`adx` default,`composite` opt-in;bare `ranging_directional` gates `_up`/`_down`,certs exact
 - Registries:all SKILL.md Add Or Change Strategies;edit=regen+build+restart;`no_edge`:1 `--mode=paper`,else `allow_no_edge:true`;snapshot `--list-json` first.CB disable stops new fires only;latched HL-perps manage-only(`Signal=0`,not `continue`)
 - HL stops(`EffectiveStopLossPct`):7 exclusive owners(none=`DefaultStopLossATRMult=1.0`);scalar-regime swap blocked if open.`risk_per_trade_pct`:unresolvable stop=fail-closed,exclusive vs sizing_leverage/margin/scale_in.Trailing SL replace only past `TrailingStopMinMovePct`;`stop/TP Q=hlOwnStopShare`;snapshot=full protection surface.Peers share `margin_mode`+`leverage`;`update_leverage` if flat
 - SIGHUP `validateHotReloadCompatible` blocks add/remove,script/args/type/platform/HTFFilter,kill-switch identity,`(paper_)db_file`/`paper_source(s)`,effective `storage_strategy_id`,`max_notional_usd`/partition,`market_feed`,`egress`,live `allow_no_edge`
@@ -166,7 +167,7 @@ Source .claude/rules/deploy.md. Scope: scripts/update*, scripts/install-service.
 
 - `migrate-service-layout.py`/`shared-feed-convert.sh`:opt-in,NEVER run by update.Layout:enable-intent target authoritative,recovery NEVER restarts source from stale snapshot;feed:failed switch restores byte copy
 - Root git via `update_git`(py:exact-tree `-c`),never `*`/config;foreign-owned tree:confined units,Go only from `git archive`,probe as owner;give-back fd-pinned,no hardlinks;root `uv sync` copy-mode;uv/go via `update_resolve_tool`
-- Pre-swap:`update_feed_weight_grant_check`(grant+account);update never edits the weight record;`probe`:any bad Python contract blocks
+- Pre-swap:`update_feed_weight_grant_check`(grant+account);update never edits weight record;`probe`:any bad Python contract blocks
 
 ## Discord
 
@@ -199,14 +200,14 @@ Source .claude/rules/market-feed.md. Scope: scheduler/*feed*.go, scheduler/hyper
   - IBKR options+RH `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
-  - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
+  - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on no proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
   - Funding checkpoint:validated pages ONLY,boundary recheck,not sealed;complete records survive scalar/transient failure;conflict|missing anchor invalidates
   - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(leftover ONLY;deferral!=refusal);workers joined pre-freeze
   - Weight recovery DM ONLY if each refused needed input passed OWN check;removed=retired
   - Correction:outside `feedMu`,closed bars only,no `LastRecvAt`/seals/readiness
   - Shared record:EVERY HL send(Go,child fd,tool)charged pre-send;class=parent argv(tool:`hlToolClass`)ONLY;lost channel:close finishes,entry stops pre-order;no record=base,no file;new must-send read:reason+demand
   - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max of ANY owner),lowered ONLY by same key(register|full reload|`feed-weight-release`)
-- `shared_scripts/`:check scripts take `--regime-payload-json`,probed if used.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle
+- `shared_scripts/`:check scripts take `--regime-payload-json`,probed if used.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle,never waits on `meta`
 
 ## Merge paper
 
@@ -246,7 +247,7 @@ Source .claude/rules/ui.md. Scope: scheduler/ui_*.go, scheduler/server.go, sched
 Source .claude/rules/workflows.md. Scope: .github/**
 
 
-- `.github/workflows/claude.yml`:mode routing fail-closed(untrusted/fork=review);no-execution in agent;commit/push implement-only;prompt never holds `"`,`` ` ``,`$`.rk-skills workflow skills=CI-only,no settings pin
-- Root CLAUDE.md `## Agent guide contract`:read from default branch,never edited by a workflow.`guide_contract_permit` on `implement` ONLY,=exact Regenerate+Verify commands,plain,comma-joined;neither command EVER in any `extra_allowed_tools`.A command change updates block+permit+`Command files` in 1 PR
+- `claude.yml`:mode routing fail-closed(untrusted/fork=review);no-execution in agent;commit/push implement-only;prompt never holds `"`,`` ` ``,`$`.rk-skills workflow skills=CI-only,no settings pin
+- Root CLAUDE.md `## Agent guide contract`:default-branch read,workflows never edit.`guide_contract_permit` on `implement` ONLY,=exact Regenerate+Verify commands,plain,comma-joined;neither command EVER in any `extra_allowed_tools`.A command change updates block+permit+`Command files` in 1 PR
 
 End of generated guide: 9 area rule files.

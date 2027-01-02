@@ -35,11 +35,11 @@ paths:
   - IBKR options+RH `go`:1 clock+read plan/cycle;wait ONLY in loop tail,off `mu`;no settle pre-ready
   - Orders:1 send/action;risk send needs saved `hl_send_intents` row,stop/TP/cancel/close(+own reads)=must-send:failed save|budget|record NEVER blocks,weight=debt,429 holds;preflight+weight pre-cancel
   - Key ready ONLY after verified full history(lookback|venue edge)+REST deadline refresh,except `feedClosedFrameReuse`(closed-bar-only readers,host pause refuses,`forming_bar_omitted`);WS seal/repair incremental-only
-  - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on missing proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
+  - Funding range=`funding_skew` readers ONLY(union by coin+key,retained config kept);seal v10 proof,consumer+check hold on no proof,earlier frame,stale read,boundary past `records_through_ms`;coverage id equal at prepare+freeze+publish
   - Funding checkpoint:validated pages ONLY,boundary recheck,not sealed;complete records survive scalar/transient failure;conflict|missing anchor invalidates
   - REST order:candles(fixed admission)>mids>due funding+accounting>cold pages(leftover ONLY;deferral!=refusal);workers joined pre-freeze
   - Weight recovery DM ONLY if each refused needed input passed OWN check;removed=retired
   - Correction:outside `feedMu`,closed bars only,no `LastRecvAt`/seals/readiness
   - Shared record:EVERY HL send(Go,child fd,tool)charged pre-send;class=parent argv(tool:`hlToolClass`)ONLY;lost channel:close finishes,entry stops pre-order;no record=base,no file;new must-send read:reason+demand
   - Weight file:no `flock` wait under mutex;no lock unlink;stopped owner holds `weight_reserve`(cap=ceiling-max of ANY owner),lowered ONLY by same key(register|full reload|`feed-weight-release`)
-- `shared_scripts/`:check scripts take `--regime-payload-json`,probed if used.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle
+- `shared_scripts/`:check scripts take `--regime-payload-json`,probed if used.Lot gate(floor,not full close):live partial=deciding engine,no lot=no gate;HL perps paper(+opens/adds)=Go,sub-min/no lot=HOLD+no write+quiet cycle,never waits on `meta`
