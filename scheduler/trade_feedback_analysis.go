@@ -413,6 +413,7 @@ type tradeFeedbackBundleInputs struct {
 	meta     tradeFeedbackStrategyMeta
 	settings tradeFeedbackAnalysisSettings
 	api      tradeFeedbackAPISettings
+	engine   string
 }
 
 type tradeFeedbackBundleBuild struct {
@@ -476,9 +477,10 @@ func (ss *StatusServer) loadTradeFeedbackBundleInputs(ctx context.Context, id st
 	if err != nil {
 		return nil, reviewErr(http.StatusBadGateway, "load strategy metadata: %s", tradeFeedbackRedact(err.Error(), ss.statusToken))
 	}
-	settings, api := ss.currentFeedbackAnalysisConfig()
+	settings, api, calls := ss.currentFeedbackAnalysisConfig()
+	engine, _ := calls.engineWithoutVenue()
 	return &tradeFeedbackBundleInputs{sc: sc, ctx: strat.tradeFeedbackContext, strategy: strat, meta: meta,
-		settings: settings, api: api}, nil
+		settings: settings, api: api, engine: engine}, nil
 }
 
 func tradeFeedbackCandidate(rec tradeFeedbackRecord, storedID, wantStorageID string) (*tradeFeedbackEvidence, string) {
@@ -680,6 +682,7 @@ type tradeFeedbackProviderOutput struct {
 type tradeFeedbackAdmission struct {
 	Model   string
 	Effort  string
+	Engine  string
 	Payload interface{}
 }
 

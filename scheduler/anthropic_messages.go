@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +27,7 @@ const (
 	anthropicMaxReplyBytes   = 4 << 20
 	anthropicMaxMessageRunes = 300
 	modelCallRedacted        = "[redacted]"
+	modelCallEscapeDepth     = 8
 )
 
 var (
@@ -38,19 +40,22 @@ var (
 type modelCallUsage = LLMEntryAnalysisUsage
 
 type anthropicRequest struct {
-	Model     string
-	Effort    string
-	System    string
-	User      string
-	Schema    json.RawMessage
-	MaxTokens int
+	Model        string
+	Effort       string
+	System       string
+	User         string
+	Schema       json.RawMessage
+	MaxTokens    int
+	Timeout      time.Duration
+	AllowKeyEcho bool
 }
 
 type anthropicReply struct {
-	Text       string
-	Model      string
-	StopReason string
-	Usage      modelCallUsage
+	Text         string
+	Model        string
+	ModelDecoded string
+	StopReason   string
+	Usage        modelCallUsage
 }
 
 type anthropicClient struct {
@@ -58,15 +63,23 @@ type anthropicClient struct {
 	key string
 }
 
-func newAnthropicClient() (*anthropicClient, error) {
+func modelCallKey() (string, error) {
 	key := os.Getenv(llmEntryAnalysisAPIKeyEnv)
 	if key == "" {
-		return nil, errModelCallKeyAbsent
+		return "", errModelCallKeyAbsent
 	}
 	for i := range len(key) {
 		if key[i] <= ' ' || key[i] >= 0x7f {
-			return nil, errModelCallKeyInvalid
+			return "", errModelCallKeyInvalid
 		}
+	}
+	return key, nil
+}
+
+func newAnthropicClient() (*anthropicClient, error) {
+	key, err := modelCallKey()
+	if err != nil {
+		return nil, err
 	}
 	url, err := anthropicMessagesURL()
 	if err != nil {
@@ -85,7 +98,11 @@ func (c *anthropicClient) send(ctx context.Context, ask anthropicRequest) (anthr
 	if err != nil {
 		return anthropicReply{}, fmt.Errorf("marshal the model request: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, anthropicCallTimeout)
+	timeout := ask.Timeout
+	if timeout <= 0 {
+		timeout = anthropicEntryTimeout()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(payload))
 	if err != nil {
@@ -95,7 +112,7 @@ func (c *anthropicClient) send(ctx context.Context, ask anthropicRequest) (anthr
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", c.key)
 	req.Header.Set("Anthropic-Version", anthropicVersion)
-	resp, err := egressExchangeClient(anthropicCallTimeout).Do(req)
+	resp, err := egressExchangeClient(timeout).Do(req)
 	if err != nil {
 		return anthropicReply{}, fmt.Errorf("model request: %w", err)
 	}
@@ -114,7 +131,7 @@ func (c *anthropicClient) send(ctx context.Context, ask anthropicRequest) (anthr
 		return anthropicReply{}, fmt.Errorf("read the model reply: %w", readErr)
 	}
 	reply, err := decodeAnthropicReply(body, ask.MaxTokens)
-	if err == nil && strings.Contains(reply.Text, c.key) {
+	if err == nil && !ask.AllowKeyEcho && strings.Contains(reply.Text, c.key) {
 		reply.Text, err = "", errModelCallKeyEcho
 	}
 	return reply, err
@@ -152,7 +169,7 @@ func decodeAnthropicReply(body []byte, maxTokens int) (anthropicReply, error) {
 		reply.Usage.InputTokens, reply.Usage.OutputTokens = modelCallTokens(usage["input_tokens"]), modelCallTokens(usage["output_tokens"])
 	}
 	model, _ := fields["model"].(string)
-	reply.Model = modelCallExcerpt(model)
+	reply.Model, reply.ModelDecoded = modelCallExcerpt(model), model
 	reply.StopReason, _ = fields["stop_reason"].(string)
 	switch reply.StopReason {
 	case "end_turn":
@@ -226,7 +243,93 @@ func redactModelCallText(text string) string {
 			pairs = append(pairs, form, modelCallRedacted)
 		}
 	}
-	return processEgress.redact(strings.NewReplacer(pairs...).Replace(text))
+	text = strings.NewReplacer(pairs...).Replace(text)
+	if strings.Contains(text, `\`) {
+		text = escapedModelCallKey(strings.TrimSpace(key)).ReplaceAllLiteralString(text, modelCallRedacted)
+	}
+	return processEgress.redact(text)
+}
+
+type modelCallKeyPattern struct {
+	key     string
+	pattern *regexp.Regexp
+}
+
+var modelCallKeyPatternCache atomic.Pointer[modelCallKeyPattern]
+
+func escapedModelCallKey(key string) *regexp.Regexp {
+	if cached := modelCallKeyPatternCache.Load(); cached != nil && cached.key == key {
+		return cached.pattern
+	}
+	var out strings.Builder
+	afterSlash := false
+	for _, char := range key {
+		if char == '\\' {
+			if !afterSlash {
+				out.WriteString(`\\+(?:(?i:u005c)\\*)?`)
+			}
+			afterSlash = true
+			continue
+		}
+		plain := regexp.QuoteMeta(string(char))
+		escaped := fmt.Sprintf("(?i:u%04x)", char)
+		if strings.ContainsRune(`"'/`, char) {
+			escaped += "|" + plain
+		}
+		if afterSlash {
+			fmt.Fprintf(&out, "(?:%s|%s)", escaped, plain)
+		} else {
+			fmt.Fprintf(&out, `(?:\\+(?:%s)|%s)`, escaped, plain)
+		}
+		afterSlash = false
+	}
+	pattern := regexp.MustCompile(out.String())
+	modelCallKeyPatternCache.Store(&modelCallKeyPattern{key: key, pattern: pattern})
+	return pattern
+}
+
+func decodeJSONEscapes(text string) string {
+	if !strings.Contains(text, `\`) {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\\' && i+1 < len(text) {
+			if next := text[i+1]; next == '\\' || next == '"' || next == '/' {
+				out.WriteByte(next)
+				i++
+				continue
+			}
+			if text[i+1] == 'u' && i+6 <= len(text) {
+				if unit, err := strconv.ParseUint(text[i+2:i+6], 16, 16); err == nil {
+					out.WriteRune(rune(unit))
+					i += 5
+					continue
+				}
+			}
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+func modelCallKeyRemains(text string) bool {
+	key := strings.TrimSpace(os.Getenv(llmEntryAnalysisAPIKeyEnv))
+	if key == "" {
+		return false
+	}
+	for range modelCallEscapeDepth {
+		if strings.Contains(text, key) {
+			return true
+		}
+		decoded := decodeJSONEscapes(text)
+		if decoded == text {
+			return false
+		}
+		text = decoded
+	}
+	return true
 }
 
 func modelCallExcerpt(text string) string {

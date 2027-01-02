@@ -716,6 +716,17 @@ func entryReviewFailuresAgree(t *testing.T, rig *entryReviewRig) {
 		}
 	}
 
+	t.Setenv(anthropicTestEntryLimitEnv, "500")
+	limited := held
+	limited.id, limited.timeoutS = "limited", 60
+	rig.model.replies["limited"] = held.reply
+	started := time.Now()
+	rig.start(supportJobEngineGo, limited)
+	if got := rig.outcome(supportJobEngineGo, limited); !strings.Contains(got, "deadline exceeded") || !strings.HasSuffix(got, "; usage calls=1 input_tokens=100 output_tokens=10") || time.Since(started) > 30*time.Second {
+		t.Errorf("a held Go review passed the limit of one call after %s: %q", time.Since(started), got)
+	}
+	t.Setenv(anthropicTestEntryLimitEnv, "")
+
 	for id, key := range map[string]string{"no-key": "", "bad-key": tfaAPISecret + "\n"} {
 		t.Setenv(llmEntryAnalysisAPIKeyEnv, key)
 		lookup[id] = failure{id: id, want: map[string]string{"no-key": "ANTHROPIC_API_KEY is not set", "bad-key": "holds a character that a request header cannot carry; nothing was sent"}[id]}

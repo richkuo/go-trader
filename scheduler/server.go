@@ -49,6 +49,7 @@ type StatusServer struct {
 
 	improvement         *strategyImprovementService
 	improvementSettings strategyImprovementSettings
+	modelCalls          modelCallsSelection
 	improvementDown     string
 	improvementMeta     improvementMetaFunc
 
@@ -474,6 +475,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	ss.strategiesMu.RLock()
 	cfgStrategies := append([]StrategyConfig(nil), ss.strategies...)
+	dashboardCalls := ss.modelCalls
 	ss.strategiesMu.RUnlock()
 	cfgByID := make(map[string]StrategyConfig, len(cfgStrategies))
 	for _, sc := range cfgStrategies {
@@ -537,7 +539,7 @@ func (ss *StatusServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		DashboardCandles:     ss.dashboardCandlesStatus(),
 		HyperliquidClient:    hlReadsStatus(cfgStrategies),
 		BinanceUSClient:      binanceUSReadsStatus(),
-		SupportJobs:          supportJobsStatusView{DIMomentum: currentDIMomentumEngine().view(), ModelCalls: currentModelCalls().status(cfgStrategies)},
+		SupportJobs:          supportJobsStatusView{DIMomentum: currentDIMomentumEngine().view(), ModelCalls: currentModelCalls().status(cfgStrategies, dashboardCalls)},
 		StateDiskSpace:       ss.stateDisk.status(time.Now()),
 	}
 	if ss.settingsJournal != nil {

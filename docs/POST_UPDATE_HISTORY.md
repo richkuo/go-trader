@@ -2,6 +2,19 @@
 
 > **Companion to `SKILL.md` § Post-Update Agent Protocol.** Full narrative for runtime-default, opt-in, and internal entries that were trimmed from `SKILL.md` to save agent context. The live `SKILL.md` keeps the workflow (trigger/steps/prompt) plus a short recent-entry window; look here for migration archaeology and older PR detail.
 
+### Issue 2347: both dashboard analyses can call the model from Go
+
+Opt-in engine, plus a check before the paid call in both engines. Hot-reloadable. No new config key, SQLite schema, ledger export or comparison input change. No migration and no operator action.
+Before this change the trade mark analysis and the strategy improvement analysis always sent their paid request from a Python child, and `support_jobs.model_calls` had an effect only on the entry reviews.
+Now that key selects the engine of all three paid jobs. A missing value means `"python"`. An install that already has `"go"` changes the engine of its next dashboard analysis when this version starts. There is no separate setting for the dashboard analyses.
+A job keeps the engine, the model, the effort and the time limit of its admission. An accepted request causes at most one send: no retry, no followed redirect, no change to the other engine and no replay after a restart.
+In both engines the Python script first checks its dependencies, the schema and the frozen input with no network use. An improvement also checks the config digest and the tuning modules. When the check fails, nothing is sent and the request ends as `failed`.
+With `"go"` the binary holds both system prompts. When they differ from the prompts of the scripts, nothing is sent and the error names `scripts/update.sh --restart`.
+A key with a space, a control character or a character outside ASCII, and an input that holds the key, now give 409 with no stored row. An escaped copy of the key is also removed from answers, errors and the model id. The Python call now follows no redirect and reads at most 4 MiB.
+The outcome line of each paid dashboard job now ends with `; engine=`. A log filter that matches the end of that line needs an edit. `/status`, `inspect` and the startup output name the engine and its reason.
+Python stays necessary for the check, the validation and the strategy metadata of both analyses.
+Rollback: set `"python"` or remove the key, and send SIGHUP; the entry reviews then also use Python. Stored analyses stay readable in both directions, and an older binary reads each row that this release writes.
+
 ### Issue 2346: the entry review can run in Go, and a failed funding read is no longer zero
 
 Bugfix in both engines plus an opt-in engine. Hot-reloadable. New optional key `support_jobs.model_calls` with the values `"python"` and `"go"`. A missing value means `"python"`. No SQLite schema, ledger export or comparison input change. No migration and no operator action.

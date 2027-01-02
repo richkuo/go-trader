@@ -211,7 +211,8 @@ func TestStrategyImprovementRealEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(bundle, &b); err != nil {
 		t.Fatal(err)
 	}
-	stub.set("ok", siaRealResult(b.Strategies[0].LossSource, b.Strategies[0].Evidence[0].Key, `{"surface":"open","param":"fast_period","values":[4,5]}`, ""))
+	result := siaRealResult(b.Strategies[0].LossSource, b.Strategies[0].Evidence[0].Key, `{"surface":"open","param":"fast_period","values":[4,5]}`, "")
+	stub.set("ok", result)
 	cfgBefore := siaFileSHA(t, e.configPath)
 	id := siaRequestID(t, e.submit())
 	req := e.waitStatus(id, improvementRanked, improvementRankingFailed, improvementTuningFailed, improvementInvalid, improvementFailed)
@@ -229,6 +230,7 @@ func TestStrategyImprovementRealEndToEnd(t *testing.T) {
 	if call.APIKey != tfaAPISecret || strings.Contains(string(body), tfaAPISecret) {
 		t.Fatal("the key went into the request body")
 	}
+	t.Run("EnginesAgree", func(t *testing.T) { paidImprovementEnginesAgree(t, e, stub, req, result) })
 	rows, err := e.store.primary().db.Query(`SELECT payload_json || error || usage_json || bundle_json FROM strategy_improvement_events`)
 	if err != nil {
 		t.Fatal(err)

@@ -186,6 +186,7 @@ sys.exit(0 if os.environ.get("GO_TRADER_EGRESS_MODE") == "proxy" and os.environ.
 			})
 		}
 	})
+	t.Run("DashboardAnalysesUseOnlyTheProxy", paidAnalysesUseOnlyTheProxy)
 	t.Run("ChildFailsClosedWithoutPolicy", func(t *testing.T) {
 		egressPythonRepoRoot(t)
 		marker := filepath.Join(t.TempDir(), "ran")

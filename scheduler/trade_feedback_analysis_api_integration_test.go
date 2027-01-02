@@ -15,8 +15,11 @@ import (
 const tfaAPISecret = "sk-ant-api-test-6f1c2b9e4d7a8c3f5e0b1a2d9c8e7f6a"
 
 type tfaAPIStubRequest struct {
-	APIKey string
-	Body   map[string]interface{}
+	APIKey  string
+	Engine  string
+	Path    string
+	Headers map[string]string
+	Body    map[string]interface{}
 }
 
 type tfaAPIStub struct {
@@ -25,6 +28,7 @@ type tfaAPIStub struct {
 	mode     string
 	result   string
 	requests []tfaAPIStubRequest
+	reply    http.HandlerFunc
 	release  chan struct{}
 	received chan struct{}
 }
@@ -65,14 +69,35 @@ func (s *tfaAPIStub) calls() []tfaAPIStubRequest {
 	return append([]tfaAPIStubRequest(nil), s.requests...)
 }
 
+func (s *tfaAPIStub) answer(reply http.HandlerFunc) {
+	s.mu.Lock()
+	s.reply = reply
+	s.mu.Unlock()
+}
+
 func (s *tfaAPIStub) handle(w http.ResponseWriter, r *http.Request) {
 	var body map[string]interface{}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	engine := supportJobEngineGo
+	if strings.HasPrefix(r.UserAgent(), "python") {
+		engine = supportJobEnginePython
+	}
+	headers := map[string]string{"method": r.Method}
+	for _, name := range []string{"Content-Type", "X-Api-Key", "Anthropic-Version"} {
+		headers[name] = strings.Join(r.Header.Values(name), "|")
+	}
 	s.mu.Lock()
-	s.requests = append(s.requests, tfaAPIStubRequest{APIKey: r.Header.Get("x-api-key"), Body: body})
-	mode, result, release := s.mode, s.result, s.release
+	s.requests = append(s.requests, tfaAPIStubRequest{APIKey: r.Header.Get("x-api-key"), Engine: engine, Path: r.URL.Path, Headers: headers, Body: body})
+	mode, result, release, custom := s.mode, s.result, s.release, s.reply
 	s.mu.Unlock()
-	s.received <- struct{}{}
+	select {
+	case s.received <- struct{}{}:
+	default:
+	}
+	if custom != nil {
+		custom(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	reply := map[string]interface{}{"id": "msg_test", "type": "message", "role": "assistant", "model": "claude-reported-by-stub",
 		"usage": map[string]interface{}{"input_tokens": 1200, "output_tokens": 300}}

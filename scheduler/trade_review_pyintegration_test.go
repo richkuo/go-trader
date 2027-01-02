@@ -138,8 +138,11 @@ func TestTradeReviewRealCandleScriptRangeContract(t *testing.T) {
 	t.Run("diagnostics_window_faults", tdWindowFaults)
 	t.Run("diagnostics_request_faults", tdRequestFaults)
 	t.Run("diagnostics_range_evidence", tdRangeEvidence)
+	t.Run("paid_analysis_engines", paidMarksEnginesAgree)
+	paid := newPaidDaemon(t)
 	t.Run("diagnostics_probes", tdProbes)
 	t.Run("diagnostics_daemon", tdDaemon)
+	t.Run("paid_analysis_daemon", paid.scenario)
 }
 
 func TestCandleArchivePublisherGoldenParity(t *testing.T) {

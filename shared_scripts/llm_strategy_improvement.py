@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 
 import argparse
+import importlib
 import json
-import math
 import os
 import re
 import sys
@@ -13,22 +13,20 @@ for _p in (_HERE, os.path.join(ROOT, "backtest")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import llm_strategy_feedback
 from llm_strategy_feedback import (
     InputError,
     _clip,
     _finite_everywhere,
-    api_url_arg,
-    redact_credential,
+    frozen_bundle,
+    ready_report,
     strict_loads,
-    strip_reply_fence,
 )
 
 SCHEMA_PATH = os.path.join(_HERE, "schemas", "strategy_improvement_analysis.schema.json")
 BUNDLE_VERSION = 1
-API_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-API_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-API_MAX_TOKENS = 32000
-API_REPORTED_MODEL_CHARS = 128
+TUNING_MODULES = ("tune_improvement", "tune_live", "tune_live_exit", "tune_live_gate", "optimizer", "eval_windows",
+                  "run_backtest", "backtester", "exit_policy_ab", "regime")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 API_SYSTEM_PROMPT = (
     "You review the loss attribution of a trading operator's strategies in one partition. The result is a research "
@@ -179,68 +177,62 @@ def system_prompt(schema):
     return API_SYSTEM_PROMPT.format(max_values=limits(schema)["max_values"], schema=json.dumps(schema, sort_keys=True))
 
 
-def run_api_provider(raw_bundle, model, effort, timeout_s, api_url, build_call=None):
-    import llm_review
-
-    if build_call is None:
-        build_call = llm_review.build_llm_call
-    api_key = os.environ.get(llm_review.API_KEY_ENV, "")
-    usage = llm_review.new_usage()
-    reply = {}
-    try:
-        try:
-            bundle = strict_loads(raw_bundle)
-        except ValueError as exc:
-            raise InputError(f"standard input is not a valid bundle: {_clip(exc)}")
-        bundle_contract(bundle)
-        if not API_MODEL_RE.match(model or ""):
-            raise InputError("--model is not a supported model label")
-        if effort not in API_EFFORTS:
-            raise InputError(f"--effort must be one of {', '.join(API_EFFORTS)}")
-        if timeout_s is None or not math.isfinite(timeout_s) or timeout_s <= 0:
-            raise InputError("--timeout-s must be a positive number")
-        url = api_url_arg(api_url, llm_review.ANTHROPIC_API_URL)
-        call = build_call(model, api_url=url, timeout=timeout_s, usage=usage, effort=effort,
-                          max_tokens=API_MAX_TOKENS, reply_info=reply)
-        text = call(system_prompt(load_schema()), raw_bundle.strip())
-        reported = reply.get("model")
-        out = {
-            "result_text": redact_credential(strip_reply_fence(text), api_key),
-            "model_reported": redact_credential(reported, api_key)[:API_REPORTED_MODEL_CHARS] if isinstance(reported, str) else "",
-            "usage": dict(usage),
-        }
-        return out, 0
-    except Exception as exc:
-        prefix = "" if isinstance(exc, InputError) else type(exc).__name__ + ": "
-        message = llm_review.egress_policy.redact(redact_credential(prefix + str(exc), api_key))
-        return {"error": redact_credential(_clip(message), api_key), "usage": dict(usage)}, 1
+def run_api_provider(raw_bundle, model, effort, timeout_s, api_url):
+    return llm_strategy_feedback.run_api_provider(raw_bundle, model, effort, timeout_s, api_url,
+                                                  contract=bundle_contract, prompt=lambda: system_prompt(load_schema()))
 
 
-def run_validate(raw, config_path, expected_digest):
+def admitted_snapshot(mode, config_path, expected_digest, changed):
     from tune_live import read_config_snapshot
 
     if not config_path:
-        raise InputError("--validate-only needs --config")
+        raise InputError(f"{mode} needs --config")
     if not SHA256_RE.match(expected_digest or ""):
-        raise InputError("--validate-only needs --expected-config-sha256")
+        raise InputError(f"{mode} needs --expected-config-sha256")
+    try:
+        snapshot = read_config_snapshot(config_path)
+    except (OSError, ValueError) as exc:
+        raise InputError(f"config: {_clip(exc)}")
+    if snapshot.digest != expected_digest:
+        raise InputError(f"the config changed after the analysis was admitted; {changed}")
+    return snapshot
+
+
+def check_ready(raw, config_path, expected_digest):
+    from jsonschema import Draft202012Validator
+
+    for name in TUNING_MODULES:
+        importlib.import_module(name)
+    from registry_loader import load_registry
+    from tune_live import config_strategy_entries
+
+    contract = bundle_contract(frozen_bundle(raw))
+    schema = load_schema()
+    Draft202012Validator.check_schema(schema)
+    limits(schema)
+    prompt = system_prompt(schema)
+    snapshot = admitted_snapshot("--check-ready", config_path, expected_digest, "the model was not called")
+    for _, _, _, registry in config_strategy_entries(snapshot, sorted(contract)):
+        load_registry(registry)
+    return ready_report(prompt)
+
+
+def run_validate(raw, config_path, expected_digest):
     try:
         envelope = strict_loads(raw)
     except ValueError as exc:
         raise InputError(f"standard input is not valid JSON: {_clip(exc)}")
     if not isinstance(envelope, dict) or set(envelope) != {"bundle", "result"}:
         raise InputError("standard input must be an object with exactly bundle and result")
-    try:
-        snapshot = read_config_snapshot(config_path)
-    except (OSError, ValueError) as exc:
-        raise InputError(f"config: {_clip(exc)}")
-    if snapshot.digest != expected_digest:
-        raise InputError("the config changed after the analysis was admitted; the result was not validated")
+    snapshot = admitted_snapshot("--validate-only", config_path, expected_digest, "the result was not validated")
     return validate(envelope["bundle"], envelope["result"], load_schema(), snapshot)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the Anthropic API provider on one frozen improvement bundle, or with --validate-only validate one result and emit normalized tuning overrides.")
-    parser.add_argument("--validate-only", action="store_true")
+    parser = argparse.ArgumentParser(description="Run the Anthropic API provider on one frozen improvement bundle, with --check-ready check the bundle, the schema, the config and the validator without a model call, or with --validate-only validate one result and emit normalized tuning overrides.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--validate-only", action="store_true")
+    mode.add_argument("--check-ready", action="store_true")
     parser.add_argument("--config")
     parser.add_argument("--expected-config-sha256")
     parser.add_argument("--model")
@@ -248,12 +240,13 @@ def main(argv=None):
     parser.add_argument("--timeout-s", type=float)
     parser.add_argument("--api-url")
     args = parser.parse_args(argv)
-    if not args.validate_only:
+    if not args.validate_only and not args.check_ready:
         out, code = run_api_provider(sys.stdin.read(), args.model, args.effort, args.timeout_s, args.api_url)
         print(json.dumps(out, sort_keys=True))
         return code
     try:
-        out = run_validate(sys.stdin.read(), args.config, args.expected_config_sha256)
+        run = check_ready if args.check_ready else run_validate
+        out = run(sys.stdin.read(), args.config, args.expected_config_sha256)
     except InputError as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

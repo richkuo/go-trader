@@ -232,7 +232,7 @@ Go is the default for each part that has a Go version, so these parts start no P
 
 The momentum warning (`di_momentum_alert`) and its outcome records still calculate in Python by default. Set `"support_jobs": {"di_momentum": "go"}` and send SIGHUP to calculate them in Go. The results are the same.
 
-The entry review (`llm_entry_analysis`) also runs in Python by default. Set `"support_jobs": {"model_calls": "go"}` and send SIGHUP to run it in Go for Hyperliquid, Binance US and Robinhood. Other platforms keep Python.
+The entry review (`llm_entry_analysis`) also runs in Python by default. Set `"support_jobs": {"model_calls": "go"}` and send SIGHUP to run it in Go for Hyperliquid, Binance US and Robinhood. Other platforms keep Python. The same key also selects the engine of the two analyses that you start from the dashboard; these still use Python to check the setup before the paid call and to validate the answer.
 
 The strategy lists are built into the binary. After a local edit under `shared_strategies/`, run `uv run --no-sync python scripts/strategy_catalog_file.py --write`, rebuild the binary and restart it. Until then these readers show the old data.
 
@@ -269,7 +269,7 @@ Every file is locked before any migration or startup write, so a second schedule
 | `di_momentum_reach.artifact_path` | Clean absolute path of a reach artifact from `backtest/di_momentum_reach_study.py`; adds frozen historical reach levels (past observations only) to momentum warnings, the authenticated status views and the dashboard chart. Restart-required (SKILL.md § Momentum Warning, Historical reach) | absent |
 | `di_momentum_outcome` | `{horizon_bars, pullback_atr, retention_days}`, all required, no shipped value; records the further move in ATR and the stop touch after each adverse momentum warning from verified closed candles and serves the token-protected `GET /api/di-momentum/outcomes?partition=<p>` report. Restart-required (SKILL.md § Momentum Warning, Outcome records) | absent |
 | `support_jobs.di_momentum` | Engine of the momentum warning and outcome calculations: `"python"` or `"go"` (no Python process). Both give the same values. Hot-reloadable (SKILL.md § Momentum Warning, Calculation engine) | `"python"` |
-| `support_jobs.model_calls` | Engine of the entry reviews (`llm_entry_analysis`): `"python"` or `"go"` (no Python process, for Hyperliquid, Binance US and Robinhood). Hot-reloadable (SKILL.md § LLM review) | `"python"` |
+| `support_jobs.model_calls` | Engine of the paid model calls: the entry reviews (`llm_entry_analysis`, `"go"` for Hyperliquid, Binance US and Robinhood) and both dashboard analyses. Hot-reloadable (SKILL.md § LLM review, § Anthropic API provider) | `"python"` |
 | `dashboard_candles.archive_dir` | Read-only candle archive for the dashboard chart, the tuner preview and trade review (clean absolute path). Without it, trade review cannot save marks and charts show feed bars or trade-built bars only. Also `refresh_seconds` (30 to 86400) and `max_generation_bytes` (1 MiB to 16 GiB). Restart-required (SKILL.md § Dashboard Candle Sources) | absent |
 | `default_stop_loss_atr_mult` | Fleet-wide HL perps fallback when all five `stop_loss_*` / `trailing_stop_*` fields omitted; `0` opts out | 1.0 |
 

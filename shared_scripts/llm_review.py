@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import sys
 
 import requests
@@ -175,17 +176,46 @@ def key_forms(key):
     return sorted(forms, key=len, reverse=True) if key.strip() else []
 
 
+def escaped_key_pattern(key):
+    out, after_slash = "", False
+    for i, char in enumerate(key):
+        if char == "\\":
+            if not after_slash:
+                out += (r"(?<!\\)" if i == 0 else "") + r"\\+(?:(?i:u005c)\\*)?"
+            after_slash = True
+            continue
+        plain = re.escape(char)
+        escaped = f"(?i:u{ord(char):04x})" + (f"|{plain}" if char in "\"'/" else "")
+        if after_slash:
+            out += f"(?:{escaped}|{plain})"
+        else:
+            out += "(?:" + (r"(?<!\\)" if i == 0 else "") + rf"\\+(?:{escaped})|{plain})"
+        after_slash = False
+    return re.compile(out)
+
+
 def redact_key(text):
     text = str(text)
-    for form in key_forms(os.environ.get(API_KEY_ENV, "")):
+    key = os.environ.get(API_KEY_ENV, "")
+    for form in key_forms(key):
         text = text.replace(form, REDACTED)
+    if "\\" in text and key.strip():
+        text = escaped_key_pattern(key.strip()).sub(REDACTED, text)
     return text
 
 
-def build_entry_call(model, usage):
+def redact_secrets(text):
+    return egress_policy.redact(redact_key(text))
+
+
+def require_header_key():
     key = os.environ.get(API_KEY_ENV, "")
     if key and not all("!" <= c <= "~" for c in key):
         raise RuntimeError(f"{API_KEY_ENV} holds a character that a request header cannot carry; nothing was sent")
+
+
+def build_entry_call(model, usage):
+    require_header_key()
     call = build_llm_call(model, usage=usage, allow_redirects=False, max_reply_bytes=MAX_REPLY_BYTES, redact=redact_key)
 
     def entry_call(system, user, schema=None):
@@ -389,7 +419,7 @@ def main():
         print(json.dumps(out))
         return 0
     except Exception as e:
-        print(json.dumps({"error": egress_policy.redact(redact_key(f"{type(e).__name__}: {e}")), "usage": dict(usage)}))
+        print(json.dumps({"error": redact_secrets(f"{type(e).__name__}: {e}"), "usage": dict(usage)}))
         return 1
 
 

@@ -98,8 +98,26 @@ type modelCallsRoute struct {
 
 type modelCallsView struct {
 	supportJobView
-	Hold   string            `json:"hold,omitempty"`
-	Routes []modelCallsRoute `json:"routes"`
+	Hold      string              `json:"hold,omitempty"`
+	Routes    []modelCallsRoute   `json:"routes"`
+	Dashboard modelCallsDashboard `json:"dashboard"`
+}
+
+type modelCallsDashboard struct {
+	Engine string `json:"engine"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func (s modelCallsSelection) dashboard() modelCallsDashboard {
+	engine, reason := s.engineWithoutVenue()
+	return modelCallsDashboard{Engine: engine, Reason: reason}
+}
+
+func (d modelCallsDashboard) String() string {
+	if d.Reason == "" || d.Reason == modelCallsPythonSetting {
+		return d.Engine
+	}
+	return d.Engine + " (" + d.Reason + ")"
 }
 
 func llmEntryAnalysisDispatches(sc StrategyConfig) bool {
@@ -129,8 +147,8 @@ func (s modelCallsSelection) routes(strategies []StrategyConfig) []modelCallsRou
 	return out
 }
 
-func (s modelCallsSelection) status(strategies []StrategyConfig) modelCallsView {
-	v := modelCallsView{supportJobView: s.view(), Routes: s.routes(strategies)}
+func (s modelCallsSelection) status(strategies []StrategyConfig, dashboard modelCallsSelection) modelCallsView {
+	v := modelCallsView{supportJobView: s.view(), Routes: s.routes(strategies), Dashboard: dashboard.dashboard()}
 	if s.Mode == supportJobEngineGo {
 		v.Hold = s.ProxyHold
 	}
@@ -138,7 +156,7 @@ func (s modelCallsSelection) status(strategies []StrategyConfig) modelCallsView 
 }
 
 func (s modelCallsSelection) lines(strategies []StrategyConfig) []string {
-	out := []string{fmt.Sprintf("model_calls=%s", s.view())}
+	out := []string{fmt.Sprintf("model_calls=%s", s.view()), fmt.Sprintf("model_calls: the dashboard analyses run in %s", s.dashboard())}
 	if s.Mode != supportJobEngineGo {
 		return out
 	}

@@ -4,10 +4,10 @@ set -u
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 2
 cd "$root" || exit 2
 
-checks="syntax test-budget agent-docs agent-docs-fixtures doc-lines github-scripts strategy-catalog robinhood-calendar"
+checks="syntax test-budget agent-docs agent-docs-fixtures doc-lines github-scripts strategy-catalog dashboard-prompts robinhood-calendar"
 
 usage() {
-  echo "usage: bash scripts/check_pre_pr.sh [all|syntax|test-budget|agent-docs|agent-docs-fixtures|doc-lines|github-scripts|strategy-catalog|robinhood-calendar]" >&2
+  echo "usage: bash scripts/check_pre_pr.sh [all|syntax|test-budget|agent-docs|agent-docs-fixtures|doc-lines|github-scripts|strategy-catalog|dashboard-prompts|robinhood-calendar]" >&2
 }
 
 check_syntax() {
@@ -92,6 +92,10 @@ check_strategy_catalog() {
   uv run --no-sync python3 scripts/strategy_catalog_file.py --check
 }
 
+check_dashboard_prompts() {
+  uv run --no-sync python3 scripts/dashboard_prompt_file.py --check
+}
+
 check_robinhood_calendar() {
   uv run --no-sync python3 scripts/robinhood_option_calendar.py --check
 }
@@ -105,6 +109,7 @@ run_one() {
     doc-lines) (check_doc_lines) ;;
     github-scripts) (check_github_scripts) ;;
     strategy-catalog) (check_strategy_catalog) ;;
+    dashboard-prompts) (check_dashboard_prompts) ;;
     robinhood-calendar) (check_robinhood_calendar) ;;
     *) usage; return 2 ;;
   esac
